@@ -1,0 +1,192 @@
+/*
+ * Single source of truth for the UI palette.
+ *
+ * The seven hue anchors (--hue-*) are the adjustable input: change a hue and
+ * every role built from it follows. Role tones (lightness/chroma) are fixed so
+ * contrast stays stable, and mix-based roles (color-mix on --accent, --success,
+ * --warning, --danger) also follow the palette base's own lightness/chroma.
+ * The palette bases are otherwise aliases, not free-form colour pickers.
+ * Components read the semantic roles below (or the compatibility aliases at
+ * the end), never raw colors. Graph/canvas data colors are a deliberate
+ * exception: the renderer parses RGB values from lib/visuals.ts and must keep
+ * its own palette.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Base palette: the portal's warm taupe ramp (grey-brown neutrals), its CTA
+     purple as the accent, and the portal feedback hues. Violet and teal
+     identity hues drive the categorical roles below directly. */
+  --hue-neutral: 53;
+  --hue-accent: 280;
+  --hue-success: 153;
+  --hue-warning: 79;
+  --hue-danger: 24;
+  --hue-violet: 318;
+  --hue-teal: 176;
+
+  --palette-neutral: oklch(33% 0.042 var(--hue-neutral));
+  --palette-accent: oklch(78% 0.104 var(--hue-accent));
+  --palette-success: oklch(80% 0.16 var(--hue-success));
+  --palette-warning: oklch(80% 0.125 var(--hue-warning));
+  --palette-danger: oklch(78% 0.1 var(--hue-danger));
+
+  /* Surface layers, darkest to lightest (taupe, one step deeper than the
+     neutral ramp so the warm background reads). */
+  --surface-base: oklch(14.6% 0.017 var(--hue-neutral));
+  --surface-sunken: oklch(13.6% 0.019 var(--hue-neutral));
+  --surface-stage: oklch(15.2% 0.022 var(--hue-neutral));
+  --surface-input: oklch(17% 0.026 var(--hue-neutral));
+  --surface-raised: oklch(18.2% 0.026 var(--hue-neutral));
+  --surface-panel: oklch(19.6% 0.028 var(--hue-neutral));
+  --surface-soft: oklch(23.6% 0.034 var(--hue-neutral));
+  --surface-hover: oklch(21.2% 0.032 var(--hue-neutral));
+  --surface-selected: oklch(24.4% 0.045 var(--hue-accent));
+  --surface-overlay: color-mix(in oklch, var(--surface-base) 84%, transparent);
+  --surface-overlay-soft: color-mix(in oklch, var(--surface-base) 78%, transparent);
+  --surface-overlay-strong: color-mix(in oklch, var(--surface-base) 96%, transparent);
+  --surface-tint: color-mix(in oklch, var(--text-primary) 4%, transparent);
+  /* Glass: the portal's translucent card fill. Pair with --glass-blur on
+     panels that float over the map, so the backdrop moves beneath them. */
+  --surface-glass: color-mix(in oklch, var(--surface-raised) 50%, transparent);
+  --surface-glass-strong: color-mix(in oklch, var(--surface-panel) 58%, transparent);
+  --glass-blur: 10px;
+  --glass-blur-soft: 6px;
+
+  /* Border hierarchy. */
+  --border-subtle: oklch(28% 0.032 var(--hue-neutral));
+  --border: var(--palette-neutral);
+  --border-strong: oklch(44% 0.05 var(--hue-neutral));
+
+  /* Text tiers. Muted/faint are supporting copy, not essential text. */
+  --text-primary: oklch(92.6% 0.015 var(--hue-neutral));
+  --text-secondary: oklch(77% 0.024 var(--hue-neutral));
+  --text-muted: oklch(67% 0.03 var(--hue-neutral));
+  --text-faint: oklch(56% 0.03 var(--hue-neutral));
+  --text-inverse: oklch(96.1% 0.015 var(--hue-neutral));
+  --text-bright: oklch(98.4% 0.003 var(--hue-neutral));
+  --text-on-solid: oklch(97% 0.014 var(--hue-accent));
+
+  /* Controls. */
+  --control-surface: oklch(28% 0.047 var(--hue-neutral));
+  --control-surface-deep: oklch(24.3% 0.04 var(--hue-neutral));
+  --control-surface-hover: oklch(32% 0.059 var(--hue-neutral));
+  --control-surface-hover-deep: oklch(27% 0.053 var(--hue-neutral));
+
+  /* Accent role. */
+  --accent: var(--palette-accent);
+  --accent-strong: oklch(86% 0.08 var(--hue-accent));
+  --accent-text: oklch(90% 0.045 var(--hue-accent));
+  --accent-dim: oklch(34.6% 0.074 var(--hue-accent));
+  --accent-solid: oklch(53% 0.236 var(--hue-accent));
+  --accent-raised: oklch(41% 0.11 var(--hue-accent));
+  --accent-raised-hover: oklch(47% 0.115 var(--hue-accent));
+  --accent-raised-deep: oklch(34% 0.09 var(--hue-accent));
+  --accent-raised-deep-hover: oklch(38% 0.1 var(--hue-accent));
+  --accent-surface: oklch(29% 0.062 var(--hue-accent));
+  --accent-surface-soft: oklch(26% 0.06 var(--hue-accent));
+  --accent-border-soft: color-mix(in oklch, var(--accent) 28%, transparent);
+  --accent-border: color-mix(in oklch, var(--accent) 40%, transparent);
+  --accent-border-strong: oklch(48% 0.115 var(--hue-accent));
+  --accent-subtle: color-mix(in oklch, var(--accent) 10%, transparent);
+  --accent-wash: color-mix(in oklch, var(--accent) 7%, transparent);
+  --accent-overlay: color-mix(in oklch, var(--accent-solid) 72%, var(--surface-base));
+  /* Read from JS by ActionRail's hotkey flash animation. */
+  --accent-pulse-surface: oklch(52% 0.19 var(--hue-accent) / 60%);
+  --accent-pulse-glow: oklch(71.4% 0.143 var(--hue-accent) / 65%);
+  --accent-pulse-glow-end: oklch(71.4% 0.143 var(--hue-accent) / 0%);
+
+  /* Success role. */
+  --success: var(--palette-success);
+  --success-text: oklch(90.5% 0.089 var(--hue-success));
+  --success-subtle: color-mix(in oklch, var(--success) 10%, transparent);
+  --success-wash: color-mix(in oklch, var(--success) 6%, transparent);
+  --success-border: color-mix(in oklch, var(--success) 40%, transparent);
+
+  /* Warning role. */
+  --warning: var(--palette-warning);
+  --warning-text: oklch(92.4% 0.115 var(--hue-warning));
+  --warning-strong: oklch(87.9% 0.153 var(--hue-warning));
+  --warning-text-bright: oklch(98.7% 0.021 var(--hue-warning));
+  --warning-subtle: color-mix(in oklch, var(--warning) 10%, transparent);
+  --warning-wash: color-mix(in oklch, var(--warning) 6%, transparent);
+  --warning-border: color-mix(in oklch, var(--warning) 38%, transparent);
+  --warning-border-strong: oklch(50.9% 0.103 var(--hue-warning));
+  --warning-surface: oklch(24.1% 0.04 var(--hue-warning));
+  --warning-ink: oklch(20% 0.04 var(--hue-warning));
+  --warning-ring: color-mix(in oklch, var(--warning) 85%, transparent);
+  --warning-glow: color-mix(in oklch, var(--warning) 16%, transparent);
+  --warning-glow-strong: color-mix(in oklch, var(--warning) 45%, transparent);
+
+  /* Danger role. */
+  --danger: var(--palette-danger);
+  --danger-text: oklch(82% 0.075 var(--hue-danger));
+  --danger-text-strong: oklch(89.2% 0.056 var(--hue-danger));
+  --danger-subtle: color-mix(in oklch, var(--danger) 9%, transparent);
+  --danger-wash: color-mix(in oklch, var(--danger) 6%, transparent);
+  --danger-border: color-mix(in oklch, var(--danger) 42%, transparent);
+  --danger-surface: oklch(16% 0.03 var(--hue-danger));
+  --danger-surface-strong: oklch(25% 0.07 var(--hue-danger));
+
+  /* Neutral supplementary role (read-only and no-match chips). */
+  --neutral-subtle: color-mix(in oklch, var(--palette-neutral) 10%, transparent);
+  --neutral-wash: color-mix(in oklch, var(--palette-neutral) 6%, transparent);
+  --neutral-border: color-mix(in oklch, var(--palette-neutral) 30%, transparent);
+
+  /* Categorical roles. These mirror graph identity hues for UI chips only;
+     the canvas keeps lib/visuals.ts as its data palette. */
+  --category-person-text: var(--accent-text);
+  --category-person-surface: var(--accent-surface);
+  --category-person-border: oklch(39.3% 0.073 var(--hue-accent));
+  --category-group-text: oklch(90.2% 0.06 var(--hue-violet));
+  --category-group-surface: oklch(27.5% 0.065 var(--hue-violet));
+  --category-group-border: oklch(39.5% 0.093 var(--hue-violet));
+  --category-namespace-text: oklch(90.5% 0.089 var(--hue-teal));
+  --category-namespace-surface: oklch(29.2% 0.044 var(--hue-teal));
+  --category-namespace-border: oklch(42.8% 0.065 var(--hue-teal));
+  --category-object-text: oklch(86.9% 0.02 var(--hue-neutral));
+  --category-object-surface: oklch(30.7% 0.031 var(--hue-neutral));
+  --category-object-border: oklch(39.6% 0.034 var(--hue-neutral));
+
+  /* Interaction states. */
+  --focus-color: var(--accent);
+  --hover-border: var(--border-strong);
+
+  /* Shadows. */
+  --shadow-panel: 0 18px 45px oklch(0% 0 0 / 55%);  --shadow-panel-soft: 0 18px 45px oklch(0% 0 0 / 45%);
+  --shadow-popover: 0 10px 24px oklch(0% 0 0 / 35%);
+  --shadow-inline: 0 10px 30px oklch(0% 0 0 / 40%);
+  --shadow-sidebar: 18px 0 50px oklch(0% 0 0 / 55%);
+  --shadow-inspector: 0 18px 50px oklch(0% 0 0 / 55%);
+  /* Contact shadow around the map's own pixels: the transparent canvas layer is
+     composited over the backdrop, so a drop-shadow filter darkens the field
+     right at the silhouette instead of painting per-node geometry. */
+  --canvas-content-shadow: 0 1px 6px oklch(7% 0.012 var(--hue-neutral) / 82%);
+  /* Weight of the map's procedural backdrop (1 = tuned default, 0 = none).
+     Read by BackdropCanvas as plain numbers, so they stay live-tunable:
+     intensity scales the sky surface, grain the static fine-noise layer, stars
+     the infinity layer (3D only). */
+  --backdrop-intensity: 1;
+  --backdrop-grain: 0.55;
+  --backdrop-stars: 0.45;
+
+  /* Weight of the 2D aura field: the background picks up the blend of the
+     nearest population's member hues, masked by the distance to the closest
+     node (1 = the baked mask, 0 = no field). Read by EmbeddingCanvas. Linear:
+     the shader applies it once, so this is the displayed weight. */
+  --field-intensity: 0.16;
+  /* An applied search query gives each matching marker its own screen-space
+     halo: the node's fill, a fixed falloff in CSS pixels, painted above the
+     population aura so a muted neighbour can never dilute it. */
+  --field-glow-spread: 28px;
+
+  /* Compatibility aliases. New component CSS should use the role tokens
+     above; these keep existing call sites reading one derived definition. */
+  --bg: var(--surface-base);
+  --bg-raised: var(--surface-raised);
+  --line: var(--border);
+  --line-soft: var(--border-subtle);
+  --text: var(--text-primary);
+  --text-soft: var(--text-secondary);
+  --warn: var(--warning);
+}

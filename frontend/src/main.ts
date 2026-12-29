@@ -1,3 +1,4 @@
+import "./theme.css";
 import "./trackspace.css";
 
 import Alpine from "alpinejs";
