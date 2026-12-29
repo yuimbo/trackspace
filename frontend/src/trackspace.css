@@ -1089,7 +1089,7 @@ input[type="range"] {
   background: var(--fg);
   border-radius: 50%;
   border: 2px solid var(--bg-side);
-  box-shadow: 0 1px 4px oklch(0% 0 0 / 45%);
+  box-shadow: var(--shadow-knob);
   cursor: ew-resize;
   z-index: 2;
   user-select: none;
@@ -1383,7 +1383,7 @@ input[type="range"] {
   border-radius: 50%;
   cursor: pointer;
   border: 2px solid var(--bg-side);
-  box-shadow: 0 1px 3px oklch(0% 0 0 / 42%);
+  box-shadow: var(--shadow-small);
   margin-top: -4px;
 }
 .range-thumb::-moz-range-thumb {

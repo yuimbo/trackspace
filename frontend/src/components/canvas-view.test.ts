@@ -29,6 +29,7 @@ import {
   type DotPosition,
 } from "./canvas-view";
 import type { GlowOccluder, GlowPoint } from "../lib/glow-layer";
+import { cssToken, tokenAlpha } from "../lib/tokens";
 import { POINT_SPLAT_R, type PointSpec } from "../lib/point-layer";
 
 function makeTrack(over: Partial<Track> = {}): Track {
@@ -867,7 +868,7 @@ describe("CanvasView glow dot", () => {
       }
     )._dot(sx, sy, m.trackByPath("a.mp3")!, 0, scale);
     expect((cv.ctx as unknown as { strokeStyle: string }).strokeStyle).toBe(
-      "#ffffffaa",
+      tokenAlpha("--canvas-dot-ring", 0.67),
     );
   });
 });
@@ -1890,7 +1891,7 @@ describe("CanvasView sphere scope frosted glass", () => {
       (e): e is Extract<Ev, { type: "drawImage" }> => e.type === "drawImage",
     );
     const glassFill = log.find(
-      (e) => e.type === "fill" && e.style === "#1a1a2e",
+      (e) => e.type === "fill" && e.style === cssToken("--canvas-map-bg"),
     ) as Extract<Ev, { type: "fill" }>;
     expect(blits).toHaveLength(4);
     expect(log.indexOf(glassFill)).toBeGreaterThan(log.indexOf(blits[1]));
@@ -1925,7 +1926,7 @@ describe("CanvasView sphere scope frosted glass", () => {
     const fills = log.filter(
       (e): e is Extract<Ev, { type: "fill" }> => e.type === "fill",
     );
-    const tintAt = fills.findIndex((f) => f.style === "#1a1a2e");
+    const tintAt = fills.findIndex((f) => f.style === cssToken("--canvas-map-bg"));
     const skyAt = fills.findIndex((f) => f.style === "linear");
     const glintAt = fills.findIndex((f) => f.style === "radial");
     expect(tintAt).toBeGreaterThan(-1);
@@ -1975,7 +1976,7 @@ describe("CanvasView sphere scope frosted glass", () => {
     expect(noneAt).toBeGreaterThan(blurAt);
     // With the blur softening the disc, the tint can be lighter.
     const glassFill = fake.log.find(
-      (e) => e.type === "fill" && e.style === "#1a1a2e",
+      (e) => e.type === "fill" && e.style === cssToken("--canvas-map-bg"),
     ) as Extract<Ev, { type: "fill" }>;
     expect(glassFill.alpha).toBe(GLASS_TINT);
   });
@@ -1987,7 +1988,7 @@ describe("CanvasView sphere scope frosted glass", () => {
     // Fog layer + sharp field, and no member pass.
     expect(points.render).toHaveBeenCalledTimes(2);
     // No glass, so no tint fill anywhere in the frame.
-    expect(log.some((e) => e.type === "fill" && e.style === "#1a1a2e")).toBe(
+    expect(log.some((e) => e.type === "fill" && e.style === cssToken("--canvas-map-bg"))).toBe(
       false,
     );
 
@@ -2006,7 +2007,7 @@ describe("CanvasView sphere scope frosted glass", () => {
     // One pass: a circle scope hides the only fogged track (its outer position
     // is inside the region), so there is no DoF layer and no member pass.
     expect(points.render).toHaveBeenCalledTimes(1);
-    expect(log.some((e) => e.type === "fill" && e.style === "#1a1a2e")).toBe(
+    expect(log.some((e) => e.type === "fill" && e.style === cssToken("--canvas-map-bg"))).toBe(
       false,
     );
   });
@@ -2035,21 +2036,15 @@ describe("CanvasView sphere scope frosted glass", () => {
     expect(pts.find((p) => Math.hypot(p.x - 616, p.y - 200) < 1)).toBeDefined();
   });
 
-  it("reads the map background from --bg, falling back to #1a1a2e", () => {
+  it("reads the map background from the canvas design token", () => {
     const bg = (cv: CanvasView) =>
       (cv as unknown as { mapBackground(): string }).mapBackground.bind(cv);
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);
     const cv = new CanvasView(m);
-    // No stylesheet in happy-dom: the property is unset → the CSS default.
-    expect(bg(cv)()).toBe("#1a1a2e");
-    // A second view's own cache picks up a set value.
-    document.documentElement.style.setProperty("--bg", "#102030");
-    const m2 = new Model();
-    m2.setAllTracks([makeTrack({ path: "b.mp3" })]);
-    const cv2 = new CanvasView(m2);
-    expect(bg(cv2)()).toBe("#102030");
-    document.documentElement.style.removeProperty("--bg");
+    expect(bg(cv)()).toBe(cssToken("--canvas-map-bg"));
+    // The token resolves from the theme, not a hard-coded colour.
+    expect(cssToken("--canvas-map-bg")).toMatch(/^#[0-9a-f]{6}$/i);
   });
 });
 
@@ -2748,7 +2743,7 @@ describe("CanvasView top tabbers", () => {
   });
 
   it("highlights the 3-D tab while the orbit is armed", () => {
-    const activeFill = "rgba(120,220,255,0.92)";
+    const activeFill = cssToken("--canvas-tab-bg-active");
     const fills: string[] = [];
     const target: Record<string, unknown> = { measureText: () => ({ width: 10 }) };
     const ctx = new Proxy(target, {

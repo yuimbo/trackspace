@@ -21,6 +21,7 @@ import {
   parseColor,
   tempoColor,
 } from "../lib/colors";
+import { cssToken, tokenAlpha } from "../lib/tokens";
 import {
   CAMELOT_MAJOR_RADIUS,
   CAMELOT_MINOR_RADIUS,
@@ -136,7 +137,7 @@ const VIEW_OPTIONS_FALLBACK_W = 190;
 const DOT_R = 4;
 const DOT_R_SEL = 6;
 /** A track the folder head cannot place confidently, under "Confident only". */
-export const CONFIDENT_MISS_COLOR = "#6b7280";
+export const CONFIDENT_MISS_COLOR = cssToken("--canvas-confident-miss");
 /**
  * Colour priority of a grey dot in a merged blob: it still adds shape, but almost
  * none of its colour, so it cannot wash out the hue of its coloured neighbours.
@@ -237,9 +238,9 @@ const VIEW_TABS: readonly { id: string; label: string }[] = [
 ];
 
 /** Halo colour for a key/BPM hover target (folders/clusters use their own colours). */
-const TARGET_GLOW_COLOR = "#8e9bff";
+const TARGET_GLOW_COLOR = cssToken("--canvas-target-glow");
 /** Search-field glow: accent RGB (matches `TARGET_GLOW_COLOR`) and splat radius in px. */
-const FIELD_GLOW_RGB: [number, number, number] = [142 / 255, 155 / 255, 1];
+const FIELD_GLOW_RGB: [number, number, number] = parseColor(TARGET_GLOW_COLOR);
 const FIELD_GLOW_R = 64;
 /** Hover halo: a small flat core plus a soft edge. */
 const HOVER_GLOW_R = (DOT_R + 20) * 0.4;
@@ -248,7 +249,7 @@ const HOVER_GLOW_ALPHA = 0.64;
 /** A glowing dot draws this much larger, in screen px (not perspective-scaled). */
 const GLOW_DOT_GROW = 1.5;
 /** The selection yellow: the crisp dot fill and a far selected dot's splat. */
-const SELECTED_COLOR = "#ffdd57";
+const SELECTED_COLOR = cssToken("--canvas-selection");
 /**
  * A selection is the user's active working set, not depth context, so it takes
  * only this fraction of the distance fog: it stays sharp, near-full strength and
@@ -256,7 +257,7 @@ const SELECTED_COLOR = "#ffdd57";
  */
 const SELECTION_FOG_SCALE = 0.25;
 /** Selection-bloom cursor ring when no dot is hovered (no class colour to borrow). */
-const CURSOR_COLOR = "rgba(255,190,90,0.95)";
+const CURSOR_COLOR = tokenAlpha("--canvas-cursor", 0.95);
 
 /**
  * Nearest track when the cursor sits inside a merged blob rather than on a single
@@ -849,7 +850,7 @@ export class CanvasView {
     this._txAllowBoxDrag = false;
 
     if (tracks.length === 0) {
-      ctx.fillStyle = "#444";
+      ctx.fillStyle = cssToken("--canvas-empty-text");
       ctx.font = "14px monospace";
       ctx.textAlign = "center";
       ctx.fillText("No tracks loaded", w / 2, h / 2);
@@ -907,8 +908,8 @@ export class CanvasView {
     if (m.viewMode !== "embeddings" || m.evalMode || !lens.guide) return;
     const ctx = this.ctx;
     ctx.save();
-    ctx.strokeStyle = "rgba(255,255,255,0.16)";
-    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.strokeStyle = tokenAlpha("--canvas-guide-stroke", 0.16);
+    ctx.fillStyle = tokenAlpha("--canvas-guide-label", 0.45);
     ctx.lineWidth = 1;
     ctx.font = "9px monospace";
     ctx.textAlign = "center";
@@ -1113,14 +1114,14 @@ export class CanvasView {
     ctx.globalAlpha = alpha;
 
     // Dark overlay outside [0,1] bounds
-    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillStyle = tokenAlpha("--canvas-grid-outside", 0.55);
     if (sLeft > 0) ctx.fillRect(0, 0, sLeft, h);
     if (sRight < w) ctx.fillRect(sRight, 0, w - sRight, h);
     if (sBottom < h)
       ctx.fillRect(sLeft, sBottom, sRight - sLeft, h - sBottom);
     if (sTop > 0) ctx.fillRect(sLeft, 0, sRight - sLeft, sTop);
 
-    ctx.strokeStyle = "rgba(255,255,255,0.12)";
+    ctx.strokeStyle = tokenAlpha("--canvas-grid-border", 0.12);
     ctx.lineWidth = 1;
     ctx.strokeRect(sLeft, sTop, sRight - sLeft, sBottom - sTop);
 
@@ -1142,7 +1143,7 @@ export class CanvasView {
     const inRange = (v: number) => v > -EPS && v < 1 + EPS;
 
     // Adaptive grid lines
-    ctx.strokeStyle = "rgba(255,255,255,0.04)";
+    ctx.strokeStyle = tokenAlpha("--canvas-grid-line", 0.04);
     ctx.lineWidth = 1;
     for (let v = startX; v <= wxMax + stepX * 0.5; v += stepX) {
       if (!inRange(v)) continue;
@@ -1162,7 +1163,7 @@ export class CanvasView {
     }
 
     // 0.1-step reference lines
-    ctx.strokeStyle = "rgba(255,255,255,0.10)";
+    ctx.strokeStyle = tokenAlpha("--canvas-grid-line-strong", 0.10);
     ctx.lineWidth = 1.5;
     const REF = 0.1;
     const startXRef = Math.floor(Math.max(wxMin, 0) / REF) * REF;
@@ -1185,7 +1186,7 @@ export class CanvasView {
     }
 
     // 0.5 origin lines
-    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.strokeStyle = tokenAlpha("--canvas-grid-line-origin", 0.22);
     ctx.lineWidth = 1.5;
     const [sx05] = this.w2s(0.5, 0);
     ctx.beginPath();
@@ -1199,7 +1200,7 @@ export class CanvasView {
     ctx.stroke();
 
     // Tick labels along bottom edge
-    ctx.fillStyle = "rgba(255,255,255,0.3)";
+    ctx.fillStyle = tokenAlpha("--canvas-grid-tick", 0.3);
     ctx.font = "9px monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
@@ -1221,7 +1222,7 @@ export class CanvasView {
     }
 
     // Embedding mode caption (tag axes use large background labels only)
-    ctx.fillStyle = "rgba(255,255,255,0.25)";
+    ctx.fillStyle = tokenAlpha("--canvas-grid-caption", 0.25);
     ctx.font = "10px monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
@@ -1249,8 +1250,8 @@ export class CanvasView {
       const p1 = corners[b];
       ctx.strokeStyle =
         (p0.depth + p1.depth) / 2 < 0.5
-          ? "rgba(255,255,255,0.07)"
-          : "rgba(255,255,255,0.14)";
+          ? tokenAlpha("--canvas-cube-edge", 0.07)
+          : tokenAlpha("--canvas-cube-edge", 0.14);
       ctx.beginPath();
       ctx.moveTo(p0.sx, p0.sy);
       ctx.lineTo(p1.sx, p1.sy);
@@ -1276,7 +1277,7 @@ export class CanvasView {
 
     const ctx = this.ctx;
     ctx.save();
-    ctx.fillStyle = "rgba(255,255,255,0.13)";
+    ctx.fillStyle = tokenAlpha("--canvas-axis-watermark", 0.13);
     ctx.font = "600 28px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textBaseline = "middle";
 
@@ -1534,7 +1535,7 @@ export class CanvasView {
     if (anyFiltered) {
       const ctx = this.ctx;
       ctx.save();
-      ctx.fillStyle = "rgba(255,170,50,0.55)";
+      ctx.fillStyle = tokenAlpha("--canvas-filtered-label", 0.55);
       ctx.font = "10px monospace";
       ctx.textAlign = "right";
       ctx.fillText("filtered", w - 6, h - 6);
@@ -1595,18 +1596,14 @@ export class CanvasView {
   }
 
   /**
-   * The map's background colour, read once from the page's `--bg` custom
-   * property. The scatter canvas is transparent over the page background, so
-   * the sphere scope's glass tint must repaint the same colour; computed-style
-   * reads are too slow to repeat every frame, hence the cache. Falls back to
-   * the CSS default when the property is unset (e.g. headless tests).
+   * The map's background colour, read once from the canvas design token
+   * (`--canvas-map-bg`). The scatter canvas is transparent over the page
+   * background, so the sphere scope's glass tint must repaint the same colour;
+   * computed-style reads are too slow to repeat every frame, hence the cache.
    */
   private mapBackground(): string {
     if (this._mapBg === null) {
-      this._mapBg =
-        getComputedStyle(document.documentElement)
-          .getPropertyValue("--bg")
-          .trim() || "#1a1a2e";
+      this._mapBg = cssToken("--canvas-map-bg");
     }
     return this._mapBg;
   }
@@ -1732,9 +1729,9 @@ export class CanvasView {
     ctx.globalAlpha = 1;
     const { cx, cy, r } = circle;
     const sky = ctx.createLinearGradient(0, cy - r, 0, cy + r);
-    sky.addColorStop(0, `rgba(255,255,255,${SKY_ALPHA})`);
-    sky.addColorStop(0.5, "rgba(255,255,255,0)");
-    sky.addColorStop(1, `rgba(0,0,0,${GROUND_ALPHA})`);
+    sky.addColorStop(0, tokenAlpha("--canvas-glass-sky", SKY_ALPHA));
+    sky.addColorStop(0.5, tokenAlpha("--canvas-glass-sky", 0));
+    sky.addColorStop(1, tokenAlpha("--canvas-glass-ground", GROUND_ALPHA));
     ctx.fillStyle = sky;
     ctx.fill();
     const [lx, ly] = sunDirection(
@@ -1744,8 +1741,8 @@ export class CanvasView {
     const gx = cx + lx * r * 0.5;
     const gy = cy - ly * r * 0.5;
     const glint = ctx.createRadialGradient(gx, gy, 0, gx, gy, r * GLINT_R);
-    glint.addColorStop(0, `rgba(255,255,255,${GLINT_ALPHA})`);
-    glint.addColorStop(1, "rgba(255,255,255,0)");
+    glint.addColorStop(0, tokenAlpha("--canvas-glass-glint", GLINT_ALPHA));
+    glint.addColorStop(1, tokenAlpha("--canvas-glass-glint", 0));
     ctx.fillStyle = glint;
     ctx.fill();
     ctx.restore();
@@ -1921,7 +1918,7 @@ export class CanvasView {
     // a milder version of its own colour — half-way to black — so the halo reads
     // as part of the dot without a bright badge over it.
     if (glowing || sel) {
-      ctx.strokeStyle = glowing ? this._glowRingColor(track) : "#ffffffaa";
+      ctx.strokeStyle = glowing ? this._glowRingColor(track) : tokenAlpha("--canvas-dot-ring", 0.67);
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
@@ -1988,7 +1985,7 @@ export class CanvasView {
 
     const ctx = this.ctx;
     ctx.save();
-    ctx.strokeStyle = "rgba(255,221,87,0.35)";
+    ctx.strokeStyle = tokenAlpha("--canvas-transform-stroke", 0.35);
     ctx.lineWidth = 1;
     ctx.setLineDash([5, 4]);
     ctx.strokeRect(bsl, bst, bsr - bsl, bsb - bst);
@@ -2021,9 +2018,9 @@ export class CanvasView {
     }
 
     for (const h of this.txHandles) {
-      ctx.fillStyle = "rgba(255,221,87,0.9)";
+      ctx.fillStyle = tokenAlpha("--canvas-transform-handle", 0.9);
       ctx.fillRect(h.sx - 4, h.sy - 4, 8, 8);
-      ctx.strokeStyle = "rgba(0,0,0,0.55)";
+      ctx.strokeStyle = tokenAlpha("--canvas-handle-outline", 0.55);
       ctx.lineWidth = 1;
       ctx.strokeRect(h.sx - 4, h.sy - 4, 8, 8);
     }
@@ -2103,33 +2100,33 @@ export class CanvasView {
 
     ctx.beginPath();
     ctx.roundRect(x, y, pw, ph, 8);
-    ctx.fillStyle = "rgba(10,14,30,0.82)";
+    ctx.fillStyle = tokenAlpha("--canvas-pill-bg", 0.82);
     ctx.fill();
-    ctx.strokeStyle = "rgba(180,220,255,0.35)";
+    ctx.strokeStyle = tokenAlpha("--canvas-pill-border", 0.35);
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.fillStyle = "rgba(180,220,255,0.95)";
+    ctx.fillStyle = tokenAlpha("--canvas-pill-text", 0.95);
     ctx.fillText(label, cx, y + 10 + fontSize / 2);
 
     // Determinate bar: overall finished/total across every queued stage, except
     // for the tail stages, where the reducer substitutes the stage's own steps.
     const bx = cx - barW / 2;
     const by = y + ph - 12;
-    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillStyle = tokenAlpha("--canvas-pill-track", 0.14);
     ctx.beginPath();
     ctx.roundRect(bx, by, barW, barH, barH / 2);
     ctx.fill();
     if (prog.indeterminate) {
       // Opaque phase (gather/mining): no measurable fraction, so fill the whole
       // track faintly instead of leaving it looking stalled at 0 %.
-      ctx.fillStyle = "rgba(120,200,255,0.35)";
+      ctx.fillStyle = tokenAlpha("--canvas-pill-fill", 0.35);
       ctx.beginPath();
       ctx.roundRect(bx, by, barW, barH, barH / 2);
       ctx.fill();
     } else {
       const fw = Math.max(barH, barW * clamp01(prog.fraction));
-      ctx.fillStyle = "rgba(120,200,255,0.9)";
+      ctx.fillStyle = tokenAlpha("--canvas-pill-fill", 0.9);
       ctx.beginPath();
       ctx.roundRect(bx, by, fw, barH, barH / 2);
       ctx.fill();
@@ -2167,14 +2164,14 @@ export class CanvasView {
     const rowY = top + 16;
     ctx.beginPath();
     ctx.roundRect(x, top, pw, ph, 8);
-    ctx.fillStyle = "rgba(10,14,30,0.82)";
+    ctx.fillStyle = tokenAlpha("--canvas-pill-bg", 0.82);
     ctx.fill();
-    ctx.strokeStyle = "rgba(180,220,255,0.35)";
+    ctx.strokeStyle = tokenAlpha("--canvas-pill-border", 0.35);
     ctx.lineWidth = 1;
     ctx.stroke();
 
     this._drawSpinner(x + pad + spinnerR, rowY, spinnerR);
-    ctx.fillStyle = "rgba(180,220,255,0.95)";
+    ctx.fillStyle = tokenAlpha("--canvas-pill-text", 0.95);
     ctx.fillText(label, x + pad + spinnerR * 2 + gap, rowY);
 
     // A bar under the label: determinate when the phase reports steps, an
@@ -2183,13 +2180,13 @@ export class CanvasView {
     const barH = 4;
     const bx = cx - barW / 2;
     const by = top + ph - 10;
-    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillStyle = tokenAlpha("--canvas-pill-track", 0.14);
     ctx.beginPath();
     ctx.roundRect(bx, by, barW, barH, barH / 2);
     ctx.fill();
     if (fraction != null && Number.isFinite(fraction)) {
       const fw = Math.max(barH, barW * clamp01(fraction));
-      ctx.fillStyle = "rgba(120,200,255,0.9)";
+      ctx.fillStyle = tokenAlpha("--canvas-pill-fill", 0.9);
       ctx.beginPath();
       ctx.roundRect(bx, by, fw, barH, barH / 2);
       ctx.fill();
@@ -2203,7 +2200,7 @@ export class CanvasView {
       ctx.beginPath();
       ctx.roundRect(bx, by, barW, barH, barH / 2);
       ctx.clip();
-      ctx.fillStyle = "rgba(120,200,255,0.55)";
+      ctx.fillStyle = tokenAlpha("--canvas-pill-fill", 0.55);
       ctx.beginPath();
       ctx.roundRect(fx, by, fw, barH, barH / 2);
       ctx.fill();
@@ -2224,11 +2221,11 @@ export class CanvasView {
     ctx.save();
     ctx.lineWidth = 2;
     ctx.lineCap = "round";
-    ctx.strokeStyle = "rgba(180,220,255,0.25)";
+    ctx.strokeStyle = tokenAlpha("--canvas-pill-fill", 0.25);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.strokeStyle = "rgba(120,200,255,0.95)";
+    ctx.strokeStyle = tokenAlpha("--canvas-pill-fill", 0.95);
     ctx.beginPath();
     ctx.arc(cx, cy, r, a0, a0 + Math.PI * 0.55);
     ctx.stroke();
@@ -2277,8 +2274,8 @@ export class CanvasView {
     const h = Math.abs(bs.y1 - bs.y0);
     if (w < 2 && h < 2) return;
     const ctx = this.ctx;
-    const stroke = this.intersectMode ? "rgba(80,220,255,0.75)" : "rgba(255,221,87,0.7)";
-    const fill   = this.intersectMode ? "rgba(80,220,255,0.07)" : "rgba(255,221,87,0.06)";
+    const stroke = this.intersectMode ? tokenAlpha("--canvas-intersect", 0.75) : tokenAlpha("--canvas-selection", 0.7);
+    const fill   = this.intersectMode ? tokenAlpha("--canvas-intersect", 0.07) : tokenAlpha("--canvas-selection", 0.06);
     ctx.save();
     ctx.strokeStyle = stroke;
     ctx.lineWidth = 1.5;
@@ -2289,7 +2286,7 @@ export class CanvasView {
     ctx.fillRect(x, y, w, h);
     if (this.intersectMode && (w >= 2 || h >= 2)) {
       ctx.font = "bold 11px monospace";
-      ctx.fillStyle = "rgba(80,220,255,0.7)";
+      ctx.fillStyle = tokenAlpha("--canvas-intersect", 0.7);
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
       ctx.fillText("∩ AND", x + 4, y - 3);
@@ -2303,8 +2300,8 @@ export class CanvasView {
     const pts = this.lassoPoints;
     if (pts.length < 2) return;
     const ctx = this.ctx;
-    const stroke = this.intersectMode ? "rgba(80,220,255,0.75)" : "rgba(255,221,87,0.7)";
-    const fill   = this.intersectMode ? "rgba(80,220,255,0.07)" : "rgba(255,221,87,0.06)";
+    const stroke = this.intersectMode ? tokenAlpha("--canvas-intersect", 0.75) : tokenAlpha("--canvas-selection", 0.7);
+    const fill   = this.intersectMode ? tokenAlpha("--canvas-intersect", 0.07) : tokenAlpha("--canvas-selection", 0.06);
     ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -2318,7 +2315,7 @@ export class CanvasView {
     ctx.fill();
     if (this.intersectMode) {
       ctx.font = "bold 11px monospace";
-      ctx.fillStyle = "rgba(80,220,255,0.7)";
+      ctx.fillStyle = tokenAlpha("--canvas-intersect", 0.7);
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
       ctx.fillText("∩ AND", pts[0][0] + 6, pts[0][1] - 4);
@@ -2415,8 +2412,8 @@ export class CanvasView {
     ctx.save();
     ctx.lineWidth = 1.5;
     ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = "rgba(120,220,255,0.85)";
-    ctx.fillStyle = "rgba(120,220,255,0.05)";
+    ctx.strokeStyle = tokenAlpha("--canvas-scope", 0.85);
+    ctx.fillStyle = tokenAlpha("--canvas-scope", 0.05);
     if (drag) {
       if (this.model.shows3d && drag.sphere) {
         // The 3-D drag preview is the sphere the release will open: centre at
@@ -2668,7 +2665,7 @@ export class CanvasView {
     const mid = y + h / 2 + 0.5;
 
     this._roundRect(x, y, chipW, h, 6);
-    ctx.fillStyle = "rgba(18,20,24,0.92)";
+    ctx.fillStyle = tokenAlpha("--canvas-chip-bg", 0.92);
     ctx.fill();
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.5;
@@ -2679,7 +2676,7 @@ export class CanvasView {
     segs.forEach((seg, i) => {
       if (i > 0) {
         ctx.font = "11px monospace";
-        ctx.fillStyle = "rgba(150,158,168,0.55)";
+        ctx.fillStyle = tokenAlpha("--canvas-chip-sep", 0.55);
         ctx.fillText("/", tx + gap, mid);
         tx += sepW;
       }
@@ -2690,7 +2687,7 @@ export class CanvasView {
     });
     if (rangeText) {
       ctx.font = "11px monospace";
-      ctx.fillStyle = "rgba(170,180,192,0.7)";
+      ctx.fillStyle = tokenAlpha("--canvas-chip-text", 0.7);
       ctx.fillText(rangeText, tx + gap, mid);
     }
     ctx.restore();
@@ -2703,9 +2700,12 @@ export class CanvasView {
     if (i > anchor) {
       // One below the anchor is "a bit faded", further below greys out.
       const depth = i - anchor;
-      return `rgba(150,158,168,${Math.max(0.3, 0.65 - 0.3 * (depth - 1)).toFixed(2)})`;
+      return tokenAlpha(
+        "--canvas-chip-text",
+        Math.max(0.3, 0.65 - 0.3 * (depth - 1)),
+      );
     }
-    return "rgba(230,236,242,0.92)";
+    return tokenAlpha("--canvas-chip-text-strong", 0.92);
   }
 
   /**
@@ -2740,14 +2740,14 @@ export class CanvasView {
       const w = widths[i];
       const active = tab.id === activeId;
       this._roundRect(x, y, w, h, 5);
-      ctx.fillStyle = active ? "rgba(120,220,255,0.92)" : "rgba(18,20,24,0.86)";
+      ctx.fillStyle = active ? cssToken("--canvas-tab-bg-active") : tokenAlpha("--canvas-tab-bg", 0.86);
       ctx.fill();
       ctx.lineWidth = 1;
       ctx.strokeStyle = active
-        ? "rgba(120,220,255,1)"
-        : "rgba(120,220,255,0.3)";
+        ? cssToken("--canvas-tab-border-active")
+        : tokenAlpha("--canvas-tab-border", 0.3);
       ctx.stroke();
-      ctx.fillStyle = active ? "#0b1a22" : "rgba(210,220,230,0.9)";
+      ctx.fillStyle = active ? cssToken("--canvas-tab-text-active") : tokenAlpha("--canvas-tab-text", 0.9);
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(tab.label, x + w / 2, y + h / 2 + 0.5);

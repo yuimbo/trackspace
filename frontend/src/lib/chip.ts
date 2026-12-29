@@ -75,7 +75,7 @@ export function tagTextColor(colors: string[]): string {
   });
   // 0.179 is where dark and light text have equal contrast against the fill.
   const avg = luminances.reduce((a, b) => a + b, 0) / luminances.length;
-  return avg > 0.179 ? "#0d1219" : "#f4f7fb";
+  return avg > 0.179 ? "var(--text-on-light)" : "var(--text-on-dark)";
 }
 
 /** Build one chip. */
