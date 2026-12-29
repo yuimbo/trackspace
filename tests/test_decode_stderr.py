@@ -122,6 +122,30 @@ def test_librosa_get_duration_serializes_the_native_probe(monkeypatch):
     assert probe.peak == 1
 
 
+def test_librosa_get_duration_memoizes_by_stat(tmp_path, monkeypatch):
+    """Repeated stage probes of the same file pay the native open once."""
+    path = tmp_path / "song.mp3"
+    path.write_bytes(b"ID3one")
+    calls: list[str] = []
+
+    class _Info:
+        duration = 12.5
+
+    def _fake_info(p):
+        calls.append(str(p))
+        return _Info()
+
+    monkeypatch.setattr(decode_stderr._soundfile, "info", _fake_info)
+    p = str(path)
+    assert decode_stderr.librosa_get_duration(path=p) == 12.5
+    assert decode_stderr.librosa_get_duration(path=p) == 12.5
+    assert len(calls) == 1
+    # A content change (size/mtime) misses the memo.
+    path.write_bytes(b"ID3different-length")
+    assert decode_stderr.librosa_get_duration(path=p) == 12.5
+    assert len(calls) == 2
+
+
 def test_librosa_get_duration_falls_back_when_soundfile_cannot_open(monkeypatch):
     """A path soundfile rejects must reach librosa's own probe, serialised."""
     probe = _Probe()

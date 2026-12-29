@@ -128,9 +128,11 @@ def test_clap_handler_batches_within_one_model_call(tmp_path):
     fake = _FakeClap()
     handler = make_clap_handler(_deps(tmp_path, fc, clap=fake))
 
-    handler([_clap_job(1), _clap_job(2)])
+    out = handler([_clap_job(1), _clap_job(2)])
+    assert all(r.ok for r in out.values())
     assert len(fake.calls) == 1
-    assert sorted(fake.calls[0]) == sorted([str(tmp_path / "track.mp3")] * 2)
+    # Same fingerprint in one batch is analysed once, not twice.
+    assert fake.calls[0] == [str(tmp_path / "track.mp3")]
 
 
 def test_clap_handler_missing_file_is_permanent(tmp_path):
@@ -233,4 +235,7 @@ def test_clap_checkpoint_is_not_the_degenerate_music_conversion():
 
     assert clap.CLAP_MODEL_ID == "laion/larger_clap_music_and_speech"
     assert clap.CLAP_MODEL_ID != "laion/larger_clap_music"
-    assert clap.EMBEDDING_VERSION >= 3
+    assert clap.EMBEDDING_VERSION >= 4
+    # The decoded segment must fit the processor's fixed 10 s window, otherwise
+    # the processor random-crops it (non-deterministic embeddings).
+    assert clap.SEGMENT_SECONDS == 10

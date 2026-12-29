@@ -938,7 +938,7 @@ export class EmbeddingCoordinator {
         await postJSON("/api/embeddings/generate", {
           folder: "",
           recursive: true,
-          priority_paths: [],
+          priority_paths: this._priorityPaths(),
         });
         this._listenEmbeddingStream();
         return;
@@ -949,9 +949,14 @@ export class EmbeddingCoordinator {
         this.deps.canvas.scheduleDraw();
         this._listenEmbeddingStream();
         // Keep showing the last stable layout while embeddings regenerate; only
-        // fetch a layout when we have no positions yet (first-time progressive PCA).
+        // fetch a layout when we have no positions yet (first-time progressive PCA)
+        // or once this lens's required sources are satisfied while optional blocks
+        // (e.g. MERT/layer-7) are still running — the layout revision's optional
+        // coverage token refits the map when those rows arrive.
         if (m.embeddingPositions.size === 0) {
           void this._fetchProjection();
+        } else if (!needsWork) {
+          await this._fetchProjection({ status });
         }
         return;
       }
@@ -964,6 +969,24 @@ export class EmbeddingCoordinator {
         this.deps.model.embeddingModelsLoading = false;
       }
     }
+  }
+
+  /** Selected paths first, then visible ones — analysed ahead of the queue. */
+  private _priorityPaths(): string[] {
+    const m = this.deps.model;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const p of m.selected) {
+      if (out.length >= 200) break;
+      out.push(p);
+      seen.add(p);
+    }
+    for (const t of m.allTracks) {
+      if (out.length >= 200) break;
+      if (seen.has(t.path)) continue;
+      if (m.isVisible(t)) out.push(t.path);
+    }
+    return out;
   }
 
   /** Deterministic lens: positions are a pure function of cached features. */

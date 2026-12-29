@@ -6,7 +6,7 @@ from typing import Any
 
 
 TrackInfosKey = tuple[str, bool, str]
-StatusCoverageKey = tuple[str, int, str, str | None]
+StatusCoverageKey = tuple[str, int, str, str | None, int]
 
 
 class EmbeddingStatusCache:

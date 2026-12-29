@@ -414,11 +414,81 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       cache the payload server-side keyed on the head run id and serve it until the
       head changes. Files: `backend/services/analysis_pipeline.py`
       (`supervised_predictions`).
-- [ ] **Cheaper loudness envelope for `structure`.** `analyze_structure` decodes the
-      whole file a second time, but the `scan` stage's `fpcalc` already decodes it
-      and its raw fingerprint is discarded (only the hash is kept). If chromaprint can
-      expose its 16-band frame image, the envelope could ride the scan pass and the
-      structure stage would need no decode at all.
+- [ ] **Cheaper loudness envelope for `structure` — chromaprint idea rejected.** `fpcalc`
+      runs with `-length 120`, so it only decodes the first ~2 minutes, not the whole
+      track; raising the length would change every fingerprint/cache key. A future
+      streaming block decode at native sr could avoid the 61 MB whole-track buffer and
+      soxr resample (~9% of structure CPU) but changes the envelope slightly
+      (`STRUCTURE_VERSION` bump, cheap backfill).
+- [ ] **Terminal model-load failure leaves gated jobs pending forever.** A worker gated
+      on `is_model_ready()` waits indefinitely when `load_model()` failed (e.g. missing
+      weights or an import error); the error string is in the status payload but the
+      queued jobs never fail or clear. Consider a tri-state readiness (loading / ready /
+      failed) so a terminal failure fails the batch with `retry=False` (and the broken
+      state surfaces in the problems list) instead of spinning forever. Files:
+      `backend/app.py` worker gates, `backend/jobs/worker.py`.
+- [ ] **Invalidate `supervised` rows when an input encoder version changes.** The head
+      records `source_versions` in its meta, but `cache_version()` only returns the run
+      id, so a MAEST/CLAP/rhythm version purge leaves stale supervised projections mixed
+      with the new vectors until the user retrains. Make the effective supervised
+      version depend on `(run_id, source_versions)` (or purge + enqueue a retrain on
+      mismatch) so layout/cluster never consume a mismatched head. Files:
+      `backend/embeddings/supervised.py`, `backend/services/analysis_pipeline.py`.
+- [ ] **Finish consolidating UI status into one store.** The backend now shares model
+      readiness / generating progress (`services/status_payload.py`) and the jobs SSE
+      snapshot carries queue + models + clusters, but `EmbeddingCoordinator` still polls
+      `/api/embeddings/status?models_only=1` every 3 s and `AnalysisCoordinator` fetches
+      coverage separately. Folding models/clusters/coverage into one `/api/status`
+      snapshot consumed by both coordinators would remove the last duplicate poll and
+      the two SSE interpretations. Files: `frontend/src/coordinators/*`, `backend/routes/`.
+- [ ] **Slow SSE subscribers are evicted silently.** `EmbeddingBroadcaster.publish`
+      drops a full queue permanently while the HTTP connection stays open (only
+      keepalives thereafter). Either drop-oldest per subscriber or end the stream so the
+      browser reconnects with a fresh snapshot. Files:
+      `backend/services/embedding_broadcaster.py`.
+
+## Analysis speed — round 2 candidates (need decision/measurement)
+
+- [ ] **MAEST adaptive excerpt count — measured and rejected.** On the 42-track
+      GENRES sample, 2×30 s (20/80) gave −25% `analyze_batch` time (0.323 → 0.242
+      s/track) but changed 14% of top-1 Discogs styles, lowered kNN retrieval and
+      shifted genre-spanning flags (dispersion corr 0.896); 1× centre was −46%
+      but 0.805 min embedding cosine and no dispersion signal. Keep 3 excerpts;
+      numbers in `audio_pipeline.md` → *MAEST model management*. Do not revisit
+      without a larger offline retrieval cohort.
+- [ ] **Cheaper tempo window — measured and rejected.** On a 48-track GENRES sample,
+      15/12/10 s central slices cut `features` 269.5 → 211.8 / 177.2 / 153.1 ms/track
+      (−21% / −34% / −43%) but changed 8–12% of tempos (features exact vs 20 s:
+      44/48, 43/48, 43/48; 10 s adds non-octave errors) and danceability depends on
+      tempo, so adoption needs `FEATURES_VERSION` 9 + backfill. Keep 20 s; numbers in
+      `audio_pipeline.md` → *Audio feature extraction*. The 499-track cohort is still
+      unvalidated (48-track sample only).
+- [ ] **Progressive tiers / draft map.** Structure gating was measured on a 28-track
+      GENRES sample and **reverted**: time-to-map stayed 9.50 → 9.43 s (noise;
+      structure ran fully in MAEST's shadow) while all-stages drain rose ~29%
+      (9.50 → 12.27 s). Still open: a tiered hint/draft map after MAEST only (and/or
+      hover/seek-driven structure, only if a larger-scale benchmark shows contention).
+- [ ] **Bundle CLI first-call import overhead.** `embedding_bundle` lazily imports
+      encoder modules just to read the per-source version constants on first
+      export/import (~3.1 s torch/transformers import). Move the constants to a
+      light `embeddings/versions.py` re-exported by the encoders if the CLI matters.
+      Files: `backend/embeddings/embedding_bundle.py`, `clap.py`, `maest.py`,
+      `mert.py`, `librosa_audio_features.py`, `rhythm_features.py`, `structure.py`.
+      (Portable embedding bundles themselves are done: format/validation/benchmarks
+      in `audio_pipeline.md` → *Portable embedding bundles*.)
+- [ ] **Storage/RAM follow-ups from the round-2 audit.** Layout caches are entry- not
+      byte-capped and store fat JSON path lists (`layout_cache`: 32 rows, ~30 MB of path
+      JSON vs 3.9 MB coords on the real DB); feature/blob reads do avoidable
+      `.copy()`/`astype(copy=True)` allocations. (`tsne_fit_cache` pruning/compression is
+      done: keep 6, `TSF2` deflate; numbers in `audio_pipeline.md` → *Projection
+      methods*. Float16 blob storage is done for `clap`, `clap_segments`,
+      `maest_layer7`, `mert_l19`; numbers in *Independent versioning per source*.)
+      Files: `feature_cache.py`, `layout.py`.
+- [ ] **Trace the remaining perceived-latency items.** Frontend `status.update`/DOM
+      rebuild runs per `progress` event (coalesce to ~4–10 Hz); `/api/jobs/enqueue`,
+      `/api/similar` and `api_imprint` still use the uncached
+      `build_track_infos_fn`; `EmbeddingCoordinator` still polls
+      `/api/embeddings/status?models_only=1` every 3 s.
 
 ## Product roadmap (analysis)
 
@@ -431,10 +501,7 @@ none require re-running an encoder over the library.
 - [ ] **Search follow-ups.** Folder-scoped search (`folder` param) and a minimum-score
   threshold / "select all" affordance. Fit-on-focus is done
   (`CanvasInteractionController.fitViewToPaths`); live search is done
-  (`SearchView` debounce, `SEARCH_DEBOUNCE_MS`). Perf: `/api/search` calls the *uncached*
-  `build_track_infos_fn` (`backend/routes/api_search.py`), so every query re-reads the
-  whole library — use `track_infos_cached` (with `library_mtime_signature`) or resolve only
-  the candidate paths, as `/api/tracks/structure` now does.
+  (`SearchView` debounce, `SEARCH_DEBOUNCE_MS`).
 - [ ] **Persist cluster results.** `ClusterStore` is in-memory; a restart now
   self-heals one re-cluster at startup (`app.main`), which recomputes in seconds at
   current library size. Persist only if that startup cost stops being negligible.
@@ -485,9 +552,38 @@ Baselines and measured conclusions live in `audio_pipeline.md` → *Per-stage th
 - [ ] **Parallelise within a stage.** `features` and `maest` decode per track
       sequentially; a small per-stage thread pool (decode+compute) could overlap the
       locked open with DSP/GPU work without adding workers.
+- [ ] **Share one 30 s decode between `features` and `rhythm`.** They currently decode
+      the same file twice (20 s and 30 s centered windows at 22.05 kHz). Decoding 30 s
+      once and slicing the central 20 s for the 6-D vector halves that decode; verify
+      the edge-resampler delta is numerically negligible before deciding whether a
+      version bump is warranted. Files: `backend/services/features_worker.py`,
+      `backend/embeddings/librosa_audio_features.py`, `rhythm_features.py`.
+- [ ] **MERT homogeneous-length batching.** `mert.analyze_batch` groups by exact sample
+      length, so a short/edge excerpt splits a chunk into an extra forward. Padding all
+      segments to a fixed 30 s (as MAEST does) would make each batch one subgroup;
+      measure timing/parity together with the real-weight MERT run. Files:
+      `backend/embeddings/mert.py`.
+- [ ] **Cap main-process torch threads under concurrent stages.** No
+      `torch.set_num_threads` call exists; MAEST's CPU mel front and the supervised head
+      default to all cores while the features process pool and structure threads run
+      concurrently. Measure whether capping main-process torch/OMP threads reduces
+      contention under a full pipeline run.
+- [ ] **One startup/lifecycle reclaimer and clean worker shutdown.** Every worker calls
+      `reclaim_expired()` on its own timer (a nine-worker stampede at startup), and
+      `WorkerPool.stop_all()` is never called so shutdown leaves in-flight leases. Move
+      reclaim to one pool-owned timer and join workers on shutdown. Files:
+      `backend/jobs/worker.py`, `backend/trackspace_state.py`, `backend/app.py`.
 
 ### Acceleration
 
+- [ ] **Fix missing `hop_length` in `librosa.feature.tempo()` calls.** In
+      `backend/embeddings/librosa_audio_features.py` (`extract_audio_features_and_warning`
+      and `_compute_danceability`), the onset envelope uses `_FEATURE_HOP=1024` but
+      `librosa.feature.tempo()` is called without `hop_length` (defaults to 512), which
+      distorts the librosa fallback and `reconcile_tempo_octave()`'s reference (it fired
+      6/48 vs 4/48 with corrected hop on the benchmark sample). Fixing it changes cached
+      features (tempo/danceability) → bump `FEATURES_VERSION` with a backfill.
+      Files: `backend/embeddings/librosa_audio_features.py`.
 - [ ] **Stop using libsndfile for MP3 (correctness, not speed).** It is the SIGBUS
       source (`audio_pipeline.md` → *Audio decoding*) and forces the open lock.
       **The original `torchaudio` plan is stale:** on torchaudio 2.11 the sox/ffmpeg
@@ -533,10 +629,11 @@ Baselines and measured conclusions live in `audio_pipeline.md` → *Per-stage th
       fill them. Until it drains, `/api/search` falls back to the pooled mean and hits carry
       no `section`. This is a schema backlog, not a version purge, so the startup backfill
       deliberately leaves it alone — press **CLAP** in the Analysis coverage panel to start it.
-- [ ] **Retrain the supervised head after a CLAP backfill.** The checkpoint switch
-      bumped `EMBEDDING_VERSION` 2 → 3, so every cached `clap` row is purged on next
-      startup and the queue's startup backfill regenerates it (decode-dominated — hours
-      on the real library). The supervised head consumes the `clap` block
+- [ ] **Retrain the supervised head after a CLAP backfill.** `EMBEDDING_VERSION` 4
+      (10 s segments; was 3) purges every cached `clap` row on next startup and the
+      queue's startup backfill regenerates it (decode-dominated — hours on the real
+      library). This also clears the old pooled-without-segments rows, so it subsumes
+      the per-segment backfill above. The supervised head consumes the `clap` block
       (`SUPERVISED_INPUT_WEIGHTS`), so its weights are stale against the new vectors —
       retrain via *Train* in the Analysis panel's *Folder head* section once the CLAP
       backfill drains, or its
@@ -559,7 +656,7 @@ Baselines and measured conclusions live in `audio_pipeline.md` → *Per-stage th
 ### Profiling & benchmarks
 
 - [ ] **CLAP `max_batch` sweep.** Measured ~0.14 s/track (~446 tracks/min) at the
-      default `batch_size=4` → 12 segments, so CLAP is *not* decode-dominated and
+      default `batch_size=8` → 24 segments, so CLAP is *not* decode-dominated and
       is one of the fastest stages. Low priority; sweep `max_batch` vs MPS memory
       only if a profile ever puts CLAP near the top.
 - [ ] **Purge leftover EffNet cache rows.** `data/audio_features.db` still holds

@@ -73,6 +73,11 @@ A one-time single-threaded warmup does **not** fix it — the init runs on every
 Reproduced standalone against the real library: 10/10 crashes unlocked, 0/10 with the open
 serialised. `tests/test_decode_stderr.py` pins the contract.
 
+**Probe and duration costs.** `_probe_long_track_decode` reads a short opening window
+(`PROBE_SECONDS = 2`) to detect a truncated start instead of a discarded whole-segment
+decode, and `librosa_get_duration` memoises its result per `(path, mtime, size)` so the
+features/rhythm/CLAP/MAEST/MERT/structure stages do not each pay the native probe open.
+
 **Whole-track reads can fail on valid MP3s.** libsndfile's *full* read can raise
 ("Unspecified internal error") on an MP3 whose container metadata lies about the frame
 count, while a *windowed* read (`offset` + `duration`) of the same file succeeds.
@@ -123,18 +128,42 @@ is absent from `FROZEN_SOURCES` and from the source-weight sliders.
 
 ### Independent versioning per source
 
-| Source | Version constant | Cache columns |
-|--------|-----------------|---------------|
-| CLAP | `EMBEDDING_VERSION` (`embeddings/clap.py`) | `clap_embedding`, `version` |
-| Audio features | `FEATURES_VERSION` (`embeddings/librosa_audio_features.py`) | `features`, `features_version` |
-| MAEST | `MAEST_VERSION` (`embeddings/maest.py`) | `maest_embedding` + `maest_logits` + `maest_excerpts`, `maest_version` |
-| Rhythm | `RHYTHM_VERSION` (`embeddings/rhythm_features.py`) | `rhythm`, `rhythm_version` |
-| Supervised | training-run id (see *Weak supervision*) | `supervised_embedding`, `supervised_version` |
-| Structure | `STRUCTURE_VERSION` (`embeddings/structure.py`) | `structure`, `structure_version` |
+| Source | Version constant | Cache columns | Storage |
+|--------|-----------------|---------------|---------|
+| CLAP | `EMBEDDING_VERSION` (`embeddings/clap.py`) | `clap_embedding` + `clap_segments` + `clap_segment_pos`, `version` | float16 (embedding/segments) |
+| Audio features | `FEATURES_VERSION` (`embeddings/librosa_audio_features.py`) | `features`, `features_version` | float32 |
+| MAEST | `MAEST_VERSION` (`embeddings/maest.py`) | `maest_embedding` + `maest_logits` + `maest_excerpts`, `maest_version` | float32 |
+| MAEST layer-7 | `MAEST_LAYER7_VERSION` (`embeddings/maest.py`) | `maest_layer7`, `maest_layer7_version` | float16 |
+| MERT L19 | `MERT_VERSION` (`embeddings/mert.py`) | `mert_l19`, `mert_version` | float16 |
+| Rhythm | `RHYTHM_VERSION` (`embeddings/rhythm_features.py`) | `rhythm`, `rhythm_version` | float32 |
+| Supervised | training-run id (see *Weak supervision*) | `supervised_embedding`, `supervised_version` | float32 |
+| Structure | `STRUCTURE_VERSION` (`embeddings/structure.py`) | `structure`, `structure_version` | float32 |
 
 Bumping one source's version invalidates only that source's cached data.
 MAEST's embedding and logits share one version column because a single model
 pass produces both — `put_maest()` writes them in one statement.
+
+**Float16 blob storage (measured).** `_SourceSpec.storage_dtype` stores the four
+largest vector columns as float16 and decodes them back to writable float32 on
+every read (`get` / `get_all`); the public API, LRU and all callers stay float32.
+On the real 15,195-row cache: `maest_layer7` 137.1 → 68.5 MB, `clap_segments`
+91.2 → 45.6 MB, `mert_l19` 58.4 → 29.2 MB, `clap_embedding` 30.5 → 15.2 MB —
+**~158 MB saved (−12.8% of the 1.24 GB file)**. On 2,000-row samples, SQLite fetch
+is 1.2–2.2× faster (half the bytes; e.g. layer7 4.1 → 1.9 ms) and the extra
+float16→float32 decode costs ~0.6–0.9 ms per 2,000 rows, so read/decode is still
+faster net; `put_many` writes ~1.4–1.7× faster for large blobs. Parity on real rows:
+cosine min ≥ 0.9999995, mean ≥ 0.99999998, max abs error ≤ 0.018 (layer7/maest
+0.016, mert 0.008, clap 6e-5); `clap_segments` retrieval with 20 pooled CLAP
+queries kept top-1 20/20 and top-50 overlap 1.000 (max score diff 4e-5).
+Version bumps: `EMBEDDING_VERSION` 4 → 5, `MAEST_LAYER7_VERSION` 1 → 2,
+`MERT_VERSION` 2 → 3 (each source's encoding change is its own version change;
+the real cache still held CLAP v3 / MERT v1 / layer7 v1 rows, so no extra already-
+reanalysed rows were invalidated). `maest`, `maest_logits` and `maest_excerpts`
+stay float32: converting them would bump `MAEST_VERSION` and re-run the expensive
+MAEST encoder over all ~15k tracks for ~67 MB, not worth the backfill cost; the
+small columns (`rhythm`, `features`, `structure`, `supervised`) save <4 MB total.
+Purge still blanks old-version blobs to empty; SQLite reuses the freed pages and
+the file only shrinks after `VACUUM`.
 
 New columns are added via the `ALTER TABLE` migration loop in
 `FeatureCache._init_db`, so existing databases migrate in place (verified
@@ -152,6 +181,73 @@ overwrites each blob with an empty blob, and every read path uses
 `length(blob) > 0` as its presence test. Any new cache read must use the same
 empty-blob-as-absent rule or it will resurrect purged rows.
 
+### Portable embedding bundles (`embeddings/embedding_bundle.py`)
+
+A bundle exports selected `(fingerprint, source, version, blob)` rows plus
+self-describing provenance so another machine or library copy can skip cold
+encoder analysis. Implementation uses stdlib `json`/`struct`/`zlib` only — no
+pickle. CLI:
+
+```sh
+python -m backend.embeddings.embedding_bundle export <db> <bundle> \
+    [--fingerprints-file fps.txt] [--sources clap,maest,...] \
+    [--include-supervised] [--current-only] [--no-compress]
+python -m backend.embeddings.embedding_bundle import <db> <bundle> [--force]
+```
+
+**Format.** `BUNDLE_MAGIC` (`TSEMB1\n`) + uint32 big-endian header length + UTF-8
+JSON header + uint64 body length + body. The body is either raw or zlib level-6
+compressed (header says which) and starts directly with `row_count` records:
+`>HBqBI` (`fp_len`, `source_idx`, `version`, `encoding code`, `blob_len`) +
+UTF-8 fingerprint + stored blob bytes. Each record stores the *stored* blob
+bytes with its encoding (`float32`/`float16`), so float16 sources stay half
+size; legacy float32 rows are labelled by version history (`clap`/`clap_segments`
+< 5, `maest_layer7` < 2, `mert_l19` < 3). Header records format/version,
+compression, created time, row/fingerprint counts, body size + sha256,
+fingerprint-set sha256, selection, and per-source `rows`, `versions` counts,
+`encodings` counts, `storage_dtype`, and export-time `current_version` constant.
+Default sources are all registry sources except `supervised` (its version is
+the machine-local training-run id; include explicitly or use the head bundle).
+
+**Validation and import.** `import_bundle()` parses the header defensively
+(bounded header/body/blob sizes, known sources/encodings, row-count/hash types,
+count consistency) and runs a full pre-write pass over the body: decompression
+cap/bounds, exact file/body length, record framing/dtype divisibility, no
+duplicates, per-source version/encoding tallies match header, sha256 body +
+fingerprint-set digests, and no trailing bytes. Any corrupt, truncated, empty
+or partially mismatched bundle raises `BundleError` before the target DB is
+created or written. Provenance mismatches (any source's row version or
+export-time version constant, or storage dtype, differs from the local code)
+are rejected unless `force=True`; force never rewrites version numbers, so
+stale rows stay invisible to current-version reads rather than mixing spaces.
+Import decodes each stored blob to canonical float32 and writes in batches
+(`FeatureCache.put_many`); current-version float16 round-trips are byte-exact,
+and forced legacy float32 rows are transcoded to the current source dtype under
+their original version (archival only; not read by current code). Export reads
+SQLite `mode=ro`, creates no schema, and streams to temp files with atomic
+rename. Rows are keyed by fingerprint only — the bundle carries no paths or
+fingerprint metadata, so a library copy still pays `scan`/`fpcalc`
+(~0.156 s/track) to map files to fingerprints.
+
+**Measured (real 15,195-row cache, read-only; scratch DBs/bundles cleaned up).**
+
+| Case | Rows / fps | Raw body | Compressed | Export | Import | Parity |
+|---|---|---|---|---|---|---|
+| Real 400 fps, current-version sources only | 2,400 / 400 | 5.91 MB | 5.38 MB (0.909) | 0.20 s warm | 0.13 s | 0/2400 mismatch, max diff 0 |
+| Real 400 fps, all default sources (legacy CLAP v3 / layer7 v1 / MERT v1) | 4,386 / 400 | 14.62 MB | 13.41 MB (0.917) | 0.45 s warm (0.06 s raw) | 0.29 s forced | 5 provenance mismatches; legacy max diff ≤0.0073 after float16 re-encode |
+| Scratch current-version 400 fps × all 11 sources (float16 + float32) | 4,400 / 400 | 10.44 MB | 9.59 MB (0.918) | 0.30 s | 0.27 s | 0 mismatch on 50 fps × 11 sources, float16 blobs byte-identical; PCA projection max coord diff 4e-8 |
+| Full real DB, all sources | 163,040 / 14,885 | 542.5 MB | 497.5 MB (0.917) | 16.8 s compressed / 1.26 s raw | extrap. ~10 s | — |
+| Full real DB, current-version sources only | 89,264 / 14,884 | 219.2 MB | 199.2 MB (0.909) | 6.99 s | 4.21 s measured | counts + 400-point PCA projection matched |
+
+Import also passed FeatureCache `get`/`get_all`/`presence`/`count` and a small
+PCA projection on the imported rows (`_gather_composite_vecs` + `compute_projection`
+covered in `tests/test_embedding_bundle.py`). Cold-start saved: documented warm
+throughput ~1.18 s/track (scan .156 + features .387 + structure .117 + maest
+~.40 + clap ~.10-.14) is **~472 s for 400 tracks** vs 0.13–0.29 s import, and
+**~5.0 h for 15k tracks** vs 4.2 s import (current-version files); the remaining
+cost is fingerprinting (~40 min for 15k tracks). First export in a fresh process
+adds ~3.1 s lazy import of encoder version constants (torch/transformers).
+
 ---
 
 ## CLAP embeddings (`backend/embeddings/clap.py`)
@@ -166,7 +262,8 @@ empty-blob-as-absent rule or it will resurrect purged rows.
   and the MAEST worker dispatching to MPS at the same time, or a Flask request
   running semantic-weighting text inference while a worker produces audio
   embeddings, would crash or hang (IOGPU `commit command buffer with uncommitted
-  encoder` assertions).
+  encoder` assertions). Only the device transfer and forward run under the lock; the
+  CLAP processor (CPU feature extraction) is built before acquiring it.
 - **Rule for new GPU code paths:** If a path dispatches work to MPS/Metal/CUDA
   from request threads, either (1) guard it with `clap.inference_lock`, or
   (2) prove the backend is thread-safe under mixed-framework load before
@@ -175,9 +272,11 @@ empty-blob-as-absent rule or it will resurrect purged rows.
   changing `TRACKSPACE_CUML` / `TRACKSPACE_MLX_VIS` in tests, call
   `reset_projection_backend_cache()` before running a projection.
 - Uses MPS (Apple Silicon), CUDA, or CPU — whichever is available.
-- Audio is loaded via librosa at 48 kHz.  Three 15 s segments (at 20 %/50 %/80 %
+- Audio is loaded via librosa at 48 kHz.  Three 10 s segments (at 20 %/50 %/80 %
   through the file) are embedded independently and averaged for robustness.
-  Short tracks (≤ 22.5 s) use the whole file as a single segment.
+  Short tracks (≤ 15 s) use the whole file as a single segment. The 10 s segment
+  matches the processor's `max_length_s=10` / `nb_max_samples=480000` window, so
+  no audio is discarded by truncation and embeddings are deterministic.
 - **Per-segment vectors are cached too.** `analyze_batch_segments` returns each
   segment's vector and its centre fraction; `make_clap_handler` stores them as the
   `clap_segments` / `clap_segment_pos` blobs (sharing the CLAP `version` column)
@@ -190,6 +289,14 @@ empty-blob-as-absent rule or it will resurrect purged rows.
   worker thread, then runs one forward pass per batch of segments (the feature
   extractor pads each segment independently, so variable-length segments batch
   safely) — one `inference_lock` acquisition per batch instead of one per segment.
+  **10 s segments (v4)** match the processor's `max_length_s=10` window, so nothing is
+  random-cropped (`truncation="rand_trunc"` is a no-op on an exact-length clip:
+  repeated processor calls differ by 0.0, vs 29.2 on the old 15 s clip). Embedding
+  repeat max-abs-diff is ~5e-4 (MPS)/~2e-3 (CPU) from float reduction order, not
+  cropping. Measured on a 24-track GENRES sample, `profile_pipeline.py --stages clap
+  --clap-batch 4` (best of 2–3 repeats): **0.115 → 0.099 s/track (521 → 604
+  tracks/min, −14% / +16%)**; an interleaved same-process A/B (6 alternating runs,
+  batch 4) gave **2.611 → 2.234 s / 24 tracks (−14.4%, +16.8%)**.
   Progress is streamed via the queue's SSE feed (`/api/jobs/stream`), so tracks
   appear incrementally. The frontend sends `priority_paths` so tracks currently
   visible on screen are processed first. A CLAP drain triggers a re-cluster, so the
@@ -213,6 +320,8 @@ constant auto-invalidates stale entries. Old-version rows are purged on server s
 | 1 | Single 30 s middle-of-track chunk |
 | 2 | Multi-segment: 3 × 15 s at 20 %/50 %/80 %, averaged |
 | 3 | Model switched `laion/larger_clap_music` → `laion/larger_clap_music_and_speech` (see below) |
+| 4 | Segments 15 s → 10 s, matching the processor's 10 s window (no `rand_trunc` crop; deterministic) |
+| 5 | Store `clap_embedding` / `clap_segments` blobs as float16 (decoded to float32 on read) |
 
 When changing how embeddings are produced (model, chunk strategy, post-processing),
 bump `EMBEDDING_VERSION` and add a row to the table above.
@@ -245,6 +354,26 @@ thread under `clap.inference_lock`, exactly like semantic weighting during a pro
 request. The frontend turns the hits into the canvas selection and lists them (with score
 bars) in the Search panel; clicking a result selects it alone and fits the viewport to
 it.
+
+**Cached vectorised index (`services/search_index.py`).** Decoding the cached
+rows and looping per track in Python cost ~108 ms per warm query on the real
+15k-track cache (~120 ms extra for a cold raw decode of the 45k segment rows /
+91 MB float32). `SearchIndex` stacks the L2-normalised segment rows (plus
+pooled-mean fallbacks) once into a contiguous float32 matrix with owner /
+start / position / valid masks, keyed on `(EMBEDDING_VERSION,
+FeatureCache.write_epoch(), library signature or path+fingerprint token)`. On a
+warm hit scoring is one `matrix @ q` plus per-track maximum and the winning
+segment's position: **median 1.7 ms** (p95 2.0 ms; ~58× vs `_score_entries`),
+cold build **~100 ms** for 44,549 segments × 512-D (**91.2 MB**; arrays 91.7 MB,
+capped at `MAX_CACHED_ELEMENTS`, one entry). Semantics match the per-track path
+(best segment, NaN-position segments never win, pooled-mean fallback without a
+section, stable ties); parity over 30 random queries × top-50 was 0 path/section
+mismatches, max score diff 4.5e-8. The route also resolves `infos` through the
+shared signature-keyed cache when wired (a full walk+mtime of the 7,128 GENRES
+mp3s is ~26 ms warm OS cache and much slower cold on Dropbox), so a warm query
+touches no row decode and no tree walk. Bumping the write epoch, embedding
+version or track set rebuilds; the landmark sample is cached by CLAP content
+and its pooled rows are loaded lazily only on a token miss.
 
 `field=1` additionally returns a ~128-point **landmark** sample
 (`field: [{path, score}]`) for the canvas search field. The landmarks are the
@@ -286,13 +415,32 @@ Per-excerpt vectors are stored alongside the pooled pair (the `maest_excerpts`
 blob) so weak supervision can mine hard negatives and detect genre-spanning
 tracks without re-running inference.
 
+**Adaptive excerpt count was measured and rejected (keep 3).** On a deterministic
+42-track sample (2 tracks from each of the 21 GENRES folders), MPS, 3 interleaved
+repeats of the real `analyze_batch` (decode included; decode alone 0.119 s/track):
+
+| config | best s/track | tracks/min | vs 3× | emb cos (mean/min) | logits cos | layer7 cos | top-1 style agree | top-5 overlap |
+|---|---|---|---|---|---|---|---|---|
+| 3× 20/50/80 | 0.323 | 186 | — | 1.000 | 1.000 | 1.000 | 100% | 1.000 |
+| 2× 20/80 | 0.242 | 248 | −25% | 0.985 / 0.942 | 0.9995 | 0.994 | 85.7% | 0.890 |
+| 2× 20/50 | 0.249 | 240 | −23% | 0.987 / 0.956 | 0.9995 | 0.995 | 81.0% | 0.890 |
+| 1× centre 50% | 0.173 | 346 | −46% | 0.949 / 0.805 | 0.9979 | 0.977 | 66.7% | 0.786 |
+
+The faster variants are not quality-preserving: 2× changes top-1 style on 6/42
+tracks (14%), lowers retrieval-proxy kNN agreement, shifts spanning flags
+(dispersion corr 0.896; 9 vs 6 flagged, 88% agreement), and 1× cannot compute
+dispersion/genre-spanning at all (min embed cosine 0.805, top-1 67%). Keeping 3
+excerpts preserves the cached embeddings, weak-supervision dispersion and
+genre-spanning flag; no opt-in switch is worth the mixed-cache/version surface
+until a larger offline cohort says otherwise.
+
 **Layer-7 is captured single-pass.** `analyze_batch` also returns a pooled
 native 2304-D `layer7` (`cat(cls, dist, patch-mean)` of block 6, one-based layer 7)
 in `MaestAnalysis`, captured by a scoped forward hook on the same full forward that
 yields embedding/logits — no second model pass. Verified against the reference
 two-pass `transformer_block=6` path: bit-exact on MPS (`tests/test_maest_rhythm.py`,
 `test_maest_layer7_parity_singlepass_vs_twopass`). This is wired into production:
-`maest_layer7` has its own cache version (written by the same MAEST job) and the
+`maest_layer7` has its own cache version (written by the same MAEST job; v2 stores it as float16, ~137 → 68.5 MB) and the
 `genre_full` recipe — now the default — consumes it. Genre is the default, so layer-7
 is captured by default; `--no-genre-full` disables it (see README → *Genre lens &
 Genre-full rebuild*).
@@ -436,6 +584,35 @@ an isolated throughput benchmark.
   prefers librosa. Set **`TRACKSPACE_MADMOM_FAST=0`** for the ensemble (pick one
   setting per library and keep it stable, or bump `FEATURES_VERSION` / purge features
   when toggling). Profile locally: `.venv/bin/python tests/profile_madmom_tempo.py`.
+
+**Shorter madmom tempo window — measured and rejected (keep 20 s).** On a
+deterministic 48-track GENRES sample (3 interleaved madmom rounds, 2 features
+rounds; each shorter window is the central slice of the same 20 s excerpt):
+madmom alone 20 s **226.6 ms** mean (median 225.9) → 15 s 169.1 → 12 s 136.1 →
+10 s 113.5; full `features` extraction **269.5 → 211.8 → 177.2 → 153.1 ms/track**
+(−21% / −34% / −43%, i.e. −58 / −92 / −116 ms). Quality vs the 20 s reference
+(raw madmom, and features `tempo_norm` matched the cached `features_version=8`
+rows on 48/48):
+
+| window | raw exact | raw ≤1 BPM | octave errors | raw MAE | features exact (≤1 BPM) | features ≤2% |
+|---|---|---|---|---|---|---|
+| 15 s | 42/48 | 43/48 | 2 | 3.6 | 44/48 (92%) | 47/48 |
+| 12 s | 42/48 | 42/48 | 2 | 3.1 | 43/48 (90%) | 47/48 |
+| 10 s | 41/48 | 42/48 | 2 | 4.1 | 43/48 (90%) | 46/48 |
+
+Even 15 s changes ~8–12% of track tempos (e.g. 69→71.4, 157.9→162.2,
+120→117.6, 101.7→200), and 10 s adds non-octave gross errors (127.7→166.7);
+`reconcile_tempo_octave()` only fixes exact half/double locks, not these.
+Tempo also feeds `_compute_danceability`, so every shifted track changes two
+feature columns and adoption would need `FEATURES_VERSION` 9 plus a
+features+rhythm backfill (~10% of a 15k library) — not worth ~90 ms/track on a
+stage that is cheaper than MAEST/CLAP. Caveat: `librosa.feature.tempo()` is
+called without `hop_length` in `librosa_audio_features.py` (onset envelope uses
+1024, tempo assumes 512), which distorts the librosa fallback and the octave
+reconcile reference; with a corrected call the 15 s/12 s raw disagreements are
+mostly octave-only (MAE 0.3/0.4, 0 octave errors) but still 4–6/48 tracks differ
+by >1 BPM, so the verdict is unchanged. Fixing that call is tracked separately
+(it changes features too).
 - Key: Krumhansl-Schmuckler algorithm on `librosa.feature.chroma_cqt()`
 - Energy: `librosa.feature.rms()` (log-scaled)
 - Danceability: onset strength autocorrelation regularity
@@ -507,6 +684,17 @@ warm; the stage runs in a **thread** pool (`TRACKSPACE_STRUCTURE_WORKERS`, defau
 (~2.1× at 4 workers measured) and no spawned child pays the backend re-import the
 `features` process pool pays. A one-off whole-library backfill is ~an hour of decode.
 
+**Structure gating — measured and rejected.** Structure only supplies hover/seek
+intro/drop/break timestamps, so deferring its worker behind the vector producers was
+evaluated: on a 28-track GENRES sample (real handlers + `JobQueue`/`JobWorker` threads,
+MAEST/layer-7 and CLAP warmed outside timing, MERT excluded because weights are
+absent, 2 alternating repeats) baseline time-to-vector-ready was **9.50 s** with
+structure 2.9–3.2 s hidden entirely under MAEST, and total drain 9.50 s; gating gave
+time-to-vector-ready **9.43 s** (noise) and total drain **12.27 s** (+29%, structure
+only starts after vectors drain). Structure throughput is unchanged
+(0.098 s/track, ~613 tracks/min). The gate was therefore reverted; structure keeps
+running ungated so its coverage is ready alongside the map.
+
 **Genre-spanning flag.** The per-excerpt MAEST vectors (already cached for weak
 supervision) give a second, free signal: `supervised.is_genre_spanning` flags a track
 whose excerpts disagree (mean pairwise cosine dispersion ≥
@@ -529,7 +717,13 @@ clustering*).
 A track is included when it has every **required** source (`REQUIRED_SOURCES`,
 i.e. MAEST); optional sources it lacks contribute a zero row. Requiring *all*
 enabled sources would hide every track until the slowest model had run over the
-whole library.
+whole library. The optional-coverage digest in `layout_revision` records the
+presence of nonzero-weight optional sources over the eligible tracks, so a layout
+fitted with zero-filled optional rows forks its revision (and refits) when those
+rows arrive; `lensWaitSources` in the frontend mirrors `required_sources_for`, so
+`genre_full`/`combined` unblock at MAEST completion instead of waiting for
+layer-7/MERT. Measured wait saved (recorded 0.75 s/track MERT vs 0.4 s/track
+MAEST): ~8.5 s on a 24-track sample and ~88 min on a 15k-track library.
 
 **Weights are not comparable across sources.** The blocks have very different global
 geometry — a 519-D near-one-hot logit block vs a 14-D DSP block vs a 512-D CLAP
@@ -630,9 +824,22 @@ cost. Its cold fit matches scikit-learn's and its full-fit recall is slightly
   coords are re-read from the embedding after every transform.
 - CPU-only, so it does **not** take `inference_lock` (unlike mlx-vis).
 - The fitted embedding is **persisted** (`tsne_fit_cache` table, keyed by the same
-  config, capped at 8) so a restart transforms rather than refits. The blob is
-  magic-prefixed and unpickled defensively: an unreadable or older blob reads as a
-  miss and simply refits, so a library upgrade can never load an incompatible pickle.
+  config, capped at 6 — the six prefetched 2-D lenses, so a prefetch sweep keeps one
+  fit per warmed lens without hoarding stale config keys). Blobs are stored
+  magic-prefixed and deflated (`TSF2` = zlib level 1; legacy raw `TSF1` rows still
+  read) and unpickled defensively: an unreadable or older blob reads as a miss and
+  simply refits, so a library upgrade can never load an incompatible pickle.
+  **Measured (real 1.24 GB cache, 8 rows / 515.3 MB — 42% of the file):** each blob
+  is 31–73 MB; deflation is **~59%** of raw (6 rows 379.8 → 225.7 MB) and
+  decompress+unpickle adds ~0.1 s on load (warm persisted load ~0.15 s vs ~0.03 s raw
+  pickle; SQL fetch ~0.01–0.015 s). `_TSNE_FIT_KEEP` 8 → 6 prunes the two oldest rows
+  (~135 MB) and drops the write/refit cost to ~1.7 s (2-D) / ~6 s (3-D) only if an
+  evicted lens later misses its layout revision after a restart; a fit costs ~0.8 s
+  extra zlib-1 compression on write. On scratch copies, `DELETE` + `VACUUM` (2.5–2.9 s)
+  shrinks the file: keep 3/4/5/6 → 0.77/0.84/0.91/0.98 GB; keep 6 + `TSF2` → 0.82 GB.
+  The real DB is not VACUUMed automatically (startup VACUUM would block ~2.5 s and
+  need ~1.2 GB free); run `sqlite3 data/audio_features.db 'VACUUM;'` once while the
+  server is stopped to reclaim the freelist.
 - The in-memory fit cache holds 8 entries, one per lens, so a full five-lens cycle
   never evicts a fit it will need again.
 
@@ -765,10 +972,19 @@ measured; see *Projection methods*); the disk
 tier turns that into a ~5 ms read (~356 KB for 14k tracks). The key is
 `layout_revision` — a deterministic SHA-256 computed by
 `compute_layout_revision()` from sorted eligible paths, the configured gauge
-scope, sources, the effective source weights, the recipe/budget deviations, and
-cache version constants. Because the key is
+scope, sources, the effective source weights, the recipe/budget deviations, cache
+version constants, and an explicit optional-coverage digest. That digest
+(`services.layout_revision_for_status.optional_coverage_digest`) is a SHA-256 of a
+per-source presence bitmask over the eligible tracks for each nonzero-weight
+optional source in the lens's source set (for `genre_full` default: `maest_layer7`
+and `mert_l19`; omitted when the lens has no optional source, e.g. single-source
+lenses). Status, the projection route and the prefetch all call
+`layout_revision_for_projection`, so they agree on the token. Because the key is
 content-addressed, row order in the input data does not affect cache identity, and it
-is stable across restarts.
+is stable across restarts. On the real 15,195-track cache, `layout_revision_for_projection`
+for `genre_full` went from 5.2 ms to 9.2 ms (+4.0 ms, +77%) with the token, and
+`eligible_paths_for_projection` hoists its per-source presence maps (part of the
+same change).
 
 **Coverage and revision reads are presence-only.**
 `batch_fetch_maps` returns `{fingerprint: True}` sets from
@@ -778,6 +994,19 @@ than decoding every blob (~328 MB per status request). Only
 `_fetch_source_map`. `presence()` results are memoised in-process keyed on the
 cache's write epoch plus the source versions and a fingerprint-set digest, so
 repeated status polls and projection requests within one epoch skip the scan.
+
+**Cache write/read plumbing.** Both `FeatureCache` and `TrackCache` run SQLite
+with `synchronous=NORMAL` (caches are rebuildable) and batch writes via
+`FeatureCache.put_many` (CLAP's three source rows, features+rhythm, and the
+supervised training/projection loops pay one transaction per batch instead of one
+per row; the write epoch — and therefore the `presence()` memo — advances once per
+batch). Library infos are built with `TrackCache` prefetched in 500-path chunks so
+the 4,000-entry LRU does not evict the start of the list before it is read, and
+concurrent reads of the same `(path, mtime)` share one in-flight `_cached_read_all`
+future instead of each spawning `fpcalc`. `library_mtime_signature` is memoised for
+a short TTL and invalidated on watcher/folder changes; the status, projection,
+generate and problems routes all share the signature-keyed cached infos.
+`_gather_composite_vecs` skips fetching zero-weight optional sources entirely.
 
 **Measured cache work (this machine, 7,153 tracks).** The full six-source
 `FeatureCache.get_all` read is 401 ms cold → 28 ms on a warm repeat, bounded by
@@ -1145,6 +1374,32 @@ epoch with a 1 s TTL (`_STATS_MEMO_TTL`): the epoch only advances for this
 process's own mutations, and the TTL caps the staleness when another process
 writes the same queue.
 
+**Lease lifecycle.** A worker heartbeats its lease while the handler runs (every
+`min(30 s, lease/3)`), so a long singleton or a slow batch is never reclaimed
+underneath itself. `complete`/`fail`/`renew` are guarded by both `state='running'`
+and the owning `lease_owner`: a worker whose lease expired cannot clobber the new
+owner's row. Startup uses `reclaim_all_running()` — one server owns `jobs.db`, so
+every `running` row from a previous process is interrupted even if its lease has not
+expired yet. Reviving a terminal row also refreshes its payload, so a singleton
+re-enqueued with new arguments (e.g. `supervise` with a different folder selection)
+does not run with the stale payload.
+
+**Library-wide work waits for its inputs.** A per-track drain only queues
+`cluster` once every clustering input kind (`features`, `maest`, `mert`, `clap`) is
+idle (`should_enqueue_cluster`), and the first automatic `supervise` waits for its
+input kinds (`features`, `maest`, `clap`) to drain (`should_enqueue_supervised`).
+Metadata-only `structure` drains do not trigger clustering. Path-set changes
+(move/rename/root change) also queue a re-cluster — they change the path-keyed
+cluster result even when no audio is re-analysed. Enqueue filtering uses
+`FeatureCache.presence()` rather than decoding blobs into the LRU.
+
+**One status picture.** `backend/services/status_payload.py` owns model readiness and
+the generating-progress reduction; both `/api/jobs/*` and `/api/embeddings/*` read
+it. `/api/jobs/stream`'s initial `snapshot` carries models and clusters like the poll,
+and the frontend folds each worker `stats` event into the snapshot in place instead
+of re-fetching `/api/jobs/status` after every batch. The status coverage cache key
+includes the queue epoch so a terminal failure that happens while idle invalidates it.
+
 ### Job kinds (pipeline order)
 
 ```
@@ -1152,7 +1407,7 @@ scan      → ID3 tags + Chromaprint fingerprint   (CPU, batch 8)
 features  → classical 6-D + rhythm 14-D          (CPU, N processes, batch = N)
 structure → intro/drop/break timestamps          (CPU, N threads, batch = N)
 maest     → MAEST embedding + 519 style logits   (GPU, batch 4, gated on model)
-clap      → CLAP audio embedding                 (GPU, batch 4, gated on model)
+clap      → CLAP audio embedding                 (GPU, batch 8, gated on model)
 supervise → folder-supervised projection head    (CPU, singleton, whole-library)
 cluster   → kNN graph + multi-resolution Leiden  (whole-library singleton)
 layout    → warm each lens's 2-D projection      (CPU/GPU, one job per lens)
@@ -1187,6 +1442,14 @@ prefetch yields the slot whenever a user request is active or waiting, and a use
 waits at most the one fit already in flight. The route calls
 `compute_lens_projection` with `user=True`; the prefetch passes `user=False`.
 
+The layout prefetch worker is also gated until the vector/supervision/cluster tail is
+idle, so speculative t-SNE fits do not steal CPU (or the accelerator lock) from a
+running backfill. The default `genre_full` lens is warmed first in the prefetch order
+(it used to be last, behind four other full fits), and a cluster result with fewer
+than 2 tracks does not enqueue prefetches at all. The live PCA preview skips semantic
+weighting (`prepare_projection_input(apply_semantic=False)` for `method="pca"`), so it
+stays instant and never blocks on the CLAP text lock during generation.
+
 **The layout phase is correlated with its request.** `layout_progress` echoes the request's
 query string, and the client ignores a phase whose query is not the request it is currently
 awaiting — with two overlapping requests, a stale phase must not overwrite the newer one's
@@ -1205,6 +1468,30 @@ is echoed in `/api/jobs/status`
 whole snapshot to one summary — overall `finished/total` plus the running stage —
 in `frontend/src/lib/pipeline.ts`, shown both in the status bar and as the
 on-canvas indicator.
+
+**Batch sizing and scan parallelism.** `features` and `structure` claim ~3 waves
+(`3 × workers`) per batch so their pools stay fed across the completion tail instead
+of idling at every batch boundary. The `scan` handler runs its claimed batch across a
+small thread pool (fpcalc subprocesses release the GIL and are already capped by
+`_FPCALC_SLOTS`), so cold fingerprinting is no longer serial inside the worker.
+Malformed/duplicate jobs are resolved once per fingerprint: handlers batch-presence
+the claimed tracks in one `presence()` query and analyse identical fingerprints once
+per batch, writing the cache row once and reporting success for every path.
+The filesystem watcher coalesces new-file enqueues into one batch (`priority 0`, so
+fresh drops jump ahead of a long backfill) and its move/delete hooks invalidate the
+library signature and re-queue clustering. The MERT forward stops after its L19
+block is captured (a stop hook on the next layer aborts the remaining blocks), and
+MERT pools L19 on-device per homogeneous length subgroup: the masked mean is
+computed in torch inside `_extract_l19` and only the pooled `(B, 1024)` vector is
+copied to CPU under `inference_lock` (synthetic bench, B=12 × T=750 × D=1024, MPS:
+post-forward time 9.5 → 0.3 ms homogeneous and 16.8 → 0.4 ms heterogeneous per
+batch, 36.9 MB → 49 KB D2H per batch; CPU 7.1 → 0.4 ms; max abs diff vs the old
+numpy `mask_pool` ~1.4e-7, not bit-identical). Because the accumulation order
+changed, `MERT_VERSION` was bumped 1 → 2 (the existing `mert_l19` rows are
+re-extracted); v3 additionally stores `mert_l19` as float16 (~58 → 29 MB). CLAP's startup loader prefers the local cached snapshot and moves weights to the
+accelerator under `inference_lock`. Startup skips the bootstrap cluster when a
+version purge is about to backfill the vectors (the drain hook clusters once), and
+skips it entirely when there are no MAEST rows.
 
 **The `features` stage parallelises across processes, not threads.**
 `backend/services/features_worker.py` is the pool child; `make_features_handler`
@@ -1240,7 +1527,7 @@ them as relative, not absolute):
 | features | 0.387 | 155 | 4-process pool, warm |
 | structure | 0.117 | 512 | 4-thread pool, whole-track decode |
 | maest | 0.388–0.43 | 139–155 | **slowest per-track stage**; no `torch.compile` (2.4× slower on MPS) |
-| clap | 0.135 | 446 | 3 × 15 s decode + one batched forward |
+| clap | 0.135 | 446 | 3 × 15 s decode + one batched forward (pre-v4; 10 s segments measured below) |
 | supervise | — | — | whole-library, seconds (skips without MAEST rows) |
 | cluster | — | — | whole-library, seconds |
 
@@ -1254,7 +1541,8 @@ Two conclusions worth keeping in mind before optimising:
 - **Decode is cheap.** A 15 s / 48 kHz segment decodes in ~14 ms and a whole 6-minute
   track at 2205 Hz in ~300–450 ms, so `_DECODE_LOCK` contention is not a material
   fraction of any stage, and CLAP's "decode-dominated" label was wrong — CLAP is one of
-  the *fast* stages. The decode lock's cost is the SIGBUS it prevents, not throughput.
+  the *fast* stages. The probe/duration dedup above still removes the discarded
+  probe decode and the repeated duration probes. The decode lock's cost is the SIGBUS it prevents, not throughput.
 - **MAEST is the per-track bottleneck** (~0.4 s/track, ≈4× CLAP). Its transformer
   forward, not decode, is where the end-to-end time goes, so the batch-size default is the
   remaining lever; `inference_mode()` is kept but measured neutral, and `torch.compile` is

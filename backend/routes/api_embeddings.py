@@ -36,6 +36,11 @@ from backend.services.request_validation import (
     opt_str_list,
     parse_json_body,
 )
+from backend.services.status_payload import (
+    analysis_progress,
+    embeddings_models_payload,
+    models_status,
+)
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +101,33 @@ def create_api_embeddings_blueprint(
     structure_version: int,
 ) -> Blueprint:
     bp = Blueprint("api_embeddings", __name__)
+
+    def _cached_infos(
+        folder: str, recursive: bool, *, include_external: bool = True
+    ) -> list[dict[str, Any]]:
+        """Library infos via the shared signature-keyed cache when wired.
+
+        Several user-facing routes (status, projection, generate, problems) all
+        need the same path+fingerprint list; reusing the cached snapshot avoids a
+        full tree walk + metadata read per request. Test blueprints that omit the
+        cache callbacks fall back to their injected builder.
+        """
+        if track_infos_cached is not None and library_mtime_signature is not None:
+            try:
+                lib_sig = library_mtime_signature(folder, recursive)
+                infos = track_infos_cached(folder, recursive, lib_sig)
+            except Exception:
+                infos = None
+            if infos is not None:
+                if include_external:
+                    return infos
+                ids = set(library_root_ids())
+                return [
+                    t for t in infos if t["path"].split("/", 1)[0] in ids
+                ]
+        if include_external:
+            return build_track_infos_fn(folder, recursive)
+        return build_track_infos_fn(folder, recursive, include_external=False)
 
     def _fit_scope(req: Any) -> str:
         raw = (req.args.get("fit_scope") or "library").strip().lower()
@@ -215,25 +247,13 @@ def create_api_embeddings_blueprint(
         )
 
     def _analysis_progress() -> tuple[bool, dict[str, int] | None]:
-        """Generation state derived from the queue, not an in-process flag.
+        return analysis_progress(job_queue)
 
-        Counting rows means the answer survives restarts and cannot get stuck
-        ``True`` if a worker dies mid-batch.
-        """
-        by_kind = job_queue.stats_by_kind()
-        done = 0
-        total = 0
-        for kind in (KIND_FEATURES, KIND_MAEST, KIND_MERT, KIND_CLAP):
-            st = by_kind.get(kind)
-            if st is None:
-                continue
-            done += st.finished
-            total += st.total
-        running = any(
-            (by_kind.get(k).outstanding if by_kind.get(k) else 0) > 0
-            for k in (KIND_FEATURES, KIND_MAEST, KIND_MERT, KIND_CLAP)
+    def _model_flags() -> dict[str, Any]:
+        return embeddings_models_payload(
+            models_status(embeddings_mod, maest_mod, mert_mod),
+            genre_full_enabled=genre_full_enabled,
         )
-        return running, ({"done": done, "total": total} if total else None)
 
     def _failed_fingerprints(infos: list[dict[str, Any]]) -> dict[str, set[str]]:
         """Source name → fingerprints whose stage job terminally failed.
@@ -270,8 +290,7 @@ def create_api_embeddings_blueprint(
         if request.args.get("models_only") == "1":
             running, progress = _analysis_progress()
             return jsonify({
-                "model_ready": embeddings_mod.is_model_ready(),
-                "maest_model_ready": maest_mod.is_model_ready(),
+                **_model_flags(),
                 "generating": running,
                 "progress": progress if running else None,
             })
@@ -344,7 +363,12 @@ def create_api_embeddings_blueprint(
             # numbers that are already wrong by the time they are rendered.
             base, layout_revision = _compute()
         else:
-            cov_key = (lib_sig, write_epoch, proj_fp, scope)
+            # The queue epoch is part of the key: coverage reports terminal job
+            # failures, which can change while no analysis is running (e.g. the
+            # last retry of a broken track fails). Without the epoch a cached
+            # payload would keep reporting those jobs as pending.
+            queue_epoch = job_queue.epoch() if hasattr(job_queue, "epoch") else 0
+            cov_key = (lib_sig, write_epoch, proj_fp, scope, queue_epoch)
             cached_cov = status_cache.get_status_coverage(cov_key)
             if cached_cov is not None:
                 base, layout_revision = cached_cov
@@ -356,18 +380,10 @@ def create_api_embeddings_blueprint(
 
         payload = {
             **base,
-            "model_ready": embeddings_mod.is_model_ready(),
-            "maest_model_ready": maest_mod.is_model_ready(),
-            "maest_error": maest_mod.load_error(),
+            **_model_flags(),
             "generating": running,
             "progress": progress if running else None,
         }
-        # MERT status is only surfaced when the server opted into genre_full; a
-        # disabled server's payload is byte-identical to before this slice.
-        if genre_full_enabled:
-            payload["genre_full_enabled"] = True
-            payload["mert_model_ready"] = mert_mod.is_model_ready()
-            payload["mert_error"] = mert_mod.load_error()
         if layout_revision is not None:
             payload["layout_revision"] = layout_revision
         return jsonify(payload)
@@ -392,7 +408,7 @@ def create_api_embeddings_blueprint(
         for stage in stages:
             one_of(stage, RETRIGGER_STAGES, field="stages")
 
-        infos = build_track_infos_fn(folder, recursive)
+        infos = _cached_infos(folder, recursive)
         # ``paths`` restricts the request to specific tracks (the broken-files view's
         # per-row retry); an empty list means the whole folder.
         paths = opt_str_list(data, "paths")
@@ -419,7 +435,7 @@ def create_api_embeddings_blueprint(
         The coverage panel shows only *counts*; this is the actionable list behind them,
         so a damaged file can be found, re-encoded, or deleted.
         """
-        infos = build_track_infos_fn("", True)
+        infos = _cached_infos("", True)
         unfingerprinted = [t["path"] for t in infos if not t.get("fingerprint")]
         by_path: dict[str, dict[str, Any]] = {}
         for f in job_queue.failures(None, limit=1000):
@@ -479,9 +495,7 @@ def create_api_embeddings_blueprint(
         # The 3-D layout's alignment reference below uses that raw value.
         raw_fit_scope = _fit_scope(request)
         fit_scope = "all" if proj.dims == 3 else raw_fit_scope
-        infos = build_track_infos_fn(
-            rel, recursive, include_external=include_external
-        )
+        infos = _cached_infos(rel, recursive, include_external=include_external)
         fit_infos, place_infos = _split_fit_scope(
             infos,
             rel=rel,

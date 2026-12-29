@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from backend.embeddings.coverage import CachedSourceMaps, eligible_paths_for_projection
@@ -11,6 +12,43 @@ from backend.embeddings.projection_config import (
     recipe_for,
 )
 from backend.services.projection_request import effective_source_weights
+
+
+def optional_coverage_digest(
+    infos: list[dict[str, Any]],
+    maps: CachedSourceMaps,
+    eligible_paths: Sequence[str],
+    optional_sources: Sequence[str],
+) -> str | None:
+    """Digest of optional-source presence over the eligible tracks.
+
+    *optional_sources* are the lens's sources outside its required set that carry a
+    nonzero effective weight: tracks lacking them are still placed with a zero row,
+    and a zero-weight source cannot affect the coordinates. The digest records, per
+    optional source, a bitmask over *eligible_paths* (already sorted) in fingerprint
+    space, so it changes when an optional row appears or disappears for an eligible
+    track and is independent of input ordering and of unrelated cache rows. Returns
+    ``None`` when there are no such sources so those revisions stay unchanged.
+    """
+    optional = tuple(optional_sources)
+    if not optional:
+        return None
+    fp_by_path = {
+        t["path"]: t.get("fingerprint") for t in infos if t.get("path")
+    }
+    fps = [fp_by_path.get(p) or "" for p in eligible_paths]
+    h = hashlib.sha256(b"optional-coverage-v1\0")
+    for source in sorted(optional):
+        present: Mapping[str, object] = maps.for_source(source)
+        bits = bytearray(len(fps))
+        for i, fp in enumerate(fps):
+            if fp and fp in present:
+                bits[i] = 1
+        h.update(source.encode("utf-8"))
+        h.update(b"\0")
+        h.update(len(bits).to_bytes(4, "little"))
+        h.update(bits)
+    return h.hexdigest()
 
 
 def layout_revision_for_projection(
@@ -26,10 +64,13 @@ def layout_revision_for_projection(
     *proj* carries the lens's sources and the client's source weights (``None`` =
     frozen defaults), both of which are part of the revision so a different lens or
     a re-weighting invalidates position caches. An opt-in recipe id and a non-default
-    openTSNE iteration budget are encoded as deviations, so the default recipe's
-    revision is byte-identical to before. The ``genre_full`` recipe is the exception:
-    it encodes its *effective* budget absolutely (see the body) so its 50/0
-    default never aliases the legacy 500/250 fit/layout under the same revision.
+    openTSNE iteration budget are encoded as deviations, so the default recipe adds
+    no recipe/tsne fields. The optional-coverage digest covers the nonzero-weight
+    optional sources' presence over the eligible tracks (see
+    :func:`optional_coverage_digest`), so a zero-filled layout forks when those rows
+    arrive. The ``genre_full`` recipe encodes its *effective* budget absolutely (see
+    the body) so its 50/0 default never aliases the legacy 500/250 fit/layout under
+    the same revision.
 
     *gauge_scope* is the canonical configured-library scope
     (``services/lens_layout.gauge_scope_for``). It identifies the reference frame the
@@ -71,11 +112,20 @@ def layout_revision_for_projection(
     # combined lens at no override stays ``None`` so its revision is byte-identical
     # to before (and to the pre-weight-cache rows).
     raw_weights = getattr(proj, "source_weights", None)
+    effective_weights = effective_source_weights(proj)
     weights = (
         None
         if raw_weights is None and sources == FROZEN_SOURCES
-        else effective_source_weights(proj)
+        else effective_weights
     )
+    # Only optional sources that actually contribute (nonzero effective weight)
+    # participate in the coverage token; a zero-weight block's presence cannot
+    # change the projected coordinates.
+    optional = tuple(
+        s for s in sources
+        if s not in required and float(effective_weights.get(s, 0.0)) != 0.0
+    )
+    coverage_digest = optional_coverage_digest(infos, maps, eligible, optional)
     return compute_layout_revision(
         eligible_paths=eligible,
         cache_versions=tuple(cache_versions),
@@ -86,4 +136,5 @@ def layout_revision_for_projection(
         recipe_id=recipe_id if recipe_id != "default" else None,
         tsne_n_iter=tsne_n_enc,
         tsne_early_exaggeration_iter=tsne_early_enc,
+        optional_coverage_digest=coverage_digest,
     )

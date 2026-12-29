@@ -176,6 +176,59 @@ class ClusterStore:
 # ──────────────────────────────────────────────────────────────
 
 
+def _cache_put_many(fc: Any, entries: Sequence[tuple[str, str, Any, int]]) -> None:
+    """Batch cache write with a per-row fallback for test stubs."""
+    if not entries:
+        return
+    fn = getattr(fc, "put_many", None)
+    if callable(fn):
+        fn(entries)
+        return
+    for source, fp, vec, version in entries:
+        fc.put(source, fp, vec, version=version)
+
+
+def _resolve_candidates(
+    deps: AnalysisDeps,
+    jobs: Sequence[Job],
+    out: dict[int, JobResult],
+) -> list[tuple[Job, str, str]]:
+    """Resolve each job's path to ``(job, abs_path, fingerprint)``.
+
+    Permanent per-job failures are written into *out* so every handler reports
+    them consistently.
+    """
+    candidates: list[tuple[Job, str, str]] = []
+    for job in jobs:
+        vpath = job.path
+        if not vpath:
+            out[job.id] = JobResult.failure("job payload has no path", retry=False)
+            continue
+        fp, abs_path = _fingerprint_for(deps, vpath)
+        if abs_path is None:
+            out[job.id] = JobResult.failure("file not found", retry=False)
+            continue
+        if not fp:
+            out[job.id] = JobResult.failure("no fingerprint (is fpcalc installed?)")
+            continue
+        candidates.append((job, abs_path, fp))
+    return candidates
+
+
+def _group_by_fingerprint(
+    targets: Sequence[tuple[Job, str, str]]
+) -> dict[str, tuple[str, list[Job]]]:
+    """Merge same-fingerprint jobs so identical audio is analysed once per batch."""
+    grouped: dict[str, tuple[str, list[Job]]] = {}
+    for job, abs_path, fp in targets:
+        entry = grouped.get(fp)
+        if entry is None:
+            grouped[fp] = (abs_path, [job])
+        else:
+            entry[1].append(job)
+    return grouped
+
+
 def _fingerprint_for(deps: AnalysisDeps, virtual_path: str) -> tuple[str | None, str | None]:
     """(fingerprint, abs_path) for a virtual path, or (None, None) if unusable."""
     try:
@@ -195,32 +248,49 @@ def _fingerprint_for(deps: AnalysisDeps, virtual_path: str) -> tuple[str | None,
 
 
 def make_scan_handler(deps: AnalysisDeps) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
-    """Read ID3 tags + compute the Chromaprint fingerprint for each track."""
+    """Read ID3 tags + compute the Chromaprint fingerprint for each track.
+
+    ``fpcalc`` subprocesses release the GIL and are already capped by
+    ``fingerprint._FPCALC_SLOTS``; running a claimed batch across a small thread
+    pool exercises those slots instead of fingerprinting serially.
+    """
+
+    def _scan_one(job: Job) -> JobResult:
+        vpath = job.path
+        if not vpath:
+            return JobResult.failure("job payload has no path", retry=False)
+        try:
+            abs_path = deps.resolve_virtual_path(vpath)
+        except Exception as e:
+            return JobResult.failure(f"unresolvable path: {e}", retry=False)
+        if not abs_path or not os.path.isfile(abs_path):
+            return JobResult.failure("file not found", retry=False)
+        try:
+            info = deps.cached_read_all(abs_path)
+        except Exception as e:
+            return JobResult.failure(f"{type(e).__name__}: {e}")
+        return JobResult.success(
+            fingerprint=bool(info.get("fingerprint")),
+            title=(info.get("title") or "").strip() or None,
+        )
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
         out: dict[int, JobResult] = {}
-        for job in jobs:
-            vpath = job.path
-            if not vpath:
-                out[job.id] = JobResult.failure("job payload has no path", retry=False)
-                continue
-            try:
-                abs_path = deps.resolve_virtual_path(vpath)
-            except Exception as e:
-                out[job.id] = JobResult.failure(f"unresolvable path: {e}", retry=False)
-                continue
-            if not abs_path or not os.path.isfile(abs_path):
-                out[job.id] = JobResult.failure("file not found", retry=False)
-                continue
-            try:
-                info = deps.cached_read_all(abs_path)
-            except Exception as e:
-                out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
-                continue
-            out[job.id] = JobResult.success(
-                fingerprint=bool(info.get("fingerprint")),
-                title=(info.get("title") or "").strip() or None,
-            )
+        if len(jobs) <= 1:
+            for job in jobs:
+                out[job.id] = _scan_one(job)
+            return out
+        from concurrent.futures import ThreadPoolExecutor
+
+        workers = min(len(jobs), 8)
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scan") as pool:
+            futures = {pool.submit(_scan_one, job): job for job in jobs}
+            for fut in as_completed(futures):
+                job = futures[fut]
+                try:
+                    out[job.id] = fut.result()
+                except Exception as e:  # noqa: BLE001 — reported per job
+                    out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
         return out
 
     return handle
@@ -310,22 +380,22 @@ def make_features_handler(
             return JobResult.failure(str(res["error"]))
         produced: list[str] = []
         failed: list[str] = []
+        entries: list[tuple[str, str, Any, int]] = []
         if want_features:
             vec = res.get("features")
             if vec is not None:
-                deps.feature_cache.put(
-                    "features", fp, vec, version=deps.features_version
-                )
+                entries.append(("features", fp, vec, deps.features_version))
                 produced.append("features")
             else:
                 failed.append("features")
         if want_rhythm:
             vec = res.get("rhythm")
             if vec is not None:
-                deps.feature_cache.put("rhythm", fp, vec, version=deps.rhythm_version)
+                entries.append(("rhythm", fp, vec, deps.rhythm_version))
                 produced.append("rhythm")
             else:
                 failed.append("rhythm")
+        _cache_put_many(deps.feature_cache, entries)
         _relay_warnings(deps, res.get("warnings") or {})
         if failed and not produced:
             return JobResult.failure(
@@ -335,59 +405,99 @@ def make_features_handler(
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
         out: dict[int, JobResult] = {}
-        targets: list[tuple[Job, str, str, bool, bool]] = []
-        for job in jobs:
-            vpath = job.path
-            if not vpath:
-                out[job.id] = JobResult.failure("job payload has no path", retry=False)
-                continue
-            fp, abs_path = _fingerprint_for(deps, vpath)
-            if abs_path is None:
-                out[job.id] = JobResult.failure("file not found", retry=False)
-                continue
-            if not fp:
-                out[job.id] = JobResult.failure("no fingerprint (is fpcalc installed?)")
-                continue
-            want_features = not deps.feature_cache.has(
-                "features", fp, version=deps.features_version
-            )
-            want_rhythm = not deps.feature_cache.has(
-                "rhythm", fp, version=deps.rhythm_version
-            )
+        candidates = _resolve_candidates(deps, jobs, out)
+        if not candidates:
+            return out
+        fps = list(dict.fromkeys(fp for _, _, fp in candidates))
+        presence = _presence_sets(
+            deps.feature_cache,
+            {
+                "features": deps.features_version,
+                "rhythm": deps.rhythm_version,
+            },
+            fps,
+        )
+        have_features = presence.get("features", set())
+        have_rhythm = presence.get("rhythm", set())
+        # fp -> (abs_path, want_features, want_rhythm, jobs[])
+        grouped: dict[str, tuple[str, bool, bool, list[Job]]] = {}
+        for job, abs_path, fp in candidates:
+            want_features = fp not in have_features
+            want_rhythm = fp not in have_rhythm
             if not want_features and not want_rhythm:
                 out[job.id] = JobResult.success(cached=True)
                 continue
-            targets.append((job, abs_path, fp, want_features, want_rhythm))
+            entry = grouped.get(fp)
+            if entry is None:
+                grouped[fp] = (abs_path, want_features, want_rhythm, [job])
+            else:
+                entry[3].append(job)
 
-        if not targets:
+        if not grouped:
             return out
+        targets = [
+            (abs_path, wf, wr, fp, group_jobs)
+            for fp, (abs_path, wf, wr, group_jobs) in grouped.items()
+        ]
+
+        def _assign(group_jobs: Sequence[Job], res: JobResult) -> None:
+            for j in group_jobs:
+                out[j.id] = res
 
         executor = _get_executor()
         if executor is None:
-            results = {
-                abs_path: compute(abs_path, want_features=wf, want_rhythm=wr)
-                for _, abs_path, _, wf, wr in targets
-            }
-        else:
-            try:
-                futures = {
-                    executor.submit(
-                        compute, abs_path, want_features=wf, want_rhythm=wr
-                    ): abs_path
-                    for _, abs_path, _, wf, wr in targets
-                }
-                results = {}
-                for fut in as_completed(futures):
-                    results[futures[fut]] = fut.result()
-            except Exception:
-                log.exception("features worker pool failed")
-                _reset_executor()
-                for job, *_rest in targets:
-                    out[job.id] = JobResult.failure("features worker pool failed")
-                return out
+            for abs_path, wf, wr, fp, group_jobs in targets:
+                try:
+                    res = compute(
+                        abs_path, want_features=wf, want_rhythm=wr
+                    )
+                except Exception as e:  # noqa: BLE001 — reported per track
+                    res = {"error": f"{type(e).__name__}: {e}"}
+                _assign(
+                    group_jobs,
+                    _store(group_jobs[0], abs_path, fp, wf, wr, res or {}),
+                )
+            return out
 
-        for job, abs_path, fp, wf, wr in targets:
-            out[job.id] = _store(job, abs_path, fp, wf, wr, results.get(abs_path) or {})
+        # Submit every unique track, then store each as soon as its future
+        # completes. One slow track no longer holds back the cache writes of the
+        # rest of the batch, and a single worker crash fails only its own group
+        # (the pool is rebuilt for the next batch).
+        futures: dict[Any, tuple[str, bool, bool, str, list[Job]]] = {}
+        submit_failed = False
+        for target in targets:
+            abs_path, wf, wr, _fp, group_jobs = target
+            try:
+                fut = executor.submit(compute, abs_path, want_features=wf, want_rhythm=wr)
+            except Exception as e:  # noqa: BLE001 — pool is broken; fail this group
+                submit_failed = True
+                _assign(
+                    group_jobs,
+                    JobResult.failure(f"features worker pool failed: {e}"),
+                )
+                continue
+            futures[fut] = target
+
+        pool_failed = submit_failed
+        for fut in as_completed(futures):
+            abs_path, wf, wr, fp, group_jobs = futures[fut]
+            try:
+                res = fut.result()
+            except Exception as e:  # noqa: BLE001 — fail only this track
+                pool_failed = True
+                log.warning("features worker failed for %s: %s", abs_path, e)
+                _assign(
+                    group_jobs,
+                    JobResult.failure(f"{type(e).__name__}: {e}"),
+                )
+                continue
+            _assign(
+                group_jobs,
+                _store(group_jobs[0], abs_path, fp, wf, wr, res or {}),
+            )
+
+        if pool_failed:
+            _reset_executor()
         return out
 
     return handle
@@ -469,66 +579,86 @@ def make_structure_handler(
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
         out: dict[int, JobResult] = {}
-        targets: list[tuple[Job, str, str]] = []  # (job, abs_path, fingerprint)
-
-        for job in jobs:
-            vpath = job.path
-            if not vpath:
-                out[job.id] = JobResult.failure("job payload has no path", retry=False)
-                continue
-            fp, abs_path = _fingerprint_for(deps, vpath)
-            if abs_path is None:
-                out[job.id] = JobResult.failure("file not found", retry=False)
-                continue
-            if not fp:
-                out[job.id] = JobResult.failure("no fingerprint (is fpcalc installed?)")
-                continue
-            if deps.feature_cache.has(
-                "structure", fp, version=deps.structure_version
-            ):
+        candidates = _resolve_candidates(deps, jobs, out)
+        if not candidates:
+            return out
+        fps = list(dict.fromkeys(fp for _, _, fp in candidates))
+        presence = _presence_sets(
+            deps.feature_cache,
+            {"structure": deps.structure_version},
+            fps,
+        )
+        have = presence.get("structure", set())
+        grouped: dict[str, tuple[str, list[Job]]] = {}
+        for job, abs_path, fp in candidates:
+            if fp in have:
                 out[job.id] = JobResult.success(cached=True)
                 continue
-            targets.append((job, abs_path, fp))
+            entry = grouped.get(fp)
+            if entry is None:
+                grouped[fp] = (abs_path, [job])
+            else:
+                entry[1].append(job)
 
-        if not targets:
+        if not grouped:
             return out
+
+        def _store_group(
+            fp: str, group_jobs: list[Job], res: dict[str, Any]
+        ) -> None:
+            if res.get("error"):
+                result = JobResult.failure(str(res["error"]))
+            else:
+                blob = res.get("structure")
+                if blob is None:
+                    result = JobResult.failure("structure produced no result")
+                else:
+                    try:
+                        deps.feature_cache.put(
+                            "structure", fp, blob, version=deps.structure_version
+                        )
+                        result = JobResult.success()
+                    except Exception as e:
+                        result = JobResult.failure(f"cache write failed: {e}")
+            for job in group_jobs:
+                out[job.id] = result
 
         executor = _get_executor()
         if executor is None:
-            results = {abs_path: compute(abs_path) for _, abs_path, _ in targets}
-        else:
-            try:
-                futures = {
-                    executor.submit(compute, abs_path): abs_path
-                    for _, abs_path, _ in targets
-                }
-                results = {}
-                for fut in as_completed(futures):
-                    results[futures[fut]] = fut.result()
-            except Exception:
-                log.exception("structure worker pool failed")
-                _reset_executor()
-                for job, *_rest in targets:
-                    out[job.id] = JobResult.failure("structure worker pool failed")
-                return out
+            for fp, (abs_path, group_jobs) in grouped.items():
+                try:
+                    res = compute(abs_path)
+                except Exception as e:  # noqa: BLE001 — reported per group
+                    res = {"error": f"{type(e).__name__}: {e}"}
+                _store_group(fp, group_jobs, res or {})
+            return out
 
-        for job, abs_path, fp in targets:
-            res = results.get(abs_path) or {}
-            if res.get("error"):
-                out[job.id] = JobResult.failure(str(res["error"]))
-                continue
-            blob = res.get("structure")
-            if blob is None:
-                out[job.id] = JobResult.failure("structure produced no result")
-                continue
+        futures: dict[Any, tuple[str, str, list[Job]]] = {}
+        pool_failed = False
+        for fp, (abs_path, group_jobs) in grouped.items():
             try:
-                deps.feature_cache.put(
-                    "structure", fp, blob, version=deps.structure_version
-                )
-            except Exception as e:
-                out[job.id] = JobResult.failure(f"cache write failed: {e}")
+                fut = executor.submit(compute, abs_path)
+            except Exception as e:  # noqa: BLE001
+                pool_failed = True
+                result = JobResult.failure(f"structure worker pool failed: {e}")
+                for job in group_jobs:
+                    out[job.id] = result
                 continue
-            out[job.id] = JobResult.success()
+            futures[fut] = (fp, abs_path, group_jobs)
+        for fut in as_completed(futures):
+            fp, abs_path, group_jobs = futures[fut]
+            try:
+                res = fut.result()
+            except Exception as e:  # noqa: BLE001 — fail only this group
+                pool_failed = True
+                log.warning("structure worker failed for %s: %s", abs_path, e)
+                result = JobResult.failure(f"{type(e).__name__}: {e}")
+                for job in group_jobs:
+                    out[job.id] = result
+                continue
+            _store_group(fp, group_jobs, res or {})
+        if pool_failed:
+            _reset_executor()
         return out
 
     return handle
@@ -541,47 +671,49 @@ def make_maest_handler(
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
         out: dict[int, JobResult] = {}
-        targets: list[tuple[Job, str, str]] = []  # (job, abs_path, fingerprint)
+        candidates = _resolve_candidates(deps, jobs, out)
+        if not candidates:
+            return out
+        fps = list(dict.fromkeys(fp for _, _, fp in candidates))
+        versions = {
+            "maest": deps.maest_version,
+            "maest_excerpts": deps.maest_version,
+        }
+        if deps.layer7_enabled:
+            versions["maest_layer7"] = deps.maest_layer7_version
+        presence = _presence_sets(deps.feature_cache, versions, fps)
+        have_maest = presence.get("maest", set())
+        have_excerpts = presence.get("maest_excerpts", set())
+        have_layer7 = presence.get("maest_layer7", set())
 
-        for job in jobs:
-            vpath = job.path
-            if not vpath:
-                out[job.id] = JobResult.failure("job payload has no path", retry=False)
-                continue
-            fp, abs_path = _fingerprint_for(deps, vpath)
-            if abs_path is None:
-                out[job.id] = JobResult.failure("file not found", retry=False)
-                continue
-            if not fp:
-                out[job.id] = JobResult.failure("no fingerprint (is fpcalc installed?)")
-                continue
-            # A row counts as cached only when the pooled outputs *and* the
-            # per-excerpt vectors are present: excerpt vectors were added after the
-            # pooled pair shipped, so pre-existing rows must be re-analysed once.
-            # When genre_full layer-7 is active, the layer-7 blob is required too.
-            if deps.feature_cache.has(
-                "maest", fp, version=deps.maest_version
-            ) and deps.feature_cache.has(
-                "maest_excerpts", fp, version=deps.maest_version
-            ) and (
-                not deps.layer7_enabled
-                or deps.feature_cache.has(
-                    "maest_layer7", fp, version=deps.maest_layer7_version
-                )
-            ):
+        def _cached(fp: str) -> bool:
+            return (
+                fp in have_maest
+                and fp in have_excerpts
+                and (not deps.layer7_enabled or fp in have_layer7)
+            )
+
+        grouped: dict[str, tuple[str, list[Job]]] = {}
+        for job, abs_path, fp in candidates:
+            if _cached(fp):
                 out[job.id] = JobResult.success(cached=True)
                 continue
-            targets.append((job, abs_path, fp))
+            entry = grouped.get(fp)
+            if entry is None:
+                grouped[fp] = (abs_path, [job])
+            else:
+                entry[1].append(job)
 
-        if not targets:
+        if not grouped:
             return out
 
         if not deps.maest_mod.is_model_ready():
             deps.maest_mod.load_model()
         if not deps.maest_mod.is_model_ready():
             err = deps.maest_mod.load_error() or "MAEST model unavailable"
-            for job, _, _ in targets:
-                out[job.id] = JobResult.failure(err)
+            for _, group_jobs in grouped.values():
+                for job in group_jobs:
+                    out[job.id] = JobResult.failure(err)
             return out
 
         warns: dict[str, str] = {}
@@ -590,21 +722,27 @@ def make_maest_handler(
             warns[path] = message
 
         results = deps.maest_mod.analyze_batch(
-            [abs_path for _, abs_path, _ in targets],
+            [abs_path for abs_path, _ in grouped.values()],
             on_decode_warning=_warn,
             max_batch=max(1, batch_size * 3),
         )
         _relay_warnings(deps, warns)
 
-        for job, abs_path, fp in targets:
+        def _assign(group_jobs: Sequence[Job], result: JobResult) -> None:
+            for job in group_jobs:
+                out[job.id] = result
+
+        for fp, (abs_path, group_jobs) in grouped.items():
             analysis = results.get(abs_path)
             if analysis is None:
-                out[job.id] = JobResult.failure("MAEST produced no embedding")
+                _assign(group_jobs, JobResult.failure("MAEST produced no embedding"))
                 continue
             # A successful result always carries layer-7 (the hook raises rather
             # than degrades); if it is somehow absent, requeue the same job.
             if deps.layer7_enabled and analysis.layer7 is None:
-                out[job.id] = JobResult.failure("MAEST produced no layer-7 vector")
+                _assign(
+                    group_jobs, JobResult.failure("MAEST produced no layer-7 vector")
+                )
                 continue
             try:
                 deps.feature_cache.put_maest(
@@ -619,9 +757,12 @@ def make_maest_handler(
                     layer7_version=deps.maest_layer7_version,
                 )
             except Exception as e:
-                out[job.id] = JobResult.failure(f"cache write failed: {e}")
+                _assign(group_jobs, JobResult.failure(f"cache write failed: {e}"))
                 continue
-            out[job.id] = JobResult.success(excerpts=analysis.num_excerpts)
+            _assign(
+                group_jobs,
+                JobResult.success(excerpts=analysis.num_excerpts),
+            )
         return out
 
     return handle
@@ -639,36 +780,35 @@ def make_mert_handler(
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
         out: dict[int, JobResult] = {}
-        targets: list[tuple[Job, str, str]] = []  # (job, abs_path, fingerprint)
-
-        for job in jobs:
-            vpath = job.path
-            if not vpath:
-                out[job.id] = JobResult.failure("job payload has no path", retry=False)
-                continue
-            fp, abs_path = _fingerprint_for(deps, vpath)
-            if abs_path is None:
-                out[job.id] = JobResult.failure("file not found", retry=False)
-                continue
-            if not fp:
-                out[job.id] = JobResult.failure("no fingerprint (is fpcalc installed?)")
-                continue
-            if deps.feature_cache.has(
-                "mert_l19", fp, version=deps.mert_version
-            ):
+        candidates = _resolve_candidates(deps, jobs, out)
+        if not candidates:
+            return out
+        fps = list(dict.fromkeys(fp for _, _, fp in candidates))
+        presence = _presence_sets(
+            deps.feature_cache, {"mert_l19": deps.mert_version}, fps
+        )
+        have = presence.get("mert_l19", set())
+        grouped: dict[str, tuple[str, list[Job]]] = {}
+        for job, abs_path, fp in candidates:
+            if fp in have:
                 out[job.id] = JobResult.success(cached=True)
                 continue
-            targets.append((job, abs_path, fp))
+            entry = grouped.get(fp)
+            if entry is None:
+                grouped[fp] = (abs_path, [job])
+            else:
+                entry[1].append(job)
 
-        if not targets:
+        if not grouped:
             return out
 
         if not deps.mert_mod.is_model_ready():
             deps.mert_mod.load_model()
         if not deps.mert_mod.is_model_ready():
             err = deps.mert_mod.load_error() or "MERT model unavailable"
-            for job, _, _ in targets:
-                out[job.id] = JobResult.failure(err)
+            for _, group_jobs in grouped.values():
+                for job in group_jobs:
+                    out[job.id] = JobResult.failure(err)
             return out
 
         warns: dict[str, str] = {}
@@ -677,25 +817,26 @@ def make_mert_handler(
             warns[path] = message
 
         results = deps.mert_mod.analyze_batch(
-            [abs_path for _, abs_path, _ in targets],
+            [abs_path for abs_path, _ in grouped.values()],
             on_decode_warning=_warn,
             max_batch=max(1, batch_size * 3),
         )
         _relay_warnings(deps, warns)
 
-        for job, abs_path, fp in targets:
+        for fp, (abs_path, group_jobs) in grouped.items():
             vec = results.get(abs_path)
             if vec is None:
-                out[job.id] = JobResult.failure("MERT produced no embedding")
-                continue
-            try:
-                deps.feature_cache.put(
-                    "mert_l19", fp, vec, version=deps.mert_version
-                )
-            except Exception as e:
-                out[job.id] = JobResult.failure(f"cache write failed: {e}")
-                continue
-            out[job.id] = JobResult.success()
+                result = JobResult.failure("MERT produced no embedding")
+            else:
+                try:
+                    deps.feature_cache.put(
+                        "mert_l19", fp, vec, version=deps.mert_version
+                    )
+                    result = JobResult.success()
+                except Exception as e:
+                    result = JobResult.failure(f"cache write failed: {e}")
+            for job in group_jobs:
+                out[job.id] = result
         return out
 
     return handle
@@ -713,36 +854,41 @@ def make_clap_handler(
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
         out: dict[int, JobResult] = {}
-        targets: list[tuple[Job, str, str]] = []  # (job, abs_path, fingerprint)
-
-        for job in jobs:
-            vpath = job.path
-            if not vpath:
-                out[job.id] = JobResult.failure("job payload has no path", retry=False)
-                continue
-            fp, abs_path = _fingerprint_for(deps, vpath)
-            if abs_path is None:
-                out[job.id] = JobResult.failure("file not found", retry=False)
-                continue
-            if not fp:
-                out[job.id] = JobResult.failure("no fingerprint (is fpcalc installed?)")
-                continue
-            if deps.feature_cache.has("clap", fp, version=deps.clap_version) and (
-                deps.feature_cache.has("clap_segments", fp, version=deps.clap_version)
-            ):
+        candidates = _resolve_candidates(deps, jobs, out)
+        if not candidates:
+            return out
+        fps = list(dict.fromkeys(fp for _, _, fp in candidates))
+        presence = _presence_sets(
+            deps.feature_cache,
+            {
+                "clap": deps.clap_version,
+                "clap_segments": deps.clap_version,
+            },
+            fps,
+        )
+        have_clap = presence.get("clap", set())
+        have_segments = presence.get("clap_segments", set())
+        grouped: dict[str, tuple[str, list[Job]]] = {}
+        for job, abs_path, fp in candidates:
+            if fp in have_clap and fp in have_segments:
                 out[job.id] = JobResult.success(cached=True)
                 continue
-            targets.append((job, abs_path, fp))
+            entry = grouped.get(fp)
+            if entry is None:
+                grouped[fp] = (abs_path, [job])
+            else:
+                entry[1].append(job)
 
-        if not targets:
+        if not grouped:
             return out
 
         if not deps.clap_mod.is_model_ready():
             deps.clap_mod.load_model()
         if not deps.clap_mod.is_model_ready():
             err = deps.clap_mod.load_error() or "CLAP model unavailable"
-            for job, _, _ in targets:
-                out[job.id] = JobResult.failure(err)
+            for _, group_jobs in grouped.values():
+                for job in group_jobs:
+                    out[job.id] = JobResult.failure(err)
             return out
 
         warns: dict[str, str] = {}
@@ -751,31 +897,33 @@ def make_clap_handler(
             warns[path] = message
 
         results = deps.clap_mod.analyze_batch_segments(
-            [abs_path for _, abs_path, _ in targets],
+            [abs_path for abs_path, _ in grouped.values()],
             on_decode_warning=_warn,
             max_batch=max(1, batch_size * deps.clap_mod.NUM_SEGMENTS),
         )
         _relay_warnings(deps, warns)
 
-        for job, abs_path, fp in targets:
+        for fp, (abs_path, group_jobs) in grouped.items():
             entry = results.get(abs_path)
             if entry is None:
-                out[job.id] = JobResult.failure("CLAP produced no embedding")
-                continue
-            seg_vecs, seg_positions = entry
-            mean = np.mean(seg_vecs, axis=0).astype(np.float32)
-            try:
-                deps.feature_cache.put("clap", fp, mean, version=deps.clap_version)
-                deps.feature_cache.put(
-                    "clap_segments", fp, seg_vecs, version=deps.clap_version
-                )
-                deps.feature_cache.put(
-                    "clap_segment_pos", fp, seg_positions, version=deps.clap_version
-                )
-            except Exception as e:
-                out[job.id] = JobResult.failure(f"cache write failed: {e}")
-                continue
-            out[job.id] = JobResult.success()
+                result = JobResult.failure("CLAP produced no embedding")
+            else:
+                seg_vecs, seg_positions = entry
+                mean = np.mean(seg_vecs, axis=0).astype(np.float32)
+                try:
+                    _cache_put_many(
+                        deps.feature_cache,
+                        [
+                            ("clap", fp, mean, deps.clap_version),
+                            ("clap_segments", fp, seg_vecs, deps.clap_version),
+                            ("clap_segment_pos", fp, seg_positions, deps.clap_version),
+                        ],
+                    )
+                    result = JobResult.success()
+                except Exception as e:
+                    result = JobResult.failure(f"cache write failed: {e}")
+            for job in group_jobs:
+                out[job.id] = result
         return out
 
     return handle
@@ -1264,14 +1412,18 @@ def train_supervised(
     _progress("projecting", 0, len(paths))
     fp_by_path = {t["path"]: t.get("fingerprint") for t in infos}
     written = 0
+    batch: list[tuple[str, str, Any, int]] = []
     for i, path in enumerate(paths):
         fp = fp_by_path.get(path)
         if not fp:
             continue
-        deps.feature_cache.put("supervised", fp, projected[i], version=run_id)
+        batch.append(("supervised", fp, projected[i], run_id))
         written += 1
-        if written % 500 == 0:
+        if len(batch) >= 500:
+            _cache_put_many(deps.feature_cache, batch)
+            batch.clear()
             _progress("projecting", written, len(paths))
+    _cache_put_many(deps.feature_cache, batch)
     _progress("projecting", written, len(paths))
 
     stats = dict(result["stats"])
@@ -1341,12 +1493,17 @@ def project_supervised_missing(
 
     z = supervised_mod.project(head, mat[todo])
     written = 0
+    batch: list[tuple[str, str, Any, int]] = []
     for k, i in enumerate(todo):
         fp = fps[i]
         if not fp:
             continue
-        deps.feature_cache.put("supervised", fp, z[k], version=version)
+        batch.append(("supervised", fp, z[k], version))
         written += 1
+        if len(batch) >= 1000:
+            _cache_put_many(deps.feature_cache, batch)
+            batch.clear()
+    _cache_put_many(deps.feature_cache, batch)
     if written:
         log.info(
             "Supervised: projected %d new track(s) with run %d", written, version
@@ -1842,6 +1999,108 @@ def undo_fanout_supervised(deps: AnalysisDeps) -> dict[str, Any]:
 # ──────────────────────────────────────────────────────────────
 
 
+def _presence_sets(
+    feature_cache: Any,
+    source_versions: dict[str, int],
+    fingerprints: Sequence[str],
+) -> dict[str, set[str]]:
+    """Which fingerprints have rows per source, using presence-only reads.
+
+    Real :class:`FeatureCache` answers one batched query; test fakes that only
+    implement ``get_all`` fall back to it so their contracts stay unchanged.
+    """
+    if not source_versions:
+        return {}
+    fps = list(fingerprints)
+    if not fps:
+        return {source: set() for source in source_versions}
+    presence = getattr(feature_cache, "presence", None)
+    if callable(presence):
+        try:
+            raw = presence(dict(source_versions), fps)
+            return {
+                source: set((raw.get(source) or {}).keys())
+                for source in source_versions
+            }
+        except Exception:
+            log.debug("FeatureCache.presence failed; falling back to get_all", exc_info=True)
+    out: dict[str, set[str]] = {}
+    getter = getattr(feature_cache, "get_all", None)
+    if callable(getter):
+        for source, version in source_versions.items():
+            try:
+                out[source] = set(getter(source, fps, version=version).keys())
+            except Exception:
+                out[source] = set()
+        return out
+    has_fn = getattr(feature_cache, "has", None)
+    if callable(has_fn):
+        for source, version in source_versions.items():
+            out[source] = {
+                fp for fp in fps if has_fn(source, fp, version=version)
+            }
+    else:
+        out = {source: set() for source in source_versions}
+    return out
+
+
+#: Per-track kinds whose cached vectors feed clustering.
+CLUSTER_INPUT_KINDS: tuple[str, ...] = (
+    KIND_FEATURES,
+    KIND_MAEST,
+    KIND_MERT,
+    KIND_CLAP,
+)
+
+#: Kinds whose cached vectors feed the supervised head's input recipe.
+SUPERVISED_INPUT_KINDS: tuple[str, ...] = (
+    KIND_FEATURES,
+    KIND_MAEST,
+    KIND_CLAP,
+)
+
+
+def _all_idle(stats_by_kind: dict[str, Any], kinds: Sequence[str]) -> bool:
+    return all(
+        (stats_by_kind.get(kind) is None or stats_by_kind[kind].outstanding == 0)
+        for kind in kinds
+    )
+
+
+def should_enqueue_cluster(kind: str, stats_by_kind: dict[str, Any]) -> bool:
+    """Whether a drained *kind* is the point to start (or re-run) clustering.
+
+    Clustering consumes every per-track vector block, so waiting until the last
+    producer drains avoids re-clustering (and re-warming five layouts) on each
+    intermediate drain with a half-populated cache. Metadata-only stages
+    (``structure``/``scan``) are not clustering inputs and never trigger it.
+    """
+    if kind == KIND_SUPERVISED:
+        return True
+    if kind not in CLUSTER_INPUT_KINDS:
+        return False
+    return _all_idle(stats_by_kind, CLUSTER_INPUT_KINDS)
+
+
+
+
+
+def should_enqueue_supervised(
+    kind: str, stats_by_kind: dict[str, Any]
+) -> bool:
+    """Whether a drained *kind* is the point for the first auto-trained head.
+
+    The head's input is MAEST + rhythm + CLAP; training while any of those is
+    still running would bake a missing block into the input recipe and force a
+    later manual retrain.
+    """
+    if kind not in SUPERVISED_INPUT_KINDS:
+        return False
+    if stats_by_kind.get(kind) is not None and stats_by_kind[kind].outstanding > 0:
+        return False
+    return _all_idle(stats_by_kind, SUPERVISED_INPUT_KINDS)
+
+
 def enqueue_library_work(
     queue: JobQueue,
     infos: list[dict[str, Any]],
@@ -1873,57 +2132,41 @@ def enqueue_library_work(
     queued: dict[str, int] = {}
 
     fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
-    have_maest = (
-        set(fc.get_all("maest", fps, version=deps.maest_version))
-        if KIND_MAEST in kinds
-        else set()
-    )
-    # Excerpt vectors shipped after the pooled MAEST pair, so a track can be
-    # "analysed" yet still lack them; the queue re-runs it once to backfill.
-    have_excerpts = (
-        set(fc.get_all("maest_excerpts", fps, version=deps.maest_version))
-        if KIND_MAEST in kinds
-        else set()
-    )
-    # Layer-7 shipped after the pooled pair too; when genre_full is active a row
-    # missing it is re-queued on the same MAEST job (single-pass capture).
-    have_maest_layer7 = (
-        set(fc.get_all("maest_layer7", fps, version=deps.maest_layer7_version))
-        if KIND_MAEST in kinds and deps.layer7_enabled
-        else set()
-    )
-    have_mert = (
-        set(fc.get_all("mert_l19", fps, version=deps.mert_version))
-        if KIND_MERT in kinds and deps.mert_enabled
-        else set()
-    )
-    have_rhythm = (
-        set(fc.get_all("rhythm", fps, version=deps.rhythm_version))
-        if KIND_FEATURES in kinds
-        else set()
-    )
-    have_feats = (
-        set(fc.get_all("features", fps, version=deps.features_version))
-        if KIND_FEATURES in kinds
-        else set()
-    )
-    have_clap = (
-        set(fc.get_all("clap", fps, version=deps.clap_version))
-        if KIND_CLAP in kinds
-        else set()
-    )
-    # Segment vectors shipped after the pooled CLAP mean, so a track can be
-    # "analysed" yet still lack them; the queue re-runs it once to backfill.
-    have_clap_segments = (
-        set(fc.get_all("clap_segments", fps, version=deps.clap_version))
-        if KIND_CLAP in kinds
-        else set()
-    )
-    have_structure = (
-        set(fc.get_all("structure", fps, version=deps.structure_version))
-        if KIND_STRUCTURE in kinds
-        else set()
-    )
+    # Presence-only: we only test membership. The old per-source ``get_all``
+    # decoded every blob (including the 2304-D layer-7 and CLAP vectors) into the
+    # LRU just to check keys, on every keep-warm/backfill enqueue.
+    wanted_versions: dict[str, int] = {}
+    if KIND_FEATURES in kinds:
+        wanted_versions["rhythm"] = deps.rhythm_version
+        wanted_versions["features"] = deps.features_version
+    if KIND_MAEST in kinds:
+        wanted_versions["maest"] = deps.maest_version
+        # Excerpt vectors shipped after the pooled MAEST pair, so a track can be
+        # "analysed" yet still lack them; the queue re-runs it once to backfill.
+        wanted_versions["maest_excerpts"] = deps.maest_version
+        # Layer-7 shipped after the pooled pair too; when genre_full is active a
+        # row missing it is re-queued on the same MAEST job (single-pass capture).
+        if deps.layer7_enabled:
+            wanted_versions["maest_layer7"] = deps.maest_layer7_version
+    if KIND_MERT in kinds and deps.mert_enabled:
+        wanted_versions["mert_l19"] = deps.mert_version
+    if KIND_CLAP in kinds:
+        wanted_versions["clap"] = deps.clap_version
+        # Segment vectors shipped after the pooled CLAP mean, so a track can be
+        # "analysed" yet still lack them; the queue re-runs it once to backfill.
+        wanted_versions["clap_segments"] = deps.clap_version
+    if KIND_STRUCTURE in kinds:
+        wanted_versions["structure"] = deps.structure_version
+    presence = _presence_sets(fc, wanted_versions, fps)
+    have_maest = presence.get("maest", set())
+    have_excerpts = presence.get("maest_excerpts", set())
+    have_maest_layer7 = presence.get("maest_layer7", set())
+    have_mert = presence.get("mert_l19", set())
+    have_rhythm = presence.get("rhythm", set())
+    have_feats = presence.get("features", set())
+    have_clap = presence.get("clap", set())
+    have_clap_segments = presence.get("clap_segments", set())
+    have_structure = presence.get("structure", set())
 
     if KIND_SCAN in kinds:
         items = [(t["path"], {"path": t["path"]}) for t in infos]

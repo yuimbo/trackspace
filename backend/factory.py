@@ -130,6 +130,8 @@ class TrackspaceBlueprintDeps:
     mert_enabled: bool
     rhythm_version: int
     structure_version: int
+    #: Queue a re-cluster after a path-set change (move/rename/root change).
+    on_library_changed: Callable[[], None] | None = None
 
 
 def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
@@ -174,6 +176,8 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             feature_cache=deps.feature_cache,
             embedding_version=deps.embedding_version,
             build_track_infos_fn=deps.build_track_infos_fn,
+            track_infos_cached=deps.track_infos_cached,
+            library_mtime_signature=deps.library_mtime_signature,
         )
     )
     app.register_blueprint(
@@ -238,6 +242,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             track_cache=deps.track_cache,
             dir_color_fn=deps.dir_color_fn,
             dir_anchors_fn=deps.dir_anchors_fn,
+            on_library_changed=deps.on_library_changed,
         )
     )
     app.register_blueprint(
@@ -260,6 +265,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             sse_response=deps.sse_response,
             maest_mod=deps.maest_mod,
             genre_full_enabled=deps.genre_full_enabled,
+            embeddings_mod=deps.embeddings_mod,
         )
     )
     app.register_blueprint(

@@ -36,6 +36,13 @@ via the MAEST checkpoint fingerprint (see ``maest.reconcile_checkpoint``).
 ``mert_l19`` is the pooled 1024-D MERT layer-19 vector, produced by an
 independent encoder (``backend.embeddings.mert``) and versioned by its own
 ``mert_version`` column.
+
+Large vector sources (``clap``, ``clap_segments``, ``maest_layer7``,
+``mert_l19``) are stored as float16 blobs and decoded back to float32 on read
+(parity: cosine ≥ 0.999999, max abs error ≤ 0.02 on the real cache; layout/search
+ranking unchanged). Changing a source's storage encoding is a version change, so
+each converted source carries a bumped version constant. Small or shared-version
+sources stay float32 — see ``audio_pipeline.md`` → *Independent versioning*.
 """
 
 import hashlib
@@ -45,6 +52,7 @@ import os
 import sqlite3
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -60,12 +68,18 @@ _LAYOUT_KEEP = 32
 
 #: Persisted fitted t-SNE embeddings kept on disk, keyed by vector config. The
 #: in-process fit cache dies with the process, so without this a restart refits
-#: every lens (~20 s each) even though the layout coordinates are already cached.
-_TSNE_FIT_KEEP = 8
+#: every lens even though the layout coordinates are already cached. Six matches
+#: the prefetched lenses (``PROJECTION_LENSES`` + ``genre_full``), so one prefetch
+#: sweep keeps a fit for every warmed 2-D lens without hoarding stale config keys
+#: (each row is ~68 MB uncompressed).
+_TSNE_FIT_KEEP = 6
 
 #: Blob magic + format version. An unreadable or older blob reads as a miss, so a
 #: library upgrade simply refits instead of loading an incompatible pickle.
+#: ``TSF1`` is a raw pickle; ``TSF2`` is the same payload deflated (zlib level 1,
+#: ~59% of raw bytes) and still read-compatible with existing ``TSF1`` rows.
 _TSNE_FIT_MAGIC = b"TSF1"
+_TSNE_FIT_MAGIC_ZLIB = b"TSF2"
 
 #: Bounded memo for :meth:`FeatureCache.presence`. Keyed on the write epoch plus
 #: the source versions and a fingerprint-set digest, so any row mutation or
@@ -95,6 +109,9 @@ class _SourceSpec:
     purge_cols: tuple[str, ...] = ()
     purge_prefixes: tuple[str, ...] = ()
     count_cols: tuple[str, ...] = ()
+    #: On-disk blob dtype. ``"float16"`` halves blob bytes; reads always decode
+    #: back to float32 so the public API and the in-memory LRU stay float32.
+    storage_dtype: str = "float32"
 
     @property
     def null_cols(self) -> tuple[str, ...]:
@@ -113,11 +130,15 @@ class _SourceSpec:
 #: projection, clustering and coverage; ``structure`` is metadata-only and is not a
 #: clustering/projection source.
 _SOURCES: dict[str, _SourceSpec] = {
-    "clap": _SourceSpec("clap_embedding", "version", "clap:"),
+    "clap": _SourceSpec(
+        "clap_embedding", "version", "clap:", storage_dtype="float16"
+    ),
     #: Per-segment CLAP vectors (flat ``(n_segments, dim)``); shares the CLAP
     #: version column so bumping the encoder blanks both. Read back by
     #: ``/api/search`` to rank a query against the individual sections.
-    "clap_segments": _SourceSpec("clap_segments", "version", "clapseg:"),
+    "clap_segments": _SourceSpec(
+        "clap_segments", "version", "clapseg:", storage_dtype="float16"
+    ),
     #: Segment centre as a fraction of track duration, parallel to
     #: ``clap_segments`` rows; shares the CLAP version column.
     "clap_segment_pos": _SourceSpec("clap_segment_pos", "version", "clapsegpos:"),
@@ -138,10 +159,17 @@ _SOURCES: dict[str, _SourceSpec] = {
     #: version column (single-pass capture is independent of the pooled pair) but
     #: coupled to the MAEST family through the checkpoint fingerprint so a changed
     #: checkpoint invalidates it together with ``maest``, never one alone.
-    "maest_layer7": _SourceSpec("maest_layer7", "maest_layer7_version", "maestl7:"),
+    "maest_layer7": _SourceSpec(
+        "maest_layer7",
+        "maest_layer7_version",
+        "maestl7:",
+        storage_dtype="float16",
+    ),
     "rhythm": _SourceSpec("rhythm", "rhythm_version", "rhythm:"),
     #: Pooled 1024-D MERT layer-19 vector from the independent MERT encoder.
-    "mert_l19": _SourceSpec("mert_l19", "mert_version", "mertl19:"),
+    "mert_l19": _SourceSpec(
+        "mert_l19", "mert_version", "mertl19:", storage_dtype="float16"
+    ),
     #: Folder-supervised projection output. Versioned by training-run id, so a
     #: retrain rewrites every row under a new version and old rows read absent.
     "supervised": _SourceSpec("supervised_embedding", "supervised_version", "sup:"),
@@ -153,6 +181,20 @@ _SOURCES: dict[str, _SourceSpec] = {
 #: ``clap_embedding`` is NOT NULL, so writing another source to a new row pads
 #: it with an empty blob.
 _CLAP_PAD = b""
+
+
+def _encode_blob(spec: _SourceSpec, arr: np.ndarray) -> bytes:
+    """Serialise a float32 *arr* in *spec*'s on-disk storage dtype."""
+    if spec.storage_dtype == "float32":
+        return arr.tobytes()
+    return arr.astype(spec.storage_dtype).tobytes()
+
+
+def _decode_blob(spec: _SourceSpec, blob: bytes) -> np.ndarray:
+    """Decode a stored blob back to a writable float32 array."""
+    if spec.storage_dtype == "float32":
+        return np.frombuffer(blob, dtype=np.float32).copy()
+    return np.frombuffer(blob, dtype=spec.storage_dtype).astype(np.float32)
 
 
 class FeatureCache:
@@ -304,6 +346,9 @@ class FeatureCache:
     def _conn(self) -> ClosingConnection:
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
+        # The feature cache is rebuildable; NORMAL avoids a full fsync per commit
+        # while keeping WAL consistency (matches JobQueue).
+        conn.execute("PRAGMA synchronous=NORMAL")
         # Writers (analysis workers + request threads) serialise on the WAL write
         # lock; wait rather than raising "database is locked" and silently
         # dropping a put(). Matches JobQueue.
@@ -596,7 +641,12 @@ class FeatureCache:
             return None
         if row is None or not row[0]:
             return None
-        blob = bytes(row[0])
+        blob = row[0]
+        if blob.startswith(_TSNE_FIT_MAGIC_ZLIB):
+            try:
+                return zlib.decompress(blob[len(_TSNE_FIT_MAGIC_ZLIB) :])
+            except Exception:
+                return None
         if not blob.startswith(_TSNE_FIT_MAGIC):
             return None
         return blob[len(_TSNE_FIT_MAGIC) :]
@@ -605,12 +655,13 @@ class FeatureCache:
         """Persist a fitted t-SNE *blob* under *config_key* (best-effort)."""
         if not config_key or not blob:
             return
+        compressed = _TSNE_FIT_MAGIC_ZLIB + zlib.compress(blob, 1)
         self._put_keyed(
             "tsne_fit_cache",
             "config_key",
             config_key,
             ("blob",),
-            (_TSNE_FIT_MAGIC + bytes(blob),),
+            (compressed,),
             _TSNE_FIT_KEEP,
         )
 
@@ -679,7 +730,7 @@ class FeatureCache:
             return None
         if row is None or row[0] is None:
             return None
-        arr = np.frombuffer(row[0], dtype=np.float32).copy()
+        arr = _decode_blob(spec, row[0])
         with self._lock:
             self._lru_put(key, arr)
         return arr
@@ -687,28 +738,47 @@ class FeatureCache:
     def put(
         self, source: str, fingerprint: str, vec: np.ndarray, version: int = 0
     ) -> None:
-        spec = self._spec(source)
-        arr = np.asarray(vec, dtype=np.float32)
-        cols = ["fingerprint", spec.blob_col, spec.version_col]
-        vals: list = [fingerprint, arr.tobytes(), version]
-        if spec.blob_col != "clap_embedding":
-            cols.insert(1, "clap_embedding")
-            vals.insert(1, _CLAP_PAD)
-        sql = (
-            f"INSERT INTO audio_features ({', '.join(cols)}) "
-            f"VALUES ({', '.join('?' for _ in cols)}) "
-            f"ON CONFLICT(fingerprint) DO UPDATE SET "
-            f"{spec.blob_col}=excluded.{spec.blob_col}, "
-            f"{spec.version_col}=excluded.{spec.version_col}"
-        )
+        self.put_many([(source, fingerprint, vec, version)])
+
+    def put_many(
+        self, entries: Sequence[tuple[str, str, np.ndarray, int]]
+    ) -> None:
+        """Write several source rows in one connection/transaction.
+
+        Batch handlers (CLAP writes three sources per track; supervised training
+        writes a row per track) otherwise pay a connection open + commit per row.
+        The write epoch advances once per batch so the ``presence()`` memo is not
+        invalidated after every single row.
+        """
+        prepared: list[tuple[_SourceSpec, str, np.ndarray, str, list]] = []
+        for source, fingerprint, vec, version in entries:
+            spec = self._spec(source)
+            arr = np.asarray(vec, dtype=np.float32)
+            cols = ["fingerprint", spec.blob_col, spec.version_col]
+            vals: list = [fingerprint, _encode_blob(spec, arr), version]
+            if spec.blob_col != "clap_embedding":
+                cols.insert(1, "clap_embedding")
+                vals.insert(1, _CLAP_PAD)
+            sql = (
+                f"INSERT INTO audio_features ({', '.join(cols)}) "
+                f"VALUES ({', '.join('?' for _ in cols)}) "
+                f"ON CONFLICT(fingerprint) DO UPDATE SET "
+                f"{spec.blob_col}=excluded.{spec.blob_col}, "
+                f"{spec.version_col}=excluded.{spec.version_col}"
+            )
+            prepared.append((spec, fingerprint, arr, sql, vals))
+        if not prepared:
+            return
         try:
             with self._conn() as conn:
-                conn.execute(sql, vals)
+                for _spec_, _fp, _arr, sql, vals in prepared:
+                    conn.execute(sql, vals)
         except Exception:
             return
         with self._lock:
             self._write_epoch += 1
-            self._lru_put(spec.lru_prefix + fingerprint, arr.astype(np.float32))
+            for spec, fingerprint, arr, _sql, _vals in prepared:
+                self._lru_put(spec.lru_prefix + fingerprint, arr)
 
     def has(self, source: str, fingerprint: str, version: int = 0) -> bool:
         spec = self._spec(source)
@@ -755,7 +825,7 @@ class FeatureCache:
                         for fp, blob in rows:
                             if blob is None:
                                 continue
-                            arr = np.frombuffer(blob, dtype=np.float32).copy()
+                            arr = _decode_blob(spec, blob)
                             result[fp] = arr
                             with self._lock:
                                 self._lru_put(spec.lru_prefix + fp, arr)
@@ -989,7 +1059,7 @@ class FeatureCache:
             set_clause += ", maest_excerpts=excluded.maest_excerpts"
         if l7_arr is not None:
             cols.insert(4, "maest_layer7")
-            vals.insert(4, l7_arr.tobytes())
+            vals.insert(4, _encode_blob(self._spec("maest_layer7"), l7_arr))
             cols.insert(5, "maest_layer7_version")
             vals.insert(
                 5,
@@ -1012,9 +1082,9 @@ class FeatureCache:
             return
         with self._lock:
             self._write_epoch += 1
-            self._lru_put("maest:" + fingerprint, emb_arr.astype(np.float32))
-            self._lru_put("maestlog:" + fingerprint, log_arr.astype(np.float32))
+            self._lru_put("maest:" + fingerprint, emb_arr)
+            self._lru_put("maestlog:" + fingerprint, log_arr)
             if exc_arr is not None:
-                self._lru_put("maestexc:" + fingerprint, exc_arr.reshape(-1).astype(np.float32))
+                self._lru_put("maestexc:" + fingerprint, exc_arr.reshape(-1))
             if l7_arr is not None:
-                self._lru_put("maestl7:" + fingerprint, l7_arr.reshape(-1).astype(np.float32))
+                self._lru_put("maestl7:" + fingerprint, l7_arr.reshape(-1))

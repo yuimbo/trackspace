@@ -176,12 +176,13 @@ def eligible_paths_for_projection(
     demanding all of them would needlessly hide partially analysed tracks.
     """
     need = tuple(s for s in (required if required is not None else sources) if s in sources)
+    present = tuple(maps.for_source(s) for s in need)
     out: list[str] = []
     for t in infos:
         fp = t.get("fingerprint")
         if not fp:
             continue
-        if all(fp in maps.for_source(s) for s in need):
+        if all(fp in source_map for source_map in present):
             out.append(t["path"])
     out.sort()
     return out

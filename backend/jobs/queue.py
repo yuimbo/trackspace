@@ -155,6 +155,7 @@ class JobQueue:
         self._stats_memo: dict[tuple, tuple[int, float, object]] = {}
         self._progress: dict[str, _Progress] = {}
         self._stage: dict[str, _StageProgress] = {}
+        self._prioritize_memo: dict[tuple[str, int], tuple[int, frozenset[str]]] = {}
         self._init_db()
 
     # ── plumbing ──────────────────────────────────────────────
@@ -205,6 +206,11 @@ class JobQueue:
         with self._lock:
             return self._epoch
 
+    @property
+    def lease_seconds(self) -> float:
+        """Lease length used by :meth:`claim` (workers heartbeat at a fraction)."""
+        return self._lease_seconds
+
     def _stats_memoized(self, key: tuple, compute: Any) -> Any:
         """Return *compute()*'s result, memoised per queue epoch.
 
@@ -252,12 +258,15 @@ class JobQueue:
         """
         now = time.time()
         attempts_cap = self._max_attempts if max_attempts is None else int(max_attempts)
+        items = list(items)
         rows = [
             (kind, key, json.dumps(payload or {}), priority, attempts_cap, now, now)
             for key, payload in items
         ]
         if not rows:
             return 0
+        payload_by_key = {key: payload for _kind, key, payload, *_rest in rows}
+        keys = [key for _kind, key, *_rest in rows]
 
         inserted = 0
         with self._conn() as conn:
@@ -274,10 +283,9 @@ class JobQueue:
             inserted = cur.rowcount or 0
 
             if requeue_terminal:
-                keys = [key for key, _ in items] if isinstance(items, list) else [r[1] for r in rows]
                 states = ("done", "failed") if requeue_failed else ("done",)
                 revived = self._reset_keys(
-                    conn, kind, keys, now, priority, attempts_cap, states
+                    conn, kind, keys, payload_by_key, now, priority, attempts_cap, states
                 )
                 inserted += revived
 
@@ -290,29 +298,55 @@ class JobQueue:
         conn: sqlite3.Connection,
         kind: str,
         keys: Sequence[str],
+        payload_by_key: dict[str, str],
         now: float,
         priority: int,
         attempts_cap: int,
         states: Sequence[str],
     ) -> int:
-        """Move terminal rows back to pending. Caller holds the transaction."""
+        """Move terminal rows back to pending with the new payload.
+
+        Caller holds the transaction. Reviving refreshes ``payload`` too: a
+        singleton row (e.g. ``supervise`` with a folder selection) that completed
+        previously must run with the newly requested arguments, not the stale ones.
+        """
         if not states:
             return 0
         state_placeholders = ",".join("?" for _ in states)
         total = 0
         for chunk_start in range(0, len(keys), 500):
-            chunk = keys[chunk_start : chunk_start + 500]
+            chunk = list(keys[chunk_start : chunk_start + 500])
             placeholders = ",".join("?" for _ in chunk)
-            cur = conn.execute(
+            terminal = [
+                r[0]
+                for r in conn.execute(
+                    f"SELECT dedupe_key FROM jobs WHERE kind=? AND dedupe_key IN ({placeholders}) "
+                    f"AND state IN ({state_placeholders})",
+                    [kind, *chunk, *states],
+                ).fetchall()
+            ]
+            if not terminal:
+                continue
+            cur = conn.executemany(
                 f"""
                 UPDATE jobs
                    SET state='pending', attempts=0, last_error=NULL,
                        lease_owner=NULL, lease_expires=NULL,
-                       priority=?, max_attempts=?, updated_at=?
-                 WHERE kind=? AND dedupe_key IN ({placeholders})
-                   AND state IN ({state_placeholders})
+                       priority=?, max_attempts=?, payload=?, updated_at=?
+                 WHERE kind=? AND dedupe_key=? AND state IN ({state_placeholders})
                 """,
-                [priority, attempts_cap, now, kind, *chunk, *states],
+                [
+                    (
+                        priority,
+                        attempts_cap,
+                        payload_by_key.get(key, "{}"),
+                        now,
+                        kind,
+                        key,
+                        *states,
+                    )
+                    for key in terminal
+                ],
             )
             total += cur.rowcount or 0
         return total
@@ -325,6 +359,12 @@ class JobQueue:
         """
         if not dedupe_keys:
             return 0
+        wanted = frozenset(str(k) for k in dedupe_keys)
+        memo_key = (kind, int(priority))
+        with self._lock:
+            hit = self._prioritize_memo.get(memo_key)
+            if hit is not None and hit[0] == self._epoch and hit[1] == wanted:
+                return 0
         now = time.time()
         changed = 0
         with self._conn() as conn:
@@ -343,6 +383,13 @@ class JobQueue:
                 changed += cur.rowcount or 0
         if changed:
             self._bump_epoch()
+        with self._lock:
+            # Remember the set while the epoch is unchanged so a repeated
+            # priority request (e.g. every poll) skips the write transaction;
+            # any enqueue/claim advances the epoch and clears this naturally.
+            if len(self._prioritize_memo) > 32:
+                self._prioritize_memo.clear()
+            self._prioritize_memo[memo_key] = (self._epoch, wanted)
         return changed
 
     # ── claim / complete ──────────────────────────────────────
@@ -399,7 +446,7 @@ class JobQueue:
         return claimed
 
     def renew(self, job_ids: Sequence[int]) -> None:
-        """Extend leases for long-running work so it is not reclaimed mid-flight."""
+        """Extend leases we still own; a lost lease is left untouched."""
         if not job_ids:
             return
         now = time.time()
@@ -407,8 +454,8 @@ class JobQueue:
         with self._conn() as conn:
             conn.execute(
                 f"UPDATE jobs SET lease_expires=?, updated_at=? "
-                f"WHERE id IN ({placeholders}) AND state='running'",
-                [now + self._lease_seconds, now, *job_ids],
+                f"WHERE id IN ({placeholders}) AND state='running' AND lease_owner=?",
+                [now + self._lease_seconds, now, *job_ids, self._worker_id],
             )
 
     def complete(
@@ -418,16 +465,25 @@ class JobQueue:
         detail: dict[str, Any] | None = None,
         path: str | None = None,
     ) -> None:
-        """Mark a job done."""
+        """Mark a job done, only if this queue still owns the running lease.
+
+        If the lease was reclaimed and claimed by another worker, our result is
+        stale and must not clobber the new owner's row.
+        """
         job_id = job.id if isinstance(job, Job) else int(job)
         kind = job.kind if isinstance(job, Job) else None
         now = time.time()
         with self._conn() as conn:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE jobs SET state='done', lease_owner=NULL, lease_expires=NULL, "
-                "last_error=NULL, updated_at=? WHERE id=?",
-                (now, job_id),
+                "last_error=NULL, updated_at=? "
+                "WHERE id=? AND state='running' AND lease_owner=?",
+                (now, job_id, self._worker_id),
             )
+            changed = cur.rowcount or 0
+        if not changed:
+            log.warning("JobQueue: discarding completion for job %s (lease lost)", job_id)
+            return
         if kind:
             self._note_progress(
                 kind,
@@ -450,20 +506,26 @@ class JobQueue:
 
         A job goes to ``failed`` once its attempts reach ``max_attempts`` (or
         immediately when *retry* is ``False``, for errors that cannot heal —
-        e.g. a file that no longer exists).
+        e.g. a file that no longer exists). Like :meth:`complete`, a row whose
+        lease this queue no longer owns is left untouched.
         """
         now = time.time()
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT attempts, max_attempts FROM jobs WHERE id=?", (job.id,)
+                "SELECT attempts, max_attempts FROM jobs "
+                "WHERE id=? AND state='running' AND lease_owner=?",
+                (job.id, self._worker_id),
             ).fetchone()
-            attempts, cap = (row[0], row[1]) if row else (job.attempts, self._max_attempts)
+            if row is None:
+                log.warning("JobQueue: discarding failure for job %s (lease lost)", job.id)
+                return False
+            attempts, cap = row[0], row[1]
             will_retry = bool(retry) and attempts < cap
             conn.execute(
                 "UPDATE jobs SET state=?, lease_owner=NULL, lease_expires=NULL, "
-                "last_error=?, updated_at=? WHERE id=?",
-                (PENDING if will_retry else FAILED, error[:2000], now, job.id),
+                "last_error=?, updated_at=? WHERE id=? AND lease_owner=?",
+                (PENDING if will_retry else FAILED, error[:2000], now, job.id, self._worker_id),
             )
         self._note_progress(
             job.kind, path=job.path, ok=False, detail={**(detail or {}), "error": error}
@@ -495,6 +557,34 @@ class JobQueue:
             n = cur.rowcount or 0
         if n:
             log.info("JobQueue: reclaimed %d expired job(s)", n)
+            self._bump_epoch()
+        return n
+
+    def reclaim_all_running(self) -> int:
+        """Return every ``running`` job to ``pending`` (startup crash recovery).
+
+        The server runs one process against ``jobs.db`` (``use_reloader=False``),
+        so any ``running`` row at startup belongs to a dead process — even when
+        its lease has not expired yet. Waiting up to ``lease_seconds`` for
+        recovery delays resuming work for no reason.
+        """
+        now = time.time()
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                """
+                UPDATE jobs
+                   SET state=CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
+                       lease_owner=NULL, lease_expires=NULL,
+                       last_error=COALESCE(last_error, 'interrupted by restart'),
+                       updated_at=?
+                 WHERE state='running'
+                """,
+                (now,),
+            )
+            n = cur.rowcount or 0
+        if n:
+            log.info("JobQueue: reclaimed %d interrupted job(s) at startup", n)
             self._bump_epoch()
         return n
 

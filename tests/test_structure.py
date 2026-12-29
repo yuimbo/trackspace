@@ -313,7 +313,8 @@ def test_structure_handler_uses_thread_pool(tmp_path):
     )
     out = handler([_job(1), _job(2)])
     assert all(r.ok for r in out.values())
-    assert sorted(seen) == sorted([str(tmp_path / "track.mp3")] * 2)
+    # Both jobs share one fingerprint, so the batch analyses the audio once.
+    assert seen == [str(tmp_path / "track.mp3")]
 
 
 # ── enqueue filter ──────────────────────────────────────────

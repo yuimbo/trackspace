@@ -267,6 +267,9 @@ def test_stats_memo_invalidates_on_state_changes() -> None:
         assert st.pending == 1 and st.running == 0
         assert counter[0] == base + 1
 
+        # A reclaimed job's old lease is gone; it must be claimed again before
+        # completion is accepted.
+        last = queue.claim("maest", limit=1)[0]
         queue.complete(last)  # done: jobs[0] and last
         assert queue.purge_done() == 2
         base = counter[0]
@@ -432,3 +435,80 @@ def test_handler_exception_fails_whole_batch_without_losing_jobs() -> None:
         assert stats.failed == 2
         assert stats.total == 2
         assert queue.failures("maest")[0]["error"].startswith("RuntimeError")
+
+
+def test_revival_refreshes_payload(q: JobQueue) -> None:
+    q.enqueue_many("supervise", [("library", {"folders": ["a"]})])
+    q.complete(q.claim("supervise")[0])
+    assert q.enqueue_many(
+        "supervise", [("library", {"folders": ["b"]})], requeue_terminal=True
+    ) == 1
+    revived = q.claim("supervise")[0]
+    assert revived.payload == {"folders": ["b"]}
+
+
+def test_prioritize_memo_skips_repeated_transactions(q: JobQueue) -> None:
+    _enqueue(q, "maest", 3)
+    assert q.prioritize("maest", ["k0", "k1", "k2"], priority=0) == 3
+    # Same keys while the queue epoch is unchanged: no write transaction needed.
+    assert q.prioritize("maest", ["k2", "k1", "k0"], priority=0) == 0
+
+
+def test_lost_lease_cannot_clobber_the_new_owner(tmp_path) -> None:
+    path = os.path.join(str(tmp_path), "jobs.db")
+    a = JobQueue(path, lease_seconds=-1.0)
+    b = JobQueue(path)
+    a.enqueue_many("maest", [("k", {"path": "/m/k.mp3"})])
+    job = a.claim("maest")[0]
+    assert a.reclaim_expired() == 1
+    job_b = b.claim("maest")[0]
+
+    # A's lease is gone: its completion/renewal/failure must not touch B's row.
+    a.complete(job)
+    a.renew([job.id])
+    assert a.fail(job, "stale") is False
+    assert b.stats("maest").running == 1
+
+    b.complete(job_b)
+    assert b.stats("maest").done == 1
+
+
+def test_reclaim_all_running_recovers_fresh_leases(tmp_path) -> None:
+    queue = JobQueue(os.path.join(str(tmp_path), "jobs.db"))
+    queue.enqueue_many("cluster", [("library", {})])
+    queue.claim("cluster")[0]
+    assert queue.stats("cluster").running == 1
+    assert queue.reclaim_all_running() == 1
+    assert queue.stats("cluster").pending == 1
+
+
+def test_worker_heartbeat_renews_lease_during_long_batch(tmp_path) -> None:
+    import threading
+    import time
+
+    queue = JobQueue(os.path.join(str(tmp_path), "jobs.db"), lease_seconds=0.2)
+    queue.enqueue_many("features", [("k", {"path": "/m/k.mp3"})])
+    started = threading.Event()
+    release = threading.Event()
+
+    def handler(jobs):
+        started.set()
+        release.wait(timeout=5.0)
+        return {j.id: JobResult.success() for j in jobs}
+
+    worker = JobWorker(queue, "features", handler, idle_sleep=0.005)
+    worker.start()
+    try:
+        assert started.wait(timeout=2.0)
+        # Wait past the original lease: the heartbeat must have extended it.
+        time.sleep(0.45)
+        assert queue.reclaim_expired() == 0
+        assert queue.stats("features").running == 1
+        release.set()
+        deadline = time.time() + 3.0
+        while time.time() < deadline and queue.stats("features").done == 0:
+            time.sleep(0.02)
+        assert queue.stats("features").done == 1
+    finally:
+        release.set()
+        worker.stop()

@@ -54,8 +54,13 @@ def create_api_folders_blueprint(
     track_cache: Any,
     dir_color_fn: Callable[[str], str],
     dir_anchors_fn: Callable[[], dict[str, str]],
+    on_library_changed: Callable[[], None] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_folders", __name__)
+
+    def _notify_library_changed() -> None:
+        if on_library_changed is not None:
+            on_library_changed()
 
     def _roots_payload() -> list[dict[str, Any]]:
         """One tree per root, each tagged with its role for the sidebar sections."""
@@ -121,6 +126,7 @@ def create_api_folders_blueprint(
             schedule_root_watch(rid)
         if changed:
             set_root_role(root_id, role)
+            _notify_library_changed()
         save_roots_state()
         return jsonify(
             {
@@ -140,6 +146,7 @@ def create_api_folders_blueprint(
         root_roles.pop(root_id, None)
         unschedule_root_watch(root_id)
         save_roots_state()
+        _notify_library_changed()
         return jsonify({"ok": True})
 
     @bp.route("/api/roots/role", methods=["POST"])
@@ -203,6 +210,7 @@ def create_api_folders_blueprint(
             return jsonify({"ok": False, "error": "Already exists"})
         os.rename(old_abs, new_abs)
         track_cache.remap_prefix(old_abs + os.sep, new_abs + os.sep)
+        _notify_library_changed()
         return jsonify({"ok": True, "path": virtual_from_abs(new_abs)})
 
     @bp.route("/api/tracks/move", methods=["POST"])
@@ -237,6 +245,8 @@ def create_api_folders_blueprint(
                 moved += 1
             except Exception as exc:
                 errors.append(f"Failed: {rel} ({exc})")
+        if moved:
+            _notify_library_changed()
         return jsonify({"ok": True, "moved": moved, "errors": errors})
 
     return bp

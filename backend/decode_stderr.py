@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Iterator
 
@@ -38,6 +39,23 @@ _ENV_LOG = "TRACKSPACE_DECODE_STDERR_LOG"
 
 #: Serialises the native libsndfile MP3 open across threads (see module docstring).
 _DECODE_LOCK = threading.Lock()
+
+#: Bounded in-process duration memo keyed ``(path, mtime_ns, size)``. The same
+#: track is probed by several stages (features, rhythm, CLAP, MAEST, MERT,
+#: structure); on VBR MP3s without a Xing header a probe can scan the whole file
+#: under ``_DECODE_LOCK``. A content change bumps mtime/size so the key misses.
+_DURATION_CACHE_MAX = 8192
+_duration_cache: "OrderedDict[tuple[str, int, int], float]" = OrderedDict()
+_duration_cache_lock = threading.Lock()
+
+
+def _duration_cache_key(path: object) -> tuple[str, int, int] | None:
+    try:
+        p = os.fspath(path)
+        st = os.stat(p)
+    except (TypeError, OSError, ValueError):
+        return None
+    return (p, st.st_mtime_ns, st.st_size)
 
 
 def _open_soundfile(path):
@@ -119,16 +137,33 @@ def librosa_get_duration(**kwargs):
     native open, not librosa's whole dispatch: the previous form held the lock for
     its entire body (measured 0.79 ms/track warm, vs 0.13 ms/track here),
     serialising the ``features``/``structure``/``maest`` workers for no reason.
+    Results are memoised per ``(path, mtime, size)`` so the stages that all probe
+    the same track pay the open once.
     """
+    path = kwargs.get("path")
+    cache_key = _duration_cache_key(path) if isinstance(path, (str, os.PathLike)) else None
+    if cache_key is not None:
+        with _duration_cache_lock:
+            hit = _duration_cache.get(cache_key)
+            if hit is not None:
+                _duration_cache.move_to_end(cache_key)
+                return hit
     with silence_c_stderr():
-        path = kwargs.get("path")
         if isinstance(path, (str, os.PathLike)):
             try:
                 with _DECODE_LOCK:
-                    return _soundfile.info(path).duration
+                    duration = _soundfile.info(path).duration
             except Exception:
                 # librosa's own probe (soundfile before audioread) opens natively
                 # too, so it needs the same lock.
                 with _DECODE_LOCK:
-                    return _librosa.get_duration(**kwargs)
-        return _librosa.get_duration(**kwargs)
+                    duration = _librosa.get_duration(**kwargs)
+        else:
+            duration = _librosa.get_duration(**kwargs)
+    if cache_key is not None:
+        with _duration_cache_lock:
+            _duration_cache[cache_key] = duration
+            _duration_cache.move_to_end(cache_key)
+            while len(_duration_cache) > _DURATION_CACHE_MAX:
+                _duration_cache.popitem(last=False)
+    return duration

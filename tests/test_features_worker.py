@@ -136,7 +136,8 @@ def test_handler_dispatches_each_track_through_the_pool(tmp_path):
 
     results = handler([_job(1, "a.mp3"), _job(2, "a.mp3")])
 
-    assert submitted == [str(tmp_path / "a.mp3")] * 2
+    # Both jobs share one fingerprint, so the batch computes it once.
+    assert submitted == [str(tmp_path / "a.mp3")]
     assert all(r.ok for r in results.values())
     assert deps.feature_cache.count("features", version=6) == 1
     assert deps.feature_cache.count("rhythm", version=1) == 1

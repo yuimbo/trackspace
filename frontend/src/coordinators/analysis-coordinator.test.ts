@@ -253,14 +253,37 @@ describe("AnalysisCoordinator queue stream", () => {
     expect(k.last?.ok).toBe(false);
   });
 
-  it("refreshes authoritative status on stats and drained", async () => {
+  it("folds authoritative per-kind stats in place without a poll", async () => {
+    const { model, coord } = makeHarness();
+    const es = await startSettled(coord);
+    model.queueStatus = makeQueueStatus({
+      kinds: { maest: makeKind({ pending: 5, done: 1, total: 6 }) },
+    });
+    const spy = vi.spyOn(coord, "refreshQueueStatus").mockResolvedValue();
+    es.emit("stats", {
+      kind: "maest",
+      pending: 1,
+      running: 0,
+      done: 5,
+      failed: 0,
+      total: 6,
+      finished: 5,
+      outstanding: 1,
+    });
+    expect(spy).not.toHaveBeenCalled();
+    expect(model.queueStatus.kinds.maest.pending).toBe(1);
+    expect(model.queueStatus.kinds.maest.done).toBe(5);
+    expect(model.queueStatus.outstanding).toBe(1);
+    expect(model.queueStatus.finished).toBe(5);
+    expect(model.queueStatus.active).toBe(true);
+  });
+
+  it("refreshes authoritative status on drained", async () => {
     const { coord } = makeHarness();
     const es = await startSettled(coord);
     const spy = vi.spyOn(coord, "refreshQueueStatus").mockResolvedValue();
-    es.emit("stats");
-    expect(spy).toHaveBeenCalledTimes(1);
     es.emit("drained");
-    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it("records the running singleton stage phase", async () => {

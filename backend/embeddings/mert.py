@@ -30,8 +30,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    import torch
 
 from .audio_decode import load_resilient_audio_segments
 from .clap import inference_lock
@@ -53,8 +57,12 @@ MERT_EMBED_DIM = 1024
 MERT_L19_INDEX = 18
 MERT_L19_BLOCK = MERT_L19_INDEX + 1  # 19
 
-#: Bump when MERT excerpt strategy, pooling, or checkpoint changes.
-MERT_VERSION = 1
+#: Bump when MERT excerpt strategy, pooling, checkpoint, or storage changes.
+#: v2: masked mean pooled on-device (per homogeneous length subgroup) instead of
+#: copying the full (B,T,1024) L19 to CPU and pooling with numpy.
+#: v3: stored as float16 (decoded back to float32 on read) to halve the ~58 MB
+#: column. Parity: cosine ≥ 0.9999995, max abs error ≤ 0.008 on the real cache.
+MERT_VERSION = 3
 
 _model = None
 _extractor = None
@@ -199,6 +207,10 @@ def mask_pool(hidden, mask) -> np.ndarray:
     return np.asarray(pooled, dtype=np.float32)
 
 
+class _StopAfterL19(Exception):
+    """Internal unwind signal: layer 19 is captured, later blocks are unneeded."""
+
+
 def _run_forward_l19(model, input_dev, attn_dev):
     """One homogeneous-subgroup forward; return its layer-19 tensor and feature mask.
 
@@ -207,8 +219,10 @@ def _run_forward_l19(model, input_dev, attn_dev):
     is retained (no 24-state tuple). A homogeneous group encodes exactly once (the
     pinned ``_encode`` loops the layers once per ``forward``), so the hook must
     fire exactly once; any other count means the layer layout changed and we raise
-    loudly rather than silently pooling garbage. The hook and its guard are removed
-    in a ``finally`` even if the forward raises.
+    loudly rather than silently pooling garbage. A second hook on the next layer
+    aborts the forward so the remaining blocks after L19 are never computed — only
+    L19 is consumed. Both hooks are removed in a ``finally`` even if the forward
+    raises.
     """
     import torch
 
@@ -230,49 +244,80 @@ def _run_forward_l19(model, input_dev, attn_dev):
         )
     layer = model.layers[MERT_L19_INDEX]
     handle = layer.register_forward_hook(_hook)
+    stop_handle = None
+    if len(model.layers) > MERT_L19_INDEX + 1:
+        stop_layer = model.layers[MERT_L19_INDEX + 1]
+
+        def _stop_hook(_module, _args, _output):
+            raise _StopAfterL19()
+
+        stop_handle = stop_layer.register_forward_hook(_stop_hook)
+    out = None
     try:
         with torch.inference_mode():
-            out = model(
-                input_values=input_dev,
-                attention_mask=attn_dev,
-                output_hidden_states=False,
-            )
-        mask = out.feature_attention_mask
+            try:
+                out = model(
+                    input_values=input_dev,
+                    attention_mask=attn_dev,
+                    output_hidden_states=False,
+                )
+            except _StopAfterL19:
+                out = None
     finally:
         handle.remove()
+        if stop_handle is not None:
+            stop_handle.remove()
     if captured["calls"] != 1:
         raise RuntimeError(
             f"MERT L19 hook fired {captured['calls']} times for one homogeneous "
             "group; the layer layout changed"
         )
-    if mask is None:
-        raise ValueError("MERT output missing feature_attention_mask")
     l19 = captured["l19"]
     if l19 is None:
         raise RuntimeError("MERT L19 hook produced no output")
+    mask = None if out is None else getattr(out, "feature_attention_mask", None)
+    if mask is None:
+        # The abort path skips the model's own feature_attention_mask return;
+        # recompute the identical mask from the input lengths.
+        ratio = int(model.config.inputs_to_logits_ratio)
+        if attn_dev is None:
+            lengths = torch.full(
+                (input_dev.shape[0],),
+                int(input_dev.shape[1]),
+                dtype=torch.long,
+                device=input_dev.device,
+            )
+        else:
+            lengths = attn_dev.bool().sum(dim=1)
+        feature_lengths = lengths // ratio
+        maximum = int(feature_lengths.max().item())
+        mask = (
+            torch.arange(maximum, device=input_dev.device)[None, :]
+            < feature_lengths[:, None]
+        )
     return l19, mask
 
 
-def _extract_l19(model, input_dev, attn_dev, batch_len) -> tuple[np.ndarray, np.ndarray]:
-    """Full-batch L19 + feature mask, assembled from per-length forward passes.
+def _extract_l19(model, input_dev, attn_dev, batch_len) -> "torch.Tensor":
+    """Pooled L19 vector ``(batch_len, 1024)`` on CPU, pooled on-device.
 
     The pinned ``forward`` encodes each distinct raw sample length separately
-    (``_encode`` per unique ``attention_mask.sum``) and assembles the padded
-    per-layer states into the full batch. We bucket the already-decoded inputs by
-    that same raw-length key, run one ``output_hidden_states=False`` forward per
-    homogeneous subgroup with a scoped hook on ``layers[18]``, then zero-pad and
-    ``index_copy`` each subgroup's L19 into the full batch exactly as the pinned
-    forward does — retaining a single 1024-D state instead of the 24-tuple.
-    Validates the layer count, the assembled batch/embed dims, and that the mask
-    matches the L19 temporal dims.
+    (``_encode`` per unique ``attention_mask.sum``). We bucket the already-decoded
+    inputs by that same raw-length key and run one ``output_hidden_states=False``
+    forward per homogeneous subgroup with a scoped hook on ``layers[18]``. Within
+    a homogeneous subgroup every excerpt has the same valid frame count
+    (``length // ratio``), so the masked temporal mean is simply the mean over
+    that subgroup's L19 frames; it is computed on the accelerator and
+    ``index_copy``'d into a ``(batch_len, 1024)`` pooled batch. Only that pooled
+    vector crosses to CPU — never the full ``(B, T, 1024)`` L19 tensor or mask.
+    Validates the layer count, group/mask temporal dims, non-empty masks, and
+    finiteness of the pooled vectors.
 
     Runs forwards sequentially under the caller's ``clap.inference_lock``.
     """
     import torch
-    from torch.nn import functional as F
 
     ratio = int(model.config.inputs_to_logits_ratio)
-    hidden_size = int(model.config.hidden_size)
     if attn_dev is None:
         lengths = torch.full(
             (batch_len,), int(input_dev.shape[1]), dtype=torch.long, device=input_dev.device
@@ -283,36 +328,45 @@ def _extract_l19(model, input_dev, attn_dev, batch_len) -> tuple[np.ndarray, np.
         raise ValueError(
             f"MERT batch mismatch: {lengths.shape[0]} input rows vs batch_len {batch_len}"
         )
-    feature_lengths = lengths // ratio
-    maximum = int(feature_lengths.max().item())
-    feature_mask = torch.arange(maximum, device=input_dev.device)[None, :] < feature_lengths[:, None]
 
-    l19_full = None
+    pooled = None
     for length in torch.unique(lengths, sorted=True).tolist():
+        expected_feat = length // ratio
+        if expected_feat == 0:
+            raise ValueError("mask marks no valid frame for at least one excerpt")
         indices = torch.where(lengths == length)[0]
         group_in = input_dev.index_select(0, indices)[:, :length]
         group_attn = None if attn_dev is None else attn_dev.index_select(0, indices)[:, :length]
-        group_l19, _group_mask = _run_forward_l19(model, group_in, group_attn)
-        feat = int(group_l19.shape[1])
-        if l19_full is None:
-            l19_full = group_l19.new_zeros(batch_len, maximum, hidden_size)
-        l19_full = l19_full.index_copy(0, indices, F.pad(group_l19, (0, 0, 0, maximum - feat)))
+        group_l19, group_mask = _run_forward_l19(model, group_in, group_attn)
+        if (
+            group_l19.ndim != 3
+            or group_l19.shape[0] != indices.numel()
+            or group_l19.shape[1] != expected_feat
+            or group_l19.shape[-1] != MERT_EMBED_DIM
+        ):
+            raise ValueError(
+                f"MERT L19 unexpected shape {tuple(group_l19.shape)}; "
+                f"expected ({indices.numel()}, {expected_feat}, {MERT_EMBED_DIM})"
+            )
+        if group_mask is not None and tuple(group_mask.shape) != (
+            indices.numel(),
+            expected_feat,
+        ):
+            raise ValueError(
+                f"MERT mask {tuple(group_mask.shape)} and L19 "
+                f"{tuple(group_l19.shape)} temporal dims differ"
+            )
+        group_pooled = group_l19.to(torch.float32).mean(dim=1)
+        if pooled is None:
+            pooled = group_pooled.new_zeros(batch_len, MERT_EMBED_DIM)
+        pooled = pooled.index_copy(0, indices, group_pooled)
 
-    if (
-        l19_full.ndim != 3
-        or l19_full.shape[0] != batch_len
-        or l19_full.shape[-1] != MERT_EMBED_DIM
-    ):
-        raise ValueError(
-            f"MERT L19 unexpected shape {tuple(l19_full.shape)}; "
-            f"expected ({batch_len}, T, {MERT_EMBED_DIM})"
-        )
-    if tuple(feature_mask.shape) != tuple(l19_full.shape[:2]):
-        raise ValueError(
-            f"MERT mask {tuple(feature_mask.shape)} and L19 {tuple(l19_full.shape)} "
-            "temporal dims differ"
-        )
-    return l19_full.detach().to("cpu"), feature_mask.detach().to("cpu")
+    if pooled is None:
+        raise ValueError(f"MERT L19 unexpected shape: no rows for batch_len {batch_len}")
+    pooled_cpu = pooled.detach().to("cpu", dtype=torch.float32)
+    if not torch.isfinite(pooled_cpu).all():
+        raise ValueError("hidden contains non-finite values")
+    return pooled_cpu
 
 
 def _load_excerpts(path: str) -> tuple[list[np.ndarray], str | None]:
@@ -387,17 +441,10 @@ def analyze_batch(
                     if attention_mask is not None
                     else None
                 )
-                # L19 + mask are copied to CPU while still holding the lock.
-                l19, mask = _extract_l19(_model, input_dev, attn_dev, len(chunk))
-            l19_np = l19.numpy().astype(np.float32)
-            mask_np = mask.numpy()
-            pooled = np.stack(
-                [
-                    mask_pool(l19_np[i], mask_np[i])
-                    for i in range(len(chunk))
-                ],
-                axis=0,
-            )
+                # L19 is pooled on-device; only (B, 1024) is copied to CPU
+                # while still holding the lock.
+                pooled = _extract_l19(_model, input_dev, attn_dev, len(chunk)).numpy()
+            pooled = pooled.astype(np.float32)
         except Exception as e:
             log.warning("MERT batch inference failed (%d excerpts): %s", len(chunk), e)
             continue

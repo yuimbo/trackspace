@@ -7,6 +7,7 @@ import logging
 import argparse
 import threading
 import time
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -63,6 +64,8 @@ from backend.services.analysis_pipeline import (
     enqueue_layouts,
     enqueue_library_work,
     enqueue_supervised,
+    should_enqueue_cluster,
+    should_enqueue_supervised,
     make_clap_handler,
     make_cluster_handler,
     make_features_handler,
@@ -235,6 +238,7 @@ def build_app(
     clap_enabled: bool = True,
     genre_full_enabled: bool = True,
     mert_enabled: bool = False,
+    maest_autoload: bool = True,
 ) -> Flask:
     """Wire helpers, workers, and blueprints around *state*; return the app.
 
@@ -257,8 +261,24 @@ def build_app(
     is accepted by the app for this personal project), so it must never run from a
     bare ``build_app`` without that consent.
     """
+    _lib_sig_lock = threading.Lock()
+    _lib_sig_state: dict = {"epoch": 0, "cache": {}}
+    _LIB_SIG_TTL = 2.0
+
     def _library_mtime_signature(folder_vpath: str, recursive: bool) -> str:
-        """Cheap fingerprint of mp3 set under one virtual folder (or all roots)."""
+        """Cheap fingerprint of mp3 set under one virtual folder (or all roots).
+
+        The walk + per-file stat is expensive at library scale and this is called
+        on every status poll/projection request, so the result is memoised for a
+        short TTL and invalidated immediately when the watcher or a folder route
+        reports a library change.
+        """
+        now = time.monotonic()
+        cache_key = (folder_vpath, recursive, _lib_sig_state["epoch"])
+        with _lib_sig_lock:
+            hit = _lib_sig_state["cache"].get(cache_key)
+            if hit is not None and now - hit[0] < _LIB_SIG_TTL:
+                return hit[1]
         h = hashlib.sha256()
         for p in _list_mp3s(folder_vpath, recursive):
             rel = _virtual_from_abs(p)
@@ -269,7 +289,14 @@ def build_app(
             except OSError:
                 h.update(b"0")
             h.update(b"\0")
-        return h.hexdigest()
+        sig = h.hexdigest()
+        with _lib_sig_lock:
+            cache = _lib_sig_state["cache"]
+            cache[cache_key] = (now, sig)
+            if len(cache) > 32:
+                cache.clear()
+                cache[cache_key] = (now, sig)
+        return sig
 
 
     def _embedding_projection_query_fingerprint(req) -> str:
@@ -434,12 +461,17 @@ def build_app(
         return {"name": name, "path": vpath, "children": children, "root_id": root_id}
 
 
+    _cached_inflight_lock = threading.Lock()
+    _cached_inflight: dict[tuple[str, float], Any] = {}
+
     def _cached_read_all(path: str) -> dict:
         """Read ID3 tags + metadata + fingerprint for *path*, consulting cache first.
 
         Cache key is (path, mtime).  Any write to the file changes mtime, so stale
         entries are never returned — no explicit invalidation is needed.
         The chromaprint fingerprint is computed once and stored alongside tags.
+        Concurrent scans of the same track (library stream + status/generate at
+        cold start) share one in-flight read instead of each spawning fpcalc.
         """
         try:
             mtime = os.path.getmtime(path)
@@ -450,13 +482,54 @@ def build_app(
         if cached is not None and cached.get("fingerprint"):
             return cached
 
-        data = cached if cached is not None else read_all(path)
-        if not data.get("fingerprint"):
-            data["fingerprint"] = compute_fingerprint(path)
-        if data.get("fingerprint") or cached is None:
-            state.track_cache.put(path, mtime, data)
-        return data
+        from concurrent.futures import Future
 
+        key = (path, mtime)
+        with _cached_inflight_lock:
+            inflight = _cached_inflight.get(key)
+            if inflight is None:
+                inflight = Future()
+                _cached_inflight[key] = inflight
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            return inflight.result()
+        try:
+            data = cached if cached is not None else read_all(path)
+            if not data.get("fingerprint"):
+                data["fingerprint"] = compute_fingerprint(path)
+            if data.get("fingerprint") or cached is None:
+                state.track_cache.put(path, mtime, data)
+            inflight.set_result(data)
+            return data
+        except BaseException as exc:
+            inflight.set_exception(exc)
+            raise
+        finally:
+            with _cached_inflight_lock:
+                _cached_inflight.pop(key, None)
+
+
+    _watch_lock = threading.Lock()
+    _watch_pending: dict[str, dict] = {}
+    _watch_timer: list[threading.Timer | None] = [None]
+
+    def _flush_watch_queue() -> None:
+        with _watch_lock:
+            infos = list(_watch_pending.values())
+            _watch_pending.clear()
+            _watch_timer[0] = None
+        if not infos:
+            return
+        try:
+            # Newly dropped files jump to the front of a long backfill and the
+            # whole burst is enqueued in one pass instead of one per file.
+            _enqueue_analysis(
+                infos=infos, priority_paths=[t["path"] for t in infos]
+            )
+        except Exception:
+            log.exception("watch enqueue: batch enqueue failed")
 
     def _queue_track_analysis(rel_path: str) -> None:
         """Queue analysis for one track discovered by the filesystem watcher."""
@@ -468,8 +541,26 @@ def build_app(
             return
         if not info["fingerprint"]:
             return
-        _enqueue_analysis(infos=[info])
+        with _watch_lock:
+            _watch_pending[rel_path] = info
+            if _watch_timer[0] is None:
+                timer = threading.Timer(0.5, _flush_watch_queue)
+                timer.daemon = True
+                timer.start()
+                _watch_timer[0] = timer
 
+
+    def _notify_library_changed() -> None:
+        """Queue a path-keyed re-cluster after a move/rename/root change.
+
+        Clusters are keyed by virtual path and folder labels; a move whose audio
+        is already cached triggers no per-track drain, so nothing else would
+        refresh them. The ``"library"`` dedupe key collapses bursts.
+        """
+        with _lib_sig_lock:
+            _lib_sig_state["epoch"] += 1
+        enqueue_clustering(state.job_queue, reason="library-changed")
+        state.workers.wake(KIND_CLUSTER)
 
     FILESYSTEM_WATCH_DEPS = FilesystemWatchDeps(
         track_cache=state.track_cache,
@@ -477,6 +568,7 @@ def build_app(
         virtual_from_abs=_virtual_from_abs,
         is_mp3_path=_is_mp3,
         enqueue_track=_queue_track_analysis,
+        on_library_changed=_notify_library_changed,
     )
 
 
@@ -516,16 +608,22 @@ def build_app(
         paths = _list_mp3s(
             folder_vpath, recursive, root_ids=root_ids, on_progress=on_progress
         )
-        prefetch_track_cache(state.track_cache, paths)
         infos = []
-        for p, info in iter_parallel_reads(
-            paths, read_fn=_cached_read_all, executor=state.thread_pool,
-        ):
-            rel_path = _virtual_from_abs(p)
-            infos.append({
-                "path": rel_path,
-                "fingerprint": info.get("fingerprint"),
-            })
+        # Warm the metadata LRU one chunk at a time immediately before reading
+        # it: prefetching all 15k paths up front overflows the 4000-entry LRU
+        # and makes every read fall back to a per-track SQLite connection.
+        chunk_size = 500
+        for start in range(0, len(paths), chunk_size):
+            batch = paths[start : start + chunk_size]
+            prefetch_track_cache(state.track_cache, batch)
+            for p, info in iter_parallel_reads(
+                batch, read_fn=_cached_read_all, executor=state.thread_pool,
+            ):
+                rel_path = _virtual_from_abs(p)
+                infos.append({
+                    "path": rel_path,
+                    "fingerprint": info.get("fingerprint"),
+                })
         infos.sort(key=lambda t: t["path"])
         return infos
 
@@ -664,8 +762,15 @@ def build_app(
             return
         kind = event.get("kind")
         if kind == KIND_CLUSTER:
+            prog = state.job_queue.progress(KIND_CLUSTER) or {}
+            detail = prog.get("detail") or {}
+            n_tracks = detail.get("n_tracks")
+            if isinstance(n_tracks, int) and n_tracks < 2:
+                return
+            # Warm the default lens first so a Genre user does not wait behind
+            # four other full t-SNE fits.
             lens_ids = (
-                PROJECTION_LENS_IDS + (GENRE_FULL_LENS.id,)
+                (GENRE_FULL_LENS.id,) + PROJECTION_LENS_IDS
                 if genre_full_enabled
                 else PROJECTION_LENS_IDS
             )
@@ -674,14 +779,19 @@ def build_app(
             )
             state.workers.wake(KIND_LAYOUT)
             return
+        stats = state.job_queue.stats_by_kind()
         if (
-            kind == KIND_MAEST
-            and supervised_mod.current_run_id(state.data_dir) == 0
+            supervised_mod.current_run_id(state.data_dir) == 0
+            and should_enqueue_supervised(kind, stats)
         ):
             enqueue_supervised(state.job_queue, reason="first-maest-drain")
             state.workers.wake(KIND_SUPERVISED)
-        enqueue_clustering(state.job_queue, reason=f"{kind}-drained")
-        state.workers.wake(KIND_CLUSTER)
+        # Only the last per-track vector producer triggers a re-cluster:
+        # intermediate drains would cluster a half-populated cache and re-warm
+        # all lens layouts needlessly.
+        if should_enqueue_cluster(kind, stats):
+            enqueue_clustering(state.job_queue, reason=f"{kind}-drained")
+            state.workers.wake(KIND_CLUSTER)
 
 
     def _job_event_sink(event: dict) -> None:
@@ -770,6 +880,28 @@ def build_app(
         )
 
 
+    def _prefetch_gate() -> bool:
+        """Defer speculative lens prefetch until the vector analysis tail is idle.
+
+        A t-SNE fit runs on CPU (or holds the shared accelerator lock via
+        mlx-vis) for seconds; warming lenses while the library is still being
+        analysed steals compute from the stages the user is waiting on. User
+        requests use their own priority slot and are unaffected.
+        """
+        stats = state.job_queue.stats_by_kind()
+        for kind in (
+            KIND_FEATURES,
+            KIND_MAEST,
+            KIND_MERT,
+            KIND_CLAP,
+            KIND_SUPERVISED,
+            KIND_CLUSTER,
+        ):
+            st = stats.get(kind)
+            if st is not None and st.outstanding > 0:
+                return False
+        return True
+
     def _register_workers() -> None:
         """Create one worker per pipeline stage (threads start in ``main()``)."""
         state.workers.add(
@@ -787,8 +919,9 @@ def build_app(
                 state.job_queue,
                 KIND_FEATURES,
                 make_features_handler(ANALYSIS_DEPS, pool_size=features_workers),
-                # Claim enough to keep every pool process busy in one batch.
-                batch_size=max(2, features_workers),
+                # Claim ~3 waves per batch so the pool stays fed across the
+                # completion tail instead of idling at every batch boundary.
+                batch_size=max(2, features_workers * 3),
                 on_event=_job_event_sink,
             )
         )
@@ -799,7 +932,7 @@ def build_app(
                 KIND_STRUCTURE,
                 make_structure_handler(ANALYSIS_DEPS, pool_size=structure_workers),
                 # Claim enough to keep every pool thread busy in one batch.
-                batch_size=max(2, structure_workers),
+                batch_size=max(2, structure_workers * 3),
                 on_event=_job_event_sink,
             )
         )
@@ -811,9 +944,10 @@ def build_app(
                 make_maest_handler(ANALYSIS_DEPS, batch_size=maest_batch),
                 batch_size=maest_batch,
                 on_event=_job_event_sink,
-                # Idle until the model has finished loading rather than failing
-                # every claimed job during the first minute after startup.
-                gate=maest_mod.is_model_ready,
+                # Idle while the eager loader is running so startup doesn't claim
+                # and fail jobs. With --no-maest there is no loader, so the
+                # handler's lazy load_model() is allowed to run.
+                gate=lambda: (not maest_autoload) or maest_mod.is_model_ready(),
             )
         )
         # MERT is an independent encoder with its own worker. It is only
@@ -890,6 +1024,7 @@ def build_app(
                 batch_size=1,
                 # No drain hook: a layout drain must not re-enqueue clustering.
                 on_event=_on_job_event,
+                gate=_prefetch_gate,
             )
         )
 
@@ -953,6 +1088,7 @@ def build_app(
             enqueue_clustering=enqueue_clustering,
             enqueue_supervised=enqueue_supervised,
             enqueue_analysis=_enqueue_analysis,
+            on_library_changed=_notify_library_changed,
             analysis_deps=ANALYSIS_DEPS,
             maest_mod=maest_mod,
             mert_mod=mert_mod,
@@ -1069,6 +1205,7 @@ def main():
         clap_enabled=not args.no_clap,
         genre_full_enabled=genre_full_enabled,
         mert_enabled=mert_enabled,
+        maest_autoload=not args.no_maest,
     )
     lifecycle = app.extensions["trackspace_lifecycle"]
     startup_purges = _purge_stale_embedding_cache_rows(state)
@@ -1123,8 +1260,10 @@ def main():
     )
 
     # Any jobs left 'running' by a previous process are reclaimed so the queue
-    # resumes instead of stalling on leases owned by a dead worker.
-    reclaimed = state.job_queue.reclaim_expired()
+    # resumes instead of stalling on leases owned by a dead worker. One server
+    # owns jobs.db, so every running row at startup is an interrupted job — even
+    # if its lease has not expired yet.
+    reclaimed = state.job_queue.reclaim_all_running()
     if reclaimed:
         print(f"Queue: reclaimed {reclaimed} interrupted job(s) from a previous run")
     q_stats = state.job_queue.stats()
@@ -1137,9 +1276,16 @@ def main():
     # has no drain event to trigger a re-cluster and `/api/clusters` would report
     # nothing until the user pressed "Rebuild clusters". Self-heal one run here; the
     # queue's single "library" dedupe key collapses it with any drain or manual
-    # request, and a library with no MAEST rows is a cheap no-op.
-    enqueue_clustering(state.job_queue, reason="startup")
-    state.workers.wake(KIND_CLUSTER)
+    # request. When a startup purge is about to refill the cache, wait for those
+    # drains instead of clustering (and warming five lens layouts) twice.
+    purged_kinds = _kinds_for_purged_sources(startup_purges)
+    try:
+        have_maest_rows = state.feature_cache.count("maest", MAEST_VERSION) > 0
+    except Exception:
+        have_maest_rows = True
+    if not purged_kinds and have_maest_rows:
+        enqueue_clustering(state.job_queue, reason="startup")
+        state.workers.wake(KIND_CLUSTER)
 
     def _bg_backfill_analysis():
         """Self-heal a source-version bump: re-queue what the purge just blanked."""
@@ -1149,6 +1295,11 @@ def main():
             if outstanding:
                 detail = ", ".join(f"{k}={v}" for k, v in sorted(queued.items()))
                 print(f"Backfill: queued {outstanding} purged per-track job(s) ({detail})")
+            elif purged_kinds:
+                # Nothing was queued (e.g. all tracks missing) — still warm the
+                # in-memory cluster result if there is anything to cluster.
+                enqueue_clustering(state.job_queue, reason="startup-backfill")
+                state.workers.wake(KIND_CLUSTER)
         except Exception:
             log.exception("startup analysis backfill failed")
     threading.Thread(

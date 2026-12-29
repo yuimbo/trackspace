@@ -242,43 +242,47 @@ def _heterogeneous_batch():
 
 
 def test_extract_l19_equals_hidden_states_18_homogeneous():
-    # A single unpadded track -> L19 (from the layers[18] hook) is exactly
+    # A single unpadded track -> pooled L19 equals the masked mean of
     # hidden_states[18] from a reference output_hidden_states=True forward.
     model = _FakeMert2()
     samples = 4 * 960
     input_values = torch.zeros(1, samples)
     input_values[0, 0] = 2.0
-    l19, mask = mert_mod._extract_l19(model, input_values, None, batch_len=1)
-    assert tuple(l19.shape) == (1, 4, 1024)
-    assert tuple(mask.shape) == (1, 4)
+    pooled = mert_mod._extract_l19(model, input_values, None, batch_len=1)
+    assert tuple(pooled.shape) == (1, 1024)
     out = model(input_values, None, output_hidden_states=True)
-    assert torch.equal(l19, out.hidden_states[mert_mod.MERT_L19_INDEX])
+    expected = mert_mod.mask_pool(
+        out.hidden_states[mert_mod.MERT_L19_INDEX].numpy()[0],
+        out.feature_attention_mask.numpy()[0],
+    )
+    np.testing.assert_allclose(pooled.numpy()[0], expected)
     assert not model.layers[mert_mod.MERT_L19_INDEX]._hooks  # hook cleaned up
-    # Pooled layer-19 masked mean over valid frames. Each block adds its index to
-    # the running hidden, so block 18 contributes triangular(18) = 171:
-    # seed 2 + mean(frame 0..3)=1.5 + 171 = 174.5.
-    pooled = mert_mod.mask_pool(l19.numpy()[0], mask.numpy()[0])
-    np.testing.assert_allclose(pooled, np.full(1024, 174.5))
+    # Each block adds its index to the running hidden, so block 18 contributes
+    # triangular(18) = 171: seed 2 + mean(frame 0..3)=1.5 + 171 = 174.5.
+    np.testing.assert_allclose(pooled.numpy()[0], np.full(1024, 174.5))
 
 
 def test_extract_l19_heterogeneous_batch_parity():
     # Different lengths -> one forward per homogeneous subgroup via the layers[18]
-    # hook, then zero-padded assembly. Parity: equals output_hidden_states[18].
+    # hook, pooled on-device. Parity: equals the masked mean of the reference
+    # hidden_states[18] (padded frames excluded).
     model = _FakeMert2()
     input_values, attention_mask = _heterogeneous_batch()
-    l19, mask = mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
-    assert tuple(l19.shape) == (2, 4, 1024)
-    assert tuple(mask.shape) == (2, 4)
-    assert mask.tolist() == [[1, 1, 1, 1], [1, 1, 0, 0]]
+    pooled = mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
+    assert tuple(pooled.shape) == (2, 1024)
     out = model(input_values, attention_mask, output_hidden_states=True)
-    assert torch.equal(l19, out.hidden_states[mert_mod.MERT_L19_INDEX])
+    assert out.feature_attention_mask.tolist() == [[1, 1, 1, 1], [1, 1, 0, 0]]
+    expected = mert_mod.mask_pool(
+        out.hidden_states[mert_mod.MERT_L19_INDEX].numpy(),
+        out.feature_attention_mask.numpy(),
+    )
+    np.testing.assert_allclose(pooled.numpy(), expected)
     assert not model.layers[mert_mod.MERT_L19_INDEX]._hooks  # hook cleaned up
     # Masked means over each track's valid frames only (block-18 contribution 171):
     #   track0 seed 2, F=4 -> 2 + mean(0..3)=1.5 + 171 = 174.5
     #   track1 seed 5, F=2 -> 5 + mean(0..1)=0.5 + 171 = 176.5
-    pooled = mert_mod.mask_pool(l19.numpy(), mask.numpy())
-    np.testing.assert_allclose(pooled[0], np.full(1024, 174.5))
-    np.testing.assert_allclose(pooled[1], np.full(1024, 176.5))
+    np.testing.assert_allclose(pooled.numpy()[0], np.full(1024, 174.5))
+    np.testing.assert_allclose(pooled.numpy()[1], np.full(1024, 176.5))
 
 
 def test_extract_l19_does_not_request_output_hidden_states():
@@ -300,22 +304,50 @@ def test_extract_l19_does_not_request_output_hidden_states():
 
     _FakeMert2.__call__ = _wrapped
     try:
-        l19, _mask = mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
+        pooled = mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
     finally:
         _FakeMert2.__call__ = orig
     assert seen["flags"] and all(f is False for f in seen["flags"])
-    # Reference forward still yields the same L19 from hidden_states[18].
+    # Reference forward still yields the same pooled L19 from hidden_states[18].
     out = model(input_values, attention_mask, output_hidden_states=True)
-    assert torch.equal(l19, out.hidden_states[mert_mod.MERT_L19_INDEX])
+    expected = mert_mod.mask_pool(
+        out.hidden_states[mert_mod.MERT_L19_INDEX].numpy(),
+        out.feature_attention_mask.numpy(),
+    )
+    np.testing.assert_allclose(pooled.numpy(), expected)
 
 
 def test_extract_l19_returns_cpu():
     model = _FakeMert2()
     input_values, attention_mask = _heterogeneous_batch()
-    l19, mask = mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
-    assert l19.device.type == "cpu"
-    assert l19.dtype == torch.float32
-    assert mask.device.type == "cpu"
+    pooled = mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
+    assert pooled.device.type == "cpu"
+    assert pooled.dtype == torch.float32
+    assert torch.isfinite(pooled).all()
+
+
+def test_extract_l19_rejects_empty_mask():
+    model = _FakeMert2()
+    input_values = torch.zeros(1, 100)  # < one 960-sample feature frame
+    with pytest.raises(ValueError, match="no valid frame"):
+        mert_mod._extract_l19(model, input_values, None, batch_len=1)
+
+
+class _NanL19Block(_FakeBlock):
+    def forward(self, hidden, positions=None):
+        out = (hidden + self.index).clone()
+        out[..., 0] = float("nan")
+        for fn in list(self._hooks.values()):
+            fn(self, (hidden, positions), out)
+        return out
+
+
+def test_extract_l19_rejects_non_finite_pooled():
+    model = _FakeMert2()
+    model.layers[mert_mod.MERT_L19_INDEX] = _NanL19Block(mert_mod.MERT_L19_INDEX)
+    input_values, attention_mask = _heterogeneous_batch()
+    with pytest.raises(ValueError, match="non-finite"):
+        mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
 
 
 def test_extract_l19_validates_too_few_layers():

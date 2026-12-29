@@ -58,7 +58,9 @@ MAEST_VERSION = 1
 #: Algorithm version for the ``maest_layer7`` cache column. Coupled to MAEST via
 #: the checkpoint fingerprint (see :func:`reconcile_checkpoint`): a changed
 #: checkpoint invalidates layer-7 and maest together, never one alone.
-MAEST_LAYER7_VERSION = 1
+#: v2: stored as float16 (decoded back to float32 on read) to halve the ~137 MB
+#: column. Parity: cosine ≥ 0.9999997, max abs error ≤ 0.016 on the real cache.
+MAEST_LAYER7_VERSION = 2
 
 #: The MAEST family of cache sources, purged together on a checkpoint change.
 _MAEST_FAMILY_SOURCES = ("maest", "maest_logits", "maest_excerpts", "maest_layer7")

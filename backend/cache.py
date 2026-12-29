@@ -52,6 +52,8 @@ class TrackCache:
     def _conn(self) -> ClosingConnection:
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
+        # The metadata cache is rebuildable; NORMAL avoids a fsync per write.
+        conn.execute("PRAGMA synchronous=NORMAL")
         # Wait on the WAL write lock instead of raising "database is locked".
         conn.execute("PRAGMA busy_timeout=30000")
         return ClosingConnection(conn)

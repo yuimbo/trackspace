@@ -11,9 +11,11 @@ from flask import Flask
 
 from backend.factory import _register_error_handlers
 from backend.routes.api_search import (
+    _score_entries,
     create_api_search_blueprint,
     rank_by_similarity,
 )
+from backend.services.search_index import SearchIndex
 
 
 def _app(*blueprints) -> Flask:
@@ -135,8 +137,17 @@ class _FakeCache:
         self.rows = rows
         self.segments = segments or {}
         self.positions = positions or {}
+        self._epoch = 0
+        self.calls: list[tuple[str, int | None]] = []
+
+    def write_epoch(self) -> int:
+        return self._epoch
+
+    def bump_epoch(self) -> None:
+        self._epoch += 1
 
     def get_all(self, source, fps, version=None):
+        self.calls.append((source, version))
         src = {
             "clap": self.rows,
             "clap_segments": self.segments,
@@ -299,3 +310,266 @@ def test_search_no_cached_embeddings_returns_empty():
     assert body["ok"] is True
     assert body["results"] == []
     assert body["searched"] == 0
+
+
+# ─── cached vectorised index ────────────────────────────────
+
+
+def test_search_index_parity_with_per_track_scoring():
+    """Vectorised index matches _score_entries on order, score, section, counts."""
+    rng = np.random.default_rng(7)
+    dim = 8
+    n_tracks = 60
+    infos = []
+    rows = {}
+    segments = {}
+    positions = {}
+    tracks = []
+    for i in range(n_tracks):
+        fp = f"fp-{i}"
+        path = f"g/{i:03d}.mp3"
+        infos.append({"path": path, "fingerprint": fp})
+        if i % 5 == 0:  # pooled-mean fallback
+            vec = rng.normal(size=dim).astype(np.float32)
+            rows[fp] = vec
+            tracks.append((path, vec, None))
+        elif i % 7 == 0:  # missing vector
+            continue
+        else:
+            n_seg = 1 + (i % 3)
+            seg = rng.normal(size=(n_seg, dim)).astype(np.float32)
+            pos = rng.uniform(0.1, 0.9, size=n_seg).astype(np.float32)
+            if i % 3 == 0:
+                pos[0] = np.nan
+            segments[fp] = seg
+            positions[fp] = pos
+            track = (path, seg, pos)
+            tracks.append(track)
+            # match route: mismatched position length becomes None
+    infos.append({"path": "g/missing.mp3", "fingerprint": None})
+    cache = _FakeCache(rows, segments, positions)
+    clap = _FakeClap()
+
+    def make_client():
+        bp = create_api_search_blueprint(
+            clap_mod=clap,
+            feature_cache=cache,
+            embedding_version=2,
+            build_track_infos_fn=lambda folder, recursive: list(infos),
+        )
+        return _app(bp).test_client()
+
+    c = make_client()
+    for _ in range(6):
+        q = rng.normal(size=dim).astype(np.float32)
+        clap._vec = q.reshape(1, -1)
+        body = c.get("/api/search?q=parity&limit=200").get_json()
+        old = _score_entries(q, tracks)
+        old.sort(key=lambda t: (-t[0], t[1]))
+        assert body["searched"] == len(tracks)
+        assert body["total_tracks"] == len(infos)
+        assert [r["path"] for r in body["results"]] == [
+            path for _s, _i, path, _sec in old
+        ]
+        for got, (score, _i, _p, section) in zip(body["results"], old):
+            if np.isneginf(score):
+                assert np.isneginf(got["score"])
+            else:
+                assert abs(got["score"] - score) < 1e-5
+            if section is None:
+                assert got["section"] is None
+            else:
+                assert abs(got["section"] - section) < 1e-6
+
+
+def test_search_index_skips_cache_reads_when_warm():
+    cache = _FakeCache(_ROWS)
+    bp = create_api_search_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=cache,
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: list(_INFOS),
+    )
+    c = _app(bp).test_client()
+    first = c.get("/api/search?q=x").get_json()
+    n_calls = len(cache.calls)
+    assert n_calls == 3
+    second = c.get("/api/search?q=x").get_json()
+    assert len(cache.calls) == n_calls
+    assert first["results"] == second["results"]
+
+
+def test_search_index_invalidates_on_write_epoch():
+    rows = {
+        "fp-a": np.array([0.5, 0.5], dtype=np.float32),
+        "fp-b": np.array([0.0, 1.0], dtype=np.float32),
+    }
+    infos = [
+        {"path": "a.mp3", "fingerprint": "fp-a"},
+        {"path": "b.mp3", "fingerprint": "fp-b"},
+    ]
+    cache = _FakeCache(rows)
+    clap = _FakeClap(vec=np.array([[1.0, 0.0]], dtype=np.float32))
+    bp = create_api_search_blueprint(
+        clap_mod=clap,
+        feature_cache=cache,
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: list(infos),
+    )
+    c = _app(bp).test_client()
+    body1 = c.get("/api/search?q=x").get_json()
+    assert body1["results"][0]["path"] == "a.mp3"
+
+    # Cached: a row rewrite without a write-epoch bump is not seen yet.
+    cache.rows["fp-b"] = np.array([5.0, 0.0], dtype=np.float32)
+    body2 = c.get("/api/search?q=x").get_json()
+    assert body2["results"][0]["path"] == "a.mp3"
+
+    cache.bump_epoch()
+    body3 = c.get("/api/search?q=x").get_json()
+    assert body3["results"][0]["path"] == "b.mp3"
+
+
+def test_search_index_invalidates_on_track_set_change():
+    infos = [
+        {"path": "a.mp3", "fingerprint": "fp-a"},
+        {"path": "b.mp3", "fingerprint": "fp-b"},
+    ]
+    rows = {
+        "fp-a": np.array([1.0, 0.0], dtype=np.float32),
+        "fp-b": np.array([0.0, 1.0], dtype=np.float32),
+        "fp-c": np.array([0.9, 0.1], dtype=np.float32),
+    }
+    cache = _FakeCache(rows)
+    bp = create_api_search_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=cache,
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: list(infos),
+    )
+    c = _app(bp).test_client()
+    assert c.get("/api/search?q=x").get_json()["total_tracks"] == 2
+    infos.append({"path": "c.mp3", "fingerprint": "fp-c"})
+    body = c.get("/api/search?q=x").get_json()
+    assert body["total_tracks"] == 3
+    assert body["searched"] == 3
+    assert body["results"][0]["path"] == "a.mp3"
+    assert len(cache.calls) == 6
+
+
+def test_search_index_invalidates_on_embedding_version():
+    cache = _FakeCache(_ROWS)
+    index = SearchIndex()
+
+    def client_for_version(version):
+        bp = create_api_search_blueprint(
+            clap_mod=_FakeClap(),
+            feature_cache=cache,
+            embedding_version=version,
+            build_track_infos_fn=lambda folder, recursive: list(_INFOS),
+            search_index=index,
+        )
+        return _app(bp).test_client()
+
+    client_for_version(2).get("/api/search?q=x")
+    assert cache.calls[-1][1] == 2
+    calls = len(cache.calls)
+    client_for_version(3).get("/api/search?q=x")
+    assert len(cache.calls) == calls + 3
+    assert {v for _s, v in cache.calls[calls:]} == {3}
+
+
+def test_search_uses_cached_infos_and_signature():
+    calls = {"cached": [], "walk": 0}
+
+    def cached(folder, recursive, sig):
+        calls["cached"].append((folder, recursive, sig))
+        return list(_INFOS)
+
+    def walk(folder, recursive):
+        calls["walk"] += 1
+        return list(_INFOS)
+
+    bp = create_api_search_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=_FakeCache(_ROWS),
+        embedding_version=2,
+        build_track_infos_fn=walk,
+        track_infos_cached=cached,
+        library_mtime_signature=lambda folder, recursive: "sig-1",
+    )
+    c = _app(bp).test_client()
+    body = c.get("/api/search?q=x").get_json()
+    assert body["total_tracks"] == len(_INFOS)
+    assert calls["walk"] == 0
+    assert calls["cached"][-1] == ("", True, "sig-1")
+
+
+def test_search_field_is_cached_with_warm_index():
+    rows = {f"fieldfp-{i}": np.array([1.0, float(i)], dtype=np.float32) for i in range(3)}
+    infos = [
+        {"path": f"f{i}.mp3", "fingerprint": f"fieldfp-{i}"} for i in range(3)
+    ]
+    cache = _FakeCache(rows)
+    bp = create_api_search_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=cache,
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: list(infos),
+    )
+    c = _app(bp).test_client()
+    body1 = c.get("/api/search?q=x&field=1").get_json()
+    n_calls = len(cache.calls)
+    body2 = c.get("/api/search?q=x&field=1").get_json()
+    assert len(cache.calls) == n_calls
+    assert body1["field"] == body2["field"]
+    assert [p["path"] for p in body1["field"]] == ["f0.mp3", "f1.mp3", "f2.mp3"]
+
+
+def test_search_field_landmarks_over_limit():
+    n = 130
+    rows = {
+        f"lmfp-{i}": np.array(
+            [np.cos(i * 0.3), np.sin(i * 0.3), float(i % 7)], dtype=np.float32
+        )
+        for i in range(n)
+    }
+    infos = [{"path": f"lm{i}.mp3", "fingerprint": f"lmfp-{i}"} for i in range(n)]
+    bp = create_api_search_blueprint(
+        clap_mod=_FakeClap(vec=np.array([[1.0, 0.0, 0.0]], dtype=np.float32)),
+        feature_cache=_FakeCache(rows),
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: list(infos),
+    )
+    body = _app(bp).test_client().get("/api/search?q=x&field=1").get_json()
+    paths = [p["path"] for p in body["field"]]
+    assert len(paths) == 128
+    assert all(p.startswith("lm") for p in paths)
+    assert all(isinstance(p["score"], float) for p in body["field"])
+
+
+def test_search_empty_library_and_single_track():
+    bp = create_api_search_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=_FakeCache(_ROWS),
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: [],
+    )
+    c = _app(bp).test_client()
+    body = c.get("/api/search?q=x&field=1").get_json()
+    assert body["results"] == []
+    assert body["searched"] == 0
+    assert body["total_tracks"] == 0
+    assert body["field"] == []
+
+    single = [{"path": "a.mp3", "fingerprint": "fp-a"}]
+    bp2 = create_api_search_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=_FakeCache(_ROWS),
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: list(single),
+    )
+    body2 = _app(bp2).test_client().get("/api/search?q=x").get_json()
+    assert [r["path"] for r in body2["results"]] == ["a.mp3"]
+    assert body2["searched"] == 1
+    assert body2["total_tracks"] == 1

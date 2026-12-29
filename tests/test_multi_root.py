@@ -49,11 +49,18 @@ from backend.services.virtual_paths import list_mp3s, virtual_from_abs
 
 
 class _FakeQueue:
+    def __init__(self) -> None:
+        self.epoch_value = 0
+        self.failed: dict[str, set[str]] = {}
+
+    def epoch(self) -> int:
+        return self.epoch_value
+
     def stats_by_kind(self):
         return {}
 
     def failed_keys_by_kind(self):
-        return {}
+        return self.failed
 
 
 class _FakeEmbeddings:
@@ -171,7 +178,13 @@ def client(roots, tmp_path, fake_embeddings):
 
 
 def _make_client(
-    roots, tmp_path, fake_embeddings, *, genre_full_enabled=False, library_roots=None
+    roots,
+    tmp_path,
+    fake_embeddings,
+    *,
+    genre_full_enabled=False,
+    library_roots=None,
+    job_queue=None,
 ):
     roots_map = roots
     library_roots = ["a"] if library_roots is None else list(library_roots)
@@ -265,7 +278,7 @@ def _make_client(
         broadcaster=_FakeBroadcaster(),
         sse_response=lambda gen: gen,
         enqueue_analysis=lambda **_k: {},
-        job_queue=_FakeQueue(),
+        job_queue=job_queue or _FakeQueue(),
         maest_mod=_FakeMaest(),
         mert_mod=_FakeMert(),
         genre_full_enabled=genre_full_enabled,
@@ -324,6 +337,25 @@ def test_tags_empty_folder_union_across_roots(client):
 
 
 # ─── embeddings status / projection across roots ──────────────
+
+
+def test_status_cache_invalidates_when_queue_epoch_advances(
+    roots, tmp_path, fake_embeddings
+):
+    """A terminal failure while idle must show on the next status poll."""
+    queue = _FakeQueue()
+    client = _make_client(roots, tmp_path, fake_embeddings, job_queue=queue)
+    url = "/api/embeddings/status?folder=a&recursive=1"
+
+    first = client.get(url).get_json()
+    maest_row = next(s for s in first["sources"] if s["id"] == "maest")
+    assert maest_row["failed"] == 0
+
+    queue.failed = {"maest": {"a/one.mp3"}}
+    queue.epoch_value += 1
+    second = client.get(url).get_json()
+    maest_row = next(s for s in second["sources"] if s["id"] == "maest")
+    assert maest_row["failed"] == 1
 
 
 def test_status_empty_folder_covers_all_roots(client):

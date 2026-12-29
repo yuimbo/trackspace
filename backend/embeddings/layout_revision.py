@@ -12,6 +12,15 @@ other.
 The configured gauge scope is part of the payload too: it selects the reference
 frame a layout is aligned into, and it is independent of the visible tracks, so the
 same slice under different configured library roots must not share coordinates.
+
+The optional-coverage digest is part of the payload when a lens has optional
+(zero-fillable) sources. A track is eligible once it has the lens's *required*
+sources; optional blocks contribute a zero row until their cache rows arrive. Without
+hashing whether those optional rows are present for the eligible tracks, a layout
+fitted with zero-filled optional rows would keep the same revision after the rows
+arrive and be served stale from the revision-keyed caches. The digest (see
+``services.layout_revision_for_status.optional_coverage_digest``) covers the
+per-eligible-track presence of every optional source in the lens's source set.
 """
 
 from __future__ import annotations
@@ -51,12 +60,21 @@ def compute_layout_revision(
     recipe_id: str | None = None,
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
+    optional_coverage_digest: str | None = None,
 ) -> str:
     """Return a hex SHA-256 of the canonical payload (lexically sorted JSON keys).
 
     *recipe_id* and the openTSNE iteration budget are only included when they
     represent an opt-in deviation from the default recipe — the default recipe at
     its default 50/0 budget omits them, so unrelated recipes keep sharing hashes.
+
+    *optional_coverage_digest* is the digest of optional-source presence among the
+    eligible tracks (``optional_coverage_digest`` in
+    ``services/layout_revision_for_status``). It is omitted when ``None`` (a lens
+    with no optional sources), keeping single-source revisions unchanged; a
+    non-``None`` digest enters the payload so optional rows appearing/disappearing
+    fork the revision and force a refit instead of serving a stale zero-filled
+    layout.
     """
     payload: dict[str, Any] = {
         "cache_versions": list(cache_versions),
@@ -91,6 +109,8 @@ def compute_layout_revision(
         payload["tsne_n_iter"] = int(tsne_n_iter)
     if tsne_early_exaggeration_iter is not None:
         payload["tsne_early_exaggeration_iter"] = int(tsne_early_exaggeration_iter)
+    if optional_coverage_digest is not None:
+        payload["optional_coverage"] = str(optional_coverage_digest)
     # Only the opt-in 3-D layout carries ``dims`` and its gauge version.
     if dims != 2:
         payload["dims"] = int(dims)

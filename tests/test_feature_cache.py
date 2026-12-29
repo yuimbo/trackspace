@@ -5,7 +5,13 @@ import json
 import numpy as np
 import pytest
 
-from backend.embeddings.feature_cache import _SOURCES, FeatureCache
+from backend.embeddings.feature_cache import (
+    _SOURCES,
+    _TSNE_FIT_KEEP,
+    _TSNE_FIT_MAGIC,
+    _TSNE_FIT_MAGIC_ZLIB,
+    FeatureCache,
+)
 from tests.conftest import install_counting_conn
 
 
@@ -47,6 +53,31 @@ def test_get_all_ignores_version_in_mem_and_filters_in_sql(tmp_path):
     assert set(fc.get_all("clap", ["a", "b"], version=0)) == {"a"}
     fc.clear_memory()
     assert set(fc.get_all("clap", ["a", "b"], version=2)) == {"b"}
+
+
+def test_float16_sources_halve_blob_and_decode_to_float32(tmp_path):
+    fc = _mk(tmp_path)
+    rng = np.random.default_rng(0)
+    vec = rng.standard_normal(64).astype(np.float32)
+    for source in ("clap", "clap_segments", "maest_layer7", "mert_l19"):
+        fc.put(source, "fp", vec, version=1)
+        fc.clear_memory()
+        col = _SOURCES[source].blob_col
+        with fc._conn() as conn:
+            row = conn.execute(
+                f"SELECT {col} FROM audio_features WHERE fingerprint='fp'"
+            ).fetchone()
+        assert len(row[0]) == vec.size * 2
+        got = fc.get(source, "fp", version=1)
+        assert got.dtype == np.float32
+        assert got.shape == vec.shape
+        expected = vec.astype(np.float16).astype(np.float32)
+        np.testing.assert_array_equal(got, expected)
+    # Shared-MAEST sources keep the exact float32 encoding.
+    fc.put("maest_excerpts", "fp2", vec, version=1)
+    fc.clear_memory()
+    got = fc.get("maest_excerpts", "fp2", version=1)
+    np.testing.assert_array_equal(got, vec)
 
 
 def test_put_maest_writes_layer7_atomically(tmp_path):
@@ -641,6 +672,62 @@ def test_presence_memo_result_isolated_from_memo(tmp_path):
 
     assert fc.presence(versions, ["a"]) == {"clap": {"a": True}}
     assert counter[0] == n0  # memo untouched by the caller's mutations
+
+
+# ── Fitted t-SNE blob persistence ─────────────────────────────
+
+
+def test_tsne_fit_roundtrip_is_compressed_and_capped(tmp_path):
+    fc = _mk(tmp_path)
+    payload = b"some pickled fit " * 4096
+    assert fc.get_tsne_fit("missing") is None
+    fc.put_tsne_fit("cfg", payload)
+    assert fc.get_tsne_fit("cfg") == payload
+    with fc._conn() as conn:
+        (stored,) = conn.execute(
+            "SELECT blob FROM tsne_fit_cache WHERE config_key='cfg'"
+        ).fetchone()
+    assert stored.startswith(_TSNE_FIT_MAGIC_ZLIB)
+    assert len(stored) < len(payload)
+
+    for i in range(_TSNE_FIT_KEEP + 2):
+        fc.put_tsne_fit(f"cfg-{i}", b"fit-%d" % i)
+    with fc._conn() as conn:
+        (n,) = conn.execute("SELECT COUNT(*) FROM tsne_fit_cache").fetchone()
+    assert n == _TSNE_FIT_KEEP
+    assert fc.get_tsne_fit("cfg") is None  # oldest evicted
+    assert fc.get_tsne_fit(f"cfg-{_TSNE_FIT_KEEP + 1}") == b"fit-%d" % (
+        _TSNE_FIT_KEEP + 1
+    )
+
+
+def test_tsne_fit_legacy_raw_blob_still_reads(tmp_path):
+    fc = _mk(tmp_path)
+    payload = b"legacy raw pickle"
+    with fc._conn() as conn:
+        conn.execute(
+            "INSERT INTO tsne_fit_cache (config_key, blob, created_at) "
+            "VALUES (?, ?, ?)",
+            ("legacy", _TSNE_FIT_MAGIC + payload, 1.0),
+        )
+    assert fc.get_tsne_fit("legacy") == payload
+
+
+def test_tsne_fit_corrupt_or_unknown_returns_none(tmp_path):
+    fc = _mk(tmp_path)
+    with fc._conn() as conn:
+        conn.execute(
+            "INSERT INTO tsne_fit_cache (config_key, blob, created_at) "
+            "VALUES (?, ?, ?)",
+            ("corrupt", _TSNE_FIT_MAGIC_ZLIB + b"not deflate", 1.0),
+        )
+        conn.execute(
+            "INSERT INTO tsne_fit_cache (config_key, blob, created_at) "
+            "VALUES (?, ?, ?)",
+            ("unknown", b"XXXXpayload", 1.0),
+        )
+    assert fc.get_tsne_fit("corrupt") is None
+    assert fc.get_tsne_fit("unknown") is None
 
 
 # ── Revision-keyed layout persistence (2-D and 3-D) ────────────

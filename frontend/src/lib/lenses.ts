@@ -211,10 +211,12 @@ export const BUILTIN_LENSES: readonly Lens[] = [
 
 /**
  * The opt-in ``genre_full`` lens (logits .40 / maest .20 / layer-7 .25 / MERT .15).
- * Its ``sources`` are the four *genre analysis* blocks the map waits on / requires
- * for placement — the tunable non-genre contributors (rhythm/clap/supervised) are a
- * separate list (``GENRE_FULL_SOURCES``) used for the weight preview and the recipe
- * ``w=`` override, so the analysis gate never waits on a zero-weight contributor.
+ * Its ``sources`` are the four *genre analysis* blocks the map consumes — the
+ * tunable non-genre contributors (rhythm/clap/supervised) are a separate list
+ * (``GENRE_FULL_SOURCES``) used for the weight preview and the recipe ``w=``
+ * override. Placement only requires the MAEST pair (mirrors the backend's
+ * ``required_sources_for``); layer-7/MERT are optional zero-fill blocks that can
+ * arrive after the map is already shown.
  */
 export const GENRE_FULL_LENS: Lens = {
   id: "genre_full",
@@ -347,11 +349,31 @@ function stepLensId(
   return available[(idx + dir + n) % n].id;
 }
 
-/** Lens source names for the "wait for analysis" gate; tags waits on nothing. */
+/** Multi-source lenses require the MAEST pair (mirrors backend ``REQUIRED_SOURCES``). */
+const MAEST_REQUIRED: readonly string[] = ["maest_logits", "maest"];
+
+/**
+ * Lens source names for the "wait for analysis" gate; tags waits on nothing.
+ *
+ * Mirrors the backend's ``required_sources_for``: a single-source lens requires
+ * exactly its own source, and any multi-source lens (combined, maest, genre_full)
+ * requires only the MAEST pair — its other blocks are optional zero-fill rows.
+ * Waiting on optional blocks would hold the map on the PCA preview until the
+ * slowest optional stage (MERT/layer-7) finishes.
+ */
 export function lensWaitSources(lens: Lens): readonly string[] {
   if (lens.kind === "tags") return [];
   if (lens.kind === "deterministic") return ["features"];
-  return lens.sources ?? ["maest_logits", "maest", "rhythm"];
+  const sources = lens.sources;
+  if (!sources) return MAEST_REQUIRED;
+  if (sources.length === 1) return [sources[0]];
+  if (
+    sources.includes("maest_logits") &&
+    sources.includes("maest")
+  ) {
+    return MAEST_REQUIRED;
+  }
+  return sources;
 }
 
 /** Per-source weights for the projection query: only the lens's blocks are on. */

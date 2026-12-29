@@ -154,7 +154,26 @@ class JobWorker:
                 self._active = 0
 
     def _run_batch(self, jobs: list[Job]) -> None:
-        started = time.time()
+        # Heartbeat the lease *while* the handler runs. A long singleton (a
+        # library-wide cluster/train) or a slow batch must not have its lease
+        # expire and be reclaimed underneath the worker. Renewing after the
+        # handler returned, as the previous code did, could not prevent that.
+        stop_heartbeat = threading.Event()
+        job_ids = [j.id for j in jobs]
+        lease = float(getattr(self._q, "lease_seconds", 300.0))
+        interval = max(0.05, min(DEFAULT_HEARTBEAT_SECONDS, lease / 3.0))
+
+        def _heartbeat() -> None:
+            while not stop_heartbeat.wait(interval):
+                try:
+                    self._q.renew(job_ids)
+                except Exception:
+                    log.debug("JobWorker[%s]: lease heartbeat failed", self._kind, exc_info=True)
+
+        heartbeat = threading.Thread(
+            target=_heartbeat, daemon=True, name=f"trackspace-heartbeat-{self._kind}"
+        )
+        heartbeat.start()
         try:
             results = self._handler(jobs) or {}
         except Exception as e:
@@ -162,11 +181,9 @@ class JobWorker:
             results = {
                 j.id: JobResult.failure(f"{type(e).__name__}: {e}") for j in jobs
             }
-
-        # Renew leases if the handler ran long — protects the *next* batch's
-        # bookkeeping from a reclaim sweep racing our completion writes.
-        if time.time() - started > 0.5 * DEFAULT_RENEW_FRACTION_GUARD:
-            self._q.renew([j.id for j in jobs])
+        finally:
+            stop_heartbeat.set()
+            heartbeat.join(timeout=1.0)
 
         for job in jobs:
             res = results.get(job.id)
@@ -207,9 +224,10 @@ class JobWorker:
             self._emit({"type": "drained", **stats.as_dict()})
 
 
-#: Leases are renewed when a batch takes longer than this many seconds, well
-#: under the default 300 s lease so a slow batch is never reclaimed underneath us.
-DEFAULT_RENEW_FRACTION_GUARD = 60.0
+#: Upper bound on the lease-heartbeat interval. The actual interval is
+#: ``min(this, lease_seconds / 3)`` so a short lease in tests/prod still renews
+#: with margin, and a slow batch is never reclaimed underneath us.
+DEFAULT_HEARTBEAT_SECONDS = 30.0
 
 
 class WorkerPool:

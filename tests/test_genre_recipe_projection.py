@@ -28,9 +28,15 @@ from backend.embeddings.projection_config import (
     required_sources_for,
     tsne_iteration_suffix,
 )
-from backend.services.layout_revision_for_status import layout_revision_for_projection
+from backend.services.layout_revision_for_status import (
+    layout_revision_for_projection,
+    optional_coverage_digest,
+)
 from backend.services.lens_layout import versions_tuple
-from backend.services.projection_request import parse_projection_params
+from backend.services.projection_request import (
+    effective_source_weights,
+    parse_projection_params,
+)
 
 
 class _Req:
@@ -72,14 +78,29 @@ def _revision(proj, versions=None) -> str:
     )
 
 
+def _coverage(proj, infos=None, maps=None) -> str | None:
+    infos = infos if infos is not None else _INFOS
+    maps = maps if maps is not None else _MAPS
+    eligible = eligible_paths_for_projection(
+        infos, maps, proj.sources, proj.required_sources
+    )
+    weights = effective_source_weights(proj)
+    optional = tuple(
+        s for s in proj.sources
+        if s not in proj.required_sources and float(weights.get(s, 0.0)) != 0.0
+    )
+    return optional_coverage_digest(infos, maps, eligible, optional)
+
+
 # ── default recipe byte-identity ────────────────────────────
 
 
-def test_default_recipe_revision_is_byte_identical():
-    """A default-request proj hashes exactly like the pre-recipe form.
+def test_default_recipe_revision_matches_direct_payload():
+    """A default-request proj hashes exactly like the direct payload form.
 
-    ``layout_revision_for_projection`` must not add recipe/tsne fields for the
-    default recipe, or every existing cached layout would be invalidated.
+    ``layout_revision_for_projection`` adds no recipe/tsne fields for the default
+    recipe, but does include the optional-coverage digest for its optional sources
+    (so zero-filled block rows appearing invalidates the cached layout).
     """
     proj = parse_projection_params(_Req({}))
     rev = _revision(proj)
@@ -90,6 +111,7 @@ def test_default_recipe_revision_is_byte_identical():
         cache_versions=_CV,
         weights=proj.source_weights,
         sources=proj.sources,
+        optional_coverage_digest=_coverage(proj),
     )
     # The default recipe's cache_versions are the original 5-tuple (no genre blocks).
     assert versions_tuple(_versions()) == _CV
@@ -198,6 +220,7 @@ def test_early_exaggeration_zero_matches_the_default_budget():
         weights=early150_proj.source_weights,
         sources=early150_proj.sources,
         tsne_early_exaggeration_iter=150,
+        optional_coverage_digest=_coverage(early150_proj),
     )
 
 
@@ -229,3 +252,77 @@ def test_genre_default_and_gallery_budget_revisions_differ():
         genre_full_enabled=True,
     )
     assert _revision(default_genre) != _revision(gallery)
+
+
+# ── optional-coverage revision token ────────────────────────
+
+
+def test_genre_full_revision_changes_when_optional_rows_appear():
+    """A zero-filled layout must fork when optional rows arrive for eligible tracks."""
+    proj = parse_projection_params(_Req({"recipe": "genre_full"}), genre_full_enabled=True)
+    base = _revision(proj)
+    with_layer7 = CachedSourceMaps(
+        clap={},
+        features={},
+        maest={"f1": True, "f2": True},
+        maest_logits={"f1": True, "f2": True},
+        maest_layer7={"f1": True},
+    )
+    layer7_rev = layout_revision_for_projection(
+        _INFOS, with_layer7, proj,
+        cache_versions=versions_tuple(_versions(), "genre_full"),
+    )
+    assert layer7_rev != base
+    with_mert = CachedSourceMaps(
+        clap={}, features={},
+        maest={"f1": True, "f2": True},
+        maest_logits={"f1": True, "f2": True},
+        mert_l19={"f2": True},
+    )
+    mert_rev = layout_revision_for_projection(
+        _INFOS, with_mert, proj,
+        cache_versions=versions_tuple(_versions(), "genre_full"),
+    )
+    assert mert_rev != base
+    assert mert_rev != layer7_rev
+
+
+def test_optional_coverage_ignores_rows_for_ineligible_tracks():
+    """Only optional rows for eligible (required-covered) tracks affect the token."""
+    proj = parse_projection_params(_Req({"recipe": "genre_full"}), genre_full_enabled=True)
+    infos = [*_INFOS, {"path": "c.mp3", "fingerprint": "f3"}]
+    maps_with_ineligible = CachedSourceMaps(
+        clap={}, features={},
+        maest={"f1": True, "f2": True},
+        maest_logits={"f1": True, "f2": True},
+        mert_l19={"f3": True},  # c lacks the required MAEST pair
+    )
+    assert _coverage(proj, infos=infos, maps=maps_with_ineligible) == _coverage(proj)
+    maps_with_eligible = CachedSourceMaps(
+        clap={}, features={},
+        maest={"f1": True, "f2": True},
+        maest_logits={"f1": True, "f2": True},
+        mert_l19={"f1": True},
+    )
+    assert _coverage(proj, infos=infos, maps=maps_with_eligible) != _coverage(
+        proj, infos=infos, maps=maps_with_ineligible
+    )
+
+
+def test_single_source_lens_has_no_optional_coverage_token():
+    proj = parse_projection_params(_Req({"sources": "clap"}))
+    assert _coverage(proj) is None
+
+
+def test_optional_coverage_digest_is_order_independent():
+    proj = parse_projection_params(_Req({"recipe": "genre_full"}), genre_full_enabled=True)
+    maps = CachedSourceMaps(
+        clap={}, features={},
+        maest={"f1": True, "f2": True},
+        maest_logits={"f1": True, "f2": True},
+        maest_layer7={"f1": True},
+    )
+    proj_a = parse_projection_params(_Req({"recipe": "genre_full"}), genre_full_enabled=True)
+    assert _coverage(proj, infos=_INFOS, maps=maps) == _coverage(
+        proj_a, infos=list(reversed(_INFOS)), maps=maps
+    )

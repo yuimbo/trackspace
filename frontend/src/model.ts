@@ -104,7 +104,12 @@ export interface QueueStatus {
   finished: number;
   active: boolean;
   epoch: number;
-  models?: { maest_ready: boolean; maest_error: string | null };
+  models?: {
+    maest_ready: boolean;
+    maest_error: string | null;
+    clap_ready?: boolean;
+    clap_error?: string | null;
+  };
   clusters?: { available: boolean; revision: string | null };
 }
 

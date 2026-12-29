@@ -11,6 +11,7 @@
 import {
   type HoverTarget,
   type Model,
+  type QueueKindStatus,
   type QueueStatus,
   DEFAULT_CLUSTER_WEIGHTS,
   CLUSTER_WEIGHT_LABELS,
@@ -1355,8 +1356,35 @@ export class AnalysisCoordinator {
       applySnapshot(JSON.parse(e.data) as QueueStatus);
     }) as EventListener);
 
-    es.addEventListener("stats", (() => {
-      void this.refreshQueueStatus();
+    es.addEventListener("stats", ((e: MessageEvent) => {
+      // The worker's per-kind totals are authoritative for that kind, so fold
+      // them into the snapshot directly instead of re-fetching /api/jobs/status
+      // after every batch.
+      const d = JSON.parse(e.data) as Partial<QueueKindStatus> & { kind?: string };
+      const m = this.deps.model;
+      const q = m.queueStatus;
+      if (!q || !d.kind) return;
+      const k = q.kinds[d.kind];
+      if (!k) return;
+      for (const field of [
+        "pending",
+        "running",
+        "done",
+        "failed",
+        "total",
+        "finished",
+        "outstanding",
+      ] as const) {
+        if (typeof d[field] === "number") k[field] = d[field] as number;
+      }
+      const kinds = Object.values(q.kinds);
+      q.outstanding = kinds.reduce((sum, x) => sum + x.outstanding, 0);
+      q.total = kinds.reduce((sum, x) => sum + x.total, 0);
+      q.finished = kinds.reduce((sum, x) => sum + x.finished, 0);
+      q.active = q.outstanding > 0;
+      this.deps.status.update(m);
+      this.deps.scheduleDraw();
+      this._syncApplyEnabled();
     }) as EventListener);
 
     es.addEventListener("stage_progress", ((e: MessageEvent) => {

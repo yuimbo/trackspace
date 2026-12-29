@@ -24,7 +24,8 @@ backend/
     analysis_pipeline.py  job handlers + ClusterStore (queue ↔ models seam)
     request_validation.py ApiValidationError + payload helpers
     ...                   roots registry, path helpers, status caches, payload builders,
-                          folder colour anchors
+                          folder colour anchors, shared status primitives
+                          (`status_payload.py`: model readiness + generating progress)
   embeddings/
     layout.py             composite vectors + compute_projection orchestration
     semantic_weighting.py folder centroid decomposition + CLAP text directions
@@ -38,6 +39,7 @@ backend/
     clap.py               CLAP audio + text encoder
     clap_describe.py      zero-shot phrase bank + contrastive semantic coordinates
     feature_cache.py      content-addressed SQLite cache (versioned sources)
+    embedding_bundle.py   portable FeatureCache bundle export/import (CLI + API)
     ...                   audio_decode, librosa features, coverage, revision
   templates/partials/     Jinja templates served by Flask (HTMX)
 frontend/src/
@@ -244,8 +246,11 @@ queue, worker pool, and cluster store. `main()` builds it after CLI parsing and
   and `FeatureCache.get_all`/`presence` replace one SQLite connect per track (measured
   ~730 us each, ~10 s per library scan). Layouts persist by `layout_revision` in the
   `layout_cache` table, and coverage/revision tests use `FeatureCache.presence()` (one
-  boolean-per-source query) instead of decoding every blob. See `audio_pipeline.md` →
-  *Projection caching*.
+  boolean-per-source query) instead of decoding every blob. `layout_revision` also
+  hashes an optional-coverage digest (presence of nonzero-weight optional lens
+  sources over eligible tracks), so a zero-filled genre fit refits when layer-7/MERT
+  rows arrive while the frontend's readiness gate waits only on the required MAEST
+  pair. See `audio_pipeline.md` → *Projection caching*.
 
 ---
 
@@ -310,7 +315,12 @@ fan-out's pre-move relative folder survives the move journal being pruned.
   the header-probed track duration the seekbar needs) and
   `/api/tracks/similar` (nearest/anti-track over the composite vectors) never
   re-encode a track's *audio* on a request thread; expensive analysis goes
-  through the queue. `/api/search` and `/api/tracks/describe` run only the CLAP
+  through the queue. `/api/search` ranks against a cached vectorised index
+  (`services/search_index.py`, ~91 MB at 15k tracks) keyed on `(CLAP version,
+  FeatureCache write epoch, library signature/track set)` and uses the shared
+  signature-keyed track-infos cache — warm scoring is ~1.7 ms with no cache
+  decode or tree walk (numbers in `audio_pipeline.md` → *Text search*);
+  `/api/search` and `/api/tracks/describe` run only the CLAP
   text tower, under `clap.inference_lock`; describe's phrase bank and axis
   directions are encoded once per process and cached
   (`embeddings/clap_describe.PromptBank` / `AxisDirections`), it drops phrases

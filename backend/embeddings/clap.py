@@ -39,12 +39,17 @@ log = logging.getLogger(__name__)
 
 CLAP_MODEL_ID = "laion/larger_clap_music_and_speech"
 CLAP_SR = 48000
-SEGMENT_SECONDS = 15
+# Matches the processor's 10 s window (max_length_s=10 / nb_max_samples=480000),
+# so the whole decoded segment is embedded instead of a random 10 s crop.
+SEGMENT_SECONDS = 10
 NUM_SEGMENTS = 3
 # Bump when CLAP chunking / pooling strategy changes (FeatureCache clap column).
 # 3: switched from the degenerate ``laion/larger_clap_music`` conversion to
 #    ``laion/larger_clap_music_and_speech`` (see the module docstring).
-EMBEDDING_VERSION = 3
+# 4: decode 10 s segments (was 15 s); the processor's 10 s window then takes the
+#    whole clip deterministically instead of random-cropping 5 s away.
+# 5: store clap / clap_segments blobs as float16 (decoded to float32 on read).
+EMBEDDING_VERSION = 5
 
 _model: ClapModel | None = None
 _processor: ClapProcessor | None = None
@@ -75,14 +80,26 @@ def load_model() -> None:
         try:
             token = os.environ.get("HF_TOKEN")
             log.info("Loading CLAP model %s …", CLAP_MODEL_ID)
-            _processor = ClapProcessor.from_pretrained(CLAP_MODEL_ID, token=token)
-            _model = ClapModel.from_pretrained(CLAP_MODEL_ID, token=token)
+            try:
+                # Prefer the local snapshot: avoids a hub round-trip on every
+                # startup (and works offline) when the model is already cached.
+                _processor = ClapProcessor.from_pretrained(
+                    CLAP_MODEL_ID, token=token, local_files_only=True
+                )
+                _model = ClapModel.from_pretrained(
+                    CLAP_MODEL_ID, token=token, local_files_only=True
+                )
+            except Exception:
+                _processor = ClapProcessor.from_pretrained(CLAP_MODEL_ID, token=token)
+                _model = ClapModel.from_pretrained(CLAP_MODEL_ID, token=token)
             _model.eval()
             if torch.cuda.is_available():
-                _model = _model.cuda()
+                with inference_lock:
+                    _model = _model.cuda()
                 log.info("Using CUDA acceleration")
             elif torch.backends.mps.is_available():
-                _model = _model.to("mps")
+                with inference_lock:
+                    _model = _model.to("mps")
                 log.info("Using MPS acceleration (Apple Silicon)")
             else:
                 log.info("Using CPU inference")
@@ -180,12 +197,15 @@ def analyze_batch_segments(
         chunk = flat[start : start + max_batch]
         chunk_owner = owner[start : start + max_batch]
         try:
+            # CPU feature extraction is the expensive CPU part of CLAP and does
+            # not touch the accelerator; run it before taking the shared
+            # inference lock so waiting MAEST/MERT/CLAP batches can proceed.
+            inputs = _processor(
+                audio=chunk,
+                sampling_rate=CLAP_SR,
+                return_tensors="pt",
+            )
             with inference_lock:
-                inputs = _processor(
-                    audio=chunk,
-                    sampling_rate=CLAP_SR,
-                    return_tensors="pt",
-                )
                 device = next(_model.parameters()).device
                 inputs = {k: v.to(device) for k, v in inputs.items()}
                 with torch.inference_mode():
@@ -216,8 +236,9 @@ def generate_text_embeddings(texts: list[str]) -> np.ndarray | None:
     if not _loaded or not texts:
         return None
     try:
+        # Tokenisation/feature prep is CPU-only; keep it outside the accelerator lock.
+        inputs = _processor(text=texts, return_tensors="pt", padding=True)
         with inference_lock:
-            inputs = _processor(text=texts, return_tensors="pt", padding=True)
             device = next(_model.parameters()).device
             inputs = {k: v.to(device) for k, v in inputs.items()}
             with torch.inference_mode():

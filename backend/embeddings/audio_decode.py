@@ -15,6 +15,10 @@ from backend.decode_stderr import librosa_get_duration, librosa_load
 #: always matches the audio it was decoded from.
 SEGMENT_FRACTIONS: tuple[float, ...] = (0.2, 0.5, 0.8)
 
+#: Length of the start-of-file probe read by ``_probe_long_track_decode``. Only
+#: used to detect a truncated/unreadable opening; its samples are discarded.
+PROBE_SECONDS: float = 2.0
+
 
 def decode_reliability_user_message(meta_seconds: float, decoded_seconds: float) -> str:
     """Human-readable note when container metadata and decoded audio length disagree."""
@@ -87,17 +91,18 @@ def _probe_long_track_decode(
     meta_dur: float,
     segment_seconds: float,
 ) -> tuple[str, np.ndarray | None, int | None, str | None]:
-    probe_len = min(segment_seconds, meta_dur)
+    # Read only a short window to detect a file whose start is truncated or
+    # unreadable; the caller then reads the real segments. Probing with a whole
+    # segment length discarded that decoded audio and added a full extra decode
+    # per track per stage.
+    probe_len = min(segment_seconds, meta_dur, PROBE_SECONDS)
     probe, sr_a = librosa_load(
         path, sr=sr, mono=True, offset=0.0, duration=probe_len,
     )
     if probe.size == 0:
         return "empty", None, None, None
     probe_dur = float(probe.shape[0]) / float(sr_a)
-    if (
-        probe_len >= 1.0
-        and probe_dur < max(float(segment_seconds), probe_len) * 0.2
-    ):
+    if probe_len >= 1.0 and probe_dur < probe_len * 0.2:
         audio, sr_a = librosa_load(path, sr=sr, mono=True)
         if audio.size == 0:
             return "empty", None, None, None

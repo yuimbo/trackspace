@@ -367,8 +367,8 @@ WS2. It needs a small semantic-comparison UI (a 3-model selector reusing the Sea
 panel) but **does not rewire production CLAP**.
 
 ## Current verified state
-- CLAP (`laion/larger_clap_music_and_speech`, `EMBEDDING_VERSION=3`, sr 48 kHz,
-  3×15 s segments) is the only text encoder and drives `/api/search` text search,
+- CLAP (`laion/larger_clap_music_and_speech`, `EMBEDDING_VERSION=4`, sr 48 kHz,
+  3×10 s segments) is the only text encoder and drives `/api/search` text search,
   `clap_describe` (FACET_BANK/AXES), and `semantic_weighting` (folder/tag text
   directions projected into the CLAP column span). All text paths route through
   `clap.generate_text_embeddings`.

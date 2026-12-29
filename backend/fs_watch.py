@@ -26,6 +26,10 @@ class FilesystemWatchDeps:
     #: the watcher only reports *that* a file appeared; the queue decides what
     #: to do about it and when.
     enqueue_track: Callable[[str], None] | None = None
+    #: The track set or folder paths changed (move/rename/new file). Library-wide
+    #: clustering holds path keyed results, so it must be re-run even when the
+    #: content is already cached and no per-track job drains.
+    on_library_changed: Callable[[], None] | None = None
 
 
 class TrackspaceFilesystemHandler(FileSystemEventHandler):
@@ -37,14 +41,25 @@ class TrackspaceFilesystemHandler(FileSystemEventHandler):
     def __init__(self, deps: FilesystemWatchDeps) -> None:
         self._deps = deps
 
+    def _notify_library_changed(self) -> None:
+        cb = self._deps.on_library_changed
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception:
+            log.exception("Watchdog: library-changed hook failed")
+
     def on_moved(self, event) -> None:
         d = self._deps
         if isinstance(event, DirMovedEvent):
             old_prefix = event.src_path.rstrip(os.sep) + os.sep
             new_prefix = event.dest_path.rstrip(os.sep) + os.sep
             d.track_cache.remap_prefix(old_prefix, new_prefix)
+            self._notify_library_changed()
         elif isinstance(event, FileMovedEvent):
             d.track_cache.remap(event.src_path, event.dest_path)
+            self._notify_library_changed()
             if d.is_mp3_path(event.dest_path):
                 threading.Thread(
                     target=self._ingest_new,
@@ -98,3 +113,6 @@ class TrackspaceFilesystemHandler(FileSystemEventHandler):
                 d.enqueue_track(rel_path)
             except Exception:
                 log.exception("Watchdog: failed to queue analysis for %s", rel_path)
+        # A new file whose fingerprint is already fully cached enqueues no
+        # per-track work, so no drain would refresh the path-keyed clusters.
+        self._notify_library_changed()

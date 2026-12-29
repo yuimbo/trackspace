@@ -1355,6 +1355,60 @@ describe("EmbeddingCoordinator generation stream", () => {
     expect(FakeEventSource.instances.at(-1)!.url).toBe("/api/embeddings/stream");
   });
 
+  it("does not block the genre map on optional layer-7/MERT pending rows", async () => {
+    const statusOptionalPending = {
+      ...STATUS_OK,
+      genre_full_enabled: true,
+      sources: [
+        ...STATUS_OK.sources,
+        { id: "maest_layer7", label: "MAEST layer-7", done: 1, pending: 4, failed: 0 },
+        { id: "mert_l19", label: "MERT L19", done: 0, pending: 6, failed: 0 },
+      ],
+    };
+    const { model, coord, fetchSpy } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return statusOptionalPending;
+      if (url.startsWith("/api/embeddings/projection")) {
+        return { positions: [{ path: "a.mp3", x: 0.2, y: 0.3 }], revision: "rev-1" };
+      }
+      return {};
+    });
+    model.viewMode = "embeddings";
+    model.genreFullEnabled = true;
+    model.lensId = "genre_full";
+    await coord.ensureAndProject();
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
+    expect(
+      fetchSpy.mock.calls.some(([u]) => String(u) === "/api/embeddings/generate"),
+    ).toBe(false);
+  });
+
+  it("fetches the full layout once required sources are ready while optional stages still run", async () => {
+    const statusGenerating = {
+      ...STATUS_OK,
+      genre_full_enabled: true,
+      generating: true,
+      sources: [
+        ...STATUS_OK.sources,
+        { id: "maest_layer7", label: "MAEST layer-7", done: 1, pending: 4, failed: 0 },
+        { id: "mert_l19", label: "MERT L19", done: 0, pending: 6, failed: 0 },
+      ],
+    };
+    const { model, coord, fetchSpy } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return statusGenerating;
+      if (url.startsWith("/api/embeddings/projection")) {
+        return { positions: [{ path: "a.mp3", x: 0.2, y: 0.3 }], revision: "rev-2" };
+      }
+      return {};
+    });
+    model.viewMode = "embeddings";
+    model.genreFullEnabled = true;
+    model.lensId = "genre_full";
+    // A PCA preview is already on screen: the old gate kept it until every stage drained.
+    model.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
+    await coord.ensureAndProject();
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
+  });
+
   it("tracks progress and refetches the layout on done", async () => {
     const { model, coord, update, fetchSpy } = makeHarness((url) => {
       if (url.startsWith("/api/embeddings/status")) {

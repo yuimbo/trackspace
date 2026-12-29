@@ -601,6 +601,11 @@ def _gather_composite_vecs(
     fps = [t.get("fingerprint") for t in track_infos]
     fp_set = [fp for fp in fps if fp]
 
+    weights = dict(source_weights or {})
+    required = tuple(required_sources) if required_sources else tuple(sources)
+    # Only require sources that are actually enabled for this projection.
+    required = tuple(s for s in required if s in sources)
+
     # Snapshot the supervised training-run id exactly once per gather. The token,
     # every supervised fetch and every row key reuse this same value, so a retrain
     # invalidates all composite/row caches coherently and every part of this
@@ -609,6 +614,11 @@ def _gather_composite_vecs(
     source_versions: dict[str, int] = {}
     source_maps: dict[str, dict[str, np.ndarray]] = {}
     for s in sources:
+        # Zero-weight optional blocks contribute nothing to the matrix or spans;
+        # skip their (potentially large) cache read entirely. A required source is
+        # still fetched even at weight 0 so eligibility is unchanged.
+        if s not in required and float(weights.get(s, 1.0)) <= 0.0:
+            continue
         if s == "supervised":
             v = supervised_version
         else:
@@ -620,10 +630,6 @@ def _gather_composite_vecs(
         source_maps[s] = _fetch_source_map(
             s, feature_cache, fp_set, source_version=v
         )
-
-    required = tuple(required_sources) if required_sources else tuple(sources)
-    # Only require sources that are actually enabled for this projection.
-    required = tuple(s for s in required if s in sources)
 
     paths: list[str] = []
     fp_order: list[str] = []
@@ -646,7 +652,6 @@ def _gather_composite_vecs(
             mask = np.ones(AUDIO_FEATURE_DIM, dtype=np.float32)
 
     blend = float(np.clip(features_blend, 0.05, 1.0))
-    weights = dict(source_weights or {})
     versions_token = _source_versions_token(
         feature_cache, supervised_version=supervised_version, sources=sources
     )
@@ -747,6 +752,7 @@ def prepare_projection_input(
     folder_boost: float = 3.0,
     folder_depth_boost: float = 1.5,
     folder_basis_mode: str = "full",
+    apply_semantic: bool = True,
 ) -> ProjectionInput:
     """Gather the composite matrix and apply any semantic weighting.
 
@@ -814,7 +820,7 @@ def prepare_projection_input(
     # Data-driven folder directions are model-free, so a recipe with no CLAP slot
     # and no tags applies them even while the text tower has not loaded.
     allow_without_model = not context_tags and clap_dim <= 0
-    needs_weight = (bool(context_tags) or bool(folder_seeds)) and (
+    needs_weight = apply_semantic and (bool(context_tags) or bool(folder_seeds)) and (
         is_model_ready() or allow_without_model
     )
     mat_proj = mat
@@ -1148,6 +1154,12 @@ def compute_projection(
             folder_boost=folder_boost,
             folder_depth_boost=folder_depth_boost,
             folder_basis_mode=FROZEN_FOLDER_BASIS_MODE,
+            # The PCA path is the live preview during generation. When the CLAP
+            # text tower is loaded, skip semantic weighting so the preview stays
+            # instant and never waits on the audio workers' inference lock; when
+            # it is not loaded the only possible weighting is model-free folder
+            # directions, which are cheap and kept for consistency.
+            apply_semantic=(method != "pca") or not is_model_ready(),
         )
         # `mat.shape[0] < 2` guards the degenerate all-zero-weight case, where
         # every block is dropped. The HTTP routes reject that vector before

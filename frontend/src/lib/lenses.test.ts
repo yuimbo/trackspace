@@ -110,8 +110,18 @@ describe("lens registry", () => {
   it("waits on the right analysis stages per lens", () => {
     expect(lensWaitSources(getLens("tags"))).toEqual([]);
     expect(lensWaitSources(getLens("clap"))).toEqual(["clap"]);
+    expect(lensWaitSources(getLens("rhythm"))).toEqual(["rhythm"]);
+    expect(lensWaitSources(getLens("supervised"))).toEqual(["supervised"]);
     expect(lensWaitSources(getLens("camelot"))).toEqual(["features"]);
-    expect(lensWaitSources(getLens("combined"))).toContain("maest_logits");
+    // Multi-source lenses require only the MAEST pair; optional blocks zero-fill.
+    expect(lensWaitSources(getLens("combined"))).toEqual([
+      "maest_logits",
+      "maest",
+    ]);
+    expect(lensWaitSources(GENRE_FULL_LENS)).toEqual([
+      "maest_logits",
+      "maest",
+    ]);
   });
 
   it("genre_full lens is absent until the server enables it", () => {
@@ -153,12 +163,15 @@ describe("lens registry", () => {
 
   it("genre_full resolves to its own lens with the four genre analysis sources", () => {
     expect(getLens("genre_full")).toBe(GENRE_FULL_LENS);
+    // All four are consumed, but only the MAEST pair gates readiness; layer-7 and
+    // MERT are optional zero-fill blocks (see lensWaitSources).
     expect(GENRE_FULL_LENS.sources).toEqual([
       "maest_logits",
       "maest",
       "maest_layer7",
       "mert_l19",
     ]);
+    expect(lensWaitSources(GENRE_FULL_LENS)).toEqual(["maest_logits", "maest"]);
   });
 
   it("exposes the seven tunable genre sources and the canonical defaults", () => {

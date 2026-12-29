@@ -42,6 +42,7 @@ from backend.services.request_validation import (
     parse_json_body,
     weight_map,
 )
+from backend.services.status_payload import jobs_models_payload, models_status
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ def create_api_jobs_blueprint(
     sse_response: Callable[[Any], Any],
     maest_mod: Any,
     genre_full_enabled: bool = False,
+    embeddings_mod: Any = None,
 ) -> Blueprint:
     bp = Blueprint("api_jobs", __name__)
 
@@ -95,18 +97,26 @@ def create_api_jobs_blueprint(
             "epoch": job_queue.epoch(),
         }
 
-    @bp.route("/api/jobs/status")
-    def api_jobs_status():
+    def _status_payload() -> dict[str, Any]:
+        """One complete status snapshot: queue + models + clusters.
+
+        Used by both the poll and the SSE ``snapshot`` event so a client that
+        connects mid-run gets the same authoritative view without a follow-up
+        request.
+        """
         payload = _queue_payload()
-        payload["models"] = {
-            "maest_ready": maest_mod.is_model_ready(),
-            "maest_error": maest_mod.load_error(),
-        }
+        payload["models"] = jobs_models_payload(
+            models_status(embeddings_mod, maest_mod)
+        )
         payload["clusters"] = {
             "available": clusters.get() is not None,
             "revision": clusters.revision(),
         }
-        return jsonify(payload)
+        return payload
+
+    @bp.route("/api/jobs/status")
+    def api_jobs_status():
+        return jsonify(_status_payload())
 
     @bp.route("/api/jobs/failures")
     def api_jobs_failures():
@@ -138,6 +148,7 @@ def create_api_jobs_blueprint(
             kinds=tuple(kinds),
             priority_paths=priority_paths,
             force=force,
+            revive_failed=force,
         )
         workers.wake()
         return jsonify({"ok": True, "queued": queued, "queue": _queue_payload()})
@@ -164,7 +175,7 @@ def create_api_jobs_blueprint(
 
         def generate():
             try:
-                snapshot = _json.dumps({"type": "snapshot", **_queue_payload()})
+                snapshot = _json.dumps({"type": "snapshot", **_status_payload()})
                 yield f"event: snapshot\ndata: {snapshot}\n\n"
                 while True:
                     try:

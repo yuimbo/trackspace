@@ -17,6 +17,7 @@ from backend.factory import _register_error_handlers
 from backend.routes.api_embeddings import create_api_embeddings_blueprint
 from backend.services.layout_revision_for_status import (
     layout_revision_for_projection,
+    optional_coverage_digest,
 )
 from backend.services.projection_request import (
     effective_source_weights,
@@ -295,11 +296,28 @@ def test_layout_revision_uses_masked_effective_weights():
 def test_default_layout_revision_keeps_its_none_weight_payload():
     proj = parse_projection_params(_Req({}))
     revision = _revision(proj)
+    maps = CachedSourceMaps(
+        clap={"fp1": object()},
+        features={},
+        maest={"fp1": object()},
+        maest_logits={"fp1": object()},
+    )
+    weights = effective_source_weights(proj)
+    optional = tuple(
+        s for s in FROZEN_SOURCES
+        if s not in proj.required_sources and float(weights.get(s, 0.0)) != 0.0
+    )
     expected = compute_layout_revision(
         eligible_paths=["a.mp3"],
         cache_versions=(2, 1, 1),
         weights=None,
         sources=FROZEN_SOURCES,
+        optional_coverage_digest=optional_coverage_digest(
+            [{"path": "a.mp3", "fingerprint": "fp1"}],
+            maps,
+            ["a.mp3"],
+            optional,
+        ),
     )
     assert revision == expected
 
