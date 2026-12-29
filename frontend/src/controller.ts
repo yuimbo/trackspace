@@ -389,8 +389,6 @@ export class Controller {
       applyPreviewGain: (gain) => {
         this.$audio.volume = gain;
       },
-      setPerspective: (persp) => this.canvas.setPerspective(persp),
-      scheduleDraw: () => this.canvas.scheduleDraw(),
     });
 
     this._wireModel();
@@ -478,6 +476,7 @@ export class Controller {
         if (!keepPaths.has(p)) m.selected.delete(p);
       m.emit("change");
     };
+    this.props.onFindSimilar = (path) => void this._findSimilar(path);
     // Hovering a selected track (Properties) or a search hit behaves like a
     // canvas hover: glow the dot, show the info card, and audition it.
     const onHoverTrack = (path: string) => {
@@ -781,6 +780,33 @@ export class Controller {
     this.status.update(this.model);
     if (this.model.viewMode === "embeddings") {
       void this.embedding.ensureAndProject();
+    }
+  }
+
+  /* ── Related-track discovery ─────────────────────────────── */
+
+  /** Select the nearest neighbours of *path* and fit the view to them. */
+  private async _findSimilar(path: string): Promise<void> {
+    try {
+      const res = await api<SimilarResponse>(
+        `/api/tracks/similar?path=${encodeURIComponent(path)}&mode=near&k=25`,
+        undefined,
+        true,
+      );
+      const paths = (res.results ?? [])
+        .map((r) => r.path)
+        .filter((p) => this.model.trackByPath(p));
+      if (!paths.length) {
+        toast("No similar tracks found yet — analyse more tracks first", "info");
+        return;
+      }
+      this.model.replaceSelection(paths);
+      this.interaction.fitViewToPaths(paths);
+      const track = this.model.trackByPath(path);
+      const name = track?.title || track?.filename || path;
+      toast(`Selected ${paths.length} tracks similar to ${name}`, "ok");
+    } catch {
+      /* api() already toasted */
     }
   }
 
@@ -1180,9 +1206,53 @@ export class Controller {
     m.saveLS();
   }
 
+  /** Ids of the overlay dialogs that block global hotkeys while open. */
+  private static readonly MODAL_IDS = [
+    "shortcuts-modal",
+    "search-modal",
+    "root-add-modal",
+    "head-modal",
+  ];
+
+  /** True while any overlay dialog is visible in the DOM or SearchView's popup. */
+  private _modalOpen(): boolean {
+    if (this.searchView.isOpen()) return true;
+    return Controller.MODAL_IDS.some((id) => {
+      const node = document.getElementById(id);
+      return !!node && !node.classList.contains("hidden");
+    });
+  }
+
+  /** Keep global hotkeys and canvas gesture keys away from open dialogs. */
+  private _bindModalGuard(): void {
+    const sync = () => this.hotkeyMgr.setEnabled(!this._modalOpen());
+    sync();
+    if (typeof MutationObserver !== "undefined") {
+      const observer = new MutationObserver(sync);
+      for (const id of Controller.MODAL_IDS) {
+        const node = document.getElementById(id);
+        if (node) {
+          observer.observe(node, {
+            attributes: true,
+            attributeFilter: ["class"],
+          });
+        }
+      }
+    }
+    const trap = (e: KeyboardEvent) => {
+      if (this._modalOpen()) e.stopImmediatePropagation();
+    };
+    // Body bubble runs before document-level hotkey/gesture handlers, but after
+    // the dialog's own input/button handlers at the target.
+    document.body.addEventListener("keydown", trap);
+    document.body.addEventListener("keyup", trap);
+  }
+
   private _bindKeyboard(): void {
     const m = this.model;
     const hk = this.hotkeyMgr;
+
+    this._bindModalGuard();
 
     hk.on("focus-search", () => this.searchView.focusInput());
 

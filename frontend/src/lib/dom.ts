@@ -18,6 +18,31 @@ export function createKbd(label: string, className = "hotkey"): HTMLElement {
   return el("kbd", className, label);
 }
 
+export interface ButtonOptions {
+  className?: string;
+  /** The single forward action (`.btn-primary`) or a destructive one (`.btn-danger`). */
+  variant?: "primary" | "danger";
+  title?: string;
+  ariaLabel?: string;
+  onClick?: (event: MouseEvent) => void;
+}
+
+/** A button using the shared design-system base + semantic variant. */
+export function actionButton(
+  label: string,
+  opts: ButtonOptions = {},
+): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = opts.variant ? `btn-${opts.variant}` : "";
+  if (opts.className) btn.className = `${btn.className} ${opts.className}`.trim();
+  btn.textContent = label;
+  if (opts.title) btn.title = opts.title;
+  if (opts.ariaLabel) btn.setAttribute("aria-label", opts.ariaLabel);
+  if (opts.onClick) btn.addEventListener("click", opts.onClick);
+  return btn;
+}
+
 /** A viewport-relative rectangle to anchor a popover against. */
 export interface AnchorRect {
   left: number;

@@ -21,6 +21,7 @@ const PANEL_HTML = `
   <div id="toast-container"></div>
   <div id="head-info"></div>
   <button id="btn-train-supervised"></button>
+  <button id="btn-sort-folder"></button>
   <div id="head-train-folders"></div>
   <details id="head-train-folders-details"></details>
   <button id="btn-head-folders-all"></button>
@@ -397,6 +398,15 @@ describe("HeadCoordinator imprint", () => {
     );
   });
 
+  it("opens the head modal from Sort folder", () => {
+    const { coord } = makeHarness();
+    coord.bindPanel();
+    document.getElementById("btn-sort-folder")!.click();
+    expect(
+      document.getElementById("head-modal")!.classList.contains("hidden"),
+    ).toBe(false);
+  });
+
   it("closes the head modal from its close button", () => {
     const { coord } = makeHarness();
     coord.bindPanel();
@@ -469,6 +479,8 @@ describe("HeadCoordinator head info", () => {
           in_dim: 128,
           input_sources: ["maest", "clap"],
           match_percentile: 5,
+          has_centroids: true,
+          has_match_thresholds: true,
         };
       }
       return {};
@@ -492,6 +504,38 @@ describe("HeadCoordinator head info", () => {
     expect(document.getElementById("head-info")!.textContent).toContain(
       "No folder head",
     );
+  });
+
+  it("warns and points at Train when centroids or match floors are missing", async () => {
+    const { coord } = makeHarness((url) =>
+      url === "/api/supervised/head"
+        ? {
+            available: true,
+            has_centroids: false,
+            has_match_thresholds: true,
+          }
+        : {},
+    );
+    coord.bindPanel();
+    await coord.refreshHeadInfo();
+    const warn = document.querySelector(".head-info-warn");
+    expect(warn?.textContent).toContain("centroids");
+    expect(warn?.textContent).toContain("Train");
+  });
+
+  it("does not warn for a complete head", async () => {
+    const { coord } = makeHarness((url) =>
+      url === "/api/supervised/head"
+        ? {
+            available: true,
+            has_centroids: true,
+            has_match_thresholds: true,
+          }
+        : {},
+    );
+    coord.bindPanel();
+    await coord.refreshHeadInfo();
+    expect(document.querySelector(".head-info-warn")).toBeNull();
   });
 });
 

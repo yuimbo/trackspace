@@ -1,0 +1,150 @@
+# Trackspace — Design System
+
+The visual and interaction rules every component follows. `ui_conventions.md`
+documents surface-specific behaviour and `design-patterns.md` documents the
+shared interaction seams; this file is the contract for **how the UI looks,
+groups, reveals, and responds**.
+
+---
+
+## 1. Principles
+
+1. **Calm by default, reveal on request.** The map is the product. Chrome should
+   only show what the user needs for the current decision. Secondary and
+   technical controls live behind a collapsed disclosure (`<details
+   class="ds-disclosure">`) with a plain-language summary.
+2. **One primary action per region.** Each panel / dialog has at most one
+   `.btn-primary`. Multi-step or destructive work is progressive: *Analyze →
+   Review plan → Apply moves*; destructive actions use `.btn-danger` and still
+   confirm.
+3. **Similar functions live together.** Anything that acts on the same object
+   or answers the same question sits in one place:
+   - Selection editing → Tracks tab (batch edit visible, features/tags folded).
+   - Analysis status → Analysis tab (coverage + problems + Analyse selection).
+   - Clusters / folder head / weights / iteration budgets → collapsed Advanced.
+   - View display toggles → top-right View options; tuning knobs → its Advanced fold.
+4. **Plain language over internal names.** User-facing labels describe the
+   outcome ("Selection", "Audio analysis", "Sort folder…", "Clusters"). Internal
+   terms (Leiden, Jacobian, t-SNE) belong inside advanced tooltips/readouts.
+5. **Progressive disclosure, not deletion.** Technical knobs stay wired and
+   testable, but are hidden behind Advanced folds. Never leave an unreachable
+   control half-wired.
+6. **Keyboard reachable, mouse convenient.** Every click target is a button or
+   keyboard-operable row, has a visible `:focus-visible` ring, and carries a
+   `title` or `aria-label` when its glyph is not self-explanatory. Hover-only
+   actions must also appear on `:focus-within`.
+7. **One geometry per primitive.** Modals share `.modal-close`/`.modal-head`/
+   `.modal-hint`; buttons share the global `button` base; disclosures share
+   `.ds-disclosure`; action rows share `.ds-actions`; chips use `lib/chip.ts`.
+8. **State is always visible.** Mode changes update persistent chrome (top
+   tabbers, active tab, checked chips), not transient toasts. Long-running work
+   shows progress in the status bar and canvas pill.
+
+---
+
+## 2. Tokens (`theme.css`)
+
+- **Palette roles:** `--surface-*`, `--text-*`, `--border*`, `--accent*`,
+  `--success*`, `--warning*`, `--danger*`, `--control-surface*`. Components read
+  these; never raw colours. Canvas renderer keeps its own palette.
+- **Shape:** `--radius-sm` (controls/inputs/chips), `--radius-md` (cards),
+  `--radius-lg` (panels/modals). Never hard-code a radius where a token fits.
+- **Overlay ladder:** `--scrim` for modal backdrops; `--z-modal`, `--z-toast`,
+  `--z-loading` for stacking. Toasts stay above modals so errors raised inside a
+  dialog remain visible.
+- **Spacing rhythm:** 4 / 6 / 8 / 10 / 12 px; panel sections use 8–12 px padding.
+- **Typography:** Publik; 13 px base, 11–12 px controls, 10 px captions,
+  sentence case for headings and buttons.
+
+---
+
+## 3. Shared primitives
+
+| Primitive | Where | Use |
+|---|---|---|
+| `el()`, `createKbd()`, `placeAt()`, `Modal`, `buildTabStrip()`, `actionButton()` | `lib/dom.ts` | DOM creation, hotkey badges, popover placement, dialog wiring |
+| `chip()`, `chipIcon()` | `lib/chip.ts` | Every pill: colours, labels, metadata |
+| `.ds-disclosure` / `.ds-disclosure-compact` | `trackspace.css` | Collapsible secondary / advanced groups |
+| `.ds-disclosure-body`, `.ds-subhead` | `trackspace.css` | Inner layout and nested section headings |
+| `.ds-actions` | `trackspace.css` | Wrapping button rows inside panels/modals |
+| `.btn-primary`, `.btn-danger` | `trackspace.css` | Single primary action, destructive confirmation action |
+| `.modal-head`, `.modal-close`, `.modal-hint` | `trackspace.css` | Shared dialog chrome (all four modals) |
+| `.ds-label`, `.ds-empty` | `trackspace.css` | Form labels and empty-state copy |
+| `.folder-action-sep`, `.folder-action-btn.danger` | `trackspace.css` | Destructive separation in the row popout |
+
+### Disclosure markup
+
+```html
+<details class="ds-disclosure" data-rp-panel="analysis">
+  <summary>Advanced analysis</summary>
+  <div class="ds-disclosure-body">
+    <section id="…">…</section>
+  </div>
+</details>
+```
+
+- Summary is a short outcome label; never "Show more".
+- Closed by default for technical or secondary groups; open by default only for
+  the primary content of a tab.
+- Dialogs use `role="dialog"`, `aria-modal="true"`, a labelled heading and a
+  `.modal-close` button. Backdrop + Esc close through `Modal` (or equivalent)
+  and every modal must stop Esc from leaking to the canvas.
+
+---
+
+## 4. Component rules
+
+### Buttons
+- Default = neutral gradient (`:where(button)`). `.btn-primary` for the one
+  forward action; `.btn-danger` for the irreversible move/apply/discard.
+- Icon-only buttons need `aria-label` + `title`.
+- Disable while an async request is in flight; never leave a button where a
+  double-click can duplicate work.
+
+### Tabs
+- Role `tablist`/`tab` with `aria-selected` and `aria-controls`; arrow keys move
+  between tabs. The active tab uses the accent bar; inactive tabs are muted.
+- The right-panel tab choice persists on the model.
+
+### Rows and lists
+- Rows are buttons (or `role="button" tabindex="0"`) with pointer cursor, hover
+  tint and focus ring. Hover-revealed row actions also reveal on
+  `:focus-within`.
+- A list row that navigates/filters the map carries `data-hover-target` and the
+  `.tt-target` affordance (`design-patterns.md` → navigation targets).
+
+### Modals
+- Centered card, shared chrome, single scroll container, actions in
+  `.ds-actions` aligned right/bottom.
+- Search modal is top-aligned; other dialogs centered. All use `--scrim` and
+  `--z-modal`.
+
+### Canvas chrome
+- Persistent top tabbers are the single feedback for lens/colour modes; they
+  must show a pointer cursor and a tooltip over clickable tabs.
+- The right-side View options panel must not collide with tabbers; advanced
+  tuning is collapsed under *Advanced*.
+
+---
+
+## 5. End-user scenarios (affordance map)
+
+| Scenario | Primary path | Supporting affordances |
+|---|---|---|
+| **Sort the music library** | Advanced analysis → Folder head → **Sort folder…** → Analyze → Review plan → Apply moves | Train head, training folders, archive/compare under *Archive & compare*; folder-row right-click → Project structure |
+| **Discover related / compatible tracks (DJ)** | Select one track → **Find similar** (Selection panel) or Alt-pin a track → Navigate tab (nearest / anti-track slider) | Selected-tracks overlay tabs breakdown by BPM / key / cluster (click a class to select it); semantic search `/`; folder/key/BPM hover targets (S isolate, H fit, F select, Shift+F append); bloom cursor D; hover preview M |
+| **Navigate the view** | Top tabbers (E lens, C colour), click/scroll/pan canvas | H fit, S solo, F select, Shift+S exclude, V externals, R refit, 3 3-D, X scope, Esc pops filters; View options display toggles; active filter chips dismiss individually |
+| **Decide what to analyse and iterate** | Analysis tab → coverage bars + broken files + **Analyse selected** | Per-stage hover ↻, Re-run all (confirm), broken-file click/retry; selection stays live so the user can narrow by folder/BPM/key/cluster and re-queue |
+
+---
+
+## 6. Checklist for new UI
+
+1. Where does it belong? Group it with the function it shares, not by widget type.
+2. Is it primary or advanced? Advanced → collapsed `.ds-disclosure`.
+3. Reuse a primitive (`dom.ts`, `.ds-*`, `.chip`) before adding CSS.
+4. Keyboard: focusable, labelled, Esc/Enter behave as expected.
+5. State feedback: active classes / chips / status text, not toast-only.
+6. Destructive? Confirm + `.btn-danger`, never one-click.
+7. Update the relevant doc (`design-patterns.md` / `ui_conventions.md`) and a
+   test if behaviour is user-visible.

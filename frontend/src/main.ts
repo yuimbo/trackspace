@@ -18,8 +18,10 @@ import { Controller } from "./controller";
 import {
   applyHotkeyLabels,
   hotkeyKey,
+  hotkeyLabel,
   renderShortcutList,
 } from "./hotkeys";
+import { Modal } from "./lib/dom";
 
 window.htmx = htmx;
 
@@ -66,6 +68,45 @@ void ctrl.init();
 renderShortcutList(document.getElementById("shortcut-list")!);
 applyHotkeyLabels();
 
-// The F1 shortcuts modal is Alpine-owned, so it only needs the configured key.
-document.getElementById("shortcuts-modal")!.dataset.hotkeyKey =
-  hotkeyKey("toggle-shortcuts") ?? "";
+const searchInput = document.getElementById("search-input") as HTMLInputElement | null;
+if (searchInput) {
+  searchInput.placeholder = `Describe the sound…  ${hotkeyLabel("focus-search")}`;
+}
+
+// F1 shortcuts modal: plain Modal wiring so it shares the backdrop/Esc close
+// with the other dialogs and the controller's modal guard sees its visibility.
+const shortcuts = new Modal("shortcuts-modal");
+const shortcutsEl = shortcuts.el;
+if (shortcutsEl) {
+  const closeShortcuts = () => shortcuts.close();
+  shortcuts.bind(closeShortcuts);
+  shortcutsEl
+    .querySelector<HTMLElement>(".modal-close")
+    ?.addEventListener("click", closeShortcuts);
+  const shortcutKey = hotkeyKey("toggle-shortcuts");
+  if (shortcutKey) {
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (
+          e.key !== shortcutKey ||
+          e.repeat ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.altKey
+        )
+          return;
+        e.preventDefault();
+        if (shortcuts.isOpen()) {
+          shortcuts.close();
+        } else {
+          shortcuts.open();
+          shortcutsEl
+            .querySelector<HTMLElement>(".modal-close")
+            ?.focus();
+        }
+      },
+      true,
+    );
+  }
+}

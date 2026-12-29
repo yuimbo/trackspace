@@ -45,7 +45,9 @@
   </div>
 
   <!-- Top-right view options: contextual display toggles for the current view.
-       The panel appears whenever at least one of its options is relevant. -->
+       The panel appears whenever at least one of its options is relevant.
+       Tuning knobs live behind one collapsed Advanced disclosure so the
+       primary surface only shows user-facing display toggles. -->
   <div id="view-options" class="view-options hidden" role="group" aria-label="View options">
     <div class="view-options-heading" aria-hidden="true">View options</div>
     <!-- Shown only in predicted-folder colour mode: only colour confident
@@ -55,147 +57,113 @@
         <input type="checkbox" id="head-color-confident" /> Confident only
       </label>
     </div>
-    <!-- t-SNE iteration budget: presets + explicit numeric fields. Shown only for
-         a projection lens (a map fit). -->
-    <div id="tsne-iteration-fold" class="view-option hidden">
-      <label title="openTSNE fit budget: iterations and early-exaggeration phase">
-        Iterations
-        <select id="tsne-iteration-preset">
-          <option value="default">Default · 50 / 0</option>
-          <option value="fast">Fast · 100 / 100</option>
-          <option value="balanced">Balanced · 250 / 150</option>
-          <option value="gallery">Gallery · 500 / 250</option>
-          <option value="custom" disabled>Custom</option>
-        </select>
-      </label>
-      <span class="view-option-inline">
-        <label>Iter
-          <input type="number" id="tsne-n-iter" min="50" max="2000" step="10" />
+    <details id="view-advanced" class="ds-disclosure ds-disclosure-compact">
+      <summary>Advanced</summary>
+      <!-- t-SNE iteration budget: presets + explicit numeric fields. Shown only for
+           a projection lens (a map fit). -->
+      <div id="tsne-iteration-fold" class="view-option hidden">
+        <label title="openTSNE fit budget: iterations and early-exaggeration phase">
+          Iterations
+          <select id="tsne-iteration-preset">
+            <option value="default">Default · 50 / 0</option>
+            <option value="fast">Fast · 100 / 100</option>
+            <option value="balanced">Balanced · 250 / 150</option>
+            <option value="gallery">Gallery · 500 / 250</option>
+            <option value="custom" disabled>Custom</option>
+          </select>
         </label>
-        <label>Early
-          <input type="number" id="tsne-early-iter" min="0" max="1000" step="10" />
-        </label>
-      </span>
-    </div>
-    <!-- Genre map weight preview. Shown only for the genre map: seven tunable
-         sources preview through the Jacobian while dragging; Apply commits the
-         vector (cluster rebuild + exact refit). -->
-    <div id="genre-weights-fold" class="view-option hidden">
-      <div class="view-options-heading" aria-hidden="true">Genre map weights</div>
-      <div id="genre-weights"></div>
-      <p id="genre-weights-note" class="cluster-weights-note"></p>
-      <div class="cluster-weight-actions">
-        <button
-          id="btn-genre-apply"
-          type="button"
-          title="Apply these genre weights: rebuild clusters and re-layout exactly"
-        >
-          Apply
-        </button>
-        <button
-          id="btn-genre-reset"
-          type="button"
-          title="Cancel the draft: back to the weights currently applied"
-        >
-          Reset
-        </button>
-        <button
-          id="btn-genre-defaults"
-          type="button"
-          title="Load the recipe defaults as a draft, then Apply to commit"
-        >
-          Defaults
-        </button>
+        <span class="view-option-inline">
+          <label>Iter
+            <input type="number" id="tsne-n-iter" min="50" max="2000" step="10" />
+          </label>
+          <label>Early
+            <input type="number" id="tsne-early-iter" min="0" max="1000" step="10" />
+          </label>
+        </span>
       </div>
-    </div>
-    <!-- Combined-map source weights. The same vector drives microgenre
-         clustering and the map fit, so the editor lives here beside the other
-         view controls rather than in the Analysis tab. -->
-    <div id="cluster-weights-fold" class="view-option hidden">
-      <details id="cluster-weights-details">
-        <summary>Common source weights</summary>
-        <div id="cluster-weights"></div>
-        <p class="cluster-weights-scope">
-          Applies to both microgenre clustering and the Combined map.
-        </p>
-        <p id="cluster-weights-note" class="cluster-weights-note"></p>
-        <div class="cluster-weight-actions">
+      <!-- Genre map weight preview. Shown only for the genre map: seven tunable
+           sources preview through the Jacobian while dragging; Apply commits the
+           vector (cluster rebuild + exact refit). -->
+      <div id="genre-weights-fold" class="view-option hidden">
+        <div class="view-options-heading" aria-hidden="true">Genre map weights</div>
+        <div id="genre-weights"></div>
+        <p id="genre-weights-note" class="cluster-weights-note"></p>
+        <div class="cluster-weight-actions ds-actions">
           <button
-            id="btn-apply-weights"
+            id="btn-genre-apply"
             type="button"
-            title="Re-cluster and re-layout with these weights"
+            class="btn-primary"
+            title="Apply these genre weights: rebuild clusters and re-layout exactly"
           >
             Apply
           </button>
           <button
-            id="btn-reset-weights"
+            id="btn-genre-reset"
             type="button"
-            title="Undo slider changes: back to the weights currently applied"
+            title="Cancel the draft: back to the weights currently applied"
           >
             Reset
           </button>
           <button
-            id="btn-default-weights"
+            id="btn-genre-defaults"
             type="button"
-            title="Load the default source weights and apply them"
+            title="Load the recipe defaults as a draft, then Apply to commit"
           >
-            Defaults
+            Load defaults
           </button>
         </div>
-      </details>
-    </div>
-    <!-- Read-only influences: every available source (including fixed and
-         zero-weight blocks) plus the fixed processing rules, all described by
-         the backend's projection-settings payload. -->
-    <div id="influences-fold" class="view-option hidden">
-      <details id="influences-details" class="influences-details">
-        <summary>All influences</summary>
-        <div id="influence-sources" class="influence-sources"></div>
-        <div id="influence-fixed" class="influence-fixed"></div>
-      </details>
-    </div>
-    <!--
-      3-D camera + lighting tuning, parked while the tuned values ship as defaults
-      (`DEFAULT_PERSPECTIVE` in `lib/camera3d.ts`, `DEFAULT_SHADING` in
-      `lib/point-layer.ts`). Uncomment this block to re-expose the sliders: the
-      OptionsPanelBinder wiring and the `syncLensChrome` fold gates are still live
-      and no-op without these elements.
-
-    <div id="perspective-fold" class="view-option hidden">
-      <label title="3-D perspective: how strongly nearer dots grow. 0 = orthographic">
-        Perspective
-        <input type="range" id="view-perspective" min="0" max="0.6" step="0.01" aria-label="3-D perspective strength" />
-        <span id="view-perspective-value" class="option-value"></span>
-      </label>
-    </div>
-    <div id="shading-fold" class="view-option hidden">
-      <div class="view-options-heading" aria-hidden="true">Cel shading</div>
-      <label title="Sun azimuth around the dot: 0° = from the right, 90° = from above">
-        Sun
-        <input type="range" id="shade-sun-az" min="0" max="360" step="1" aria-label="Sun azimuth" />
-        <span id="shade-sun-az-value" class="option-value"></span>
-      </label>
-      <label title="Sun height above the screen plane: 0° = grazing, 90° = head-on">
-        Tilt
-        <input type="range" id="shade-sun-el" min="0" max="90" step="1" aria-label="Sun elevation" />
-        <span id="shade-sun-el-value" class="option-value"></span>
-      </label>
-      <label title="Where the light turns to shadow: higher = larger shadow">
-        Shadow
-        <input type="range" id="shade-shadow-edge" min="0" max="1" step="0.01" aria-label="Shadow edge" />
-        <span id="shade-shadow-edge-value" class="option-value"></span>
-      </label>
-      <label title="Shadow brightness: lower = darker shadow">
-        Tone
-        <input type="range" id="shade-shadow-tone" min="0" max="1" step="0.01" aria-label="Shadow tone" />
-        <span id="shade-shadow-tone-value" class="option-value"></span>
-      </label>
-    </div>
-    -->
+      </div>
+      <!-- Combined-map source weights. The same vector drives microgenre
+           clustering and the map fit. -->
+      <div id="cluster-weights-fold" class="view-option hidden">
+        <details id="cluster-weights-details">
+          <summary>Common source weights</summary>
+          <div id="cluster-weights"></div>
+          <p class="cluster-weights-scope">
+            Applies to both microgenre clustering and the Combined map.
+          </p>
+          <p id="cluster-weights-note" class="cluster-weights-note"></p>
+          <div class="cluster-weight-actions ds-actions">
+            <button
+              id="btn-apply-weights"
+              type="button"
+              class="btn-primary"
+              title="Re-cluster and re-layout with these weights"
+            >
+              Apply
+            </button>
+            <button
+              id="btn-reset-weights"
+              type="button"
+              title="Undo slider changes: back to the weights currently applied"
+            >
+              Reset
+            </button>
+            <button
+              id="btn-default-weights"
+              type="button"
+              title="Load the default source weights as a draft, then Apply to commit"
+            >
+              Load defaults
+            </button>
+          </div>
+        </details>
+      </div>
+      <!-- Read-only influences: every available source (including fixed and
+           zero-weight blocks) plus the fixed processing rules, all described by
+           the backend's projection-settings payload. -->
+      <div id="influences-fold" class="view-option hidden">
+        <details id="influences-details" class="influences-details">
+          <summary>All influences</summary>
+          <div id="influence-sources" class="influence-sources"></div>
+          <div id="influence-fixed" class="influence-fixed"></div>
+        </details>
+      </div>
+    </details>
   </div>
 
   <footer id="statusbar">
-    <span id="status-text">Select a folder to begin</span>
+    <span id="status-text" role="status" aria-live="polite">Select a folder to begin</span>
     <span id="shortcuts-hint"><kbd data-hotkey-action="toggle-shortcuts">F1</kbd> shortcuts</span>
     <!-- Hover preview: a speaker toggle + volume, right-aligned. -->
     <span id="status-preview" data-hotkey-action="toggle-preview" data-hotkey-template="Hover preview streams the track under the pointer. Hold {key} + scroll to adjust the volume.">
@@ -224,120 +192,151 @@
 </main>
 
 <!-- component: right-panel -->
-<aside id="right-panel">
+<aside id="right-panel" aria-label="Inspector">
   <section id="properties-section" x-data>
-    <h2>Properties</h2>
+    <h2>Selection</h2>
     <div id="properties-list"></div>
   </section>
 
-  <!-- Tab strip: Properties stays pinned above it; these three tabs own the
-       rest so the panel no longer scrolls to the brim. Sections are tagged with
-       `data-rp-panel` in place (their cross-tab DOM order is irrelevant). -->
+  <!-- Tab strip: Selection stays pinned above it; these two tabs own the rest.
+       Sections are tagged with `data-rp-panel` in place (their cross-tab DOM
+       order is irrelevant). Technical tools are collapsed behind disclosures. -->
   <nav id="rp-tabs" role="tablist" aria-label="Right panel sections">
-    <button type="button" class="rp-tab" data-rp-tab="analysis" role="tab" aria-selected="false">Analysis</button>
-    <button type="button" class="rp-tab" data-rp-tab="tracks" role="tab" aria-selected="false">Tracks</button>
+    <button type="button" class="rp-tab" data-rp-tab="analysis" role="tab" aria-selected="false" aria-controls="analysis-section">Analysis</button>
+    <button type="button" class="rp-tab" data-rp-tab="tracks" role="tab" aria-selected="false" aria-controls="batch-section">Tracks</button>
   </nav>
 
-  <!-- component: analysis-panel (coverage + per-stage retrigger) -->
-  <section id="analysis-section" data-rp-panel="analysis" x-data>
-    <h2>Analysis</h2>
+  <!-- component: analysis-panel (coverage + selection-scoped analysis + problems) -->
+  <section id="analysis-section" data-rp-panel="analysis" role="tabpanel">
+    <h2>Audio analysis</h2>
     <div id="analysis-coverage"></div>
     <div id="analysis-colors"></div>
+    <div id="analysis-selection" class="ds-actions"></div>
     <div id="analysis-retrigger" class="analysis-retrigger"></div>
     <div id="analysis-problems"></div>
   </section>
 
-  <section id="batch-section" data-rp-panel="tracks" x-data>
-    <h2>Batch Edit</h2>
+  <!-- Advanced analysis: clustering and folder-head tooling stay collapsed until
+       the user asks for them, so the primary tab stays a status + action summary. -->
+  <details id="analysis-advanced" class="ds-disclosure" data-rp-panel="analysis">
+    <summary>Advanced analysis</summary>
+    <div class="ds-disclosure-body">
+      <section id="cluster-section" x-data>
+        <h3 class="ds-subhead">Clusters</h3>
+        <label class="folder-tune">
+          <span>Granularity</span>
+          <input
+            type="range"
+            id="cluster-resolution-range"
+            min="0"
+            max="5"
+            step="1"
+            value="3"
+            title="Leiden resolution: left = broad genres, right = microgenres"
+          />
+        </label>
+        <p class="analysis-panel-note">
+          Source weights live in <strong>View options → Advanced → Common source weights</strong>.
+        </p>
+        <div id="cluster-meta" class="cluster-meta"></div>
+        <ul id="cluster-list" class="cluster-list"></ul>
+        <button id="btn-rebuild-clusters" type="button" title="Recompute clusters">
+          Rebuild clusters
+        </button>
+      </section>
+
+      <!-- component: head-panel (folder head: trained-head info + train + archive tools) -->
+      <section id="head-section" x-data>
+        <h3 class="ds-subhead">Folder head</h3>
+        <div id="head-info"></div>
+        <div class="head-actions ds-actions">
+          <button
+            id="btn-train-supervised"
+            type="button"
+            class="btn-primary"
+            title="Train the folder head on your folder structure"
+          >
+            Train
+          </button>
+          <button
+            id="btn-sort-folder"
+            type="button"
+            title="Project your learned folder structure onto a folder of unsorted tracks"
+          >
+            Sort folder…
+          </button>
+          <input type="file" id="head-import-file" accept=".pt" hidden />
+          <input type="file" id="head-compare-file" accept=".pt" hidden />
+        </div>
+        <details id="head-archive-details" class="ds-disclosure ds-disclosure-compact">
+          <summary>Archive &amp; compare</summary>
+          <div class="head-actions ds-actions">
+            <button id="btn-export-head" type="button" title="Download this library's trained folder head">
+              Export
+            </button>
+            <button id="btn-import-head" type="button" title="Load someone else's head">
+              Import
+            </button>
+            <button id="btn-compare-head" type="button" title="Compare a head with this one">
+              Compare
+            </button>
+          </div>
+        </details>
+        <details id="head-train-folders-details" class="ds-disclosure ds-disclosure-compact">
+          <summary>Training folders</summary>
+          <div id="head-train-folders" class="head-folder-tree"></div>
+          <div class="cluster-weight-actions ds-actions">
+            <button id="btn-head-folders-all" type="button" title="Train on every My library root (the default)">
+              All library folders
+            </button>
+          </div>
+        </details>
+        <p id="head-note" class="cluster-weights-note"></p>
+      </section>
+    </div>
+  </details>
+
+  <!-- component: tracks-panel (selection editing stays visible; secondary tag editing is collapsed) -->
+  <section id="batch-section" data-rp-panel="tracks" role="tabpanel">
+    <h2>Batch edit</h2>
     <div id="batch-list"></div>
   </section>
 
-  <section id="cluster-section" data-rp-panel="analysis" x-data>
-    <h2>Microgenres</h2>
-    <label class="folder-tune">
-      <span>Granularity</span>
-      <input
-        type="range"
-        id="cluster-resolution-range"
-        min="0"
-        max="5"
-        step="1"
-        value="3"
-        title="Leiden resolution: left = broad genres, right = microgenres"
-      />
-    </label>
-    <p class="analysis-panel-note">
-      Source weights live in <strong>View options → Common source weights</strong>.
-    </p>
-    <div id="cluster-meta" class="cluster-meta"></div>
-    <ul id="cluster-list" class="cluster-list"></ul>
-    <button id="btn-rebuild-clusters" type="button" title="Recompute clusters">
-      Rebuild clusters
-    </button>
-  </section>
-
-  <!-- component: head-panel (folder head: trained-head info + train/export/import/compare) -->
-  <section id="head-section" data-rp-panel="analysis" x-data>
-    <h2>Folder head</h2>
-    <div id="head-info"></div>
-    <div class="head-actions">
-      <button
-        id="btn-train-supervised"
-        type="button"
-        title="Train the folder head on your folder structure"
-      >
-        Train
-      </button>
-      <button id="btn-export-head" type="button" title="Download this library's trained folder head">
-        Export
-      </button>
-      <button id="btn-import-head" type="button" title="Load someone else's head">
-        Import
-      </button>
-      <button id="btn-compare-head" type="button" title="Compare a head with this one">
-        Compare
-      </button>
-      <input type="file" id="head-import-file" accept=".pt" hidden />
-      <input type="file" id="head-compare-file" accept=".pt" hidden />
+  <details id="features-details" class="ds-disclosure" data-rp-panel="tracks">
+    <summary>Features</summary>
+    <div class="ds-disclosure-body">
+      <section id="features-section" x-data>
+        <ul id="feature-list"></ul>
+      </section>
     </div>
-    <details id="head-train-folders-details">
-      <summary>Training folders</summary>
-      <div id="head-train-folders" class="head-folder-tree"></div>
-      <div class="cluster-weight-actions">
-        <button id="btn-head-folders-all" type="button" title="Train on every My library root (the default)">
-          All library folders
-        </button>
-      </div>
-    </details>
-    <p id="head-note" class="cluster-weights-note"></p>
-  </section>
+  </details>
 
-  <section id="features-section" data-rp-panel="tracks" x-data>
-    <h2 class="features-heading">Features</h2>
-    <ul id="feature-list"></ul>
-  </section>
-
-  <section id="tag-section" data-rp-panel="tracks" x-data>
-    <div id="tag-controls">
-      <h2>Personal tags</h2>
-      <button id="btn-add-tag" type="button" title="New tag">+ Tag</button>
+  <details id="tags-details" class="ds-disclosure" data-rp-panel="tracks">
+    <summary>Personal tags</summary>
+    <div class="ds-disclosure-body">
+      <section id="tag-section" x-data>
+        <div id="tag-controls">
+          <button id="btn-add-tag" type="button" title="New tag">+ Tag</button>
+        </div>
+        <ul id="tag-list"></ul>
+      </section>
     </div>
-    <ul id="tag-list"></ul>
-  </section>
+  </details>
 </aside>
 
 <!-- component: search-modal (⌘F): centered semantic query + ranked results -->
-<div id="search-modal" class="search-modal hidden">
+<div id="search-modal" class="search-modal hidden" role="dialog" aria-modal="true" aria-label="Search tracks">
   <div id="search-modal-content">
     <input
       id="search-input"
       type="search"
-      placeholder="Describe the sound…  ⌘F"
+      placeholder="Describe the sound…"
       spellcheck="false"
       autocomplete="off"
+      aria-label="Describe the sound you are looking for"
       title="Semantic search over the cached CLAP embeddings"
     />
-    <div id="search-results"></div>
+    <div id="search-results" role="listbox" aria-label="Search results"></div>
   </div>
 </div>
 
@@ -345,12 +344,13 @@
      choose "Project folder structure onto here". The imprint target and its
      analyze/plan/apply/undo controls live in this dialog; training and the head
      tools live in the Analysis panel's Folder head section. -->
-<div id="head-modal" class="head-modal hidden">
+<div id="head-modal" class="head-modal hidden" role="dialog" aria-modal="true" aria-labelledby="head-modal-title">
   <div id="head-modal-content">
     <div id="head-modal-head">
-      <h2>Project folder structure</h2>
-      <button id="head-modal-close" type="button" title="Close (Esc)" aria-label="Close">×</button>
+      <h2 id="head-modal-title">Sort a folder</h2>
+      <button id="head-modal-close" class="modal-close" type="button" title="Close (Esc)" aria-label="Close">×</button>
     </div>
+    <p class="modal-hint">Project your learned folder structure onto a folder of unsorted tracks: analyze, review the plan, then move.</p>
     <p id="head-modal-target" class="head-modal-target"></p>
 
     <label class="head-fanout-folder">
@@ -370,14 +370,14 @@
       <input id="imprint-generic-toggle" type="checkbox" checked />
       <span>Sort unmatched into Generic/&lt;genre&gt;/&lt;style&gt;</span>
     </label>
-    <div class="cluster-weight-actions">
-      <button id="btn-imprint-analyze" type="button" title="Scan and analyse that folder's tracks">
+    <div class="cluster-weight-actions ds-actions">
+      <button id="btn-imprint-analyze" type="button" class="btn-primary" title="Scan and analyse that folder's tracks">
         Analyze
       </button>
       <button id="btn-imprint-plan" type="button" title="Review the predicted moves without touching disk">
         Review plan
       </button>
-      <button id="btn-imprint-apply" type="button" title="Move the tracks into the head's folders">
+      <button id="btn-imprint-apply" type="button" class="btn-danger" title="Move the tracks into the head's folders">
         Apply moves
       </button>
       <button id="btn-imprint-undo" type="button" title="No fan-out moves to undo" disabled>
@@ -391,32 +391,34 @@
   </div>
 </div>
 
-<!-- component: shortcuts-modal (Alpine) -->
+<!-- component: shortcuts-modal (toggled by F1 / close click; Esc and backdrop dismiss) -->
 <div
   id="shortcuts-modal"
-  x-data="{ open: false }"
-  x-cloak
-  @keydown.window="if ($event.key === $el.dataset.hotkeyKey) { $event.preventDefault(); open = true }"
-  @keyup.window="if ($event.key === $el.dataset.hotkeyKey) open = false"
-  @click.self="open = false"
-  :class="open ? '' : 'hidden'"
+  class="hidden"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="shortcuts-title"
 >
   <div id="shortcuts-content">
-    <h2>Shortcuts</h2>
+    <div class="modal-head">
+      <h2 id="shortcuts-title">Shortcuts</h2>
+      <button type="button" class="modal-close" title="Close (Esc)" aria-label="Close">×</button>
+    </div>
     <div id="shortcut-list" class="shortcut-list"></div>
   </div>
 </div>
 
-<div id="root-add-modal" class="hidden">
+<div id="root-add-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="root-add-title">
   <div id="root-add-content">
-    <h2>Add Root Folder</h2>
+    <h2 id="root-add-title">Add root folder</h2>
+    <label class="ds-label" for="root-add-input">Folder path</label>
     <input id="root-add-input" type="text" placeholder="/absolute/path/to/music" spellcheck="false" />
     <label id="root-add-external-label" title="Analyse it, but keep it out of My library">
       <input type="checkbox" id="root-add-external" /> External (not My library)
     </label>
-    <div id="root-add-actions">
+    <div id="root-add-actions" class="ds-actions">
       <button id="root-add-cancel" type="button">Cancel</button>
-      <button id="root-add-ok" type="button">OK</button>
+      <button id="root-add-ok" type="button" class="btn-primary">OK</button>
     </div>
   </div>
 </div>
@@ -426,9 +428,9 @@
 <div id="folder-actions" class="folder-actions hidden" role="toolbar" aria-label="Folder actions"></div>
 <!-- Popped-out coordinate sliders, shown beside the pinned card on the Describe tab. -->
 <div id="coords-panel" class="coords-panel hidden"></div>
-<div id="toast-container"></div>
-<div id="loading-overlay" class="hidden">
-  <div class="spinner"></div>
+<div id="toast-container" role="status" aria-live="polite"></div>
+<div id="loading-overlay" class="hidden" role="status" aria-live="polite">
+  <div class="spinner" aria-hidden="true"></div>
   <p id="loading-progress"></p>
   <div id="loading-bar" class="loading-bar hidden">
     <div id="loading-bar-fill"></div>

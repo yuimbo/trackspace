@@ -2,8 +2,9 @@
 
 How interaction is modelled, so a new element behaves like the ones already there.
 `ui_conventions.md` states the rules for specific surfaces (canvas, tags, folders,
-hotkeys); this file names the *patterns* those surfaces share. When you add a UI
-element, find the pattern it belongs to and implement it through the same seam.
+hotkeys); this file names the *patterns* those surfaces share. Visual principles,
+progressive disclosure and shared primitives live in `design-system.md`. When you
+add a UI element, find the pattern it belongs to and implement it through the same seam.
 
 ---
 

@@ -66,6 +66,9 @@ export class ViewModifierView {
   render(modifiers: ViewModifier[]): void {
     this.$el.classList.toggle("hidden", modifiers.length === 0);
     const seen = new Set<string>();
+    // Keyed diff: only insert/move a chip when it is not already in its slot, so
+    // a re-render during a live slider drag or focused control never detaches it.
+    let cursor = this.$el.firstElementChild;
     for (const mod of modifiers) {
       seen.add(mod.id);
       let chip = this._chips.get(mod.id);
@@ -74,7 +77,11 @@ export class ViewModifierView {
         this._chips.set(mod.id, chip);
       }
       this._updateChip(chip, mod);
-      this.$el.appendChild(chip);
+      if (chip === cursor) {
+        cursor = cursor.nextElementSibling;
+      } else {
+        this.$el.insertBefore(chip, cursor);
+      }
     }
     for (const [id, chip] of this._chips) {
       if (seen.has(id)) continue;
@@ -86,6 +93,7 @@ export class ViewModifierView {
   private _buildChip(mod: ViewModifier): HTMLElement {
     const chip = document.createElement("div");
     chip.className = "view-modifier";
+    chip.setAttribute("role", "listitem");
     chip.dataset.modifierId = mod.id;
     chip.dataset.modifierKind = mod.kind;
 
@@ -132,6 +140,7 @@ export class ViewModifierView {
       range.className = "vm-range";
       range.dataset.modifierRange = "";
       range.title = "Neighbourhood size: keep the closest (or furthest) tracks";
+      range.setAttribute("aria-label", "Neighbourhood size");
       chip.appendChild(range);
     }
     if (mod.kind === "external") {
@@ -158,6 +167,7 @@ export class ViewModifierView {
       dismiss.className = "vm-dismiss";
       dismiss.dataset.modifierDismiss = "";
       dismiss.title = "Clear this view modifier (Esc clears the newest)";
+      dismiss.setAttribute("aria-label", `Dismiss ${mod.label}`);
       dismiss.textContent = "×";
       chip.appendChild(dismiss);
     }
@@ -172,6 +182,8 @@ export class ViewModifierView {
   private _updateChip(chip: HTMLElement, mod: ViewModifier): void {
     const label = chip.querySelector(".vm-label");
     if (label) label.textContent = mod.label;
+    const dismiss = chip.querySelector<HTMLElement>("[data-modifier-dismiss]");
+    if (dismiss) dismiss.setAttribute("aria-label", `Dismiss ${mod.label}`);
     const detail = chip.querySelector(".vm-detail") as HTMLElement;
     detail.textContent = mod.detail ?? "";
     detail.hidden = !mod.detail;

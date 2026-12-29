@@ -36,7 +36,7 @@
   --accent-hi: var(--accent-strong);
   --dot:       var(--danger);
   --dot-sel:   var(--warning);
-  --radius:    8px;
+  --radius:    var(--radius-md);
 
   font-family: Publik, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
     'Segoe UI', sans-serif;
@@ -89,6 +89,169 @@ input[type="range"] {
 :where(select) {
   padding: 0.24rem 0.42rem;
   font-size: 11px;
+}
+
+/* ── Design system primitives ───────────────────────────────
+   Shared building blocks. Components compose these instead of re-declaring
+   modal chrome, disclosure rows, button variants, and action rows. See
+   design-system.md for the rules that govern when to use each one. */
+.ds-disclosure {
+  border-bottom: 1px solid var(--line-soft);
+  padding: 4px 0 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.ds-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  padding: 3px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+}
+.ds-disclosure > summary::-webkit-details-marker { display: none; }
+.ds-disclosure > summary::before {
+  content: "▸";
+  display: inline-block;
+  width: 10px;
+  font-size: 10px;
+  color: var(--text-muted);
+  transition: transform 120ms ease;
+}
+.ds-disclosure[open] > summary::before { transform: rotate(90deg); }
+.ds-disclosure > summary:hover { color: var(--text-bright); }
+.ds-disclosure-body { padding-top: 4px; }
+.ds-disclosure-compact > summary {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+.ds-disclosure-compact > summary:hover { color: var(--text-primary); }
+#right-panel .ds-disclosure section {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.ds-subhead {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+.ds-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.btn-primary {
+  background: var(--accent-raised);
+  border-color: var(--accent-border-strong);
+  color: var(--text-bright);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-raised-hover);
+  border-color: var(--accent);
+}
+.btn-danger {
+  background: var(--danger-subtle);
+  border-color: var(--danger-border);
+  color: var(--danger-text-strong);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-surface-strong);
+  border-color: var(--danger);
+  color: var(--text-bright);
+}
+.ds-label {
+  display: block;
+  font-size: 11px;
+  color: var(--text-soft);
+  margin-bottom: 4px;
+}
+.ds-empty {
+  padding: 6px 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.modal-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+.modal-close {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.modal-close:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+/* Tab panels (both sections and disclosure wrappers) hide together. */
+[data-rp-panel][hidden] { display: none !important; }
+/* Hover-revealed row actions stay reachable from the keyboard. */
+.props-track-row:focus-within .props-focus-btn,
+.props-track-row:focus-within .props-deselect-btn,
+.analysis-coverage-row:focus-within .analysis-coverage-rerun {
+  opacity: 1;
+  pointer-events: auto;
+}
+.folder-label:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.search-result-row.active,
+.search-result-row[aria-selected="true"] {
+  background: var(--surface-hover);
+  outline: 1px solid var(--accent-border-soft);
+  outline-offset: -1px;
+}
+.props-track-row:focus-visible,
+.props-ghost-row:focus-visible,
+.txslider:focus-visible,
+.txslider-knob:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.head-info-warn {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--warning-text);
+}
+/* Destructive actions sit apart from ordinary row actions in the popout. */
+.folder-action-sep {
+  height: 1px;
+  margin: 3px 2px;
+  background: var(--line-soft);
+}
+.folder-action-btn.danger { color: var(--danger-text); }
+.folder-action-btn.danger:hover:not(:disabled) {
+  border-color: var(--danger-border);
+  background: var(--danger-subtle);
+  color: var(--danger-text-strong);
 }
 
 /* ── Left Sidebar ─────────────────────────────────────────── */
@@ -161,6 +324,7 @@ input[type="range"] {
 }
 /* The External section is dimmed while its tracks are off the map (V). */
 #folder-tree.externals-off .folder-section-external { opacity: 0.4; }
+#folder-tree.externals-off .folder-section-external .folder-label { cursor: default; }
 .folder-row.root-dragging {
   opacity: 0.45;
 }
@@ -210,7 +374,8 @@ input[type="range"] {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 0;
+  min-height: 22px;
+  padding: 2px 0;
   user-select: none;
 }
 .folder-row.folder-fully-excluded .folder-label {
@@ -247,12 +412,15 @@ input[type="range"] {
 .folder-label { user-select: none; }
 
 .folder-arrow {
-  width: 14px;
+  width: 16px;
+  padding: 3px 0;
   text-align: center;
   font-size: 10px;
   color: var(--fg-dim);
   flex-shrink: 0;
+  border-radius: 4px;
 }
+.folder-arrow:hover { color: var(--text-primary); background: var(--surface-tint); }
 
 .folder-swatch {
   width: 7px;
@@ -386,7 +554,6 @@ input[type="range"] {
   font: inherit;
   font-size: 12px;
   padding: 1px 6px;
-  outline: none;
 }
 
 /* ── Right Panel ──────────────────────────────────────────── */
@@ -562,6 +729,10 @@ input[type="range"] {
   margin: 4px 0 3px;
 }
 
+.props-actions {
+  padding-top: 6px;
+}
+
 /* Ghost entries (recently deselected, click to restore) */
 .props-ghost-row {
   display: flex;
@@ -598,12 +769,12 @@ input[type="range"] {
 .search-modal {
   position: fixed;
   inset: 0;
-  z-index: 260;
+  z-index: var(--z-modal);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding-top: 12vh;
-  background: oklch(6% 0.015 var(--hue-neutral) / 62%);
+  background: var(--scrim);
   backdrop-filter: blur(3px);
 }
 .search-modal.hidden { display: none; }
@@ -629,7 +800,6 @@ input[type="range"] {
   border-radius: var(--radius-sm);
   background: var(--surface-input);
   color: var(--text-primary);
-  outline: none;
 }
 #search-input:focus { border-color: var(--accent); }
 #search-input::placeholder { color: var(--text-muted); }
@@ -1059,8 +1229,6 @@ input[type="range"] {
 }
 
 #features-section .features-heading {
-  font-size: inherit;
-  font-weight: 600;
   margin: 0 0 4px 0;
   flex-shrink: 0;
 }
@@ -1072,7 +1240,6 @@ input[type="range"] {
   flex-direction: column;
   padding-top: 6px;
   padding-bottom: 8px;
-  border-bottom: none;
   overflow: hidden;
 }
 
@@ -1369,7 +1536,8 @@ kbd {
 }
 
 #statusbar {
-  height: 28px;
+  min-height: 28px;
+  height: auto;
   padding: 0 12px;
   display: flex;
   align-items: center;
@@ -1985,7 +2153,7 @@ kbd {
 .tt-desc-panel {
   display: flex;
   gap: 14px;
-  width: 520px;
+  width: min(520px, calc(100vw - 24px));
 }
 
 /* Terms | coordinates, equal halves of the wider area. */
@@ -2137,7 +2305,7 @@ kbd {
   display: flex;
   flex-direction: column-reverse;
   gap: 6px;
-  z-index: 200;
+  z-index: var(--z-toast);
   pointer-events: none;
 }
 
@@ -2179,7 +2347,7 @@ kbd {
 /* Anchored toast: floats at the point the user acted (a failed drop). */
 .toast-anchored {
   position: fixed;
-  z-index: 210;
+  z-index: var(--z-toast);
   transform: translate(-50%, -100%);
 }
 
@@ -2187,14 +2355,14 @@ kbd {
 #loading-overlay {
   position: fixed;
   inset: 0;
-  background: oklch(6% 0.015 var(--hue-neutral) / 45%);
+  background: var(--scrim);
   backdrop-filter: blur(2px);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 14px;
-  z-index: 300;
+  z-index: var(--z-loading);
 }
 
 #loading-progress {
@@ -2389,12 +2557,12 @@ kbd {
 #shortcuts-modal {
   position: fixed;
   inset: 0;
-  background: oklch(6% 0.015 var(--hue-neutral) / 60%);
+  background: var(--scrim);
   backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 250;
+  z-index: var(--z-modal);
 }
 
 #shortcuts-content {
@@ -2586,12 +2754,12 @@ kbd {
 #root-add-modal {
   position: fixed;
   inset: 0;
-  background: oklch(6% 0.015 var(--hue-neutral) / 55%);
+  background: var(--scrim);
   backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 260;
+  z-index: var(--z-modal);
 }
 #root-add-content {
   width: min(520px, calc(100vw - 48px));
@@ -2628,11 +2796,11 @@ kbd {
 .head-modal {
   position: fixed;
   inset: 0;
-  z-index: 240;
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
-  background: oklch(6% 0.015 var(--hue-neutral) / 55%);
+  background: var(--scrim);
   backdrop-filter: blur(3px);
 }
 #head-modal-content {
@@ -2991,7 +3159,11 @@ kbd {
 /* The gallery is a focused surface: hide the sidebar and right panel so no
    editing/analysis chrome remains; the map + toolbar are the whole app. */
 body.eval-mode #sidebar,
-body.eval-mode #right-panel {
+body.eval-mode #right-panel,
+body.eval-mode #statusbar,
+body.eval-mode #view-options,
+body.eval-mode #view-modifiers,
+body.eval-mode #selected-folders-overlay {
   display: none;
 }
 

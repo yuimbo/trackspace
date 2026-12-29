@@ -12,12 +12,26 @@ export function toast(
   const el = document.createElement("div");
   el.className = `toast toast-${type}`;
   el.textContent = msg;
+  el.setAttribute("role", type === "error" ? "alert" : "status");
   if (at) {
     // Anchor it at the point the user acted, rather than the global stack.
     el.classList.add("toast-anchored");
-    el.style.left = `${Math.max(8, Math.min(at.x, window.innerWidth - 8))}px`;
-    el.style.top = `${Math.max(8, Math.min(at.y, window.innerHeight - 8))}px`;
     document.body.appendChild(el);
+    // Measure first: the anchored toast translates (-50%, -100%) around its
+    // anchor point, so clamp the rendered box inside the viewport.
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const margin = 8;
+    const left = Math.max(
+      margin,
+      Math.min(at.x - w / 2, window.innerWidth - w - margin),
+    );
+    const top = Math.max(
+      margin,
+      Math.min(at.y - h, window.innerHeight - h - margin),
+    );
+    el.style.left = `${left + w / 2}px`;
+    el.style.top = `${top + h}px`;
   } else {
     _$toasts!.appendChild(el);
   }

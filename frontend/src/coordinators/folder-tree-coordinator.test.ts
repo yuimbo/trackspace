@@ -292,6 +292,94 @@ describe("FolderTreeCoordinator label activation", () => {
     click(label("House"), { altKey: true });
     expect(model.hiddenFolderPrefixes.has("House")).toBe(true);
   });
+
+  it("alt click toggles a fully excluded folder subtree back into view", () => {
+    const { model } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    click(label("House"), { altKey: true });
+    expect(model.hiddenFolderPrefixes.has("House")).toBe(true);
+    click(label("House"), { altKey: true });
+    expect(model.hiddenFolderPrefixes.has("House")).toBe(false);
+  });
+
+  it("skips create rows and collapsed branches in shift-click ranges", () => {
+    const { model } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Hidden/c.mp3", folder: "Hidden" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    $tree().innerHTML = `
+      <div class="folder-row" data-folder-path=".">
+        <span class="folder-label" data-path=".">Library</span>
+      </div>
+      <div class="folder-children" style="display:block">
+        <div class="folder-row" data-folder-path="House">
+          <span class="folder-label" data-path="House">House</span>
+        </div>
+        <div class="folder-row folder-row-create"></div>
+        <div class="folder-children" style="display:none">
+          <div class="folder-row folder-row-create"></div>
+          <div class="folder-row" data-folder-path="Hidden">
+            <span class="folder-label" data-path="Hidden">Hidden</span>
+          </div>
+        </div>
+        <div class="folder-row" data-folder-path="Techno">
+          <span class="folder-label" data-path="Techno">Techno</span>
+        </div>
+      </div>`;
+    click(label("House"));
+    click(label("Techno"), { shiftKey: true });
+    expect([...model.selected].sort()).toEqual([
+      "House/a.mp3",
+      "Techno/b.mp3",
+    ]);
+  });
+
+  it("ignores the second click of a double-click activation", () => {
+    const { model } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    model.folder = "Techno";
+    click(label("House"), { detail: 2 });
+    expect(model.folder).toBe("Techno");
+    expect([...model.selected]).toEqual([]);
+  });
+
+  it("ignores external label clicks while externals are hidden", () => {
+    const { model } = makeHarness();
+    model.showExternal = false;
+    model.folder = "House";
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "ext/b.mp3", folder: "ext" }),
+    ]);
+    $tree().innerHTML = `
+      <div class="folder-section-external">
+        <div class="folder-row folder-row-external" data-folder-path="ext"
+             data-root-id="ext" data-root-role="external" data-root-abs="/music/ext">
+          <span class="folder-label" data-path="ext">ext</span>
+        </div>
+      </div>`;
+    click(label("ext"));
+    expect(model.folder).toBe("House");
+    expect([...model.selected]).toEqual([]);
+  });
+
+  it("activates a folder label from the keyboard", () => {
+    const { model } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "House/a.mp3", folder: "House" })]);
+    label("House").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(model.folder).toBe("House");
+    expect([...model.selected]).toEqual(["House/a.mp3"]);
+  });
 });
 
 // ─── Inline rename ───────────────────────────────────────
@@ -643,6 +731,29 @@ describe("FolderTreeCoordinator action popout", () => {
     ).toBe(true);
     vi.useRealTimers();
   });
+
+  it("offers New subfolder on non-leaf folder rows", async () => {
+    const { coord } = makeHarness();
+    await coord.refresh();
+    mouseenter(row("House"));
+    expect(
+      document.querySelector(
+        "#folder-actions [data-folder-action='add-subfolder']",
+      ),
+    ).not.toBeNull();
+  });
+
+  it("closes the popout on Escape", async () => {
+    const { coord } = makeHarness();
+    await coord.refresh();
+    mouseenter(row("House"));
+    const actions = document.getElementById("folder-actions")!;
+    expect(actions.classList.contains("hidden")).toBe(false);
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(actions.classList.contains("hidden")).toBe(true);
+  });
 });
 
 // ─── Roots ─────────────────────────────────────────────
@@ -684,6 +795,18 @@ describe("FolderTreeCoordinator roots", () => {
       path: "/music/root",
       role: "external",
     });
+  });
+
+  it("does not overwrite typed text with the clipboard prefill", async () => {
+    vi.stubGlobal("navigator", {
+      clipboard: { readText: () => Promise.resolve("/music/clip") },
+    });
+    makeHarness();
+    const input = document.getElementById("root-add-input") as HTMLInputElement;
+    document.getElementById("btn-add-root")!.click();
+    input.value = "/typed/path";
+    await new Promise((r) => setTimeout(r, 0));
+    expect(input.value).toBe("/typed/path");
   });
 
   it("ignores a drop without an absolute path", () => {
@@ -770,9 +893,12 @@ describe("FolderTreeCoordinator roots", () => {
       </div>`;
     await coord.refresh();
     mouseenter(row("r1"));
-    const btn = document.querySelector(
-      "#folder-actions [data-folder-action='remove']",
+    const actions = document.getElementById("folder-actions")!;
+    const btn = actions.querySelector(
+      "[data-folder-action='remove']",
     ) as HTMLElement;
+    expect(btn.classList.contains("danger")).toBe(true);
+    expect(btn.previousElementSibling?.classList.contains("folder-action-sep")).toBe(true);
     btn.click();
     await vi.waitFor(() => expect(onRootsChanged).toHaveBeenCalled());
     const urls = fetchSpy.mock.calls.map(([u]) => String(u));
@@ -853,14 +979,14 @@ describe("FolderTreeCoordinator roots", () => {
     expect(model.showExternal).toBe(true);
   });
 
-  it("offers no project-here action outside an External root", async () => {
+  it("opens the row action popout on library rows without project-here", async () => {
     const { coord } = makeHarness();
     await coord.refresh();
-    // Right-clicking a library row opens no popout for it.
-    row("House").dispatchEvent(
-      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-    );
+    const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    row("House").dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
     const actions = document.getElementById("folder-actions")!;
+    expect(actions.classList.contains("hidden")).toBe(false);
     expect(actions.querySelector("[data-folder-action='project-here']")).toBeNull();
   });
 

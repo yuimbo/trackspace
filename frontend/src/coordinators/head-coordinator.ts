@@ -108,6 +108,10 @@ export class HeadCoordinator {
     if ($train) {
       $train.addEventListener("click", () => void this._trainSupervised());
     }
+    const $sortFolder = document.getElementById("btn-sort-folder");
+    if ($sortFolder) {
+      $sortFolder.addEventListener("click", () => this.openModal(""));
+    }
 
     const $export = document.getElementById("btn-export-head");
     if ($export) {
@@ -320,6 +324,18 @@ export class HeadCoordinator {
     if (el) el.textContent = text;
   }
 
+  /** Disable the modal's async action buttons while a request is in flight. */
+  private _setImprintActionsDisabled(disabled: boolean): void {
+    for (const id of [
+      "btn-imprint-analyze",
+      "btn-imprint-plan",
+      "btn-imprint-apply",
+    ]) {
+      const btn = document.getElementById(id) as HTMLButtonElement | null;
+      if (btn) btn.disabled = disabled;
+    }
+  }
+
   /** Register the target folder and queue analysis for its tracks. */
   private async _imprintAnalyze(): Promise<void> {
     const $path = document.getElementById(
@@ -330,6 +346,7 @@ export class HeadCoordinator {
       toast("Enter a folder path to imprint", "error");
       return;
     }
+    this._setImprintActionsDisabled(true);
     try {
       const res = await postJSON<{
         ok: boolean;
@@ -358,6 +375,8 @@ export class HeadCoordinator {
       this.deps.refreshClusters?.();
     } catch {
       /* api() already toasted */
+    } finally {
+      this._setImprintActionsDisabled(false);
     }
   }
 
@@ -415,6 +434,7 @@ export class HeadCoordinator {
     const generic =
       (document.getElementById("imprint-generic-toggle") as HTMLInputElement | null)
         ?.checked ?? true;
+    this._setImprintActionsDisabled(true);
     try {
       const res = await postJSON<{
         ok: boolean;
@@ -462,6 +482,8 @@ export class HeadCoordinator {
       }
     } catch {
       /* api() already toasted */
+    } finally {
+      this._setImprintActionsDisabled(false);
     }
   }
 
@@ -627,6 +649,18 @@ export class HeadCoordinator {
       val.textContent = value;
       line.append(key, val);
       host.appendChild(line);
+    }
+    if (!info.has_centroids || !info.has_match_thresholds) {
+      const missing: string[] = [];
+      if (!info.has_centroids) missing.push("centroids");
+      if (!info.has_match_thresholds) missing.push("match floors");
+      const warn = document.createElement("div");
+      warn.className = "head-info-warn";
+      warn.setAttribute("role", "status");
+      warn.textContent =
+        `Head is incomplete — missing ${missing.join(" and ")}. ` +
+        "Press Train to rebuild it.";
+      host.appendChild(warn);
     }
   }
 

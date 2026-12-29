@@ -49,6 +49,10 @@ interface FolderAction {
   disabled?: boolean;
   /** Absolute path a `project-here` action projects onto. */
   path?: string;
+  /** Destructive action, styled apart from ordinary row actions. */
+  danger?: boolean;
+  /** Draw a separator above this action. */
+  separatorBefore?: boolean;
 }
 
 /**
@@ -149,16 +153,14 @@ export class FolderTreeCoordinator {
   /* ── Right-click (reuses the row action popout) ────────────── */
 
   /**
-   * Right-clicking a folder inside an External root opens the ordinary row action
-   * popout, which carries *Project folder structure onto here* (and, while
-   * externals are hidden, *Show external tracks* at the top). There is no separate
-   * context-menu system.
+   * Right-clicking any folder row opens the ordinary row action popout (folder
+   * rows inside an External root additionally carry *Project folder structure
+   * onto here*). There is no separate context-menu system.
    */
   private _bindFolderContextMenu(): void {
     this.$folderTree.addEventListener("contextmenu", (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>(".folder-row");
       if (!row || row.classList.contains("folder-row-create")) return;
-      if (!this._externalFolderAbsPath(row)) return;
       e.preventDefault();
       this._showFolderActions(row);
     });
@@ -209,6 +211,13 @@ export class FolderTreeCoordinator {
     });
     el.addEventListener("mouseleave", () => this._scheduleHideActions());
     el.addEventListener("click", (e) => this._onFolderActionClick(e));
+    // Escape closes the popout without leaking to canvas/filter shortcuts.
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !this._actionsRow) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this._hideActions();
+    });
     // The toolbar is pinned to a row's viewport position; scrolling or resizing
     // would strand it, so hide rather than try to track the row.
     window.addEventListener("scroll", () => this._hideActions(), true);
@@ -228,9 +237,17 @@ export class FolderTreeCoordinator {
   private _renderFolderActions(row: HTMLElement): void {
     this._actionsEl.innerHTML = "";
     for (const def of this._folderActionDefs(row)) {
+      if (def.separatorBefore) {
+        const sep = document.createElement("div");
+        sep.className = "folder-action-sep";
+        sep.setAttribute("role", "separator");
+        this._actionsEl.appendChild(sep);
+      }
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "folder-action-btn";
+      btn.className = def.danger
+        ? "folder-action-btn danger"
+        : "folder-action-btn";
       btn.dataset.folderAction = def.action;
       btn.disabled = !!def.disabled;
       if (def.path) btn.dataset.folderActionPath = def.path;
@@ -256,7 +273,6 @@ export class FolderTreeCoordinator {
     const path = row.dataset.folderPath ?? ".";
     const isRoot = row.dataset.rootId != null;
     const isExternal = row.dataset.rootRole === "external";
-    const isLeaf = row.querySelector("[data-folder-toggle]") == null;
     const projectAbs = this._externalFolderAbsPath(row);
     const hidden = projectAbs != null && !this.deps.model.showExternal;
 
@@ -266,7 +282,7 @@ export class FolderTreeCoordinator {
       // everything below (there is nothing to act on while they are hidden).
       defs.push({
         action: "show-external",
-        glyph: "◉",
+        glyph: "👁",
         label: "Show external tracks",
         hotkey: hotkeyLabel("toggle-external"),
       });
@@ -279,7 +295,7 @@ export class FolderTreeCoordinator {
       { action: "reveal", glyph: "↗", label: "Reveal in Finder" },
     ];
     if (path !== ".") base.push({ action: "rename", glyph: "✎", label: "Rename" });
-    if (isLeaf) base.push({ action: "add-subfolder", glyph: "+", label: "New subfolder" });
+    base.push({ action: "add-subfolder", glyph: "+", label: "New subfolder" });
     if (isRoot) {
       base.push({
         action: "role",
@@ -288,7 +304,13 @@ export class FolderTreeCoordinator {
       });
       if (isExternal)
         base.push({ action: "imprint", glyph: "⇥", label: "Imprint structure…" });
-      base.push({ action: "remove", glyph: "✕", label: "Remove root" });
+      base.push({
+        action: "remove",
+        glyph: "✕",
+        label: "Remove root",
+        danger: true,
+        separatorBefore: true,
+      });
     }
     if (projectAbs) {
       // Any folder inside an External root is a projection destination.
@@ -404,6 +426,16 @@ export class FolderTreeCoordinator {
     this.$folderTree.addEventListener("click", (e) =>
       this._onFolderTreeClick(e),
     );
+    this.$folderTree.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const label = (e.target as HTMLElement).closest<HTMLElement>(
+        ".folder-label[data-path]",
+      );
+      if (!label) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this._onFolderLabelActivate(label, e);
+    });
     this.$folderTree.addEventListener("mouseleave", () => {
       if (this.deps.isPointerBusy()) return;
       this.deps.canvas.hoverTarget = null;
@@ -429,7 +461,17 @@ export class FolderTreeCoordinator {
       );
       if (!label) return;
       e.stopPropagation();
-      this._onFolderLabelActivate(label, e as MouseEvent);
+      this._onFolderLabelActivate(label, e);
+    });
+    $overlay?.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const label = (e.target as HTMLElement).closest<HTMLElement>(
+        ".folder-label[data-path]",
+      );
+      if (!label) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this._onFolderLabelActivate(label, e);
     });
     $overlay?.addEventListener("mouseleave", () => {
       if (this.deps.isPointerBusy()) return;
@@ -561,7 +603,7 @@ export class FolderTreeCoordinator {
             const normalized = firstLine.startsWith("file://")
               ? decodeURIComponent(firstLine.replace(/^file:\/\//, ""))
               : firstLine;
-            if (normalized.startsWith("/")) {
+            if ($input.value === "" && normalized.startsWith("/")) {
               $input.value = normalized;
               $input.select();
             }
@@ -778,11 +820,28 @@ export class FolderTreeCoordinator {
     return dataPath === "." || dataPath === "" ? "" : dataPath;
   }
 
+  /** True when the row sits inside a collapsed `.folder-children` branch. */
+  private _isInCollapsedChildren(row: HTMLElement): boolean {
+    for (let el = row.parentElement; el; el = el.parentElement) {
+      if (
+        el.classList.contains("folder-children") &&
+        el.style.display === "none"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private _flatFolderPathsFromDom(): string[] {
     const out: string[] = [];
     for (const row of this.$folderTree.querySelectorAll<HTMLElement>(
       ".folder-row",
     )) {
+      // The inline "+ New folder" row has no path and would otherwise read as
+      // "." — the entire library — in a shift-click range.
+      if (row.classList.contains("folder-row-create")) continue;
+      if (this._isInCollapsedChildren(row)) continue;
       out.push(row.dataset.folderPath ?? ".");
     }
     return out;
@@ -790,10 +849,11 @@ export class FolderTreeCoordinator {
 
   private _folderPathsInRangeFromDom(aPath: string, bPath: string): Set<string> {
     const flat = this._flatFolderPathsFromDom();
-    let ia = flat.indexOf(aPath);
-    let ib = flat.indexOf(bPath);
-    if (ia < 0) ia = 0;
-    if (ib < 0) ib = 0;
+    const ia = flat.indexOf(aPath);
+    const ib = flat.indexOf(bPath);
+    if (ia < 0 || ib < 0) {
+      return new Set([this._normFolderPath(bPath)]);
+    }
     const lo = Math.min(ia, ib);
     const hi = Math.max(ia, ib);
     return new Set(
@@ -813,15 +873,26 @@ export class FolderTreeCoordinator {
     this._renderSelectionOverlay();
   }
 
-  private _onFolderLabelActivate(label: HTMLElement, e: MouseEvent): void {
+  private _onFolderLabelActivate(
+    label: HTMLElement,
+    e: MouseEvent | KeyboardEvent,
+  ): void {
+    // Second click of a double-click starts inline rename, not another activation.
+    if ("detail" in e && e.detail > 1) return;
     const m = this.deps.model;
+    // Externals off the map: their labels are inert while dimmed.
+    if (!m.showExternal && label.closest(".folder-section-external")) return;
     const path = label.dataset.path ?? ".";
     const norm = this._normFolderPath(path);
     const anchorPath = this._folderShiftAnchor;
 
     if (e.altKey) {
       e.preventDefault();
-      m.hideFolderTree(norm);
+      if (m.folderSubtreeFullyExcluded(norm)) {
+        m.revealFolderSubtree(norm);
+      } else {
+        m.hideFolderTree(norm);
+      }
       m.saveLS();
       return;
     }
@@ -1101,7 +1172,9 @@ export class FolderTreeCoordinator {
     host.innerHTML = "";
     const title = document.createElement("div");
     title.className = "selected-folders-title";
-    title.textContent = "Selected";
+    title.textContent = "Selected tracks";
+    title.title =
+      "Breakdown of the selection — hover to glow, click a row to select that class";
     host.appendChild(title);
     if (classes.length > 1) host.appendChild(this._buildOverlayTabs(classes));
     for (const item of active.items)
@@ -1336,6 +1409,8 @@ export class FolderTreeCoordinator {
       const norm = this._normFolderPath(item.folderPath ?? ".");
       if (this.deps.model.folder === norm) label.classList.add("active");
       label.dataset.path = item.folderPath ?? ".";
+      label.setAttribute("role", "button");
+      label.tabIndex = 0;
     }
     label.title = item.title;
     label.textContent = `${item.text} (${item.count})`;

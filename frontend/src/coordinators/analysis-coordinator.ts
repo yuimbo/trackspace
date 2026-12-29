@@ -31,6 +31,7 @@ import type { ProjectionSettings } from "../lib/projection-settings";
 import { api, postJSON } from "../lib/api";
 import { clamp, confirmAction } from "../lib/util";
 import { CoalescedTask, SseSubscription } from "../lib/async";
+import { actionButton } from "../lib/dom";
 
 export interface AnalysisDeps {
   model: Model;
@@ -185,11 +186,17 @@ export class AnalysisCoordinator {
    *  be exact until a later refresh lands. Keeps the note truthful and Apply armed
    *  for a retry. */
   private _genreRefitFailed = false;
+  /** Guard against double-submitting the selection-scoped analysis action. */
+  private _analyzingSelection = false;
+  /** Whether the selection-change listener is currently attached. */
+  private _selectionListenerBound = false;
+  private readonly _onModelChange = () => this._renderSelectionAction();
 
   constructor(private deps: AnalysisDeps) {}
 
   /** Subscribe to the queue stream and pull the initial queue/cluster state. */
   start(): void {
+    this._bindSelectionAction();
     this._listenJobStream();
     void this.refreshQueueStatus();
     void this.fetchClusters();
@@ -199,6 +206,10 @@ export class AnalysisCoordinator {
 
   stop(): void {
     this._closeJobStream();
+    if (this._selectionListenerBound) {
+      this.deps.model.off("change", this._onModelChange);
+      this._selectionListenerBound = false;
+    }
   }
 
   /** Wire the cluster panel controls (colour toggle, resolution slider, rebuild). */
@@ -302,7 +313,58 @@ export class AnalysisCoordinator {
 
     this._syncApplyEnabled();
     this._bindRetrigger();
+    this._bindSelectionAction();
     this._syncColorControls();
+  }
+
+  /* ── Selection-scoped analysis ───────────────────────────── */
+
+  private _bindSelectionAction(): void {
+    if (this._selectionListenerBound) return;
+    this._selectionListenerBound = true;
+    this.deps.model.on("change", this._onModelChange);
+    this._renderSelectionAction();
+  }
+
+  /** Render the Analyse-selected action for the current selection (or hide it). */
+  private _renderSelectionAction(): void {
+    const host = document.getElementById("analysis-selection");
+    if (!host) return;
+    host.replaceChildren();
+    const count = this.deps.model.selected.size;
+    if (count === 0) return;
+    const btn = actionButton(`Analyse selected (${count})`, {
+      title:
+        "Queue any missing analysis stages for the selected tracks",
+      onClick: () => void this._analyzeSelected(),
+    });
+    btn.disabled = this._analyzingSelection;
+    host.appendChild(btn);
+  }
+
+  /** Queue missing analysis stages for the currently selected tracks only. */
+  private async _analyzeSelected(): Promise<void> {
+    const paths = [...this.deps.model.selected];
+    if (!paths.length || this._analyzingSelection) return;
+    this._analyzingSelection = true;
+    this._renderSelectionAction();
+    try {
+      await postJSON("/api/embeddings/generate", {
+        folder: "",
+        recursive: true,
+        stages: [],
+        paths,
+      });
+      toast("Queued analysis for selected tracks", "ok");
+      await this.refreshQueueStatus();
+      await this.fetchCoverage();
+      await this.fetchProblems();
+    } catch {
+      /* api() already toasted */
+    } finally {
+      this._analyzingSelection = false;
+      this._renderSelectionAction();
+    }
   }
 
   /* ── Analysis coverage + per-stage retrigger ─────────────── */
@@ -363,6 +425,7 @@ export class AnalysisCoordinator {
         (s) => s.id === "mert_l19",
       );
       this._renderGenreWeightSliders();
+      this._renderSelectionAction();
     } catch {
       /* transient; the next drain refreshes it */
     }

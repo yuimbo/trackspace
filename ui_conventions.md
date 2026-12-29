@@ -230,11 +230,13 @@ means the track sits directly at the root.
   button (`#btn-add-root`, top-right of the same row). There is no drop-hint text.
 - Root rows: *role* flips My library ↔ External via `POST /api/roots/role`; *remove* drops the
   root via `POST /api/roots/remove` — files stay on disk and cached analysis is kept, so
-  re-adding restores it. **Right-clicking a folder inside an External root reuses the same row
-  action popout** (there is no separate context menu): it carries *Project folder structure onto
-  here*, which prefills the projection target with that folder's absolute path (the root's
-  `data-root-abs` plus the row's relative path) through the controller's `onImprintRoot` dep,
-  which opens the head modal. Dragging a root row out of the sidebar shows the **drop zone**
+  re-adding restores it. **Right-clicking any folder row reuses the same row action popout**
+  (there is no separate context menu); folders inside an External root additionally carry
+  *Project folder structure onto here*, which prefills the projection target with that folder's
+  absolute path (the root's `data-root-abs` plus the row's relative path) through the
+  controller's `onImprintRoot` dep, which opens the head modal. Folder labels are keyboard
+  focusable (`role="button"`, Enter/Space activates; Esc closes the popout). Alt-click toggles
+  the folder exclusion on/off. Dragging a root row out of the sidebar shows the **drop zone**
   (below) and removes the root after a `confirm`.
 - **Adding a root is always an explicit role choice.** *+ Root* opens the modal (path from the
   clipboard); a **Finder drop** on the sidebar opens the same modal with the dropped path
@@ -305,18 +307,18 @@ folder-tree swatches.
 
 ## Right panel (tabs)
 
-The right column pins **Properties** above a tab strip (`#rp-tabs`,
-`RightPanelBinder`). Everything else lives in one of three tabs, so the panel no
-longer scrolls to the brim:
+The right column pins **Selection** above a tab strip (`#rp-tabs`,
+`RightPanelBinder`). Everything else lives in one of two tabs, and secondary or
+technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
 
-| Tab | Sections | Concern |
-|-----|----------|---------|
-| **Analysis** | Analysis (coverage + per-stage retrigger), Microgenres, Folder head | what the analysis says |
-| **Tracks** | Batch Edit, Features, Personal tags | the selection and its metadata |
+| Tab | Primary (visible) | Advanced (collapsed `<details>`) |
+|-----|-------------------|-----------------------------------|
+| **Analysis** | Audio analysis: coverage, selection-scoped **Analyse selected**, per-stage retrigger, broken files | Clusters, Folder head (Train + **Sort folder…**; Archive & compare and Training folders are further compact disclosures) |
+| **Tracks** | Batch edit | Features, Personal tags |
 
-- Sections are tagged **in place** with `data-rp-panel="<tab>"`; their cross-tab DOM order
-  is irrelevant because only one tab is shown at a time. `RightPanelBinder.sync` toggles each
-  tagged section's `hidden` and the tab's `active`/`aria-selected` from `model.rightPanelTab`.
+- `RightPanelBinder.sync` hides every `[data-rp-panel]` not matching `model.rightPanelTab`
+  (sections and disclosure wrappers alike) and syncs `active`/`aria-selected`/roving
+  `tabindex`. ArrowLeft/Right and Home/End move between tabs.
 - The active tab is persisted in `localStorage` (like `showExternal`), so a reload returns to
   the same tab; an unknown stored value falls back to **Analysis**.
 - **Search is not here.** It is a `⌘F` popup (see *Search popup*) that commits to an
@@ -326,23 +328,26 @@ longer scrolls to the brim:
   *Hover preview and tooltip*); and the contextual display toggles live in the
   top-right **View options** panel (`#view-options`) on the canvas edge. There is no
   View tab. The panel appears whenever at least one of its `.view-option` rows is
-  relevant: the **Confident only** gate (predicted-folder colour mode), the
-  source-weight editors (below), the **All influences** readout and the openTSNE
-  iteration control.
+  relevant; tuning controls (source weights, genre weights, **All influences**, openTSNE
+  iteration budget) sit inside its collapsed **Advanced** disclosure.
 - **The imprint controls are not here either.** They live in the **head modal** (see below);
-  the head's info and training/export/import/compare live in the Analysis tab's **Folder
-  head** section.
+  the head's info and training (plus the discoverable **Sort folder…** button that opens the
+  head modal) live in the Analysis tab's **Folder head** section.
 
 ---
 
 ## Head modal
 
-`HeadCoordinator.openModal` opens `#head-modal` — the dialog for **projecting the folder
-head onto a folder outside the library**. It is reached by **right-clicking a folder inside an
-External root** and choosing *Project folder structure onto here* in the shared row action popout
-(`FolderTreeCoordinator._bindFolderContextMenu` just routes the right-click to
-`_showFolderActions`). Training and the head tools live in the **Analysis panel's Folder head
+`HeadCoordinator.openModal` opens `#head-modal` — the **Sort a folder** dialog for
+**projecting the folder head onto a folder of unsorted tracks**. It is reached from the
+Analysis panel's **Folder head → Sort folder…** button, or by right-clicking any folder
+row and choosing the projection action in the shared row action popout
+(`FolderTreeCoordinator._bindFolderContextMenu` routes every row's right-click to
+`_showFolderActions`; folders inside an External root get *Project folder structure onto
+here*). Training and the archive tools live in the **Analysis panel's Folder head
 section** (see below), not in this dialog, so the modal stays focused on the fan-out.
+The main actions are *Analyze* (`.btn-primary`) → *Review plan* → *Apply moves*
+(`.btn-danger`, confirms, disabled until analysis).
 
 - **Project folder structure onto here** fills `#head-imprint-path` with the folder's absolute
   path and shows it in `#head-modal-target`, then opens the modal.
@@ -870,6 +875,10 @@ produced per track, and the way to re-run one stage.
   job kind, so adding a source is a one-place backend change. The summary line is
   `fingerprinted / total`. This is how a missing **structure** row (no section
   timestamps) becomes visible.
+- **Analyse selected (N)** appears in `#analysis-selection` while tracks are selected and
+  queues missing stages only for those paths (`POST /api/embeddings/generate` with
+  `paths: [...]`), so the user can narrow the set (folder/BPM/key/cluster/search) and iterate
+  without re-running the whole library.
 - Each retriggerable stage's coverage row reveals a **reload icon on hover**
   (`↻`, at the row's trailing edge) that POSTs `/api/embeddings/generate` with
   `stages: ["<kind>"]`, queueing only tracks missing that stage; a row that only
@@ -910,11 +919,14 @@ at-a-glance status plus its training and bundle actions.
   `(external)`. The checked folders are mirrored onto `model.trainFolders` and persisted in
   `localStorage`, so a selection survives a reload. The queue disables Train while a `supervise`
   run is outstanding (`AnalysisCoordinator._syncApplyEnabled` → `head.syncTrainEnabled`).
-- **Export / Import / Compare** are the head bundle tools. Export downloads the installed head;
-  Import installs an uploaded bundle and re-projects the library (retrying once with `force=1` when
-  the server refuses a head trained on different encoder versions, after a `confirm` explains the
-  mismatch); Compare reports the shared folders and mean centroid cosine against an uploaded bundle.
-  The `#head-note` line carries their results.
+- **Sort folder…** opens the head modal (`openModal("")`) so the folder-sorting workflow is
+  discoverable without remembering the folder-row context menu.
+- **Export / Import / Compare** are the head bundle tools, collapsed under *Archive & compare*.
+  Export downloads the installed head; Import installs an uploaded bundle and re-projects the
+  library (retrying once with `force=1` when the server refuses a head trained on different
+  encoder versions, after a `confirm` explains the mismatch); Compare reports the shared folders
+  and mean centroid cosine against an uploaded bundle. The `#head-note` line carries their results.
+- A head missing centroids or match thresholds renders a warning row pointing at **Train**.
 
 ## Inspect card (pinned, interactive)
 

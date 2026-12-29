@@ -1630,12 +1630,6 @@ export class EmbeddingCoordinator {
     // The confident gate only exists while predicted-folder colouring is active.
     const confident = document.getElementById("head-confident-fold");
     if (confident) confident.classList.toggle("hidden", m.colorMode !== "head");
-    // The perspective and shading controls only matter while the orbit view is
-    // actually 3-D.
-    const persp = document.getElementById("perspective-fold");
-    if (persp) persp.classList.toggle("hidden", !m.is3d);
-    const shading = document.getElementById("shading-fold");
-    if (shading) shading.classList.toggle("hidden", !m.is3d);
     void this.refreshProjectionSettings();
     this._syncViewOptionsVisibility();
     // The iteration control reflects the active dimensionality's per-dimension
@@ -1648,6 +1642,13 @@ export class EmbeddingCoordinator {
   private _syncViewOptionsVisibility(): void {
     const opts = document.getElementById("view-options");
     if (!opts) return;
+    const advanced = document.getElementById("view-advanced");
+    if (advanced) {
+      const anyAdvanced = [...advanced.querySelectorAll(".view-option")].some(
+        (el) => !el.classList.contains("hidden"),
+      );
+      advanced.classList.toggle("hidden", !anyAdvanced);
+    }
     const anyVisible = [...opts.querySelectorAll(".view-option")].some(
       (el) => !el.classList.contains("hidden"),
     );

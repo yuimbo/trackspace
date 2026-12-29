@@ -2786,6 +2786,92 @@ describe("CanvasView top tabbers", () => {
     HTMLCanvasElement.prototype.getContext = origGetContext;
   });
 
+  it("clamps the tab rows inside the canvas and left of the View options panel", () => {
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div><div id="view-options" class="view-options"></div>';
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+
+    cv.draw();
+
+    // The View options panel reserves ~202 px on the right; no tab may enter it.
+    const rightLimit = 800 - 190 - 12;
+    for (const tabs of [cv.lensTabs, cv.colorTabs, cv.viewTabs]) {
+      expect(tabs.length).toBeGreaterThan(0);
+      for (const t of tabs) {
+        expect(t.x0).toBeGreaterThanOrEqual(6);
+        expect(t.x1).toBeLessThanOrEqual(rightLimit + 1e-6);
+      }
+    }
+    // Click hit rects still match the drawn rects.
+    const last = cv.lensTabs[cv.lensTabs.length - 1];
+    expect(cv.topLensTabAt(last.x0 + 1, last.y0 + 1)).toBe(last.id);
+  });
+
+  it("left-clamps a tab row on a narrow canvas instead of running off the left edge", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 320 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+
+    cv.draw();
+
+    for (const tabs of [cv.lensTabs, cv.colorTabs, cv.viewTabs]) {
+      expect(tabs[0].x0).toBeGreaterThanOrEqual(6);
+    }
+  });
+
+  it("draws the 3-D tab even if the lens list is empty", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    const drawTabs = (
+      cv as unknown as {
+        _drawTabs(
+          tabs: readonly { id: string; label: string }[],
+          activeId: string,
+          cx: number,
+          cy: number,
+          opts?: unknown,
+        ): unknown[];
+      }
+    )._drawTabs.bind(cv);
+    const spy = vi
+      .spyOn(cv as unknown as { _drawTabs: typeof drawTabs }, "_drawTabs")
+      .mockImplementationOnce(() => [])
+      .mockImplementation(drawTabs);
+
+    cv.draw();
+
+    expect(spy).toHaveBeenCalled();
+    expect(cv.lensTabs).toEqual([]);
+    expect(cv.viewTabs).toHaveLength(1);
+  });
+
+  it("exposes a title naming each tab and its hotkey", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+
+    cv.draw();
+
+    const lens = cv.lensTabs[0];
+    expect(lens.title).toContain("(E)");
+    expect(cv.tabTitleAt(lens.x0 + 1, lens.y0 + 1)).toBe(lens.title);
+    const color = cv.colorTabs[0];
+    expect(color.title).toContain("(C)");
+    expect(cv.tabTitleAt(color.x0 + 1, color.y0 + 1)).toBe(color.title);
+    expect(cv.tabTitleAt(-10, -10)).toBeNull();
+  });
+
   it("hides the 3-D toggle tab during the eval gallery", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);

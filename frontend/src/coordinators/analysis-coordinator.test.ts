@@ -105,6 +105,7 @@ const PANEL_HTML = `
   </div>
   <input id="cluster-resolution-range" type="range" />
   <div id="analysis-coverage"></div>
+  <div id="analysis-selection"></div>
   <div id="analysis-retrigger"></div>
   <div id="analysis-problems"></div>
   <button id="btn-apply-weights"></button>
@@ -1498,6 +1499,76 @@ describe("AnalysisCoordinator coverage panel", () => {
       stages: [],
       force: true,
     });
+  });
+});
+
+// ─── Selection-scoped analysis ──────────────────────────────
+
+describe("AnalysisCoordinator selection analysis", () => {
+  it("shows Analyse selected for a selection and hides it when empty", () => {
+    const { model, coord } = makeHarness();
+    coord.bindPanel();
+    const host = document.getElementById("analysis-selection")!;
+    expect(host.children).toHaveLength(0);
+
+    model.selected.add("a.mp3");
+    model.selected.add("b.mp3");
+    model.emit("change");
+    const btn = host.querySelector<HTMLButtonElement>("button");
+    expect(btn?.textContent).toBe("Analyse selected (2)");
+    expect(btn?.title).toContain("missing analysis stages");
+
+    model.selected.clear();
+    model.emit("change");
+    expect(host.children).toHaveLength(0);
+  });
+
+  it("queues missing stages for selected paths only and refreshes status", async () => {
+    vi.mocked(toast).mockClear();
+    const { model, coord, fetchSpy } = makeHarness((url) =>
+      url.startsWith("/api/embeddings/generate")
+        ? { ok: true }
+        : url === "/api/analysis/problems"
+          ? { ok: true, unfingerprinted: [], failed: [] }
+          : {},
+    );
+    coord.bindPanel();
+    model.selected.add("a.mp3");
+    model.selected.add("b.mp3");
+    model.emit("change");
+
+    document
+      .querySelector<HTMLButtonElement>("#analysis-selection button")!
+      .click();
+    await flush();
+
+    const post = fetchSpy.mock.calls.find(
+      ([url, init]) =>
+        String(url) === "/api/embeddings/generate" &&
+        (init as RequestInit)?.method === "POST",
+    );
+    expect(post).toBeDefined();
+    expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({
+      folder: "",
+      recursive: true,
+      stages: [],
+      paths: ["a.mp3", "b.mp3"],
+    });
+    expect(toast).toHaveBeenCalledWith(
+      "Queued analysis for selected tracks",
+      "ok",
+    );
+    expect(
+      fetchSpy.mock.calls.some(([u]) => String(u) === "/api/jobs/status"),
+    ).toBe(true);
+    expect(
+      fetchSpy.mock.calls.some(([u]) =>
+        String(u).startsWith("/api/embeddings/status"),
+      ),
+    ).toBe(true);
+    expect(
+      fetchSpy.mock.calls.some(([u]) => String(u) === "/api/analysis/problems"),
+    ).toBe(true);
   });
 });
 

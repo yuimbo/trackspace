@@ -108,4 +108,60 @@ describe("EvalToolbarView", () => {
       [...el.querySelectorAll<HTMLButtonElement>(".ev-stars button")].some((b) => b.disabled),
     ).toBe(false);
   });
+
+  it("disables navigation, select and rating controls while busy", () => {
+    const { view, el } = makeView();
+    view.render(state({ busy: true, canRate: true }));
+    expect(selectOf(el).disabled).toBe(true);
+    expect(el.querySelector<HTMLButtonElement>('[data-role="prev"]')!.disabled).toBe(true);
+    expect(el.querySelector<HTMLButtonElement>('[data-role="next"]')!.disabled).toBe(true);
+    expect(el.querySelector<HTMLTextAreaElement>('[data-role="note"]')!.disabled).toBe(true);
+    expect(el.querySelector<HTMLButtonElement>('[data-role="export"]')!.disabled).toBe(true);
+    expect(
+      [...el.querySelectorAll<HTMLButtonElement>(".ev-stars button")].every((b) => b.disabled),
+    ).toBe(true);
+  });
+
+  it("updates the select and ratings in place so focus survives a re-render", () => {
+    const { view, el } = makeView();
+    view.render(state());
+    const select = selectOf(el);
+    const option = select.options[0];
+    const star = el.querySelector<HTMLButtonElement>(".ev-stars button")!;
+    star.focus();
+    expect(document.activeElement).toBe(star);
+
+    view.render(
+      state({
+        ratings: {
+          neighbours: 3,
+          organisation: null,
+          crowding: null,
+          overall: null,
+          note: "",
+        },
+      }),
+    );
+
+    expect(selectOf(el)).toBe(select);
+    expect(selectOf(el).options[0]).toBe(option);
+    const stars = el.querySelectorAll<HTMLButtonElement>(".ev-stars button");
+    expect(stars[0]).toBe(star);
+
+    const firstRow = stars[0].parentElement!;
+    const rowButtons = [
+      ...firstRow.querySelectorAll<HTMLButtonElement>("button"),
+    ];
+    expect(rowButtons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "true",
+      "false",
+      "false",
+    ]);
+    expect(rowButtons[0].getAttribute("aria-label")).toBe(
+      "Musical neighbours: 1 of 5",
+    );
+    expect(rowButtons[2].className).toBe("on");
+  });
 });

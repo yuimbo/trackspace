@@ -62,6 +62,37 @@ describe("RightPanelBinder", () => {
     expect(reloaded.rightPanelTab).toBe("tracks");
   });
 
+  it("uses roving tabindex and arrow/Home/End navigation", () => {
+    const model = new Model();
+    const binder = new RightPanelBinder({ model });
+    binder.bind();
+
+    expect(tab("analysis").tabIndex).toBe(0);
+    expect(tab("tracks").tabIndex).toBe(-1);
+
+    tab("analysis").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    expect(model.rightPanelTab).toBe("tracks");
+    expect(tab("tracks").tabIndex).toBe(0);
+    expect(tab("analysis").tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(tab("tracks"));
+
+    tab("tracks").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+    expect(model.rightPanelTab).toBe("analysis");
+
+    tab("analysis").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+    );
+    expect(model.rightPanelTab).toBe("tracks");
+    tab("tracks").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+    );
+    expect(model.rightPanelTab).toBe("analysis");
+  });
+
   it("ignores an unknown persisted tab", () => {
     localStorage.setItem(
       "trackspace",

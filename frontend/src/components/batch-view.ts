@@ -63,13 +63,17 @@ export class BatchView {
       label.textContent = tag;
       label.title = hasVals ? tag : tag + " (unset)";
 
+      const readout = document.createElement("span");
+      readout.className = "option-value";
+
       const slider = narrow
-        ? this._makeSingleSlider(tag, origAvg, !hasVals)
-        : this._makeTransformSlider(tag, origLo, origHi);
+        ? this._makeSingleSlider(tag, origAvg, !hasVals, readout)
+        : this._makeTransformSlider(tag, origLo, origHi, readout);
 
       const wrap = document.createElement("div");
       wrap.className = "batch-tag-slider-wrap";
       wrap.appendChild(slider);
+      wrap.appendChild(readout);
 
       const clearBtn = document.createElement("button");
       clearBtn.type = "button";
@@ -109,15 +113,42 @@ export class BatchView {
     this._snapshots.delete(tag);
   }
 
+  /** Release a drag on pointerup, pointercancel, lost capture, or window release. */
+  private _bindDragEnd(el: HTMLElement, onEnd: () => void): void {
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true;
+      el.onpointermove = null;
+      el.onpointerup = null;
+      el.onpointercancel = null;
+      el.onlostpointercapture = null;
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      onEnd();
+    };
+    el.onpointerup = end;
+    el.onpointercancel = end;
+    el.onlostpointercapture = end;
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  }
+
   /* ── Single translate slider (narrow / uniform range) ───── */
 
   private _makeSingleSlider(
     tag: string,
     initVal: number,
     isUnset = false,
+    readout?: HTMLElement,
   ): HTMLDivElement {
     const outer = document.createElement("div");
     outer.className = "txslider";
+    outer.tabIndex = 0;
+    outer.setAttribute("role", "slider");
+    outer.setAttribute("aria-label", tag);
+    outer.setAttribute("aria-valuemin", "0");
+    outer.setAttribute("aria-valuemax", "1");
 
     const trackEl = document.createElement("div");
     trackEl.className = "txslider-track";
@@ -133,6 +164,9 @@ export class BatchView {
     const update = () => {
       val = clamp01(val);
       knob.style.left = `calc(${val * 100}% - 6px)`;
+      outer.setAttribute("aria-valuenow", val.toFixed(2));
+      outer.setAttribute("aria-valuetext", `${Math.round(val * 100)}%`);
+      if (readout) readout.textContent = `${Math.round(val * 100)}%`;
     };
     update();
 
@@ -151,6 +185,21 @@ export class BatchView {
       this.onApply?.(tag, updates);
     };
 
+    outer.addEventListener("keydown", (e) => {
+      const step = e.shiftKey ? 0.1 : 0.01;
+      let next: number;
+      if (e.key === "ArrowRight" || e.key === "ArrowUp") next = val + step;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = val - step;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = 1;
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      val = clamp01(next);
+      update();
+      fireTransform();
+    });
+
     knob.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.stopPropagation();
@@ -167,13 +216,11 @@ export class BatchView {
         update();
         fireTransform();
       };
-      knob.onpointerup = () => {
-        knob.onpointermove = null;
-        knob.onpointerup = null;
+      this._bindDragEnd(knob, () => {
         this._dragging = false;
         this._clearSnapshot(tag);
         this.onDragEnd?.();
-      };
+      });
     });
 
     return outer;
@@ -185,9 +232,12 @@ export class BatchView {
     tag: string,
     origLo: number,
     origHi: number,
+    readout?: HTMLElement,
   ): HTMLDivElement {
     const outer = document.createElement("div");
     outer.className = "txslider";
+    outer.setAttribute("role", "group");
+    outer.setAttribute("aria-label", tag);
 
     const trackEl = document.createElement("div");
     trackEl.className = "txslider-track";
@@ -204,6 +254,17 @@ export class BatchView {
     outer.appendChild(loKnob);
     outer.appendChild(hiKnob);
 
+    for (const [knob, label] of [
+      [loKnob, `${tag} minimum`],
+      [hiKnob, `${tag} maximum`],
+    ] as const) {
+      knob.tabIndex = 0;
+      knob.setAttribute("role", "slider");
+      knob.setAttribute("aria-label", label);
+      knob.setAttribute("aria-valuemin", "0");
+      knob.setAttribute("aria-valuemax", "1");
+    }
+
     let lo = origLo,
       hi = origHi;
 
@@ -215,6 +276,11 @@ export class BatchView {
       fill.style.right = (1 - hi) * 100 + "%";
       loKnob.style.left = `calc(${lo * 100}% - 6px)`;
       hiKnob.style.left = `calc(${hi * 100}% - 6px)`;
+      loKnob.setAttribute("aria-valuenow", lo.toFixed(2));
+      hiKnob.setAttribute("aria-valuenow", hi.toFixed(2));
+      if (readout)
+        readout.textContent =
+          `${Math.round(lo * 100)}–${Math.round(hi * 100)}%`;
     };
     update();
 
@@ -270,15 +336,35 @@ export class BatchView {
           fireTransform();
         };
 
-        el.onpointerup = () => {
-          el.onpointermove = null;
-          el.onpointerup = null;
+        this._bindDragEnd(el, () => {
           this._dragging = false;
           this._clearSnapshot(tag);
           this.onDragEnd?.();
-        };
+        });
       });
     };
+
+    const bindKnobKeys = (knob: HTMLElement, which: "lo" | "hi") => {
+      knob.addEventListener("keydown", (e) => {
+        const step = e.shiftKey ? 0.1 : 0.01;
+        const current = which === "lo" ? lo : hi;
+        let next: number;
+        if (e.key === "ArrowRight" || e.key === "ArrowUp") next = current + step;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowDown")
+          next = current - step;
+        else if (e.key === "Home") next = which === "lo" ? 0 : lo;
+        else if (e.key === "End") next = which === "lo" ? hi : 1;
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (which === "lo") lo = clamp(next, 0, hi);
+        else hi = clamp(next, lo, 1);
+        update();
+        fireTransform();
+      });
+    };
+    bindKnobKeys(loKnob, "lo");
+    bindKnobKeys(hiKnob, "hi");
 
     fill.style.cursor = "ew-resize";
     startDrag(fill, false, null);

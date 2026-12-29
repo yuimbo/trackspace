@@ -17,7 +17,7 @@
     {% endif %}
   >{% if has_kids %}{% if expanded %}▾{% else %}▸{% endif %}{% else %}&#x2003;{% endif %}</span>
   <span class="folder-swatch" style="background: {{ dir_color(norm_path) }}"></span>
-  <span class="folder-label{% if is_active %} active{% endif %}" data-path="{{ node.path }}"{% if pending_rename == node.path %} data-start-rename="1"{% endif %}>{{ node.name | e }}</span>
+  <span class="folder-label{% if is_active %} active{% endif %}" role="button" tabindex="0" title="Click to select · Alt-click to exclude or reveal" data-path="{{ node.path }}"{% if pending_rename == node.path %} data-start-rename="1"{% endif %}>{{ node.name | e }}</span>
 </div>
 {%- if has_kids %}
 <div class="folder-children" style="display: {% if expanded %}block{% else %}none{% endif %}">

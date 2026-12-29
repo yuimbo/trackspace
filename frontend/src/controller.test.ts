@@ -375,6 +375,46 @@ describe("Controller eval read-only tag-write guard", () => {
   });
 });
 
+describe("Controller modal hotkey guard", () => {
+  it("does not route hotkeys to the map while a modal is open", async () => {
+    const modal = document.createElement("div");
+    modal.id = "shortcuts-modal";
+    modal.className = "hidden";
+    modal.innerHTML = '<button class="modal-close">×</button>';
+    document.body.appendChild(modal);
+
+    const h = makeHarness();
+    const { model, canvas } = h;
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3", bpm: 128 }),
+      makeTrack({ path: "b.mp3", bpm: 128 }),
+    ]);
+    model.selectionBloom = "tempo";
+    canvas.hoveredBloomTrack = model.trackByPath("a.mp3")!;
+
+    modal.classList.remove("hidden");
+    await flush();
+
+    // Document-level hotkeys are disabled while the modal is visible.
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "f", bubbles: true }),
+    );
+    expect(model.selected.size).toBe(0);
+    // Keys bubbling from inside the modal never reach canvas handlers.
+    modal
+      .querySelector<HTMLElement>(".modal-close")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true }));
+    expect(model.selected.size).toBe(0);
+
+    modal.classList.add("hidden");
+    await flush();
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "f", bubbles: true }),
+    );
+    expect(model.selected).toEqual(new Set(["a.mp3", "b.mp3"]));
+  });
+});
+
 describe("Controller F select hotkey", () => {
   it("selects the hovered dot's bloom class on F and appends on Shift+F", () => {
     const h = makeHarness();

@@ -1,4 +1,5 @@
 import type { Model, Track } from "../model";
+import { actionButton } from "../lib/dom";
 
 
 export class PropertiesView {
@@ -18,6 +19,7 @@ export class PropertiesView {
   onFocusRange: ((paths: Set<string>) => void) | null = null;
   onHoverTrack: ((path: string) => void) | null = null;
   onHoverEnd: (() => void) | null = null;
+  onFindSimilar: ((path: string) => void) | null = null;
 
   constructor(model: Model, container: HTMLElement) {
     this.model = model;
@@ -76,6 +78,8 @@ export class PropertiesView {
       const row = document.createElement("div");
       row.className =
         "props-track-row" + (isListSel ? " list-sel" : "");
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
 
       const info = document.createElement("div");
       info.className = "props-track-info";
@@ -98,7 +102,7 @@ export class PropertiesView {
       );
       info.addEventListener("mouseleave", () => this.onHoverEnd?.());
 
-      info.addEventListener("click", (e) => {
+      const selectTrack = (e: MouseEvent | KeyboardEvent) => {
         if (e.shiftKey && this._rangeAnchor && this._sortedPaths.length) {
           const ai = this._sortedPaths.indexOf(this._rangeAnchor);
           const bi = this._sortedPaths.indexOf(path);
@@ -121,6 +125,15 @@ export class PropertiesView {
         }
         this.render();
         e.stopPropagation();
+      };
+
+      info.addEventListener("click", selectTrack);
+      row.addEventListener("keydown", (e) => {
+        if (e.target !== row) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          selectTrack(e);
+        }
       });
 
       row.appendChild(info);
@@ -162,6 +175,21 @@ export class PropertiesView {
       this.$el.appendChild(row);
     }
 
+    // A single selected track is the anchor for neighbour discovery: one click
+    // selects its nearest tracks so the DJ / related-tracks workflow starts in
+    // the Selection panel instead of requiring Alt-pin on the canvas.
+    if (sorted.length === 1) {
+      const actions = document.createElement("div");
+      actions.className = "props-actions ds-actions";
+      actions.appendChild(
+        actionButton("Find similar", {
+          title: "Select the tracks nearest to this one in the embedding space",
+          onClick: () => this.onFindSimilar?.(sorted[0]),
+        }),
+      );
+      this.$el.appendChild(actions);
+    }
+
     // ── Ghost entries ────────────────────────────────────────
     if (ghosts.length > 0) {
       const sep = document.createElement("div");
@@ -172,6 +200,8 @@ export class PropertiesView {
         const row = document.createElement("div");
         row.className = "props-ghost-row";
         row.title = "Click to restore to selection";
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
 
         const icon = document.createElement("span");
         icon.className = "props-ghost-icon";
@@ -194,13 +224,20 @@ export class PropertiesView {
         }
 
         row.appendChild(info);
-        row.addEventListener("click", () => {
+        const restore = () => {
           const entry = this._pendingRestore.get(path);
           if (entry) {
             clearTimeout(entry.timerId);
             this._pendingRestore.delete(path);
           }
           this.onRestore?.(path);
+        };
+        row.addEventListener("click", restore);
+        row.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            restore();
+          }
         });
         this.$el.appendChild(row);
       }

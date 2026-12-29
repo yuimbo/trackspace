@@ -688,6 +688,14 @@ export class CanvasInteractionController {
     // Idle hover
     this._updateCanvasHoverAt(sx, sy);
 
+    const tabTitle = cv.tabTitleAt?.(sx, sy) ?? null;
+    if (tabTitle) {
+      cv.$canvas.style.cursor = "pointer";
+      cv.$canvas.title = tabTitle;
+      return;
+    }
+    cv.$canvas.title = "";
+
     const txh: TxHandle | { type: string; cursor: string } | null =
       m.selected.size > 0 ? cv.hitTestTransform(sx, sy) : null;
     if (txh) {
@@ -889,6 +897,7 @@ export class CanvasInteractionController {
     this._pointerOverCanvas = false;
     cv.clearHover();
     cv.$canvas.style.cursor = "";
+    cv.$canvas.title = "";
     // The audition lasts while the pointer is over the track *or* the open card:
     // leaving the canvas into the card (or with a card pinned) keeps it playing.
     const toTip = cv.$tip.contains((e?.relatedTarget as Node | null) ?? null);

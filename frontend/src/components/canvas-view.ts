@@ -32,6 +32,7 @@ import {
   trackTempoNorm,
   type ColorMode,
 } from "../lib/lenses";
+import { hotkeyLabel } from "../hotkeys";
 import { pipelineProgress, phaseLabel, type PipelineProgress } from "../lib/pipeline";
 import { GlowLayer, type GlowOccluder, type GlowPoint } from "../lib/glow-layer";
 import {
@@ -90,6 +91,8 @@ export interface TabHit {
   y0: number;
   x1: number;
   y1: number;
+  /** Tooltip naming the tab and its hotkey, when the tab has one. */
+  title?: string;
 }
 
 export interface TxHandle {
@@ -124,6 +127,12 @@ interface TxWorld {
 const PAD = 40;
 /** Bottom of the persistent top tabbers (lens row + colour row); status pills dock below. */
 const TOP_TABS_BOTTOM = 50;
+/** Horizontal edge clearance (px) for canvas chrome tab rows. */
+const TAB_EDGE_PAD = 6;
+/** Gap (px) kept between the top tab rows and the View options panel. */
+const VIEW_OPTIONS_GAP = 12;
+/** Fallback reserve (px) for the View options panel when it cannot be measured. */
+const VIEW_OPTIONS_FALLBACK_W = 190;
 const DOT_R = 4;
 const DOT_R_SEL = 6;
 /** A track the folder head cannot place confidently, under "Confident only". */
@@ -1355,6 +1364,22 @@ export class CanvasView {
     return tabAt(this.colorTabs, sx, sy);
   }
 
+  /** Tooltip for the clickable tab under *sx,sy*, else null. */
+  tabTitleAt(sx: number, sy: number): string | null {
+    for (const tabs of [
+      this.scopeTabs,
+      this.lensTabs,
+      this.colorTabs,
+      this.viewTabs,
+    ]) {
+      const hit = tabs.find(
+        (t) => sx >= t.x0 && sx <= t.x1 && sy >= t.y0 && sy <= t.y1,
+      );
+      if (hit) return hit.title ?? null;
+    }
+    return null;
+  }
+
   private _resolveTrackWPos(t: Track): ResolvedTrackPos | null {
     const m = this.model;
 
@@ -2472,15 +2497,37 @@ export class CanvasView {
    * at the top of the canvas. Their active tab tracks the model, so they are the
    * always-visible feedback for **E** / **C** (and a click switches directly).
    */
+  /**
+   * Rightmost x the top tab rows may use: the canvas edge, minus the visible
+   * View options panel (and a gap) so the tabbers never run under it.
+   */
+  private _topTabsRightLimit(w: number): number {
+    let limit = w - TAB_EDGE_PAD;
+    const opts = document.getElementById("view-options");
+    if (!opts || opts.classList.contains("hidden")) return limit;
+    const rect = opts.getBoundingClientRect();
+    const canvasRect = this.$canvas.getBoundingClientRect();
+    const measured =
+      rect.width > 0 && canvasRect.width > 0
+        ? Math.max(0, canvasRect.right - rect.left)
+        : 0;
+    const reserve =
+      (measured > 0 ? measured : VIEW_OPTIONS_FALLBACK_W) + VIEW_OPTIONS_GAP;
+    limit = Math.min(limit, w - reserve);
+    return Math.max(TAB_EDGE_PAD, limit);
+  }
+
   private _drawTopTabs(w: number): void {
     const m = this.model;
     // Eval maps have no lenses or colour modes; the toolbar owns the controls.
     if (m.evalMode) return;
+    const right = this._topTabsRightLimit(w);
     this.lensTabs = this._drawTabs(
       availableLenses(m.genreFullEnabled),
       m.activeBaseLensId(),
       w / 2,
       16,
+      { minX: TAB_EDGE_PAD, maxX: right, hotkey: hotkeyLabel("toggle-view") },
     );
     // The 3-D toggle tab sits just right of the lens row. It highlights while
     // the client-side orbit is armed even on a lens that cannot show it (only a
@@ -2488,13 +2535,21 @@ export class CanvasView {
     const ctx = this.ctx;
     ctx.font = "11px monospace";
     const viewTabW = ctx.measureText("3D").width + 18;
+    const lastLens = this.lensTabs.at(-1);
     this.viewTabs = this._drawTabs(
       VIEW_TABS,
       m.view3d.on ? "3d" : "",
-      this.lensTabs[this.lensTabs.length - 1].x1 + 14 + viewTabW / 2,
+      lastLens ? lastLens.x1 + 14 + viewTabW / 2 : w / 2,
       16,
+      { minX: TAB_EDGE_PAD, maxX: right, hotkey: "3" },
     );
-    this.colorTabs = this._drawTabs(colorModeTabs(), m.colorMode, w / 2, 40);
+    this.colorTabs = this._drawTabs(
+      colorModeTabs(),
+      m.colorMode,
+      w / 2,
+      40,
+      { minX: TAB_EDGE_PAD, maxX: right, hotkey: hotkeyLabel("toggle-clusters") },
+    );
     // The selection-bloom cursor is a second marker on the colour row, separate
     // from the active-mode highlight: **D** moves it, a colour-tab click sets
     // both, so the map can be coloured by one variable and bloom by another. Its
@@ -2654,14 +2709,16 @@ export class CanvasView {
   }
 
   /**
-   * Draw a horizontal row of tabs centred at *(cx, cy)* and return their screen rects
-   * so a click can be routed back to the coordinator.
+   * Draw a horizontal row of tabs centred at *(cx, cy)* (clamped inside the
+   * optional horizontal bounds) and return their screen rects so a click can be
+   * routed back to the coordinator.
    */
   private _drawTabs(
     tabs: readonly { id: string; label: string }[],
     activeId: string,
     cx: number,
     cy: number,
+    opts: { minX?: number; maxX?: number; hotkey?: string } = {},
   ): TabHit[] {
     const ctx = this.ctx;
     const padX = 9;
@@ -2673,8 +2730,10 @@ export class CanvasView {
       (t) => ctx.measureText(t.label).width + padX * 2,
     );
     const total =
-      widths.reduce((a, b) => a + b, 0) + gap * (tabs.length - 1);
-    let x = cx - total / 2;
+      widths.reduce((a, b) => a + b, 0) + Math.max(0, gap * (tabs.length - 1));
+    const minX = opts.minX ?? -Infinity;
+    const maxX = opts.maxX ?? Infinity;
+    let x = Math.max(minX, Math.min(maxX - total, cx - total / 2));
     const y = cy - h / 2;
     const hits: TabHit[] = [];
     tabs.forEach((tab, i) => {
@@ -2692,7 +2751,8 @@ export class CanvasView {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(tab.label, x + w / 2, y + h / 2 + 0.5);
-      hits.push({ id: tab.id, x0: x, y0: y, x1: x + w, y1: y + h });
+      const title = opts.hotkey ? `${tab.label} (${opts.hotkey})` : tab.label;
+      hits.push({ id: tab.id, x0: x, y0: y, x1: x + w, y1: y + h, title });
       x += w + gap;
     });
     ctx.restore();

@@ -191,9 +191,21 @@ export class TagPanelView {
         Math.min(+sLo.value, +sHi.value),
         Math.max(+sLo.value, +sHi.value),
       ]);
+    const endInteraction = () => {
+      this._interacting = false;
+      window.removeEventListener("pointerup", endInteraction);
+      window.removeEventListener("pointercancel", endInteraction);
+    };
+    const startInteraction = () => {
+      this._interacting = true;
+      window.addEventListener("pointerup", endInteraction);
+      window.addEventListener("pointercancel", endInteraction);
+    };
     for (const s of [sLo, sHi]) {
-      s.addEventListener("pointerdown", () => { this._interacting = true; });
-      s.addEventListener("pointerup", () => { this._interacting = false; });
+      s.addEventListener("pointerdown", startInteraction);
+      s.addEventListener("pointerup", endInteraction);
+      s.addEventListener("pointercancel", endInteraction);
+      s.addEventListener("lostpointercapture", endInteraction);
       s.addEventListener("input", () => { sync(); fire(); });
     }
 

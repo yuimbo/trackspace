@@ -133,6 +133,47 @@ describe("ViewModifierView", () => {
     expect(el.querySelector<HTMLInputElement>(".vm-range")!.value).toBe("30");
   });
 
+  it("does not touch chip DOM nodes when the order and parent are unchanged", () => {
+    const { view, el } = makeView();
+    view.render([mod({ id: "vm-1" }), mod({ id: "vm-2" })]);
+    const first = el.querySelector(".view-modifier");
+    const insertBefore = vi.spyOn(el, "insertBefore");
+    const appendChild = vi.spyOn(el, "appendChild");
+
+    view.render([mod({ id: "vm-1" }), mod({ id: "vm-2" })]);
+
+    expect(insertBefore).not.toHaveBeenCalled();
+    expect(appendChild).not.toHaveBeenCalled();
+    expect(el.querySelector(".view-modifier")).toBe(first);
+  });
+
+  it("reorders chips in place when the modifier order changes", () => {
+    const { view, el } = makeView();
+    view.render([mod({ id: "vm-1" }), mod({ id: "vm-2" })]);
+    const first = el.querySelector<HTMLElement>('[data-modifier-id="vm-1"]')!;
+    const second = el.querySelector<HTMLElement>('[data-modifier-id="vm-2"]')!;
+
+    view.render([mod({ id: "vm-2" }), mod({ id: "vm-1" })]);
+
+    const chips = [...el.querySelectorAll<HTMLElement>(".view-modifier")];
+    expect(chips).toEqual([second, first]);
+  });
+
+  it("labels chips, dismiss buttons and the proximity slider for accessibility", () => {
+    const { view, el } = makeView();
+    view.render([
+      mod({ id: "vm-1", label: "techno" }),
+      mod({ id: "vm-3", kind: "proximity", label: "Neighbours", value: 40 }),
+    ]);
+    const chip = el.querySelector<HTMLElement>('[data-modifier-id="vm-1"]')!;
+    expect(chip.getAttribute("role")).toBe("listitem");
+    const dismiss = chip.querySelector<HTMLElement>(".vm-dismiss")!;
+    expect(dismiss.getAttribute("aria-label")).toBe("Dismiss techno");
+    expect(dismiss.title).toBeTruthy();
+    const range = el.querySelector<HTMLInputElement>(".vm-range")!;
+    expect(range.getAttribute("aria-label")).toBe("Neighbourhood size");
+  });
+
   it("drops a chip no longer in the list", () => {
     const { view, el } = makeView();
     view.render([mod({ id: "vm-1" }), mod({ id: "vm-2" })]);

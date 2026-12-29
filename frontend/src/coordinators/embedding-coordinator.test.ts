@@ -116,12 +116,15 @@ const HTML = `
   <div id="toast-container"></div>
   <div id="view-options" class="view-options hidden">
     <div id="head-confident-fold" class="view-option hidden"></div>
-    <div id="cluster-weights-fold" class="view-option hidden">
-      <details id="cluster-weights-details"></details>
-    </div>
-    <div id="genre-weights-fold" class="view-option hidden"></div>
-    <div id="influences-fold" class="view-option hidden"></div>
-    <div id="tsne-iteration-fold" class="view-option hidden"></div>
+    <details id="view-advanced" class="ds-disclosure ds-disclosure-compact">
+      <summary>Advanced</summary>
+      <div id="cluster-weights-fold" class="view-option hidden">
+        <details id="cluster-weights-details"></details>
+      </div>
+      <div id="genre-weights-fold" class="view-option hidden"></div>
+      <div id="influences-fold" class="view-option hidden"></div>
+      <div id="tsne-iteration-fold" class="view-option hidden"></div>
+    </details>
   </div>
 `;
 
@@ -518,8 +521,10 @@ describe("EmbeddingCoordinator projection fetch", () => {
     const $tsneFold = document.getElementById("tsne-iteration-fold")!;
     const $influences = document.getElementById("influences-fold")!;
     const $opts = document.getElementById("view-options")!;
+    const $advanced = document.getElementById("view-advanced")!;
     expect($tsneFold.classList.contains("hidden")).toBe(true);
     expect($influences.classList.contains("hidden")).toBe(true);
+    expect($advanced.classList.contains("hidden")).toBe(true);
     expect($opts.classList.contains("hidden")).toBe(true);
 
     model.lensId = "combined";
@@ -527,6 +532,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     coord.syncLensChrome();
     expect($tsneFold.classList.contains("hidden")).toBe(false);
     expect($influences.classList.contains("hidden")).toBe(false);
+    expect($advanced.classList.contains("hidden")).toBe(false);
 
     const $preset = document.getElementById(
       "tsne-iteration-preset",
@@ -545,6 +551,28 @@ describe("EmbeddingCoordinator projection fetch", () => {
     coord.syncLensChrome();
     expect($preset.value).toBe("custom");
     expect($nIter.value).toBe("300");
+  });
+
+  it("hides the Advanced disclosure when all of its folds are hidden", () => {
+    const { model, coord } = makeHarness(projectionRoute);
+    const $opts = document.getElementById("view-options")!;
+    const $advanced = document.getElementById("view-advanced")!;
+
+    model.lensId = "tags";
+    coord.syncLensChrome();
+    expect($advanced.classList.contains("hidden")).toBe(true);
+    expect($opts.classList.contains("hidden")).toBe(true);
+
+    // A visible non-advanced fold keeps the panel open but Advanced stays hidden.
+    model.colorMode = "head";
+    coord.syncLensChrome();
+    expect($opts.classList.contains("hidden")).toBe(false);
+    expect($advanced.classList.contains("hidden")).toBe(true);
+
+    // A projection lens exposes advanced folds, so Advanced shows again.
+    model.lensId = "combined";
+    coord.syncLensChrome();
+    expect($advanced.classList.contains("hidden")).toBe(false);
   });
 
   it("includes externals whenever external roots exist, even when hidden", async () => {

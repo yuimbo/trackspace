@@ -155,16 +155,10 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
 
 ### Frontend
 
-- [ ] **Decide the fate of the parked 3-D tuning sliders.** The perspective and cel-shading
-      sliders are commented out in `index.html` now the tuned values ship as defaults
-      (`DEFAULT_PERSPECTIVE` 0.6, `DEFAULT_SHADING` 120°/60°/0.6/0.6). Either delete the
-      dead path (`#perspective-fold` / `#shading-fold` markup comment,
-      `OptionsPanelBinder._bindShading` / `_writeShading` / `_renderPerspective` and their
-      tests, the `setPerspective` / `scheduleDraw` deps, `model.shading`,
-      `CanvasView.setPerspective`) or re-expose it behind a dev flag — keeping both wired
-      but unreachable is the worst of the two.
-      Files: `frontend/index.html`, `frontend/src/coordinators/options-panel.ts`,
-      `frontend/src/model.ts`, `frontend/src/components/canvas-view.ts`.
+- [ ] **Selection → Find similar uses a fixed k=25 near ranking.** Add an optional neighbour
+      count / proximity control and, for the DJ scenario, a BPM/key compatibility filter that
+      composes with the existing feature-lens targets. Files:
+      `frontend/src/controller.ts` (`_findSimilar`), `frontend/src/components/properties-view.ts`.
 - [ ] **Lens presets are unreachable.** The lens `<select>` and the Save/Delete
       preset buttons were removed from the view panel, so `Model.addLensPreset` /
       `applyLensPreset` / `deleteLensPreset` and `localStorage` persistence are
@@ -213,15 +207,6 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       or focus-visible styling. Files:
       `frontend/src/coordinators/folder-tree-coordinator.ts`,
       `frontend/src/coordinators/head-coordinator.ts`.
-- [ ] **Flag a head with no centroids or match floors in the info block.**
-      `GET /api/supervised/head` reports `has_centroids` and `has_match_thresholds`,
-      but the Analysis panel's *Folder head* block ignores both. A head without
-      centroids still renders as healthy yet `supervised_predictions` returns
-      `available: false`, so *Predicted folder* colouring and fan-out silently do
-      nothing. Render a warning row (and point at *Train*) when either is false.
-      Files: `frontend/src/coordinators/head-coordinator.ts`,
-      `backend/services/analysis_pipeline.py` (`supervised_head_info`).
-
 - [ ] **Residual lens disagreement is real, not gauge noise.** After Procrustes
       alignment the mean pairwise RMSE is still 0.305 (worst pair 0.40): lenses
       genuinely disagree about where tracks belong, which is the point of having
@@ -247,11 +232,6 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       *mean*, so where many different hues overlap the blob desaturates toward pale;
       if that reads as washed out, switch the composite to a dominant-hue pick (or weight
       the mean toward the densest kernel). Files: `frontend/src/lib/point-layer.ts`.
-- [ ] **Top tabbers overflow on a narrow canvas.** `CanvasView._drawTopTabs`
-      centres the lens and colour rows without clamping, so on a narrow window the
-      8 lens tabs can run off both edges. Wrap to two lines, scroll, or drop to
-      the labels' short forms when the row exceeds the canvas width. Files:
-      `frontend/src/components/canvas-view.ts` (`_drawTabs`).
 - [ ] **No legend for the tempo/key colour modes.** `tempoColor`/`keyColor`
       (`frontend/src/lib/colors.ts`) reuse the lens polar geometry, but the canvas
       gives no key for what a hue or a bright/dark shade means. Add a small legend

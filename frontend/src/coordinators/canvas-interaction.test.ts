@@ -57,6 +57,7 @@ interface FakeCanvas {
   topLensTabAt: ReturnType<typeof vi.fn>;
   topColorTabAt: ReturnType<typeof vi.fn>;
   topViewTabAt: ReturnType<typeof vi.fn>;
+  tabTitleAt: ReturnType<typeof vi.fn>;
   scheduleDraw: ReturnType<typeof vi.fn>;
   unpinInspect: ReturnType<typeof vi.fn>;
   toggleInspect: ReturnType<typeof vi.fn>;
@@ -95,6 +96,7 @@ function makeCanvas(): FakeCanvas {
     topLensTabAt: vi.fn(() => null),
     topColorTabAt: vi.fn(() => null),
     topViewTabAt: vi.fn(() => null),
+    tabTitleAt: vi.fn(() => null),
     scheduleDraw: vi.fn(),
     unpinInspect: vi.fn(() => false),
     toggleInspect: vi.fn(),
@@ -803,6 +805,19 @@ describe("CanvasInteractionController 3-D orbit", () => {
     expect(canvas.boxSel).toBeNull();
     expect(canvas.hitTest).not.toHaveBeenCalled();
     expect(canvas.$canvas.style.cursor).toBe("");
+  });
+
+  it("shows a pointer cursor and tooltip over canvas tabs, then restores crosshair", () => {
+    const { canvas } = makeHarness();
+    canvas.tabTitleAt.mockReturnValue("Tags (E)");
+    move(canvas, 100, 16);
+    expect(canvas.$canvas.style.cursor).toBe("pointer");
+    expect(canvas.$canvas.title).toBe("Tags (E)");
+
+    canvas.tabTitleAt.mockReturnValue(null);
+    move(canvas, 100, 200);
+    expect(canvas.$canvas.style.cursor).toBe("");
+    expect(canvas.$canvas.title).toBe("");
   });
 
   it("arms the scope gesture in 3-D and opens a sphere on X + wheel", () => {

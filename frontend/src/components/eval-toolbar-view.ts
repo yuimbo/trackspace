@@ -50,6 +50,13 @@ export interface EvalToolbarState {
   error: string | null;
 }
 
+const RATING_CATS: { key: RatingCategory; label: string }[] = [
+  { key: "neighbours", label: "Musical neighbours" },
+  { key: "organisation", label: "Global organisation" },
+  { key: "crowding", label: "Crowding" },
+  { key: "overall", label: "Overall" },
+];
+
 export class EvalToolbarView {
   /** A map was selected in the dropdown (0-based). */
   onSelect: ((index: number) => void) | null = null;
@@ -63,10 +70,16 @@ export class EvalToolbarView {
   onExit: (() => void) | null = null;
 
   private $el: HTMLElement;
+  private _ratingRows = new Map<
+    RatingCategory,
+    { label: HTMLElement; buttons: HTMLButtonElement[] }
+  >();
+  private _ratings: EvalRatings = emptyRatings();
 
   constructor(el: HTMLElement) {
     this.$el = el;
     this._build();
+    this._buildRatings();
     this._wire();
   }
 
@@ -119,6 +132,40 @@ export class EvalToolbarView {
     note.addEventListener("input", () => this.onNote?.(note.value));
   }
 
+  /** Build the four stable rating rows once; render() only updates them in place. */
+  private _buildRatings(): void {
+    const $container = this.$el.querySelector<HTMLElement>('[data-role="ratings"]')!;
+    $container.innerHTML = "";
+    for (const c of RATING_CATS) {
+      const row = document.createElement("div");
+      row.className = "ev-cat";
+      const label = document.createElement("span");
+      label.className = "ev-cat-label";
+      label.textContent = c.label;
+      row.appendChild(label);
+
+      const buttons = document.createElement("div");
+      buttons.className = "ev-stars";
+      const list: HTMLButtonElement[] = [];
+      for (let n = 1; n <= 5; n++) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = String(n);
+        b.title = `${n} / 5`;
+        b.setAttribute("aria-label", `${c.label}: ${n} of 5`);
+        b.addEventListener("click", () => {
+          // Clicking the current value clears it (a quick re-rate).
+          this.onRate?.(c.key, this._ratings[c.key] === n ? null : n);
+        });
+        buttons.appendChild(b);
+        list.push(b);
+      }
+      row.appendChild(buttons);
+      $container.appendChild(row);
+      this._ratingRows.set(c.key, { label, buttons: list });
+    }
+  }
+
   /** Rebuild the whole toolbar from *state*; shows the toolbar on first render. */
   render(state: EvalToolbarState): void {
     this.$el.classList.remove("hidden");
@@ -128,21 +175,30 @@ export class EvalToolbarView {
     $('[data-role="dataset"]').textContent = state.datasetLabel;
 
     const select = $('[data-role="select"]') as HTMLSelectElement;
-    select.innerHTML = "";
-    for (const m of state.maps) {
-      const opt = document.createElement("option");
+    // Update options in place so an open/focused select is not torn down.
+    state.maps.forEach((m, i) => {
+      let opt = select.options[i];
+      if (!opt) {
+        opt = document.createElement("option");
+        select.appendChild(opt);
+      }
       opt.value = String(m.index);
       const rating = m.rated > 0 ? ` · ${m.rated}/4 rated` : "";
       const label = m.revealed && m.label ? `${m.letter}. ${m.label}` : m.letter;
       // The badge is per artifact dimension, never an aggregate across siblings.
       opt.textContent = `${label} · ${m.dims}D${rating}`;
-      select.appendChild(opt);
+    });
+    while (select.options.length > state.maps.length) {
+      select.remove(select.options.length - 1);
     }
     // Mirror the applied map: the state's currentIndex is the only selection
     // authority (a pending switch keeps the old option until it applies).
     select.value = String(state.currentIndex);
-    ($('[data-role="prev"]') as HTMLButtonElement).disabled = state.count <= 1;
-    ($('[data-role="next"]') as HTMLButtonElement).disabled = state.count <= 1;
+    select.disabled = state.busy;
+    ($('[data-role="prev"]') as HTMLButtonElement).disabled =
+      state.count <= 1 || state.busy;
+    ($('[data-role="next"]') as HTMLButtonElement).disabled =
+      state.count <= 1 || state.busy;
 
     (($('[data-role="reveal"]') as HTMLInputElement).checked = state.revealed);
 
@@ -152,57 +208,39 @@ export class EvalToolbarView {
       (state.paired ? ` · ${state.dims}D (2D/3D · 3 to toggle)` : "") +
       (state.revealed && state.currentTiming ? ` — ${state.currentTiming}` : "");
 
-    this._renderRatings($('[data-role="ratings"]') as HTMLElement, state);
+    this._renderRatings(state);
 
     const note = $('[data-role="note"]') as HTMLTextAreaElement;
-    note.disabled = !state.canRate;
+    note.disabled = state.busy || !state.canRate;
     // Don't clobber in-progress typing: the note is debounced and saved, so a
     // mid-typing render (e.g. a rating click) must not reset the field.
     if (document.activeElement !== note && note.value !== state.note) {
       note.value = state.note;
     }
 
+    ($('[data-role="export"]') as HTMLButtonElement).disabled = state.busy;
+
     const err = $('[data-role="error"]') as HTMLElement;
     err.classList.toggle("hidden", !state.error);
     err.textContent = state.error ?? "";
   }
 
-  private _renderRatings($container: HTMLElement, state: EvalToolbarState): void {
+  /** Update the stable rating rows in place so focus survives re-renders. */
+  private _renderRatings(state: EvalToolbarState): void {
     const r = state.ratings ?? emptyRatings();
-    const cats: { key: RatingCategory; label: string }[] = [
-      { key: "neighbours", label: "Musical neighbours" },
-      { key: "organisation", label: "Global organisation" },
-      { key: "crowding", label: "Crowding" },
-      { key: "overall", label: "Overall" },
-    ];
-    $container.innerHTML = "";
-    for (const c of cats) {
-      const row = document.createElement("div");
-      row.className = "ev-cat";
-      const label = document.createElement("span");
-      label.className = "ev-cat-label";
-      label.textContent = c.label;
+    this._ratings = r;
+    const disabled = state.busy || !state.canRate;
+    for (const c of RATING_CATS) {
+      const row = this._ratingRows.get(c.key)!;
       const value = r[c.key];
-      label.title = value != null ? `${value} / 5` : "Not rated";
-      row.appendChild(label);
-
-      const buttons = document.createElement("div");
-      buttons.className = "ev-stars";
-      for (let n = 1; n <= 5; n++) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.textContent = String(n);
-        b.className = value === n ? "on" : "";
-        b.title = `${n} / 5`;
-        b.disabled = !state.canRate;
-        b.addEventListener("click", () => {
-          // Clicking the current value clears it (a quick re-rate).
-          this.onRate?.(c.key, value === n ? null : n);
-        });
-        buttons.appendChild(b);
-      }
-      row.appendChild(buttons);
-      $container.appendChild(row);
+      row.label.title = value != null ? `${value} / 5` : "Not rated";
+      row.buttons.forEach((b, i) => {
+        const n = i + 1;
+        const on = value === n;
+        b.className = on ? "on" : "";
+        b.setAttribute("aria-pressed", String(on));
+        b.disabled = disabled;
+      });
     }
   }
 }

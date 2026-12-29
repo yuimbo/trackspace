@@ -53,6 +53,19 @@
   --glass-blur: 10px;
   --glass-blur-soft: 6px;
 
+  /* Shape + depth scale. Every rounded surface reads one of these; modals and
+     cards use lg, controls and inputs use sm. */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Overlay ladder. Toasts sit above every modal so an error raised from a
+     dialog is never hidden behind its backdrop. */
+  --scrim: oklch(6% 0.015 var(--hue-neutral) / 58%);
+  --z-toast: 320;
+  --z-modal: 240;
+  --z-loading: 340;
+
   /* Border hierarchy. */
   --border-subtle: oklch(28% 0.032 var(--hue-neutral));
   --border: var(--palette-neutral);
