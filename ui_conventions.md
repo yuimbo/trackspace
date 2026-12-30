@@ -87,7 +87,10 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   layouts are already aligned across lenses, so 2-D↔3-D and 3-D lens switches keep a
   consistent orientation.
 - **Controls.** Alt+drag or middle-drag orbits; with the cursor near a point, Alt+drag pivots
-  around that nearest point instead of the cube centre. Alt+Shift+drag and trackpad scroll pan;
+  around that nearest point instead of the cube centre — except on a scope member dot, where
+  the pivot is the scope centre itself. Pivoting compensates `vp.zoom` for the pivot's
+  changing perspective scale and pins its screen position, so the scope keeps the same
+  on-screen size and place while the camera orbits around it. Alt+Shift+drag and trackpad scroll pan;
   wheel zooms, and Ctrl/Cmd+scroll zooms too. In 2-D, Alt/middle-drag still pan. Orbit persists
   on mouse-up, not per move.
 - **Depth-aware metaballs.** `MetaballLayer.render(points, true, shade)` MAX-blends each pixel's
@@ -122,10 +125,14 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   over deeper ones. In 3-D the glow canvas is hidden and blitted into the scatter canvas right
   after the blobs (below the crisp dots); in 2-D it stays a DOM layer under the scatter. The halo
   is compact (`HOVER_GLOW_R` is 0.4× the old radius) and covers the background (fogged) group too,
-  faded in step with each dot's fog. A glowing **non-selected** dot grows by `GLOW_DOT_GROW`
+  faded in step with each dot's fog. Every selected crisp dot carries a slight SDF halo in
+  the selection colour (`SELECTION_GLOW_R` / `SELECTION_GLOW_ALPHA`) so the selection set stays
+  legible as a group. A glowing **non-selected** dot grows by `GLOW_DOT_GROW`
   **screen** px (halo and dot stay one unit at any perspective scale) and rings itself in its own
-  colour mixed 50 % toward black (`_glowRingColor`); selection is untouched (yellow,
-  `DOT_R_SEL`, white ring) so the two states never mix.
+  colour mixed 50 % toward black (`_glowRingColor`); selection keeps its yellow fill,
+  `DOT_R_SEL` and white ring, and adds a separate outer target-glow ring (`HOVER_SELECTED_RING_GAP`)
+  when hovered (canvas dot, playlist row, search hit or Properties row) so the hover stays legible
+  without mixing the two looks.
 - **Scopes are spheres** (`Scope.shape === "sphere"`, centre `cx,cy,cz`, radius `r`), the one
   shape whose members do not change under orbit; membership is tested in cube coordinates
   (`scopeContains(..., wz)`) and the outline is a projected circle. X+scroll opens one at the
@@ -152,9 +159,15 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
     tints the outer blobs (`_drawGlass`: clip + `ctx.filter` blur self-copy +
     background tint). The scope's members render sharp on top. Blur radius is `?glass=<css px>`
     (default 7, `0` = tint only); without `ctx.filter` support (Safari) the tint alone is used,
-    stronger. Two faint curvature cues sit on the pane so it reads as a sphere rather than a flat
+    stronger. During an active X+scroll resize (`model.scopeResizing`) the self-blur is skipped and
+    the flat tint is used, so the gesture stays responsive; the full blur returns when it settles.
+    Two faint curvature cues sit on the pane so it reads as a sphere rather than a flat
     lasso: a specular glint toward the cel sun (`sunDirection`, so it follows the shading sliders)
     and a sky-over-ground gradient standing in for an environment reflection.
+  - **Frame batching.** The canvas snapshots width/height, camera sin/cos, the projected sphere circle
+    and billboard anchor frames once per draw; per-track projection reuses them instead of
+    recomputing DOM sizes and trig for every point. `scopeContains` and `wormhole` test squared
+    distance first, so the common outside path skips a square root.
 - **Weight sliders** work live in 3-D: the landmark Jacobian is dimension-agnostic and the
   frontend approximates z like x/y; a Jacobian fetched for the other dimensionality is never
   applied (`_jacobianKey` carries `dims`).
@@ -251,6 +264,33 @@ means the track sits directly at the root.
   at the left edge of `#main`, just right of the sidebar) appears with a red gradient outline and a
   trashcan glyph; dropping the row there (or anywhere outside the sidebar) removes the root after a
   `confirm`.
+- **Selected-tracks overlay** (`#selected-folders-overlay`) floats over the map,
+  flush against the right edge of the sidebar inside `#selection-dock`. It breaks the
+  current selection down by folder /
+  BPM / key / cluster, with a **Descriptions** tab that lazily `POST`s the selected
+  paths to `/api/tracks/describe` and lists the top CLAP phrases for the selection's
+  unit-mean centroid. Clicking a description row runs the phrase as a semantic search
+  (`onSearchTerm` → `SearchView.setQuery`); the section shows "Asking CLAP…", the
+  described/total track count, or an inline error.
+- **Selection playlist** (`#selection-playlist`, `PlaylistCoordinator`) nests to the
+  right of that overlay in the same dock. It lists the individual selected tracks in
+  artist/title order and plays them sequentially through its own `#playlist-audio`
+  element (separate from the hover preview, so the two never interrupt each other).
+  Each row's swatch (and hover outline) uses the active colour mode, and the row list
+  mirrors the map's hover highlight: hovering a dot, a playlist/search/Properties row,
+  or a category target glows the matching rows too. Category/bloom matches get a weak
+  highlight; the specifically hovered track gets the full-opacity highlight and is
+  scrolled into view if the playlist is scrolled past it. Hovering a row glows its dot in the
+  map and shows the info card as a third dock panel to the right (`#tooltip.docked`);
+  moving from the row onto that card keeps it open, and clicking the card locks it into
+  the interactive pinned inspect state in place. Playlist row hover auditions the track
+  through the hover preview; if full playlist playback is active on a different track it
+  is temporarily suspended while the hover lasts and resumes when the hover leaves (the
+  active track itself is never double-played). Clicking a playlist track stops any hover
+  audition first. The card's seekbar updates in place as preview metadata/structure land,
+  so the card itself does not rebuild/flicker. Clicking the header play button starts from the first track (or pauses/resumes
+  the active one); clicking a row starts that track, and `ended` advances to the next
+  row until the list finishes or the active track leaves the selection.
 - **External visibility and refit are view-modifier chips**, not graph controls.
   The permanent **Library + External / Library Only** chip is the click target for
   `model.showExternal` (**V**); toggling it is a **pure redraw**, never a refetch.
@@ -323,8 +363,9 @@ technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
   `tabindex`. ArrowLeft/Right and Home/End move between tabs.
 - The active tab is persisted in `localStorage` (like `showExternal`), so a reload returns to
   the same tab; an unknown stored value falls back to **Analysis**.
-- **Search is not here.** It is a `⌘F` popup (see *Search popup*) that commits to an
-  **active view modifier** chip.
+- **Search is not here.** It is a non-modal `⌘F` panel folded into the top of the
+  left sidebar (see *Search panel and map highlight*) that commits to an **active
+  view modifier** chip.
 - **View options are not here either.** Lens and colour live in the persistent top
   tabbers (a click or **E** / **C**); hover preview lives in the status bar (see
   *Hover preview and tooltip*); and the contextual display toggles live in the
@@ -415,7 +456,7 @@ already provides optimistic behavior for that hot path.
   `scope-lens-prev`, `M`+scroll is `preview-volume`), and `gesture` marks a pointer gesture performed
   while the key is held. Entries with `dispatch: false` are still declared here for the F1 overlay and for
   UI badges, but their keydown/keyup is owned elsewhere: the canvas gesture keys
-  **X**/**M**/**D**/**Alt** by `CanvasInteractionController`, and **F1** by the shortcuts overlay in `main.ts`.
+  **X**/**M**/**D**/**Shift** by `CanvasInteractionController`, and **F1** by the shortcuts overlay in `main.ts`.
 - **`MOUSE_HINTS`** — pointer-only hints shown in the F1 overlay but not dispatched. Each has a stable `id`
   (referenced by the F1 zone table), a `title`, and `chords` (`{ mods, key?, gesture? }`) so the
   modifier is data, not prose.
@@ -509,10 +550,7 @@ default) is the same rule the fan-out uses: a projection too weak to clear its c
 grey. Unchecked is *All nearest*: every track with a projected folder takes its nearest folder's colour.
 
 When the head has no prediction for a track, the genres pop-up's **Projected folder** row reads one short word
-instead of an em dash (`TooltipCard.projectedNote`): *No head*, *Not analysed*, or *Loading…*. The sentence
-that explains it (`TooltipCard.projectedHint`) is the chip's **hover title**: an unanalysed track ("Not analysed yet — the
-head has no embedding for it"), a missing head ("No trained folder head yet"), or predictions still loading.
-A weak-but-real projection still shows the folder, with *low confidence* only in the hover title.
+instead of an em dash (`TooltipCard.projectedNote`): *No head*, *Not analysed*, or *Loading…*.
 
 **Show external tracks** (action `"toggle-external"`, **V**) toggles `model.showExternal`; the
 permanent **Library + External / Library Only** chip mirrors it and is the click target. Hiding externals
@@ -526,7 +564,7 @@ while they are hidden.
 `model.folderPredictionsLoading` is set the status bar shows *Predicting folders…* — otherwise selecting the
 *Predicted folder* colour mode looks like nothing happened until the map recolours.
 
-**Inspect card** is pinned by **Alt** (action `"pin-inspect"`, `dispatch: false`) — a bare modifier over
+**Inspect card** is pinned by **Shift** (action `"pin-inspect"`, `dispatch: false`) — a bare modifier over
 a hovered dot, so its keydown lives in `CanvasInteractionController._bindInspectKey`. See *Inspect card* below.
 
 **Adding a new hotkey:**
@@ -638,15 +676,25 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 A scope is a circle or box on the canvas whose tracks are re-laid-out by another lens,
 so a cluster can be read in a different space without leaving the map.
 
-- Hold **X** and drag to draw a **box** from the press point; **X + scroll** opens a
+- Hold **X** and drag to draw a **box** from the press point; **X + Shift + drag** draws a
+  **lasso**, selects the enclosed tracks, and promotes that selection into a scope fitted to
+  their bounds (box in 2-D, sphere in 3-D). Selection/lasso scopes carry an explicit
+  `Scope.members` set, so only the selected/lassoed tracks enter the scope even when
+  unselected tracks sit inside the fitted bounding region. **X + scroll** opens a
   **circle** scope at the cursor or scales the open one (it starts small in *screen* space
   and grows outwards, so it reads the same at any zoom; growth is exponential in the wheel
   delta so a trackpad's burst of events accumulates). The scope starts on the last-used
-  scope lens immediately. A bare **X** / **Shift+X** tap **near the scope** cycles its lens
-  (forward / backward) through `scopeLenses()`; **far outside** it (or with none open) it
-  closes the scope and animates its tracks back out, as does **Esc** or a click outside the
-  region. The open scope is a `scope` view modifier chip (labelled with its lens), so
-  **Esc** pops it as the newest modifier.
+  scope lens immediately. A bare **X** tap with **selected tracks and no open scope** turns
+  the selection into a scope fitted to their outer bounds — a box in 2-D, a sphere in 3-D
+  (smallest extent clamped to `SCOPE_SELECTION_MIN`, with a tiny boundary pad). Promoting a
+  selection clears it; exiting that scope restores the promoted paths only if no other
+  selection was made while the scope was open (a selection-change listener marks the
+  pending restore dirty). With a scope
+  open, a bare **X** / **Shift+X** tap **near the scope** cycles its lens (forward /
+  backward) through `scopeLenses()`; **far outside** it it closes the scope and animates its
+  tracks back out, as does **Esc** or a click outside the region. The open scope is a
+  `scope` view modifier chip (labelled with its lens), so **Esc** pops it as the newest
+  modifier.
 - A tab bar of the available lenses is drawn just outside the region; clicking a tab
   switches the scope's lens (morphing between the two layouts) and remembers it as the
   default for the next scope.
@@ -662,21 +710,60 @@ so a cluster can be read in a different space without leaving the map.
   onto the disc, so the layout reaches the rim on every ray), a box fills its full extent (so a
   wide or tall box is used). A deterministic scope lens is instant, a projection scope lens
   reuses its cached global layout. The tab bar lists the built-ins except the tag lens.
+- **Semantic scopes refine their own subset.** When the scope lens is a projection
+  lens (CLAP, Genre, Rhythm, …), `openScope` / `setScopeLens` / resize POST the
+  in-scope paths to `/api/embeddings/projection` and fit a fresh PCA→t-SNE on just
+  those tracks instead of slicing the library-wide lens layout. The server isolates
+  the fit key from the library fit, the frontend caches by `(lens query, path set)`
+  and coalesces identical in-flight requests. Deterministic scope lenses (Camelot,
+  Tempo) keep computing their positions locally and instantly. During X+scroll the
+  scope outline and a local preview (rescaled positions; newly included tracks
+  seeded from their outer positions) follow synchronously every event; when the
+  membership changes, one subset fit is debounced (`SCOPE_REFINE_DEBOUNCE_MS = 140`)
+  until the gesture settles, while an unchanged membership reuses the cached raw fit
+  with no request. `_scopeOuterCache` caches outer positions and membership scans so
+  a resize does not re-read every track's position per wheel event. While a semantic
+  refinement is loading, the previous embedding stays on screen and fully
+  interactive, and `model.scopeRefining` draws a non-blocking “Refining scope…”
+  spinning pill attached to the scope outline (opposite the lens tabs, never in
+  the bottom-left modifier stack; no centred overlay). `_scopeSeq` cancels stale
+  responses and clears the flag. Clicks inside the region still select normally while refining;
+  a click outside the region always dismisses the scope, even mid-refinement. The refined 2-D layout is aligned onto the previous positions
+  with a rigid Procrustes fit (rotation/reflection + translation, scale ignored,
+  shared tracks only), then uniformly rescaled around the scope centre to fit the
+  margin-inset region (`lib/procrustes.ts`) — never clamped point-by-point, so no
+  positional information is collapsed onto the boundary; 3-D cube previews are
+  skipped as correspondences. All scope layouts (deterministic and refined) map
+  into the inset region (`SCOPE_VIEW_MARGIN = 10%`), leaving a visual margin inside
+  the outline. Newly opened scopes expand their region by `SCOPE_OPEN_SCALE = 1.5`
+  (clamped to the existing min/max scope extents).
 - While a scope is open, in-scope dots behave like embedding-mode dots: tag
   drag/transform is disabled. Switching the outer lens drops the scope.
 
-### Search popup and field
+### Search panel and map highlight
 
-**Search is a `⌘F` popup, not a sidebar box.** The query input and ranked result
-list live in `#search-modal`, a centered overlay (`SearchView`); **Esc** in the box
-clears the search and closes it, **Enter** (or a result click) commits — the popup
-closes and the search stays live as a **search view modifier** chip.
+**Search is a non-modal `⌘F` panel folded into the left sidebar.** The query input
+and ranked result list live in `#search-panel` at the top of `#sidebar`
+(`SearchView`), above the folder tree — no backdrop, no focus trap, and the map
+stays fully interactive while searching. The result list scrolls inside its own
+sidebar section (`max-height: 58%`) and collapses to nothing when empty.
+**Esc** inside the box clears the search and releases focus; **Enter** (or a result
+click) releases focus back to the map while the search stays live as a **search view
+modifier** chip and the results stay visible in the panel. Clicking the map blurs
+the box without clearing the search; global hotkeys resume once focus leaves the
+input (text-entry focus suppresses them).
 
-While a search is active and the **CLAP lens** is the one on screen (the scope's lens
-when a scope is open, else `model.lensId`), the canvas draws a **search field**: a
-glowing "where does my query match" layer.
+Search is **hybrid**: local metadata text matching (`lib/track-search.ts`) merged
+with server-side CLAP semantic similarity (`/api/search`). Metadata is already on the
+model, so text hits are instant, cover tracks without CLAP embeddings, and still work
+when the semantic request fails (the result list notes that similarity is
+unavailable). Matching normalises case, diacritics, ligatures/lookalike characters,
+punctuation and separators (`&` reads as `and`, apostrophes vanish), requires every
+query token to match somewhere across title / artist / filename / folder / tag names,
+and ranks whole-word title/artist matches above folder/tag substrings. A hit found by
+both sources is deduplicated and keeps the better relevance score.
 
-- All canvas glow — this field and the hover halo — is one WebGL pass in
+- All canvas glow — the search-result halos and the hover halo — is one WebGL pass in
   `lib/glow-layer.ts` on a transparent canvas layered **under** the scatter
   (which is transparent, so the page background shows through). Each point
   is an SDF quad, so N glowing points cost one draw call instead of N radial
@@ -684,28 +771,30 @@ glowing "where does my query match" layer.
   blend, not additive) with a gradual Gaussian falloff, so a dense region reads as
   one soft zone rather than a pile of bright circles.
 
-- `/` or **⌘/Ctrl+F** opens the popup and focuses the box. The box searches **as
-  you type** (debounced ~300 ms; Enter commits at once, an emptied box clears at
-  once). The input stays editable during a fetch, and a response superseded by a newer
-  query is dropped. While a fetch is in flight the box dims and a **Searching…** row
-  shows above the previous results (`SearchView.setBusy`), so a programmatic search has
-  visible feedback.
+- `/` or **⌘/Ctrl+F** focuses the sidebar box. The box searches **as you type**
+  (debounced ~300 ms; Enter commits at once, an emptied box clears at once). The input
+  stays editable during a fetch, and a response superseded by a newer query is dropped.
+  While a fetch is in flight the box dims and a **Searching…** row shows above the
+  previous results (`SearchView.setBusy`), so a programmatic search has visible
+  feedback.
 - **The search is an active view modifier.** Once a query is live, `SearchCoordinator`
   pushes/refreshes one `search` chip (label = the query) and `CanvasView.searchActive`
   follows that, not the input's focus. Dismissing the chip (or **Esc**) clears the
-  field, the fade and the selection.
+  highlights, the fade and the selection.
 - **Matched tracks stand out.** `CanvasView.searchResults` (a `Set`, `null` = no
   search) fades every track the query did *not* match to 15 % alpha, so the result
   set reads against the rest of the map. The selected set *is* the result set, so the
-  fade follows `replaceSelection` and clears with the query.
-- The field is built from the backend's `field=1` landmark sample — the same
-  representative tracks the layout's weight chart selects — splatted at their
-  *current* map positions (scope/animation included) and weighted by their query
-  cosine. `CanvasView.searchActive` / `searchField` own it; the search response
-  carries the sample and the controller publishes it.
-- It shows *where matching tracks live*, not a calibrated similarity contour:
-  t-SNE preserves only local neighbourhoods, so two tracks with equal CLAP cosine
-  can sit far apart on screen.
+  fade follows `replaceSelection` and clears with the query. `CanvasView.searchField`
+  carries the same matched paths with their relevance scores and draws a glow halo
+  behind each one — anchored to the result dot itself (scope/animation/3-D included)
+  in every lens, so the highlight can never drift from the matches.
+- Result rows have a dedicated **source** column (`text`, `similar`, or `both`),
+  highlight the matching substrings in the displayed title/artist/field value
+  (`findMatchSpans` maps normalised matches back to original spans), and show a
+  context line (`folder: …`, `filename: …`, `tag: …`) when the match is in a field
+  not already on the title/artist lines.
+- t-SNE only preserves local neighbourhoods, so the semantic ranking is a retrieval
+  order, not a calibrated distance; the map highlight always shows the actual hits.
 
 ### View controls (top tabbers + view options + status bar)
 
@@ -839,24 +928,22 @@ each owner pushes/updates its own chip:
   seekable. The card is re-queried on each drag move, since a seek rebuilds it.
   A **hotkey hint** (`tt-seek-hint`, `W seek · M mute ·
   M+scroll volume`) floats absolutely in the readout row's empty left space, so it sits
-  beside the seekbar without reflowing the card; the full descriptions are its hover
-  **title**. Every pill is the one `chip` component, parameterised by an
-  optional **icon** and **label** around its **value**, with any elaboration in a
-  hover **title** so the chip itself stays short: the location tags are told apart by
-  their glyph (the folder uses a **folder** glyph and the cluster a **tag** glyph), and
-  the stat chips carry a **Tempo** / **Key** caption. A chip with a colour is
-  **filled** (`chip-filled`; a nested folder gets a parent→own **gradient**,
+  beside the seekbar without reflowing the card. Every pill is the one `chip` component,
+  parameterised by an optional **icon** and **label** around its **value**: the location
+  tags are told apart by their glyph (the folder uses a **folder** glyph and the cluster
+  a **tag** glyph), and the stat chips carry a **Tempo** / **Key** caption. A chip with
+  a colour is **filled** (`chip-filled`; a nested folder gets a parent→own **gradient**,
   `dirTagColors`) with its text in the dark canvas colour for contrast. The
   **pinned card expands the genres inline** (`genreList`), replacing the compact
   location stack: a caption **above** each chip (so the chip gets the full row width),
   for the track's **Folder**, the head's **Projected folder**, and its **Cluster**,
   all styled the same. The projected row reads one short word when the head has no
-  prediction for the track (*No head*, *Not analysed*, *Loading…*); the full destination path,
-  the *low confidence* note, and the head's reasoning are **hover titles**. The folder
+  prediction for the track (*No head*, *Not analysed*, *Loading…*). The folder
   and cluster chips are navigation targets, so **S** / **H** / **F** act on them like
-  a sidebar row, and a `genre-spanning` note is a **hover title** on the cluster chip,
-  not a footer or badge. The plain
-  hover card keeps the compact folder/cluster tags. The predictions are fetched the first
+  a sidebar row. The plain
+  hover card keeps the compact folder/cluster tags. The card (and the hover surfaces
+  around it) carry no native browser `title` tooltips, which would overlap the custom
+  card. The predictions are fetched the first
   time a card is pinned. Feature axis ids never render as tags, and BPM/key
   are **not** duplicated near the title: both render as **chips** in Features
   (`TooltipBar.chip`) because a key or a BPM has no magnitude to bar. The BPM and key
@@ -938,15 +1025,15 @@ at-a-glance status plus its training and bundle actions.
 
 ## Inspect card (pinned, interactive)
 
-The tooltip is `pointer-events: none` and follows the hover. **Alt** over a hovered
+The tooltip is `pointer-events: none` and follows the hover. **Shift** over a hovered
 dot pins it: `CanvasView.inspect` is set, the card anchors to the dot's
 *current* screen position (so a viewport tween carries it along), gets
 `pointer-events: auto` and a **Navigate / Describe** tab strip. It stays
 open when the pointer leaves the canvas (that is how you reach it), and closes on
-**Esc**, a plain click on empty canvas, the card's `×`, or another Alt press. A
-second **Alt** only releases the pin — it does **not** end the audition, which keeps
+**Esc**, a plain click on empty canvas, the card's `×`, or another Shift press. A
+second **Shift** only releases the pin — it does **not** end the audition, which keeps
 playing while the pointer is still over the dot.
-`CanvasInteractionController._bindInspectKey` owns the Alt toggle; `CanvasView`
+`CanvasInteractionController._bindInspectKey` owns the Shift toggle; `CanvasView`
 owns the pin/anchor state and delegates clicks (`data-inspect-action`,
 `data-inspect-focus`, `data-inspect-close`) to `onInspectAction`.
 
@@ -1025,12 +1112,13 @@ same seam as `SearchCoordinator`:
   neighbours. Each axis is a difference of the two pole text embeddings, z-scored
   against a reference mean/std, and ranked by `|z| × reliability` (`AXES` in
   `embeddings/clap_describe.py`), so a non-discriminative axis does not crowd
-  out the informative ones. The marker position is relative to the reference
-  library, not an absolute cosine.
+  out the informative ones. The positive pole sits on the left and percentile
+  increases toward it, so the marker is placed at `100 − percentile`%. The
+  marker position is relative to the reference library, not an absolute cosine.
 
 Results are shown as title/artist/folder + similarity score, resolved against the
 loaded library (the endpoint returns only `path` + `score`). The card shows a
 "Searching…" note while a ranking is in flight and an inline error note when the
 endpoint fails (e.g. no analysed tracks yet). The plain hover card carries a footer
-hint (*Hold ⌥ (Alt) to interact*); the pinned card omits it, being already
+hint (*Hold ⇧ (Shift) to interact*); the pinned card omits it, being already
 interactive.

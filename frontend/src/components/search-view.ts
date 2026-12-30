@@ -1,14 +1,16 @@
 // ─── SearchView ─────────────────────────────────────────────
 //
-// The search popup: a query box plus a ranked result list, opened over the map
-// by `/` or `⌘/Ctrl+F`. The query is encoded server-side with CLAP's text tower
-// and matched against the cached audio embeddings.
+// The search palette folded into the left sidebar (never modal, so the map stays
+// fully interactive while searching). Focused by `/` or `⌘/Ctrl+F`. It is hybrid:
+// metadata text matches are computed locally and merged with server-side CLAP
+// semantic similarity.
 //
 // Views never mutate the model directly — the controller implements
 // `onSearch` / `onFocusResult` / `onHoverTrack` / `onHoverEnd`.
 
 import type { Model } from "../model";
 import { debounce } from "../lib/async";
+import { findMatchSpans, type MetadataField } from "../lib/track-search";
 
 /** Live-search delay: a burst of keystrokes collapses into one query. */
 export const SEARCH_DEBOUNCE_MS = 300;
@@ -21,11 +23,17 @@ export interface SearchResult {
    * ``null`` for a pooled-only hit. The hover preview seeks here.
    */
   section?: number | null;
+  /** How the hit was found: metadata text, semantic similarity, or both. */
+  source?: "text" | "semantic" | "both";
+  /** Metadata field that matched, for text hits. */
+  match?: { field: MetadataField; value: string };
 }
 
 export interface SearchMeta {
   searched: number;
   totalTracks: number;
+  /** Warning shown above the rows (e.g. semantic ranking unavailable). */
+  note?: string | null;
 }
 
 export class SearchView {
@@ -35,6 +43,8 @@ export class SearchView {
   private $results: HTMLElement;
   /** A query is in flight; kept across renderResults so the busy row survives. */
   private _busy = false;
+  /** True while the query box has keyboard focus (not a modal-open state). */
+  private _open = false;
   /** Keyboard-active result rows, in rendered order. */
   private _rows: HTMLElement[] = [];
   private _activeIdx = -1;
@@ -43,9 +53,9 @@ export class SearchView {
   onFocusResult: ((path: string) => void) | null = null;
   onHoverTrack: ((path: string) => void) | null = null;
   onHoverEnd: (() => void) | null = null;
-  /** The search became active (popup opened) or was cleared. */
+  /** The search box gained focus or the search was cleared. */
   onActiveChange: ((active: boolean) => void) | null = null;
-  /** The popup should close (Enter, a result click, or a backdrop click). */
+  /** Enter or a result click committed: release focus back to the map. */
   onCommit: (() => void) | null = null;
 
   /** Pending live-search timer, so a keystroke burst collapses into one query. */
@@ -75,7 +85,7 @@ export class SearchView {
         }
         this._searchDebounced.cancel();
         this.onSearch?.(this.$input.value);
-        // Enter commits: the popup closes, the search stays live as a chip.
+        // Enter commits: release focus to the map, the search stays live as a chip.
         this.onCommit?.();
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         if (!this._rows.length) return;
@@ -89,6 +99,7 @@ export class SearchView {
         );
       } else if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         this._dismiss();
       }
     });
@@ -101,42 +112,32 @@ export class SearchView {
       }
       this._searchDebounced();
     });
-    // A click on the dimmed backdrop closes the popup without clearing.
-    this.$el.addEventListener("mousedown", (e) => {
-      if (e.target === this.$el) this.onCommit?.();
+    this.$input.addEventListener("focus", () => {
+      this._open = true;
     });
-    // Document-level capture Esc closes the popup even when focus moved off the
-    // query box (e.g. onto a result row) and stops it reaching the canvas.
-    document.addEventListener(
-      "keydown",
-      (e) => {
-        if (e.key !== "Escape" || !this.isOpen()) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        this._dismiss();
-      },
-      true,
-    );
+    this.$input.addEventListener("blur", () => {
+      this._open = false;
+    });
   }
 
-  /** Open the centered popup and focus the query box (``/`` or ``⌘/Ctrl+F``). */
+  /** Focus the sidebar query box (``/`` or ``⌘/Ctrl+F``). */
   open(): void {
-    this.$el.classList.remove("hidden");
+    this._open = true;
     this.$input.focus();
     this.$input.select();
     this.onActiveChange?.(true);
   }
 
-  /** Close the popup, leaving the live search active as a chip. */
+  /** Release focus to the map, leaving the live search active in the sidebar. */
   close(): void {
-    this.$el.classList.add("hidden");
+    this._open = false;
     this.$input.blur();
     this._setActive(-1);
   }
 
-  /** True while the popup is shown (Esc closes it before it pops a modifier). */
+  /** True while the query box has focus. */
   isOpen(): boolean {
-    return !this.$el.classList.contains("hidden");
+    return this._open;
   }
 
   /** Focus the query box (``/`` or ``⌘/Ctrl+F`` hotkey). */
@@ -144,7 +145,7 @@ export class SearchView {
     this.open();
   }
 
-  /** Esc in the box: clear the search and close the popup. */
+  /** Esc in the box: clear the search and release focus. */
   private _dismiss(): void {
     this._searchDebounced.cancel();
     this.$input.value = "";
@@ -156,8 +157,8 @@ export class SearchView {
   /**
    * Run a query that did not come from typing (a Describe-tab term click).
    *
-   * The popup opens and the box is filled, so the applied query is visible and
-   * the canvas shows the search field.
+   * The sidebar box is filled and focused, so the applied query is visible and
+   * the canvas highlights the matches.
    */
   setQuery(query: string): void {
     this._searchDebounced.cancel();
@@ -192,6 +193,7 @@ export class SearchView {
   }
 
   clear(): void {
+    this.$input.value = "";
     this.$results.innerHTML = "";
     this._rows = [];
     this._setActive(-1);
@@ -236,6 +238,29 @@ export class SearchView {
     this.onCommit?.();
   }
 
+  /** Append *text* to *parent*, wrapping query-matched substrings in `<mark>`. */
+  private _appendHighlighted(
+    parent: HTMLElement,
+    text: string,
+    query: string,
+  ): void {
+    const spans = query ? findMatchSpans(text, query) : [];
+    if (!spans.length) {
+      parent.appendChild(document.createTextNode(text));
+      return;
+    }
+    let pos = 0;
+    for (const [start, end] of spans) {
+      if (start > pos) parent.appendChild(document.createTextNode(text.slice(pos, start)));
+      const mark = document.createElement("mark");
+      mark.className = "search-result-mark";
+      mark.textContent = text.slice(start, end);
+      parent.appendChild(mark);
+      pos = end;
+    }
+    if (pos < text.length) parent.appendChild(document.createTextNode(text.slice(pos)));
+  }
+
   renderResults(results: SearchResult[], meta: SearchMeta): void {
     this.$results.innerHTML = "";
     this._rows = [];
@@ -248,10 +273,7 @@ export class SearchView {
     if (!results.length) {
       const empty = document.createElement("div");
       empty.className = "search-empty";
-      empty.textContent =
-        meta.searched === 0
-          ? "No CLAP embeddings yet — analyse the library first."
-          : "No matches.";
+      empty.textContent = meta.note || "No matches.";
       this.$results.appendChild(empty);
       return;
     }
@@ -259,10 +281,27 @@ export class SearchView {
     const summary = document.createElement("div");
     summary.className = "search-summary";
     summary.textContent =
-      `${results.length} of ${meta.searched} analysed` +
-      (meta.totalTracks > meta.searched ? ` · ${meta.totalTracks} tracks` : "");
+      `${results.length} result${results.length === 1 ? "" : "s"}` +
+      (meta.totalTracks > 0 ? ` · ${meta.totalTracks} tracks` : "") +
+      (meta.searched > 0 ? ` · ${meta.searched} CLAP-indexed` : "") +
+      (meta.note ? ` · ${meta.note}` : "");
     this.$results.appendChild(summary);
 
+    const head = document.createElement("div");
+    head.className = "search-results-head";
+    const headScore = document.createElement("span");
+    headScore.className = "col-score";
+    headScore.textContent = "score";
+    const headTrack = document.createElement("span");
+    headTrack.className = "col-track";
+    headTrack.textContent = "track";
+    const headSource = document.createElement("span");
+    headSource.className = "col-source";
+    headSource.textContent = "source";
+    head.append(headScore, headTrack, headSource);
+    this.$results.appendChild(head);
+
+    const query = this.$input.value.trim();
     const top = Math.max(...results.map((r) => r.score), 1e-6);
 
     results.forEach((r, i) => {
@@ -273,7 +312,7 @@ export class SearchView {
       row.dataset.path = r.path;
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", "false");
-      row.title = `${r.path}\nscore ${r.score.toFixed(3)}`;
+      const source = r.source ?? "semantic";
 
       const bar = document.createElement("div");
       bar.className = "search-score-bar";
@@ -285,17 +324,39 @@ export class SearchView {
 
       const label = document.createElement("div");
       label.className = "search-result-label";
+      const primaryText = (t?.title || t?.filename) ?? r.path;
+      const primaryField = t?.title ? "title" : "filename";
       const primary = document.createElement("span");
       primary.className = "search-result-primary";
-      primary.textContent = (t?.title || t?.filename) ?? r.path;
+      this._appendHighlighted(primary, primaryText, query);
       label.appendChild(primary);
       if (t?.artist) {
         const secondary = document.createElement("span");
         secondary.className = "search-result-secondary";
-        secondary.textContent = t.artist;
+        this._appendHighlighted(secondary, t.artist, query);
         label.appendChild(secondary);
       }
+      if (
+        r.match &&
+        r.match.field !== primaryField &&
+        r.match.field !== "artist"
+      ) {
+        const context = document.createElement("span");
+        context.className = "search-result-context";
+        const field = document.createElement("span");
+        field.className = "search-result-context-field";
+        field.textContent = `${r.match.field}: `;
+        context.appendChild(field);
+        this._appendHighlighted(context, r.match.value, query);
+        label.appendChild(context);
+      }
       row.appendChild(label);
+
+      const sourceEl = document.createElement("span");
+      sourceEl.className = `search-result-source source-${source}`;
+      sourceEl.textContent =
+        source === "both" ? "both" : source === "text" ? "text" : "similar";
+      row.appendChild(sourceEl);
 
       row.addEventListener("mouseenter", () => this.onHoverTrack?.(r.path));
       row.addEventListener("mouseleave", () => this.onHoverEnd?.());

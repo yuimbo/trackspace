@@ -42,6 +42,7 @@ import {
 import { CanvasInteractionController } from "./coordinators/canvas-interaction";
 import { OptionsPanelBinder } from "./coordinators/options-panel";
 import { RightPanelBinder } from "./coordinators/right-panel";
+import { PlaylistCoordinator } from "./coordinators/playlist-coordinator";
 import { ViewModifierCoordinator } from "./coordinators/view-modifier-coordinator";
 import {
   SearchCoordinator,
@@ -106,6 +107,9 @@ export class Controller {
 
   /** Sidebar folder tree: HTMX refresh, roots, highlights, selected-tracks overlay. */
   private folders: FolderTreeCoordinator;
+
+  /** Selection playlist nested right of the selected-tracks panel. */
+  private playlist: PlaylistCoordinator;
 
   /** Canvas pointer gestures: selection, drag, transforms, pan/zoom, folder-drop. */
   private interaction: CanvasInteractionController;
@@ -291,8 +295,13 @@ export class Controller {
       // Viewport moves (focus/homing) tween on the shared canvas frame.
       tweenViewport: (target) => this.embedding.tweenViewport(target),
       // The scope's lens is switched from its on-canvas tab bar.
-      openScope: (scope, lensId, allowEmpty) =>
-        void this.embedding.openScope(scope, lensId, allowEmpty),
+      openScope: (scope, lensId, allowEmpty, restoreSelection) =>
+        void this.embedding.openScope(
+          scope,
+          lensId,
+          allowEmpty,
+          restoreSelection,
+        ),
       setScopeLens: (lensId) => void this.embedding.setScopeLens(lensId),
       resizeScope: (factor) => void this.embedding.resizeScope(factor),
       closeScope: () => this.embedding.closeScope(),
@@ -310,14 +319,14 @@ export class Controller {
       viewMods: this.viewMods,
       fetchResults: (query, limit) =>
         api<SearchResponse>(
-          `/api/search?q=${encodeURIComponent(query)}&limit=${limit}&field=1`,
+          `/api/search?q=${encodeURIComponent(query)}&limit=${limit}`,
           undefined,
           true,
         ),
       fitToPaths: (paths) => this.interaction.fitViewToPaths(paths),
-      // The landmark field is purely visual: it lives on the canvas, not the model.
-      // A live field *is* the search-active state, so clearing it also hides the
-      // field even when the popup has already been committed closed.
+      // The matched-path highlight is purely visual: it lives on the canvas, not
+      // the model. A live highlight *is* the search-active state, so clearing it
+      // also hides it even when the popup has already been committed closed.
       setField: (field) => {
         this.canvas.searchField = field;
         this.canvas.searchActive = field !== null;
@@ -384,6 +393,8 @@ export class Controller {
       onImprintRoot: (absPath) => this.head.prefillImprint(absPath),
       // The hover popout's buttons run the same canvas actions as the hotkeys.
       runCanvasAction: (action) => this._runCanvasAction(action),
+      // Selection-description rows run as semantic searches like Describe terms.
+      onSearchTerm: (term) => this.searchView.setQuery(term),
     });
 
     this.options = new OptionsPanelBinder({
@@ -394,12 +405,29 @@ export class Controller {
       },
     });
 
+    this.playlist = new PlaylistCoordinator({
+      model,
+      panel: document.getElementById("selection-playlist")!,
+      list: document.getElementById("playlist-list")!,
+      playBtn: document.getElementById("playlist-play") as HTMLButtonElement,
+      audio: document.getElementById("playlist-audio") as HTMLAudioElement,
+      card: document.getElementById("tooltip") ?? undefined,
+      trackColor: (track) => canvasView.trackColor(track, model.colorMode),
+      highlightLevel: (track) => canvasView.hoverHighlightLevel(track),
+    });
+    canvasView.onHoverHighlightChange = () => {
+      this.playlist.syncColors();
+      this.playlist.syncHover();
+    };
+
     this._wireModel();
     this._wireViewCallbacks();
     this.folders.bind();
     this.interaction.bind();
     this.options.bind();
     this.rightPanel.bind();
+    this.playlist.bind();
+    this.playlist.render();
     this._bindTagControls();
     this.analysis.bindPanel();
     this.head.bindPanel();
@@ -426,6 +454,7 @@ export class Controller {
       this.batch.render();
       this._renderTagPanels();
       this.options.sync();
+      this.playlist.render();
       this.folders.updateHighlights();
       this.folders.syncActiveLabels();
       this.folders.syncExternalVisibility();
@@ -480,18 +509,22 @@ export class Controller {
       m.emit("change");
     };
     this.props.onFindSimilar = (path) => void this._findSimilar(path);
-    // Hovering a selected track (Properties) or a search hit behaves like a
-    // canvas hover: glow the dot, show the info card, and audition it.
-    const onHoverTrack = (path: string) => {
+    // Hovering a selected track (Properties), a search hit or a playlist row
+    // behaves like a canvas hover: glow the dot, show the info card, and audition
+    // it. Playlist rows dock the card as a nested panel to the right.
+    const setHoverTrack = (path: string, docked: boolean, audition: boolean) => {
       this.canvas.hoveredPath = path;
+      this.canvas.hoveredPathDock = docked;
       this.canvas.hoverTarget = { kind: "track", path };
       this.canvas.scheduleDraw();
-      if (!m.hoverPreview) return;
+      if (!audition || !m.hoverPreview) return;
       const t = m.trackByPath(path);
       if (t) this._startPreview(t);
     };
+    const onHoverTrack = (path: string) => setHoverTrack(path, false, true);
     const onHoverEnd = () => {
       this.canvas.hoveredPath = null;
+      this.canvas.hoveredPathDock = false;
       if (this.canvas.hoverTarget?.kind === "track") {
         this.canvas.hoverTarget = null;
       }
@@ -502,6 +535,18 @@ export class Controller {
     this.props.onHoverEnd = onHoverEnd;
     this.searchView.onHoverTrack = onHoverTrack;
     this.searchView.onHoverEnd = onHoverEnd;
+    this.playlist.onHoverTrack = (path) => {
+      const audition = m.hoverPreview
+        ? this.playlist.beginHoverPreview(path)
+        : false;
+      if (m.hoverPreview && !audition) this._stopPreview();
+      setHoverTrack(path, true, audition);
+    };
+    this.playlist.onHoverEnd = () => {
+      onHoverEnd();
+      this.playlist.endHoverPreview();
+    };
+    this.playlist.onPlaybackStart = () => this._stopPreview();
 
     this.searchView.onSearch = (query) => {
       void this.search.search(query);
@@ -755,6 +800,7 @@ export class Controller {
     this._renderTagPanels();
     this.props.render();
     this.batch.render();
+    this.playlist.render();
     this.canvas.resize();
     this.canvas.scheduleDraw();
     this.status.update(this.model);
@@ -787,6 +833,7 @@ export class Controller {
     this._renderTagPanels();
     this.props.render();
     this.batch.render();
+    this.playlist.render();
     this.canvas.scheduleDraw();
     this.status.update(this.model);
     if (this.model.viewMode === "embeddings") {
@@ -960,14 +1007,15 @@ export class Controller {
           matchSection,
         );
       }
-      this.canvas.scheduleDraw();
+      this.canvas.refreshTooltip();
     };
-    // The seekbar fill follows playback, so every position tick redraws the card.
+    // The seekbar fill follows playback; update only the card, never the map.
     this.$audio.ontimeupdate = () => {
       this.model.previewTime = this.$audio.currentTime;
-      this.canvas.scheduleDraw();
+      this.canvas.refreshTooltip();
     };
     this.$audio.play().catch(() => {});
+    this.canvas.refreshTooltip();
     if (!this.model.trackStructure.has(track.path)) {
       void this._fetchStructure(track.path);
     }
@@ -999,7 +1047,7 @@ export class Controller {
     this.$audio.currentTime = t;
     m.previewTime = t;
     if (this.$audio.paused) this.$audio.play().catch(() => {});
-    this.canvas.scheduleDraw();
+    this.canvas.refreshTooltip();
   }
 
   /**
@@ -1028,7 +1076,7 @@ export class Controller {
       this.$audio.currentTime = start;
       m.previewTime = start;
     }
-    this.canvas.scheduleDraw();
+    this.canvas.refreshTooltip();
   }
 
   /**
@@ -1067,7 +1115,7 @@ export class Controller {
         this.$audio.currentTime = previewStartSeconds(s, this.$audio.duration);
       }
       // Chips appear as soon as the structure lands, without moving the mouse.
-      this.canvas.scheduleDraw();
+      this.canvas.refreshTooltip();
     }).catch(() => {
       /* A missing row is the normal "not analysed yet" case; keep the fallback. */
     });
@@ -1084,7 +1132,7 @@ export class Controller {
     this.$audio.pause();
     this.$audio.removeAttribute("src");
     this.$audio.load();
-    this.canvas.scheduleDraw();
+    this.canvas.refreshTooltip();
   }
 
   /* ── Tag controls ───────────────────────────────────────── */
@@ -1220,14 +1268,12 @@ export class Controller {
   /** Ids of the overlay dialogs that block global hotkeys while open. */
   private static readonly MODAL_IDS = [
     "shortcuts-overlay",
-    "search-modal",
     "root-add-modal",
     "head-modal",
   ];
 
-  /** True while any overlay dialog is visible in the DOM or SearchView's popup. */
+  /** True while any overlay dialog is visible in the DOM (search is non-modal). */
   private _modalOpen(): boolean {
-    if (this.searchView.isOpen()) return true;
     return Controller.MODAL_IDS.some((id) => {
       const node = document.getElementById(id);
       return !!node && !node.classList.contains("hidden");
@@ -1323,11 +1369,7 @@ export class Controller {
 
     hk.on("deselect", () => {
       // Transient surfaces first, then the newest view modifier, then selection.
-      // (Esc inside the search box is handled by the box itself.)
-      if (this.searchView.isOpen()) {
-        this.searchView.close();
-        return;
-      }
+      // (Esc inside the non-modal search box is handled by the input itself.)
       if (this.canvas.unpinInspect()) return;
       if (this.interaction.cancelActiveGesture()) return;
       if (this.viewMods.popNewest()) return;
@@ -1353,5 +1395,13 @@ export class Controller {
       this.canvas.resize();
       this.canvas.scheduleDraw();
     });
+    // Sidebar/panel layout changes resize the canvas without a window resize;
+    // re-sync the WebGL overlays so the glow stays registered with the dots.
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => {
+        this.canvas.resize();
+        this.canvas.scheduleDraw();
+      }).observe(this.canvas.$canvas);
+    }
   }
 }

@@ -54,6 +54,50 @@ export function readPerspective(
   return Math.max(0, Math.min(MAX_PERSPECTIVE, v));
 }
 
+/** Cached sin/cos for one camera, so bulk projections compute trig once per frame. */
+export interface OrbitTrig {
+  cy: number;
+  sy: number;
+  cp: number;
+  sp: number;
+}
+
+export function orbitTrig(o: Orbit): OrbitTrig {
+  return {
+    cy: Math.cos(o.yaw),
+    sy: Math.sin(o.yaw),
+    cp: Math.cos(o.pitch),
+    sp: Math.sin(o.pitch),
+  };
+}
+
+/**
+ * Rotate (x,y,z) about the cube centre and apply perspective using precomputed
+ * trig. Returns [rx, ry, depth, scale] like :func:`orbitProject`.
+ */
+export function orbitProjectTrig(
+  t: OrbitTrig,
+  x: number,
+  y: number,
+  z?: number,
+  persp = 0,
+): [number, number, number, number] {
+  const px = x - ORBIT_CENTER;
+  const py = y - ORBIT_CENTER;
+  const pz = (z ?? ORBIT_CENTER) - ORBIT_CENTER;
+  // Yaw about Y: +x right, +z toward the viewer.
+  const x1 = px * t.cy + pz * t.sy;
+  const z1 = -px * t.sy + pz * t.cy;
+  // Pitch about X: +y up.
+  const y2 = py * t.cp - z1 * t.sp;
+  const z2 = py * t.sp + z1 * t.cp;
+  // A point at rotated depth z2 is 1/persp from the camera; its centred offsets
+  // scale by perspective distance. The floor keeps a depth-straddling point from
+  // ever inverting.
+  const scale = 1 / Math.max(0.2, 1 - persp * z2);
+  return [ORBIT_CENTER + x1 * scale, ORBIT_CENTER + y2 * scale, z2, scale];
+}
+
 /**
  * Rotate (x,y,z) about the cube centre and apply perspective. Returns
  * [rx, ry, depth, scale]: rx,ry are absolute world coords (centre 0.5) in the
@@ -68,21 +112,7 @@ export function orbitProject(
   z?: number,
   persp = 0,
 ): [number, number, number, number] {
-  const px = x - ORBIT_CENTER;
-  const py = y - ORBIT_CENTER;
-  const pz = (z ?? ORBIT_CENTER) - ORBIT_CENTER;
-  const { yaw, pitch } = o;
-  // Yaw about Y: +x right, +z toward the viewer.
-  const x1 = px * Math.cos(yaw) + pz * Math.sin(yaw);
-  const z1 = -px * Math.sin(yaw) + pz * Math.cos(yaw);
-  // Pitch about X: +y up.
-  const y2 = py * Math.cos(pitch) - z1 * Math.sin(pitch);
-  const z2 = py * Math.sin(pitch) + z1 * Math.cos(pitch);
-  // A point at rotated depth z2 is 1/persp from the camera; its centred offsets
-  // scale by perspective distance. The floor keeps a depth-straddling point from
-  // ever inverting.
-  const scale = 1 / Math.max(0.2, 1 - persp * z2);
-  return [ORBIT_CENTER + x1 * scale, ORBIT_CENTER + y2 * scale, z2, scale];
+  return orbitProjectTrig(orbitTrig(o), x, y, z, persp);
 }
 
 /**

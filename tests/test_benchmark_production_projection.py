@@ -93,7 +93,7 @@ def test_fit_tsne_production_defaults_and_3d_bh_pin(monkeypatch):
     assert calls[-1]["exaggeration"] == pytest.approx(
         OPENTSNE_FINAL_EXAGGERATION
     )
-    # openTSNE's auto rule is pinned explicitly (<10k -> Barnes-Hut).
+    # Small levels use Barnes-Hut.
     assert calls[-1]["negative_gradient_method"] == "bh"
 
     calls.clear()
@@ -111,7 +111,7 @@ def test_fit_tsne_production_defaults_and_3d_bh_pin(monkeypatch):
 
 
 def test_fit_tsne_pins_opentsne_auto_gradient_threshold(monkeypatch):
-    """The 2-D auto gradient rule is pinned explicitly at openTSNE's 10k cutoff."""
+    """Production and the benchmark agree at the 2-D crossover."""
     import openTSNE
 
     calls: list[dict] = []
@@ -127,7 +127,8 @@ def test_fit_tsne_pins_opentsne_auto_gradient_threshold(monkeypatch):
     monkeypatch.setattr(openTSNE, "TSNE", _RecordingTSNE)
     monkeypatch.setattr(pb, "resolve_fraction_schedule", lambda *a, **k: [])
 
-    for n, expected in ((9_999, "bh"), (10_000, "fft")):
+    for n, expected in ((4_999, "bh"), (5_000, "fft")):
+        assert b._resolved_engine(b.CaseSpec("native"), 2, n) == expected
         calls.clear()
         mat = np.zeros((n, 4), dtype=np.float32)
         pb._fit_tsne(mat, n_jobs=1)
@@ -825,7 +826,7 @@ def test_gallery_writes_paired_2d_3d_on_off(tmp_path):
         "control": "folder_off",
     }
     assert manifest["production"]["recipe"] == "genre_full"
-    assert manifest["production"]["recipe_version"] == b.PROJECTION_RECIPE_VERSION == 11
+    assert manifest["production"]["recipe_version"] == b.PROJECTION_RECIPE_VERSION == 15
     assert manifest["production"]["tsne_n_iter"] == 250
     assert manifest["seed"] == 42
     assert manifest["fit_seed"] == b.FIT_SEED == 42

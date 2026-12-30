@@ -333,11 +333,34 @@ describe("CanvasView search field", () => {
     expect(cv.collectSearchGlowPoints()).toEqual([]);
   });
 
-  it("collects no field off the CLAP lens", () => {
+  it("highlights matched tracks on every lens (CLAP or not)", () => {
     const cv = makeCanvas();
     cv.searchField = [{ path: "a.mp3", score: 0.5 }];
     cv.searchActive = true;
     cv.model.lensId = "rhythm";
+    cv.draw();
+    expect(cv.collectSearchGlowPoints()).toHaveLength(1);
+  });
+
+  it("keeps a single flat-score match visibly lit", () => {
+    const cv = makeCanvas();
+    cv.searchField = [{ path: "a.mp3", score: 0.5 }];
+    cv.searchActive = true;
+    cv.draw();
+    const pts = cv.collectSearchGlowPoints();
+    expect(pts[0].alpha).toBeGreaterThan(0.1);
+    expect(pts[0].radius).toBeGreaterThan(20);
+  });
+
+  it("skips matches hidden from the current view", () => {
+    const cv = makeCanvas();
+    cv.model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+    ]);
+    cv.model.hidePaths(["a.mp3"]);
+    cv.searchField = [{ path: "a.mp3", score: 0.5 }];
+    cv.searchActive = true;
     cv.draw();
     expect(cv.collectSearchGlowPoints()).toEqual([]);
   });
@@ -823,7 +846,56 @@ describe("CanvasView glow dot", () => {
     );
   });
 
-  it("leaves a selected dot exactly as it was, even while hovered", () => {
+  it("adds a slight SDF glow for every selected track", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+    ]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.3, y: 0.4 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
+    ]);
+    const cv = new CanvasView(m);
+    m.selected.add("a.mp3");
+    m.selected.add("b.mp3");
+    cv.draw();
+    const pts = cv.collectSelectionGlowPoints(m.tracks);
+    expect(pts).toHaveLength(2);
+    for (const p of pts) {
+      expect(p.alpha).toBeGreaterThan(0);
+      expect(p.alpha).toBeLessThan(0.5);
+      expect(p.radius).toBeGreaterThan(6);
+    }
+  });
+
+  it("matches hover highlight for hovered dots and category targets", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    const cv = new CanvasView(m);
+    const a = m.trackByPath("House/a.mp3")!;
+    const b = m.trackByPath("Techno/b.mp3")!;
+
+    cv.hoverTarget = { kind: "folder", prefix: "House" };
+    expect(cv.hoverHighlightLevel(a)).toBe("weak");
+    expect(cv.hoverHighlightLevel(b)).toBeNull();
+
+    cv.hoverTarget = null;
+    cv.hoveredIdx = 1;
+    expect(cv.hoverHighlightLevel(b)).toBe("full");
+    expect(cv.hoverHighlightLevel(a)).toBeNull();
+    expect(cv.matchesHoverHighlight(b)).toBe(true);
+
+    cv.hoveredIdx = -1;
+    cv.hoveredPath = "House/a.mp3";
+    expect(cv.hoverHighlightLevel(a)).toBe("full");
+  });
+
+  it("keeps a selected dot's fill but adds a hover ring around it", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);
     m.lensId = "combined";
@@ -852,9 +924,13 @@ describe("CanvasView glow dot", () => {
     cv.model.selected.add("a.mp3");
     cv.hoveredIdx = 0;
     cv.draw();
-    const dot = arcs.find((a) => Math.hypot(a.x - sx, a.y - sy) < 1)!;
+    const near = arcs.filter((a) => Math.hypot(a.x - sx, a.y - sy) < 1);
     // Selection wins over glow: DOT_R_SEL at its own scale, no growth.
+    const dot = near.find((a) => a.r < 10)!;
     expect(dot.r).toBeCloseTo(6 * scale, 5);
+    // The hover state is a separate outer ring around the unchanged dot.
+    const ring = near.find((a) => a.r > dot.r)!;
+    expect(ring.r).toBeCloseTo(dot.r + 3.5, 5);
     // …and the white ring is unchanged (drawn directly, so it is the last stroke).
     (
       cv as unknown as {
@@ -870,6 +946,18 @@ describe("CanvasView glow dot", () => {
     expect((cv.ctx as unknown as { strokeStyle: string }).strokeStyle).toBe(
       tokenAlpha("--canvas-dot-ring", 0.67),
     );
+
+    // Row/target hover (playlist, search, Properties) gets the same ring.
+    arcs.length = 0;
+    cv.hoveredIdx = -1;
+    cv.hoveredPath = "a.mp3";
+    cv.draw();
+    expect(
+      arcs.some(
+        (a) =>
+          Math.hypot(a.x - sx, a.y - sy) < 1 && a.r > 6 * scale + 1,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -945,6 +1033,94 @@ describe("CanvasView sphere scope", () => {
       wz: 0.1,
     });
     expect(cv.worldPosForTrack(m.trackByPath("b.mp3")!)).toBeNull();
+  });
+
+  it("highlights the active Genre scope tab when genre_full is enabled", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    m.genreFullEnabled = true;
+    m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
+    m.scope = {
+      shape: "circle",
+      cx: 0.5,
+      cy: 0.5,
+      r: 0.2,
+      lensId: "genre_full",
+    };
+    m.scopePositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    const spy = vi.spyOn(
+      cv as unknown as {
+        _drawTabs(
+          tabs: readonly { id: string; label: string }[],
+          activeId: string,
+          cx: number,
+          cy: number,
+          opts?: unknown,
+        ): unknown[];
+      },
+      "_drawTabs",
+    );
+
+    cv.draw();
+
+    const scopeCall = spy.mock.calls.find((call) => {
+      const tabs = call[0] as readonly { id: string }[];
+      return (
+        tabs.some((t) => t.id === "camelot") &&
+        !tabs.some((t) => t.id === "tags")
+      );
+    });
+    expect(scopeCall).toBeDefined();
+    const tabs = scopeCall![0] as readonly { id: string }[];
+    expect(tabs.map((t) => t.id)).toContain("genre_full");
+    expect(scopeCall![1]).toBe("genre_full");
+  });
+
+  it("draws the refining progress pill attached to the scope outline", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    m.lensId = "combined";
+    m.view3d.on = true;
+    m.view3dBlend = 1;
+    m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5, z: 0.5 }]]);
+    m.scope = {
+      shape: "sphere",
+      cx: 0.5,
+      cy: 0.5,
+      cz: 0.5,
+      r: 0.1,
+      lensId: "clap",
+    };
+    m.scopePositions = new Map([["a.mp3", { x: 0.5, y: 0.5, z: 0.5 }]]);
+    m.scopeRefining = true;
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    const pill = vi
+      .spyOn(
+        cv as unknown as {
+          _drawScopeRefiningPill: (
+            cx: number,
+            cy: number,
+            rx: number,
+            ry: number,
+            tabsAbove: boolean,
+          ) => void;
+        },
+        "_drawScopeRefiningPill",
+      )
+      .mockImplementation(() => {});
+    vi.spyOn(cv, "scheduleDraw").mockImplementation(() => {});
+
+    cv.draw();
+
+    expect(pill).toHaveBeenCalledTimes(1);
+    const args = pill.mock.calls[0];
+    expect(args[2]).toBeGreaterThan(0);
+    expect(args[3]).toBe(args[2]);
   });
 
   it("draws a sphere scope as a single screen circle", () => {
@@ -1937,6 +2113,24 @@ describe("CanvasView sphere scope frosted glass", () => {
     expect(fills.filter((f) => f.style === "radial")).toHaveLength(1);
   });
 
+  it("skips the glass self-blur while a sphere resize gesture is active", () => {
+    const fake = makeCtx("none");
+    const prev = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      fake.ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    const { cv } = makeCanvas();
+    cv.model.scopeResizing = true;
+    cv.draw();
+    HTMLCanvasElement.prototype.getContext = prev;
+    expect(
+      fake.log.some((e) => e.type === "drawImage" && e.img === cv.$canvas),
+    ).toBe(false);
+    const glassFill = fake.log.find(
+      (e) => e.type === "fill" && e.style === cssToken("--canvas-map-bg"),
+    ) as Extract<Ev, { type: "fill" }>;
+    expect(glassFill.alpha).toBe(GLASS_TINT_FLAT);
+  });
+
   it("self-copies the canvas under the clip and blurs it when ctx.filter is a string", () => {
     const fake = makeCtx("none");
     const prev = HTMLCanvasElement.prototype.getContext;
@@ -2370,6 +2564,28 @@ describe("CanvasView hovered-row info card", () => {
     cv.draw();
     expect(cv.$tip.classList.contains("hidden")).toBe(false);
     expect(cv.$tip.textContent).toContain("Song");
+  });
+
+  it("docks a playlist hover card and pins it on click", () => {
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="selection-dock"><div id="tooltip" class="tooltip hidden"></div></div><div id="coords-panel" class="hidden"></div>';
+    const cv = makeCanvas();
+    cv.onInspectAction = vi.fn();
+    cv.hoveredPath = "a.mp3";
+    cv.hoveredPathDock = true;
+    cv.hoverTarget = { kind: "track", path: "a.mp3" };
+    cv.draw();
+    expect(cv.$tip.classList.contains("docked")).toBe(true);
+    expect(cv.$tip.classList.contains("pinned")).toBe(false);
+    // Rendering the card must not drop the row's map highlight.
+    expect(cv.hoverTarget).toEqual({ kind: "track", path: "a.mp3" });
+
+    cv.$tip.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(cv.inspect?.path).toBe("a.mp3");
+    expect(cv.onInspectAction).toHaveBeenCalledWith("open", "a.mp3");
+    cv.draw();
+    expect(cv.$tip.classList.contains("docked")).toBe(true);
+    expect(cv.$tip.classList.contains("pinned")).toBe(true);
   });
 
   it("hides the card when no row or dot is hovered", () => {

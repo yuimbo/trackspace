@@ -84,6 +84,8 @@ class _FakeEmbeddings:
             "has_align_ref": "align_ref" in _k,
             "align_ref": _k.get("align_ref"),
             "gauge_scope": _k.get("gauge_scope"),
+            "fit_key_suffix": _k.get("fit_key_suffix"),
+            "local_focus": bool(_k.get("local_focus")),
             "with_jacobian": bool(_k.get("with_jacobian")),
         })
         if self.fail_on_dims2 and dims == 2:
@@ -451,6 +453,42 @@ def test_projection_fit_scope_rejects_unknown_value(client):
     assert r.get_json()["error"]
 
 
+def test_projection_post_subset_refines_isolated_fit(
+    client, fake_embeddings
+):
+    default = client.get("/api/embeddings/projection").get_json()
+    r = client.post(
+        "/api/embeddings/projection?method=tsne",
+        json={"paths": ["a/one.mp3", "b/two.mp3"]},
+    )
+    assert r.status_code == 200
+    body = r.get_json()
+    assert {p["path"] for p in body["positions"]} == {
+        "a/one.mp3",
+        "b/two.mp3",
+    }
+    assert "revision" in body
+    assert fake_embeddings.calls[-1]["fit_key_suffix"]
+    call = fake_embeddings.calls[-1]
+    assert set(call["paths"]) == {"a/one.mp3", "b/two.mp3"}
+    assert len(call["paths"]) == 2
+    assert call["fit_key_suffix"]
+    assert call["local_focus"] is True
+    # The default GET used no isolated fit key or local focus.
+    assert fake_embeddings.calls[0]["fit_key_suffix"] is None
+    assert fake_embeddings.calls[0]["local_focus"] is False
+    assert default["positions"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"paths": []}, {"paths": "a/one.mp3"}, {"paths": [1]}],
+)
+def test_projection_post_subset_bad_payload_is_400(client, payload):
+    r = client.post("/api/embeddings/projection", json=payload)
+    assert r.status_code == 400
+
+
 def test_projection_fit_scope_library_matches_default_revision(client):
     """The default and library fit scopes are the same chart (one revision)."""
     default = client.get("/api/embeddings/projection").get_json()
@@ -562,6 +600,13 @@ def test_full_projection_request_triggers_other_view_prefetch(
     # PCA previews are transient and must not kick off a full prefetch sweep.
     before = len(seen)
     r = client.get("/api/embeddings/projection?folder=&recursive=1&method=pca")
+    assert r.status_code == 200
+    assert len(seen) == before
+    # Scope-subset refinements are transient too.
+    r = client.post(
+        "/api/embeddings/projection?folder=&recursive=1",
+        json={"paths": ["a/one.mp3", "a/sub/deep.mp3"]},
+    )
     assert r.status_code == 200
     assert len(seen) == before
 

@@ -366,6 +366,24 @@ class AxisDirections:
         return self._directions
 
 
+def centroid_vector(vectors: Sequence[np.ndarray]) -> np.ndarray | None:
+    """Mean direction of *vectors* (each L2-normalised first), or ``None``.
+
+    Used for a selected-tracks description: averaging unit directions keeps a
+    single long/loud track from dominating the set's centroid the way averaging
+    unnormalised segment means would.
+    """
+    rows: list[np.ndarray] = []
+    for vec in vectors:
+        a = np.asarray(vec, dtype=np.float32).reshape(-1)
+        if a.size and np.all(np.isfinite(a)):
+            rows.append(a)
+    if not rows:
+        return None
+    mat = l2_normalize(np.stack(rows))
+    return l2_normalize(mat.mean(axis=0, keepdims=True))[0]
+
+
 def rank_descriptions(
     audio_vec: np.ndarray,
     matrix: np.ndarray,

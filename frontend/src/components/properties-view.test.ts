@@ -39,6 +39,7 @@ describe("PropertiesView", () => {
     expect(container.querySelector(".props-track-row.list-sel")).toBeTruthy();
 
     const info = container.querySelector<HTMLElement>(".props-track-info")!;
+    expect(info.hasAttribute("title")).toBe(false);
     info.click();
     expect(container.querySelector(".props-track-row.list-sel")).toBeTruthy();
   });

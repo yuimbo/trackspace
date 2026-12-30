@@ -45,19 +45,23 @@ the docs: `architecture.md`, `ui_conventions.md`, `audio_pipeline.md`,
 
 The rationale is in `audio_pipeline.md` → *Composite vector construction*.
 
-- [ ] **Frozen reference normalisation.** Fit the per-source transform once on a
-  **frozen reference set** and cache it in a chart artifact, then apply it
-  statelessly. That gives distribution matching without the drift. This is the same
-  `chart_revision` split the landmark extension needs — do both together.
-  (`PROJECTION_RECIPE_VERSION` is already 10; a normalisation change would bump it
-  again.)
-- [ ] **Pick the technique and measure it.** Cheapest first: per-source z-score
-  (`clustering._standardize`); **whitening** (ZCA/PCA) to equalise covariance;
-  **CORAL** to align second-order statistics; **CCA / Deep CCA** for a shared
-  maximally-correlated subspace; **optimal transport** (Wasserstein /
-  Gromov-Wasserstein) which needs no shared space at all. Note the codebase already
-  uses Procrustes, but only for PCA *orientation* stability
-  (`projection_backends._pca_ref_lookup`), not for cross-source alignment.
+- [x] **Frozen reference normalisation.** Done in
+  `backend/embeddings/source_normalization.py`: per-source mean centring + a scalar
+  dispersion scale fitted on a deterministic reference sample (≥64 rows, frozen at
+  512), stored in `FeatureCache` metadata keyed by source version and folded into the
+  composite/fit key token. (`PROJECTION_RECIPE_VERSION` is now 12.)
+- [ ] **Validate and tune the reference calibration.** Centre + dispersion scale is
+  the conservative baseline; measure it with the landmark fidelity harness and
+  compare per-column z-score (`clustering._standardize`), **whitening** (ZCA/PCA),
+  **CORAL**, **CCA / Deep CCA**, or **optimal transport** only if neighbourhood
+  recall / trustworthiness improves. Files: `backend/embeddings/source_normalization.py`,
+  `backend/embeddings/layout_fidelity.py`.
+- [ ] **Align clustering with the frozen source transforms.** `clustering.build_weighted_matrix`
+  still column-standardises over the current track set (stateless per run, but the
+  block geometry differs from the map's reference-calibrated blocks). Have clustering
+  consume the same `source_normalization` transform (or prove the difference does not
+  matter) so the map and microgenre assignments describe one space. Files:
+  `backend/embeddings/clustering.py`, `backend/services/analysis_pipeline.py`.
 - [ ] **Do not whiten blindly.** Whitening decorrelates dimensions and can destroy
   the cosine geometry the clustering relies on (`build_weighted_matrix` L2-normalises
   rows because cosine kNN assumes it). Validate with the landmark fidelity harness
@@ -139,17 +143,6 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
   (`backend/embeddings/layout_fidelity.py`); run it on the external tracks' placed
   positions against the library chart. Files:
   `backend/embeddings/landmark_projection.py` (`build_landmark_model`).
-- [ ] **Search field resolution.** The field splats the backend's fixed 128-point
-  landmark sample, so zooming into a sparse region shows a few large blobs rather than
-  detail. Consider a larger sample (or a screen-space grid) when zoomed in; the
-  selection is cached by CLAP content, so a bigger sample is a one-time k-means cost.
-  Files: `backend/routes/api_search.py` (`_landmark_paths`),
-  `frontend/src/components/canvas-view.ts` (`_drawSearchField`).
-- [ ] **Search field is layout-independent.** The landmark sample is selected over
-  the whole CLAP matrix, so hidden tracks and external roots leave gaps in the field
-  even though the displayed layout may differ. Tie the sample to the displayed lens
-  revision if the gaps read as noise. Files: `backend/routes/api_search.py`
-  (`_landmark_paths`), `frontend/src/components/canvas-view.ts`.
 
 ## Deferred / optional
 
@@ -171,7 +164,7 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       Either warn on the cursor move or grey the cursor tab. Files:
       `frontend/src/coordinators/analysis-coordinator.ts` (`applySelectionBloom`),
       `frontend/src/components/canvas-view.ts` (`_drawTabCursor`).
-- [ ] **Modifier chips: inline editing and keyboard nav.** The `⌘F` popup has no
+- [ ] **Modifier chips: inline editing and keyboard nav.** The `⌘F` search panel has no
       arrow-key navigation of the ranked rows (Up/Down + Enter), and a `filters` chip
       is read-only — editing its range still needs the tag panel's slider. Adding both
       makes the chips true view-modifier surfaces. Files:
@@ -269,7 +262,7 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       may not fire and its glow/card can linger. Clear `canvas.hoveredPath` when the
       list rebuilds. Files: `frontend/src/components/search-view.ts`,
       `frontend/src/controller.ts`.
-- [ ] **Inspect card follow-ups.** The pinned card (Alt over a dot) has Navigate
+- [ ] **Inspect card follow-ups.** The pinned card (Shift over a dot) has Navigate
       (a nearest/anti-track toggle + distance-filter slider + result focus) and Describe
       (flat click-to-search CLAP terms) tabs, plus the semantic coordinates next
       to the audio features; its folder/cluster/key/BPM elements
@@ -479,9 +472,10 @@ none require re-running an encoder over the library.
   they are another noisy label source for the same head (the training recipe already takes
   a label vector, so this is a data-plumbing change, not a new model).
 - [ ] **Search follow-ups.** Folder-scoped search (`folder` param) and a minimum-score
-  threshold / "select all" affordance. Fit-on-focus is done
-  (`CanvasInteractionController.fitViewToPaths`); live search is done
-  (`SearchView` debounce, `SEARCH_DEBOUNCE_MS`).
+  threshold / "select all" affordance. Fit-on-focus, live search (`SearchView`
+  debounce, `SEARCH_DEBOUNCE_MS`), and hybrid metadata + semantic search with
+  result-dot map highlights are done. The backend `/api/search?field=1` landmark
+  sample is now unused by the frontend and can be removed if no other caller wants it.
 - [ ] **Persist cluster results.** `ClusterStore` is in-memory; a restart now
   self-heals one re-cluster at startup (`app.main`), which recomputes in seconds at
   current library size. Persist only if that startup cost stops being negligible.
@@ -682,21 +676,10 @@ Open questions from the projection work. Settled experiments (the early-phase an
 neighbourhood sweeps) are not re-listed; measured conclusions live in
 `audio_pipeline.md` → *Projection methods*.
 
-- [ ] **Small-library t-SNE guard.** `compute_projection` only guards `< 2` tracks;
-      for 2–5 tracks openTSNE silently clamps perplexity to ~1–1.33 (a degenerate
-      fit) and the sklearn fallback raises "perplexity must be less than n_samples".
-      The eval module rejects `n < MIN_TRACKS` (6). Add a production floor or an
-      explicit PCA fallback for tiny libraries. Files:
-      `backend/embeddings/layout.py` (`compute_projection`),
-      `backend/embeddings/projection_backends.py` (`_tsne_perplexity`).
-- [ ] **Perplexity 120 as the production default?** In the user's blind ratings
-      (single rater, `scale` gallery) perplexity 120 tied for top overall —
-      neighbours 5, organisation 5, crowding 3 — against the production
-      perplexity-30 control (4/4/3, overall 5), at ~+3 s per fit (9.3 s vs 6.0 s
-      at the gallery's 100/250 budget); multiscale 30&120 and p60 did not win. If
-      adopted: change `_tsne_perplexity` and bump `PROJECTION_RECIPE_VERSION`.
-      These ratings live only in the user's local exports under
-      `data/layout-evaluation/ratings-exports/` plus browser localStorage.
+- [ ] **Centroid fidelity regression check.** Add a forced Barnes-Hut centroid
+      control alongside `centroids` in `backend/benchmark_production_projection.py:301`
+      and compare multiple cohorts before setting recall tolerances. Recipe 15
+      lost ~1 percentage point of default recall@100 on the 7,151-track cohort.
 - [ ] **Original-space neighbour audition.** Add playable kNN results independent of
       2-D positions — a hover-play view of nearest neighbours in the *unprojected*
       composite space would separate representation limits from projection limits (the

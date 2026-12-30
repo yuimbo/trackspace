@@ -17,14 +17,14 @@
     {% endif %}
   >{% if has_kids %}{% if expanded %}▾{% else %}▸{% endif %}{% else %}&#x2003;{% endif %}</span>
   <span class="folder-swatch" style="background: {{ dir_color(norm_path) }}"></span>
-  <span class="folder-label{% if is_active %} active{% endif %}" role="button" tabindex="0" title="Click to select · Alt-click to exclude or reveal" data-path="{{ node.path }}"{% if pending_rename == node.path %} data-start-rename="1"{% endif %}>{{ node.name | e }}</span>
+  <span class="folder-label{% if is_active %} active{% endif %}" role="button" tabindex="0" data-path="{{ node.path }}"{% if pending_rename == node.path %} data-start-rename="1"{% endif %}>{{ node.name | e }}</span>
 </div>
 {%- if has_kids %}
 <div class="folder-children" style="display: {% if expanded %}block{% else %}none{% endif %}">
   <div class="folder-row folder-row-create" style="padding-left: {{ (depth + 1) * 14 }}px">
     <span class="folder-arrow">&#x2003;</span>
     <span class="folder-swatch"></span>
-    <span class="folder-add-btn folder-create-label" title="Create subfolder" data-parent="{{ parent_for_create }}">+ New folder</span>
+    <span class="folder-add-btn folder-create-label" data-parent="{{ parent_for_create }}">+ New folder</span>
   </div>
   {%- for child in node.children %}
   {{ branch(child, depth + 1, active_folders, pending_rename) }}
@@ -39,7 +39,7 @@
 {% endfor %}
 {% if external_trees %}
 <div class="folder-section-external">
-  <div class="folder-section-label" title="Analysed, but not part of My library">External</div>
+  <div class="folder-section-label">External</div>
   {% for tree in external_trees %}
   {{ branch(tree, 0, active_folders, pending_rename) }}
   {% endfor %}

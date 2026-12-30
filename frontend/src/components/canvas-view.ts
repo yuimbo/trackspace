@@ -3,9 +3,12 @@ import { clamp01 } from "../lib/util";
 import {
   blendCamera,
   orbitProject,
+  orbitProjectTrig,
+  orbitTrig,
   orbitUnproject,
   readPerspective,
   type Camera,
+  type OrbitTrig,
 } from "../lib/camera3d";
 import {
   isAudioFeatureAxisId,
@@ -49,6 +52,7 @@ import {
   emptyDescribe,
   renderDescribePanel,
   renderTooltip,
+  updateSeekbar,
   updateSeekProgress,
   type InspectState,
 } from "../lib/tooltip";
@@ -228,15 +232,21 @@ const VIEW_TABS: readonly { id: string; label: string }[] = [
 
 /** Halo colour for a key/BPM hover target (folders/clusters use their own colours). */
 const TARGET_GLOW_COLOR = cssToken("--canvas-target-glow");
-/** Search-field glow: accent RGB (matches `TARGET_GLOW_COLOR`) and splat radius in px. */
+/** Search-result glow: accent RGB (matches `TARGET_GLOW_COLOR`) and splat radius in px. */
 const FIELD_GLOW_RGB: [number, number, number] = parseColor(TARGET_GLOW_COLOR);
-const FIELD_GLOW_R = 64;
+const FIELD_GLOW_R = 34;
 /** Hover halo: a small flat core plus a soft edge. */
 const HOVER_GLOW_R = (DOT_R + 20) * 0.4;
 const HOVER_GLOW_CORE = 0.42;
 const HOVER_GLOW_ALPHA = 0.64;
+/** A slight SDF halo around every selected crisp dot. */
+const SELECTION_GLOW_R = DOT_R_SEL + 8;
+const SELECTION_GLOW_CORE = 0.38;
+const SELECTION_GLOW_ALPHA = 0.3;
 /** A glowing dot draws this much larger, in screen px (not perspective-scaled). */
 const GLOW_DOT_GROW = 1.5;
+/** Gap outside a hovered selected dot before its hover ring, in screen px. */
+const HOVER_SELECTED_RING_GAP = 3.5;
 /** The selection yellow: the crisp dot fill and a far selected dot's splat. */
 const SELECTED_COLOR = cssToken("--canvas-selection");
 /**
@@ -334,8 +344,9 @@ export function wormhole(
   if (circle.r <= 0) return { sx: p.sx, sy: p.sy, ghost: 0 };
   const dx = p.sx - circle.cx;
   const dy = p.sy - circle.cy;
-  const d = Math.hypot(dx, dy);
-  if (d >= circle.r) return { sx: p.sx, sy: p.sy, ghost: 0 };
+  const d2 = dx * dx + dy * dy;
+  if (d2 >= circle.r * circle.r) return { sx: p.sx, sy: p.sy, ghost: 0 };
+  const d = Math.sqrt(d2);
   const band = circle.r * WORMHOLE_BAND;
   // Reverse the order: the deeper inside, the farther out (continuous at the rim).
   const dOut = circle.r + band * (1 - d / circle.r);
@@ -394,14 +405,16 @@ export class CanvasView {
    * clears it. Purely visual, so it lives here rather than on the model.
    */
   hoveredPath: string | null = null;
+  /** Render the hovered-row card inside the selection dock instead of at its dot. */
+  hoveredPathDock = false;
   /**
-   * True while the search box is focused. The search-field glow shows only then,
-   * so a dormant query never tints the map. Purely visual, so it lives here
-   * rather than on the model (see `ui_conventions.md` → *Adding new interaction
+   * True while a search is live. Search-result highlights show only then, so a
+   * dormant query never tints the map. Purely visual, so it lives here rather
+   * than on the model (see `ui_conventions.md` → *Adding new interaction
    * surfaces*).
    */
   searchActive = false;
-  /** Landmark query scores the backend returns for the CLAP-lens field. */
+  /** Matched result paths with their relevance scores, drawn as glow halos. */
   searchField: SearchFieldPoint[] | null = null;
   /**
    * Paths the active search matched. Non-members are drawn faded while it is
@@ -417,19 +430,27 @@ export class CanvasView {
   hoverTarget: HoverTarget | null = null;
   /** Hovered track: bloom every dot sharing its value on the selection cursor. */
   hoveredBloomTrack: Track | null = null;
-  tipReady = false;
-  tipTimer = 0;
+  /** Fires when the map's hover highlight state changes (connected row lists). */
+  onHoverHighlightChange: (() => void) | null = null;
+  /** Last hover state broadcast to connected lists, to dedupe draw frames. */
+  private _hoverHighlightKey = "";
+  private _lastHoverTarget: HoverTarget | null = null;
+  private _lastHoverTargetKey = "";
   /** Identity of the rendered tooltip card, so pan/zoom frames do not rebuild it. */
   private _tipKey = "";
+  /** Identity of the rendered seekbar portion (metadata / preview state). */
+  private _seekKey = "";
   /** Identity of the rendered Describe panel (``""`` while hidden). */
   private _describeKey = "";
   /**
-   * Pinned inspect card state (Alt over a track). ``null`` = the plain hover
+   * Pinned inspect card state (Shift over a track). ``null`` = the plain hover
    * tooltip; while set, the card is interactive and ignores hover changes.
    */
   inspect: InspectState | null = null;
   /** Anchor (page coords) captured when the card was pinned. */
   private _pinPos: { left: number; top: number } | null = null;
+  /** True while the pinned inspect card is nested in the selection dock. */
+  private _inspectDocked = false;
   /** Result row currently auditioning on hover (dedupes repeated mouseover). */
   private _previewRow: HTMLElement | null = null;
   /** Inspect-card action clicked (``anti``/``near``/``proximity``/``focus``/``close``). */
@@ -527,6 +548,26 @@ export class CanvasView {
   private _mapBg: string | null = null;
   /** Screen grid over the visible dots, for the blob-aware hit fallback. */
   private _hitGrid = new Map<string, DotPosition[]>();
+  /**
+   * Per-draw frame cache: canvas size, viewport extents, camera trig and
+   * billboard anchor frames are constant across every track in one draw, so
+   * computing them once avoids thousands of DOM reads / trig calls per frame.
+   */
+  private _frameW = 0;
+  private _frameH = 0;
+  private _frameIw = 1;
+  private _frameIh = 1;
+  private _frameTrig: OrbitTrig | null = null;
+  private _framePersp = 0;
+  private _billboardFrames: Map<
+    Billboard,
+    { rx: number; ry: number; d: number; scale: number }
+  > | null = null;
+  /** Per-draw cached projected sphere-scope circle (undefined until asked). */
+  private _frameScopeCircle:
+    | { cx: number; cy: number; r: number }
+    | null
+    | undefined = undefined;
 
   constructor(model: Model) {
     this.model = model;
@@ -562,11 +603,12 @@ export class CanvasView {
   /* ── Coordinate transforms ──────────────────────────────── */
 
   w2s(wx: number, wy: number): [number, number] {
-    const w = this.$canvas.clientWidth,
-      h = this.$canvas.clientHeight;
-    const iw = Math.max(1e-6, w - 2 * PAD),
-      ih = Math.max(1e-6, h - 2 * PAD),
-      vp = this.model.vp;
+    const cached = this._frameW > 0;
+    const w = cached ? this._frameW : this.$canvas.clientWidth;
+    const h = cached ? this._frameH : this.$canvas.clientHeight;
+    const iw = cached ? this._frameIw : Math.max(1e-6, w - 2 * PAD);
+    const ih = cached ? this._frameIh : Math.max(1e-6, h - 2 * PAD);
+    const vp = this.model.vp;
     return [
       PAD + (wx - vp.ox) * vp.zoom * iw,
       h - PAD - (wy - vp.oy) * vp.zoom * ih,
@@ -574,11 +616,12 @@ export class CanvasView {
   }
 
   s2w(sx: number, sy: number): [number, number] {
-    const w = this.$canvas.clientWidth,
-      h = this.$canvas.clientHeight;
-    const iw = Math.max(1e-6, w - 2 * PAD),
-      ih = Math.max(1e-6, h - 2 * PAD),
-      vp = this.model.vp;
+    const cached = this._frameW > 0;
+    const w = cached ? this._frameW : this.$canvas.clientWidth;
+    const h = cached ? this._frameH : this.$canvas.clientHeight;
+    const iw = cached ? this._frameIw : Math.max(1e-6, w - 2 * PAD);
+    const ih = cached ? this._frameIh : Math.max(1e-6, h - 2 * PAD);
+    const vp = this.model.vp;
     return [
       (sx - PAD) / (vp.zoom * iw) + vp.ox,
       (h - PAD - sy) / (vp.zoom * ih) + vp.oy,
@@ -639,13 +682,18 @@ export class CanvasView {
     if (!this.model.shows3d) {
       frame = { rx: pos.wx, ry: pos.wy, d: 0, scale: 1 };
     } else if (pos.billboard) {
-      const c = this._viewFrame({
-        wx: pos.billboard.cx,
-        wy: pos.billboard.cy,
-        wz: pos.billboard.cz,
-      });
-      const dx = (pos.wx - pos.billboard.cx) * c.scale;
-      const dy = (pos.wy - pos.billboard.cy) * c.scale;
+      const anchor = pos.billboard;
+      let c = this._billboardFrames?.get(anchor);
+      if (!c) {
+        c = this._viewFrame({
+          wx: anchor.cx,
+          wy: anchor.cy,
+          wz: anchor.cz,
+        });
+        this._billboardFrames?.set(anchor, c);
+      }
+      const dx = (pos.wx - anchor.cx) * c.scale;
+      const dy = (pos.wy - anchor.cy) * c.scale;
       // The offset in screen px, so the safe zone is measured in px like the
       // splats it protects. Scaling the view offset by `k` scales its screen
       // image by `k`, so the disc shrinks by exactly the safe zone. It eases in
@@ -653,10 +701,10 @@ export class CanvasView {
       // keeps its exact positions and the toggle has no pop.
       const zoom = this.model.vp.zoom;
       const safe = SCOPE_SAFE_ZONE_PX * clamp01(this.model.view3dBlend);
-      const dPx = Math.hypot(
-        dx * zoom * Math.max(1e-6, this.$canvas.clientWidth - 2 * PAD),
-        dy * zoom * Math.max(1e-6, this.$canvas.clientHeight - 2 * PAD),
-      );
+      const cached = this._frameW > 0;
+      const iw = cached ? this._frameIw : Math.max(1e-6, this.$canvas.clientWidth - 2 * PAD);
+      const ih = cached ? this._frameIh : Math.max(1e-6, this.$canvas.clientHeight - 2 * PAD);
+      const dPx = Math.hypot(dx * zoom * iw, dy * zoom * ih);
       const k = dPx > safe ? 1 - safe / dPx : 0;
       frame = {
         rx: c.rx + dx * k,
@@ -665,14 +713,25 @@ export class CanvasView {
         scale: c.scale,
       };
     } else {
-      const cam = this._camera();
-      const [rx, ry, d, scale] = orbitProject(
-        cam,
-        pos.wx,
-        pos.wy,
-        pos.wz,
-        cam.persp,
-      );
+      let rx: number, ry: number, d: number, scale: number;
+      if (this._frameTrig) {
+        [rx, ry, d, scale] = orbitProjectTrig(
+          this._frameTrig,
+          pos.wx,
+          pos.wy,
+          pos.wz,
+          this._framePersp,
+        );
+      } else {
+        const cam = this._camera();
+        [rx, ry, d, scale] = orbitProject(
+          cam,
+          pos.wx,
+          pos.wy,
+          pos.wz,
+          cam.persp,
+        );
+      }
       frame = { rx, ry, d, scale };
     }
     if (pos.from && pos.mix !== undefined && pos.mix > 0) {
@@ -817,7 +876,32 @@ export class CanvasView {
 
   /* ── Main draw ──────────────────────────────────────────── */
 
+  /** Capture frame-constant size / camera values at the start of a draw. */
+  private _beginDrawFrame(): void {
+    const w = this.$canvas.clientWidth;
+    const h = this.$canvas.clientHeight;
+    this._frameW = w;
+    this._frameH = h;
+    this._frameIw = Math.max(1e-6, w - 2 * PAD);
+    this._frameIh = Math.max(1e-6, h - 2 * PAD);
+    const cam = this._camera();
+    this._frameTrig = orbitTrig(cam);
+    this._framePersp = cam.persp;
+    this._billboardFrames = new Map();
+    this._frameScopeCircle = undefined;
+  }
+
+  private _endDrawFrame(): void {
+    this._frameW = 0;
+    this._frameH = 0;
+    this._frameTrig = null;
+    this._billboardFrames = null;
+    this._frameScopeCircle = undefined;
+  }
+
   draw(): void {
+    this._beginDrawFrame();
+    try {
     this._clampVP();
     // In 3-D the glow is blitted into the scatter canvas (see the draw order
     // below); hide its own stacked canvas so it is not composited a second time.
@@ -848,6 +932,7 @@ export class CanvasView {
       this._drawTopTabs(w);
       this.points.render([]);
       this.glow.render([]);
+      this._syncHoverHighlight();
       return;
     }
 
@@ -876,6 +961,10 @@ export class CanvasView {
     // covers the persistent E/C feedback.
     this._drawModeBadge(w, h, this._topTabsBottom + 8);
     this._updateTooltip(tracks);
+    this._syncHoverHighlight();
+    } finally {
+      this._endDrawFrame();
+    }
   }
 
   /** Lens background guide (Camelot rings + key labels, or the tempo spiral). */
@@ -927,30 +1016,22 @@ export class CanvasView {
   /* ── Glow points (search field + hover halo) ────────────── */
 
   /**
-   * The "where does my query match" glow points, shown while the search box is
-   * focused and the CLAP lens is on screen.
-   *
-   * Built from the backend's landmark sample: each landmark is splatted at its
-   * *current* map position (scope/animation included), sized and weighted by its
-   * query cosine, so the samples read as one smooth additive field. t-SNE only
-   * preserves local neighbourhoods, so this shows where matching tracks live —
-   * not a calibrated similarity contour.
+   * Glow halos behind the active search's matched tracks, shown in every lens
+   * (including the tags view) because they are anchored to the result dots
+   * themselves — never to a layout-independent sample — so they stay aligned
+   * through pan/zoom, scopes, animation, and the 2-D↔3-D camera.
    */
   collectSearchGlowPoints(): GlowPoint[] {
     const m = this.model;
-    // The lens actually on screen: the scope's when one is open, else the map's.
-    const lensId = m.scope ? m.scope.lensId : m.lensId;
-    if (!this.searchActive || m.viewMode !== "embeddings" || lensId !== "clap") {
-      return [];
-    }
+    if (!this.searchActive) return [];
     const field = this.searchField;
     if (!field || !field.length) return [];
 
     let lo = Infinity,
       hi = -Infinity;
     const placed: { x: number; y: number; score: number; depth: number }[] = [];
-    // The same cleared disc the scatter draws: a non-member's landmark glow
-    // follows its wormholed position, so nothing bleeds under the glass.
+    // The same cleared disc the scatter draws: a non-member's glow follows its
+    // wormholed position, so nothing bleeds under the glass.
     const circle =
       m.shows3d && m.scope?.shape === "sphere"
         ? this.scopeScreenCircle()
@@ -958,7 +1039,10 @@ export class CanvasView {
     const fogBias = m.shows3d ? this._panBias() : 0;
     for (const p of field) {
       const t = m.trackByPath(p.path);
-      if (!t) continue;
+      // Only highlight dots the scatter actually drew: a hidden/filtered track
+      // still has an embedding position, so without this guard its halo lands on
+      // the map with no matching dot (looks misaligned).
+      if (!t || !m.isVisible(t)) continue;
       const pos = this._resolveTrackWPos(t);
       if (!pos) continue;
       const { sx, sy, depth } = this._trackScreen(pos);
@@ -979,7 +1063,10 @@ export class CanvasView {
     const span = Math.max(hi - lo, 1e-6);
 
     return placed.map((p) => {
-      const w = (p.score - lo) / span;
+      // Keep every match visible even when a query returns a single track or a
+      // flat score plateau (span 0): the weakest result still gets a clear halo.
+      const raw = span > 1e-6 ? (p.score - lo) / span : 1;
+      const w = 0.35 + 0.65 * raw;
       return {
         x: p.x,
         y: p.y,
@@ -987,12 +1074,39 @@ export class CanvasView {
         radius: FIELD_GLOW_R * (0.55 + 0.45 * w),
         core: 0,
         color: FIELD_GLOW_RGB,
-        // A fogged landmark glows just as faintly as its dot.
+        // A fogged match glows as faintly as its dot.
         alpha:
-          (0.05 + 0.35 * w * w) *
-          (1 - FOG_FADE * fogAmount(p.depth, fogBias)),
+          (0.1 + 0.3 * w) * (1 - FOG_FADE * fogAmount(p.depth, fogBias)),
       };
     });
+  }
+
+  /** A slight SDF glow around every selected crisp dot. */
+  collectSelectionGlowPoints(tracks: Track[]): GlowPoint[] {
+    const selected = this.model.selected;
+    if (!selected.size) return [];
+    const rgb = parseColor(SELECTED_COLOR);
+    const points: GlowPoint[] = [];
+    const halo = (
+      pos: { idx: number; sx: number; sy: number; depth: number },
+      fade: number,
+    ): void => {
+      const track = tracks[pos.idx];
+      if (!track || !selected.has(track.path)) return;
+      points.push({
+        x: pos.sx,
+        y: pos.sy,
+        depth: pos.depth,
+        radius: SELECTION_GLOW_R,
+        core: SELECTION_GLOW_CORE,
+        color: rgb,
+        alpha: SELECTION_GLOW_ALPHA * fade,
+      });
+    };
+    for (const pos of this.positions) halo(pos, 1);
+    for (const pos of this._backgroundDots)
+      halo(pos, 1 - FOG_FADE * pos.fog);
+    return points;
   }
 
   /** Glow points for the hovered navigation target / selection-bloom family.
@@ -1032,10 +1146,17 @@ export class CanvasView {
    * glow composits behind its own blob yet above deeper ones. */
   private _renderGlow(tracks: Track[]): void {
     const points = [
+      ...this.collectSelectionGlowPoints(tracks),
       ...this.collectSearchGlowPoints(),
       ...this.collectHoverGlowPoints(tracks),
     ];
     if (this.model.shows3d) {
+      // Building the occluder list is proportional to every rendered splat;
+      // skip it when there is no glow to draw (the common frame).
+      if (!points.length) {
+        this.glow.render([]);
+        return;
+      }
       this.glow.render(points, this._glowOccluders());
     } else {
       this.glow.render(points);
@@ -1219,6 +1340,7 @@ export class CanvasView {
       m.shows3d && m.scope?.shape === "sphere"
         ? this.scopeScreenCircle()
         : null;
+    const scopePositions = m.scopePositions;
     // Distance fog is a 3-D-only cue; the pan bias is one value for the frame.
     const fogBias = m.shows3d ? this._panBias() : 0;
     tracks.forEach((t, i) => {
@@ -1228,11 +1350,12 @@ export class CanvasView {
       }
       const pos = this._resolveTrackWPos(t);
       if (!pos) return;
+      const inScope = scopePositions.has(t.path);
       const { sx: rawSx, sy: rawSy, depth, scale } = this._trackScreen(pos);
       let sx = rawSx;
       let sy = rawSy;
       let ghost = 0;
-      if (wormholeCircle && !m.scopePositions.has(t.path)) {
+      if (wormholeCircle && !inScope) {
         const pushed = wormhole({ sx, sy }, wormholeCircle);
         sx = pushed.sx;
         sy = pushed.sy;
@@ -1253,7 +1376,7 @@ export class CanvasView {
       // selection keeps most of its strength (`SELECTION_FOG_SCALE`) so the
       // active colouring never washes out.
       const selected = m.selected.has(t.path);
-      const fog = m.scopePositions.has(t.path)
+      const fog = inScope
         ? 0
         : fogAmount(depth, fogBias) * (selected ? SELECTION_FOG_SCALE : 1);
       const reachable = ghost < 0.5 && fog < FOG_BACKGROUND;
@@ -1271,7 +1394,7 @@ export class CanvasView {
         if (cell) cell.push({ idx: i, sx, sy, depth });
         else this._hitGrid.set(key, [{ idx: i, sx, sy, depth }]);
       }
-      const crisp = m.selected.has(t.path) || this.hoveredIdx === i;
+      const crisp = selected || this.hoveredIdx === i;
       if (crisp && reachable) {
         this._crispDots.push({ sx, sy, idx: i, depth, scale });
       } else {
@@ -1282,7 +1405,7 @@ export class CanvasView {
         // to the second field pass (`_renderBlobs`); the fogged background is
         // its own blurred layer under everything sharp; everyone else merges
         // with the outer map.
-        if (wormholeCircle && m.scopePositions.has(t.path)) {
+        if (wormholeCircle && inScope) {
           this._scopeSpecs.push(spec);
         } else if (fog >= FOG_BACKGROUND) {
           this._fogSpecs.push(spec);
@@ -1471,7 +1594,13 @@ export class CanvasView {
     ctx.beginPath();
     ctx.arc(circle.cx, circle.cy, circle.r, 0, Math.PI * 2);
     ctx.clip();
-    const blurred = this.glassBlur > 0 && typeof ctx.filter === "string";
+    // While the user is actively resizing the sphere (X + scroll), the
+    // full-canvas self-blur every frame is the dominant cost; fall back to the
+    // flat tint for the duration of the gesture and restore the blur on settle.
+    const blurred =
+      this.glassBlur > 0 &&
+      typeof ctx.filter === "string" &&
+      !this.model.scopeResizing;
     if (blurred) {
       // The canvas bitmap is device-pixel sized and drawn under the dpr
       // transform, so a w×h dest copies it 1:1; the self-copy is what blurs.
@@ -1533,6 +1662,55 @@ export class CanvasView {
   }
 
   /* ── Hover glow pass (navigation targets + selection bloom) ── */
+
+  /**
+   * How strongly *track* belongs to the current map hover:
+   * `"full"` for the specifically hovered track (dot or row), `"weak"` for a
+   * category/bloom match, or `null` when not highlighted.
+   */
+  hoverHighlightLevel(track: Track): "full" | "weak" | null {
+    if (
+      (this.hoveredIdx >= 0 &&
+        this.model.tracks[this.hoveredIdx]?.path === track.path) ||
+      this.hoveredPath === track.path ||
+      (this.hoverTarget?.kind === "track" &&
+        this.hoverTarget.path === track.path)
+    ) {
+      return "full";
+    }
+    return this._inHoverGlow(track) ? "weak" : null;
+  }
+
+  /** True when *track* is part of the current map hover (dot, row or category target). */
+  matchesHoverHighlight(track: Track): boolean {
+    return this.hoverHighlightLevel(track) !== null;
+  }
+
+  /** Broadcast hover-highlight changes once per frame when the state actually changed. */
+  private _syncHoverHighlight(): void {
+    const target = this.hoverTarget;
+    if (target !== this._lastHoverTarget) {
+      this._lastHoverTarget = target;
+      this._lastHoverTargetKey = !target
+        ? ""
+        : target.kind === "paths"
+          ? `paths:${target.paths.length}:${target.paths[0] ?? ""}:${target.label ?? ""}:${target.color ?? ""}`
+          : JSON.stringify(target);
+    }
+    const key = [
+      this.hoveredIdx,
+      this.hoveredPath ?? "",
+      this._lastHoverTargetKey,
+      this.hoveredBloomTrack?.path ?? "",
+      this.model.colorMode,
+      this.model.folderPredictionsLoaded ? 1 : 0,
+      this.model.headColorConfident ? 1 : 0,
+      this.model.clusterAssignments.size,
+    ].join("\u0000");
+    if (key === this._hoverHighlightKey) return;
+    this._hoverHighlightKey = key;
+    this.onHoverHighlightChange?.();
+  }
 
   /** Tracks that get the halo: sidebar/card hover, or the hovered dot's bloom family. */
   private _inHoverGlow(track: Track): boolean {
@@ -1635,11 +1813,16 @@ export class CanvasView {
     fade = 1,
   ): void {
     const sel = this.model.selected.has(track.path);
-    const hov = this.hoveredIdx === idx;
+    const hov =
+      this.hoveredIdx === idx ||
+      this.hoveredPath === track.path ||
+      (this.hoverTarget?.kind === "track" &&
+        this.hoverTarget.path === track.path);
     // Glow mode: a NON-selected dot carrying a halo — the hovered dot, or a bloom
     // family member drawn crisp. It grows in *screen* px so the small halo and the
     // dot stay one unit at any perspective scale. Selection keeps its own look
-    // (yellow fill, white ring, no growth), so the two states never mix.
+    // (yellow fill, white ring, no growth), with a separate hover ring so a
+    // hovered selected dot is still legible.
     const glowing = !sel && (hov || this._inHoverGlow(track));
     const r = (sel ? DOT_R_SEL : DOT_R) * scale + (glowing ? GLOW_DOT_GROW : 0);
     const ctx = this.ctx;
@@ -1671,6 +1854,16 @@ export class CanvasView {
     ctx.fill();
 
     ctx.globalAlpha = 1;
+
+    // A selected dot's fill/white ring don't change on hover, so give it a
+    // separate outer target-glow ring — the same cue hover targets use.
+    if (sel && hov) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, r + HOVER_SELECTED_RING_GAP, 0, Math.PI * 2);
+      ctx.strokeStyle = TARGET_GLOW_COLOR;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
 
     // Selected dots keep the white outline they always had, so a track stays
     // legible against a merged blob. A glowing (non-selected) dot rings itself in
@@ -2133,6 +2326,21 @@ export class CanvasView {
   }
 
   /**
+   * Screen position plus the perspective scale at a cube coordinate. Orbit
+   * pivoting uses the scale to compensate ``vp.zoom`` so the pivot keeps its
+   * on-screen size as its depth changes.
+   */
+  projectWorld3DWithScale(
+    wx: number,
+    wy: number,
+    wz: number,
+  ): [number, number, number] {
+    const { rx, ry, scale } = this._viewFrame({ wx, wy, wz });
+    const [sx, sy] = this.w2s(rx, ry);
+    return [sx, sy, scale];
+  }
+
+  /**
    * World (cube) radius of a sphere centred at (cx,cy,cz) whose projected
    * screen radius is *px*: invert the perspective scale at the centre against
    * the viewport's pixels-per-world-unit. The exact inverse of the sphere
@@ -2153,8 +2361,15 @@ export class CanvasView {
    * drawn outline.
    */
   scopeScreenCircle(): { cx: number; cy: number; r: number } | null {
+    const inFrame = this._frameW > 0;
+    if (inFrame && this._frameScopeCircle !== undefined) {
+      return this._frameScopeCircle;
+    }
     const scope = this.model.scope;
-    if (!scope || scope.shape !== "sphere") return null;
+    if (!scope || scope.shape !== "sphere") {
+      if (inFrame) this._frameScopeCircle = null;
+      return null;
+    }
     const cz = scope.cz ?? 0.5;
     const { sx, sy } = this._trackScreen({ wx: scope.cx, wy: scope.cy, wz: cz });
     const { rx, ry, scale } = this._viewFrame({
@@ -2163,7 +2378,9 @@ export class CanvasView {
       wz: cz,
     });
     const [edgeX] = this.w2s(rx + scope.r * scale, ry);
-    return { cx: sx, cy: sy, r: Math.abs(edgeX - sx) };
+    const circle = { cx: sx, cy: sy, r: Math.abs(edgeX - sx) };
+    if (inFrame) this._frameScopeCircle = circle;
+    return circle;
   }
 
   /* ── Scope overlay ─────────────────────────────────────── */
@@ -2216,11 +2433,20 @@ export class CanvasView {
           const above = circle.cy - circle.r - 16 > 26;
           const tabCy = above ? circle.cy - circle.r - 16 : circle.cy + circle.r + 16;
           this.scopeTabs = this._drawTabs(
-            scopeLenses(),
+            scopeLenses(this.model.genreFullEnabled),
             scope.lensId,
             circle.cx,
             tabCy,
           );
+          if (this.model.scopeRefining) {
+            this._drawScopeRefiningPill(
+              circle.cx,
+              circle.cy,
+              circle.r,
+              circle.r,
+              above,
+            );
+          }
         }
       } else {
         // The region is world-space and w2s is non-uniform: it stretches the unit
@@ -2243,15 +2469,60 @@ export class CanvasView {
         const above = cy - ry - 16 > 26;
         const tabCy = above ? cy - ry - 16 : cy + ry + 16;
         this.scopeTabs = this._drawTabs(
-          scopeLenses(),
+          scopeLenses(this.model.genreFullEnabled),
           scope.lensId,
           cx,
           tabCy,
         );
+        if (this.model.scopeRefining) {
+          this._drawScopeRefiningPill(cx, cy, rx, ry, above);
+        }
       }
     }
     ctx.setLineDash([]);
     ctx.restore();
+  }
+
+  /**
+   * Non-blocking refinement progress attached to the open scope outline.
+   * Sits on the side opposite the lens tabs so the two never overlap, and keeps
+   * the spinner animating while ``model.scopeRefining`` is true.
+   */
+  private _drawScopeRefiningPill(
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    tabsAbove: boolean,
+  ): void {
+    const ctx = this.ctx;
+    const label = "Refining scope…";
+    const spinnerR = 5;
+    const gap = 6;
+    const padX = 9;
+    ctx.save();
+    ctx.font = "11px monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const w = padX * 2 + spinnerR * 2 + gap + ctx.measureText(label).width;
+    const h = 22;
+    const canvasW = this._frameW > 0 ? this._frameW : this.$canvas.clientWidth;
+    const canvasH = this._frameH > 0 ? this._frameH : this.$canvas.clientHeight;
+    const x = Math.max(4, Math.min(canvasW - w - 4, cx - w / 2));
+    const rawY = tabsAbove ? cy + ry + 16 : cy - ry - 16;
+    const y = Math.max(h / 2 + 4, Math.min(canvasH - h / 2 - 4, rawY));
+    this._roundRect(x, y - h / 2, w, h, 7);
+    ctx.fillStyle = tokenAlpha("--canvas-pill-bg", 0.9);
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = tokenAlpha("--canvas-scope", 0.45);
+    ctx.stroke();
+    this._drawSpinner(x + padX + spinnerR, y, spinnerR);
+    ctx.fillStyle = tokenAlpha("--canvas-pill-text", 0.95);
+    ctx.fillText(label, x + padX + spinnerR * 2 + gap, y + 0.5);
+    ctx.restore();
+    // Keep the spinner animating while the refinement is visible.
+    this.scheduleDraw();
   }
 
   /**
@@ -2541,6 +2812,7 @@ export class CanvasView {
 
   private _updateTooltip(tracks: Track[]): void {
     const pinned = this.inspect !== null;
+    const docked = pinned ? this._inspectDocked : this.hoveredPathDock;
     let track: Track | undefined;
     let anchor: { left: number; top: number } | null = null;
 
@@ -2551,27 +2823,31 @@ export class CanvasView {
         this.$tip.classList.add("hidden");
         return;
       }
-      // Follow the track: a tweened viewport move must carry the card with it,
-      // not leave it pinned to a stale screen position.
-      const idx = tracks.indexOf(track);
-      const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
-      if (pos) {
-        const r = this.$canvas.getBoundingClientRect();
-        anchor = { left: r.left + pos.sx, top: r.top + pos.sy };
-      } else {
-        anchor = this._pinPos;
+      if (!docked) {
+        // Follow the track: a tweened viewport move must carry the card with it,
+        // not leave it pinned to a stale screen position.
+        const idx = tracks.indexOf(track);
+        const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
+        if (pos) {
+          const r = this.$canvas.getBoundingClientRect();
+          anchor = { left: r.left + pos.sx, top: r.top + pos.sy };
+        } else {
+          anchor = this._pinPos;
+        }
       }
     } else if (this.hoveredPath) {
       // A search hit / Properties row hovered: show the same card a canvas hover
-      // would, anchored at the track's dot. No delay — the row is the hover.
+      // would. Playlist rows render it as a nested dock panel instead of at the dot.
       track = this.model.trackByPath(this.hoveredPath);
-      const idx = track ? tracks.indexOf(track) : -1;
-      const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
-      if (track && pos) {
-        const r = this.$canvas.getBoundingClientRect();
-        anchor = { left: r.left + pos.sx, top: r.top + pos.sy };
+      if (!docked) {
+        const idx = track ? tracks.indexOf(track) : -1;
+        const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
+        if (track && pos) {
+          const r = this.$canvas.getBoundingClientRect();
+          anchor = { left: r.left + pos.sx, top: r.top + pos.sy };
+        }
       }
-    } else if (this.hoveredIdx >= 0 && this.tipReady) {
+    } else if (this.hoveredIdx >= 0) {
       track = tracks[this.hoveredIdx];
       const pos = this.positions.find((p) => p.idx === this.hoveredIdx);
       if (track && pos) {
@@ -2580,7 +2856,7 @@ export class CanvasView {
       }
     }
 
-    if (!track || !anchor) {
+    if (!track || (!docked && !anchor)) {
       this.$tip.classList.add("hidden");
       this.$coords.classList.add("hidden");
       this._describeKey = "";
@@ -2595,10 +2871,23 @@ export class CanvasView {
     const describe = card.inspect?.describe ?? emptyDescribe("");
     if (card.key !== this._tipKey) {
       this._tipKey = card.key;
+      this._seekKey = card.seekKey;
       renderTooltip(this.$tip, card);
-      // The old target elements are gone; a stale hover would keep glowing.
-      this.hoverTarget = null;
+      // The old target elements are gone; a stale hover would keep glowing. An
+      // external row hover (search/Properties/playlist) owns its track glow.
+      if (
+        !(
+          this.hoveredPath &&
+          this.hoverTarget?.kind === "track" &&
+          this.hoverTarget.path === this.hoveredPath
+        )
+      ) {
+        this.hoverTarget = null;
+      }
       this._previewRow = null;
+    } else if (card.seekKey !== this._seekKey) {
+      this._seekKey = card.seekKey;
+      updateSeekbar(this.$tip, card.seek, card.activeSection);
     }
     // Playback advances far faster than the card key changes, so the seekbar fill,
     // playhead, and readout are moved directly each frame instead of rebuilding the
@@ -2613,18 +2902,32 @@ export class CanvasView {
       this._describeKey = panelKey;
       renderDescribePanel(this.$coords, describe, showPanel);
     }
+    this.$tip.classList.toggle("docked", docked);
     this.$tip.classList.toggle("pinned", pinned);
     this.$tip.classList.remove("hidden");
 
-    // Keep the card inside the viewport, preferring the right of the anchor.
-    let tx = anchor.left + 14;
-    if (tx + this.$tip.offsetWidth > window.innerWidth)
-      tx = anchor.left - this.$tip.offsetWidth - 14;
-    let ty = anchor.top - 10;
-    tx = Math.max(4, Math.min(tx, window.innerWidth - this.$tip.offsetWidth - 4));
-    ty = Math.max(4, Math.min(ty, window.innerHeight - this.$tip.offsetHeight - 4));
-    this.$tip.style.left = tx + "px";
-    this.$tip.style.top = ty + "px";
+    let tx: number;
+    let ty: number;
+    if (docked) {
+      // The dock lays the card out as the third nested panel; clear any stale
+      // fixed coordinates from an earlier dot-anchored card.
+      this.$tip.style.left = "";
+      this.$tip.style.top = "";
+      const rect = this.$tip.getBoundingClientRect();
+      tx = rect.left;
+      ty = rect.top;
+    } else {
+      // Keep the card inside the viewport, preferring the right of the anchor.
+      const a = anchor!;
+      tx = a.left + 14;
+      if (tx + this.$tip.offsetWidth > window.innerWidth)
+        tx = a.left - this.$tip.offsetWidth - 14;
+      ty = a.top - 10;
+      tx = Math.max(4, Math.min(tx, window.innerWidth - this.$tip.offsetWidth - 4));
+      ty = Math.max(4, Math.min(ty, window.innerHeight - this.$tip.offsetHeight - 4));
+      this.$tip.style.left = tx + "px";
+      this.$tip.style.top = ty + "px";
+    }
 
     if (showPanel) {
       let px = tx + this.$tip.offsetWidth + 8;
@@ -2640,16 +2943,36 @@ export class CanvasView {
     }
   }
 
+  /**
+   * Refresh the tooltip card from current model state without repainting the map.
+   * Preview metadata / seek ticks only change the card, so avoid a full canvas
+   * redraw (which flickers while streaming an uncached track).
+   */
+  refreshTooltip(): void {
+    this._updateTooltip(this.model.tracks);
+  }
+
   /* ── Inspect card (pinned, interactive) ──────────────────── */
 
-  /** Pin the hovered track's card open and make it interactive (Alt). */
-  pinInspect(): void {
-    if (this.inspect || this.hoveredIdx < 0 || !this.tipReady) return;
-    const track = this.model.tracks[this.hoveredIdx];
-    const pos = this.positions.find((p) => p.idx === this.hoveredIdx);
-    if (!track || !pos) return;
-    const r = this.$canvas.getBoundingClientRect();
-    this._pinPos = { left: r.left + pos.sx, top: r.top + pos.sy };
+  /** Pin a track's card open and make it interactive (Shift or a docked card click). */
+  pinInspect(path?: string, opts: { docked?: boolean } = {}): void {
+    if (this.inspect) return;
+    const docked = opts.docked ?? false;
+    const targetPath =
+      path ?? (this.hoveredIdx >= 0 ? this.model.tracks[this.hoveredIdx]?.path : null);
+    if (!targetPath) return;
+    const track = this.model.trackByPath(targetPath);
+    if (!track) return;
+    let pinPos: { left: number; top: number } | null = null;
+    if (!docked) {
+      const idx = this.model.tracks.indexOf(track);
+      const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
+      if (!pos) return;
+      const r = this.$canvas.getBoundingClientRect();
+      pinPos = { left: r.left + pos.sx, top: r.top + pos.sy };
+    }
+    this._pinPos = pinPos;
+    this._inspectDocked = docked;
     this.inspect = {
       path: track.path,
       busy: false,
@@ -2671,17 +2994,19 @@ export class CanvasView {
   unpinInspect(): boolean {
     if (!this.inspect) return false;
     this.inspect = null;
+    this._inspectDocked = false;
     this._pinPos = null;
     this._previewRow = null;
     this._tipKey = "";
     this.hoverTarget = null;
     this.$tip.classList.remove("pinned");
+    this.$tip.classList.remove("docked");
     this.$coords.classList.add("hidden");
     this.scheduleDraw();
     return true;
   }
 
-  /** Alt toggles the hovered track's inspect card; true when it closed. */
+  /** Shift toggles the hovered track's inspect card; true when it closed. */
   toggleInspect(): boolean {
     if (this.inspect) return this.unpinInspect();
     this.pinInspect();
@@ -2743,6 +3068,14 @@ export class CanvasView {
   /** Delegated click handling for the inspect card's buttons and result rows. */
   private _onTipClick(e: MouseEvent): void {
     const t = e.target as HTMLElement;
+    if (!this.inspect && this.hoveredPathDock && this.hoveredPath) {
+      e.preventDefault();
+      const path = this.hoveredPath;
+      this.hoveredPath = null;
+      this.hoveredPathDock = false;
+      this.pinInspect(path, { docked: true });
+      return;
+    }
     // A Describe-tab term is a search: clicking it runs the semantic query.
     const term = t.closest<HTMLElement>("[data-search-term]");
     if (term) {
@@ -2899,10 +3232,9 @@ export class CanvasView {
   }
 
   clearHover(): void {
-    clearTimeout(this.tipTimer);
-    this.tipReady = false;
     this.hoveredIdx = -1;
     this.hoveredPath = null;
+    this.hoveredPathDock = false;
     this.hoveredBloomTrack = null;
     // The pinned inspect card outlives the pointer leaving the canvas.
     if (!this.inspect) {

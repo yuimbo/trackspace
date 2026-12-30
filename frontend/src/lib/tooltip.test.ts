@@ -5,6 +5,7 @@ import {
   buildTooltip,
   renderDescribePanel,
   renderTooltip,
+  updateSeekbar,
   updateSeekProgress,
   type DescribeState,
   type InspectState,
@@ -120,38 +121,29 @@ describe("buildTooltip", () => {
     ]);
   });
 
-  it("groups the cluster with the genre-spanning flag", () => {
+  it("builds the genre group from the cluster assignment", () => {
     const m = new Model();
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Techno"]]);
-    m.trackStructure = new Map([["a.mp3", structure({ peak_start: 10, genre_spanning: true })]]);
 
     const card = buildTooltip(makeTrack(), m);
     expect(card.genre?.name).toBe("Techno");
     expect(card.genre?.color).toBeTruthy();
-    expect(card.genre?.spanning).toBe(true);
   });
 
-  it("has no genre group without a cluster or spanning flag", () => {
+  it("has no genre group without a cluster", () => {
     expect(buildTooltip(makeTrack(), new Model()).genre).toBeNull();
   });
 
-  it("still carries the spanning flag on a track with no cluster", () => {
+  it("has no genre group for an unclustered track even when spanning", () => {
     const m = new Model();
     m.trackStructure = new Map([["a.mp3", structure({ peak_start: 10, genre_spanning: true })]]);
     const card = buildTooltip(makeTrack(), m);
-    expect(card.genre).toEqual({
-      name: null,
-      color: null,
-      spanning: true,
-      target: null,
-    });
-    // The chip stays one short word; the sentence is the hover title.
+    expect(card.genre).toBeNull();
     expect(card.projectedNote).toBe("Loading…");
-    expect(card.projectedHint).toContain("Loading the head's predicted folders");
   });
 
-  it("explains every reason the head shows no projected folder", () => {
+  it("describes every reason the head shows no projected folder", () => {
     const m = new Model();
     const card = (track: Track) => buildTooltip(track, m);
 
@@ -160,12 +152,10 @@ describe("buildTooltip", () => {
     m.folderPredictionsLoaded = true;
     m.folderPredictionsAvailable = false;
     expect(card(inside).projectedNote).toBe("No head");
-    expect(card(inside).projectedHint).toContain("No trained folder head");
 
     // A track the supervised stage has not reached.
     m.folderPredictionsAvailable = true;
     expect(card(inside).projectedNote).toBe("Not analysed");
-    expect(card(inside).projectedHint).toContain("Not analysed yet");
 
     // The head keeps the track where it is: the folder still renders.
     m.folderPredictions = new Map([["a.mp3", ""]]);
@@ -179,7 +169,6 @@ describe("buildTooltip", () => {
     m.folderPredictionsLoaded = true;
     m.folderPredictionsAvailable = true;
     m.folderPredictions = new Map([["ext/a.mp3", "Root/House"]]);
-    m.folderPredictionMatches = new Set(["ext/a.mp3"]);
 
     const card = buildTooltip(
       makeTrack({ path: "ext/a.mp3", folder: "ext" }),
@@ -187,7 +176,6 @@ describe("buildTooltip", () => {
     );
     expect(card.projectedFolder).toBe("Root/House");
     expect(card.projectedNote).toBeNull();
-    expect(card.projectedHint).toContain("Root/House");
   });
 
   it("shows the head's projected folder even when it matches the track's", () => {
@@ -195,20 +183,12 @@ describe("buildTooltip", () => {
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Techno"]]);
     m.folderPredictions = new Map([["a.mp3", "Root/House"]]);
-    m.folderPredictionMatches = new Set(["a.mp3"]);
     m.folderPredictionsLoaded = true;
     m.folderPredictionsAvailable = true;
 
-    // Differs from the track's folder ("" here) → shown, marked confident.
+    // Differs from the track's folder ("" here) → shown.
     const differs = buildTooltip(makeTrack(), m);
     expect(differs.projectedFolder).toBe("Root/House");
-    expect(differs.projectedHint).not.toContain("low confidence");
-
-    // A weak match still shows the destination, just not as confident.
-    m.folderPredictionMatches = new Set();
-    const weak = buildTooltip(makeTrack(), m);
-    expect(weak.projectedFolder).toBe("Root/House");
-    expect(weak.projectedHint).toContain("low confidence");
 
     // Equal to the current folder → still shown, so the chip never hides a place.
     m.folderPredictions = new Map([["a.mp3", ""]]);
@@ -276,13 +256,15 @@ describe("buildTooltip", () => {
     expect(card.features[2]).toEqual({ label: "Energy", value: 0.75, readout: "0.75" });
   });
 
-  it("changes the cache key when the previewed section changes", () => {
+  it("changes only the seek key when the previewed section changes", () => {
     const m = new Model();
     m.trackStructure = new Map([["a.mp3", structure({ peak_start: 64 })]]);
-    const before = buildTooltip(makeTrack(), m).key;
+    const before = buildTooltip(makeTrack(), m);
     m.previewTrackPath = "a.mp3";
     m.previewSection = "drop";
-    expect(buildTooltip(makeTrack(), m).key).not.toBe(before);
+    const after = buildTooltip(makeTrack(), m);
+    expect(after.key).toBe(before.key);
+    expect(after.seekKey).not.toBe(before.seekKey);
   });
 
   it("has no inspect state for the plain hover card", () => {
@@ -388,7 +370,6 @@ describe("renderTooltip", () => {
           intro_end: 32,
           peak_start: 64,
           duration: 256,
-          genre_spanning: true,
         }),
       ],
     ]);
@@ -401,8 +382,6 @@ describe("renderTooltip", () => {
       "drop",
     );
     expect(host.querySelector(".tt-seek-marker[data-section='intro']")).not.toBeNull();
-    // The spanning flag is a pop-up footer, not a chip badge.
-    expect(host.querySelector(".tt-badge")).toBeNull();
     expect(host.querySelectorAll(".tt-stat-bar i").length).toBe(1);
     expect(host.querySelector(".tt-stat-value")?.textContent).toBe("0.50");
   });
@@ -422,10 +401,9 @@ describe("renderTooltip", () => {
     expect(host.querySelector<HTMLElement>(".tt-seek-fill")?.style.width).toBe("0%");
     expect(host.querySelector<HTMLElement>(".tt-seek-head")?.style.left).toBe("0%");
     expect(host.querySelector(".tt-seek-time")?.textContent).toBe("0:00 / 4:16");
-    // The hotkey hint floats beside the seekbar; its elaboration is the title.
+    // The hotkey hint floats beside the seekbar.
     const hint = host.querySelector<HTMLElement>(".tt-seek-hint");
     expect(hint?.textContent).toBe("W seek · M mute · M+scroll volume");
-    expect(hint?.title).toContain("M + scroll");
     // The markers stay visible, but nothing is auditioning so none is labelled.
     expect(host.querySelectorAll(".tt-seek-marker")).toHaveLength(2);
     expect(host.querySelector(".tt-seek-marker.active")).toBeNull();
@@ -473,6 +451,27 @@ describe("renderTooltip", () => {
     expect(label?.textContent).toBe("break 3:12");
     expect(label?.style.right).toBe("25%");
     expect(label?.style.left).toBe("");
+  });
+
+  it("updates preview markers in place without rebuilding the card", () => {
+    const m = new Model();
+    m.trackStructure = new Map([
+      ["a.mp3", structure({ peak_start: 64, break_start: 192, duration: 256 })],
+    ]);
+    const host = document.createElement("div");
+    const idle = buildTooltip(makeTrack(), m);
+    renderTooltip(host, idle);
+    const root = host.querySelector(".tt-card");
+    m.previewTrackPath = "a.mp3";
+    m.previewSection = "drop";
+    const playing = buildTooltip(makeTrack(), m);
+    expect(playing.key).toBe(idle.key);
+    updateSeekbar(host, playing.seek, playing.activeSection);
+    expect(host.querySelector(".tt-card")).toBe(root);
+    expect(host.querySelector(".tt-seek")?.classList.contains("tt-seek-inactive")).toBe(false);
+    expect(
+      host.querySelector(".tt-seek-marker.active")?.getAttribute("data-section"),
+    ).toBe("drop");
   });
 
   it("moves the seekbar fill, playhead, and readout without rebuilding the card", () => {
@@ -571,12 +570,12 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-title")?.textContent).toBe("Two");
   });
 
-  it("shows the hold-Alt hint on the plain card only, and previews result rows", () => {
+  it("shows the hold-Shift hint on the plain card only, and previews result rows", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" }), makeTrack({ path: "b.mp3" })]);
     const plain = document.createElement("div");
     renderTooltip(plain, buildTooltip(makeTrack({ path: "a.mp3" }), m));
-    expect(plain.querySelector(".tt-hint")?.textContent).toContain("⌥");
+    expect(plain.querySelector(".tt-hint")?.textContent).toContain("⇧");
     expect(plain.querySelectorAll("[data-preview]").length).toBe(0);
 
     const pinned = document.createElement("div");
@@ -613,7 +612,7 @@ describe("renderTooltip", () => {
     expect(host.querySelectorAll("[data-inspect-action]").length).toBe(0);
   });
 
-  it("renders card navigation targets with their hover hints", () => {
+  it("renders card navigation targets", () => {
     const m = new Model();
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Techno"]]);
@@ -644,7 +643,6 @@ describe("renderTooltip", () => {
       JSON.stringify({ kind: "folder", prefix: "House" }),
     );
     expect(folder.classList.contains("tt-target")).toBe(true);
-    expect(folder.title).toContain("S solo");
 
     expect(cluster.dataset.hoverTarget).toBe(
       JSON.stringify({ kind: "cluster", id: 3 }),
@@ -870,7 +868,7 @@ describe("renderTooltip", () => {
   });
 });
 
-/** A pinned inspect state for *path* (Alt-focusing the card). */
+/** A pinned inspect state for *path* (Shift-focusing the card). */
 function pinned(path = "a.mp3"): InspectState {
   return {
     path,
@@ -918,7 +916,7 @@ describe("genres list (pinned card)", () => {
     expect(host.querySelector(".tt-loc")).toBeNull();
   });
 
-  it("keeps the spanning and low-confidence notes on hover only", () => {
+  it("renders no browser title tooltips anywhere in the card", () => {
     const m = new Model();
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Techno"]]);
@@ -926,26 +924,25 @@ describe("genres list (pinned card)", () => {
       ["a.mp3", structure({ peak_start: 10, genre_spanning: true })],
     ]);
     m.folderPredictions = new Map([["a.mp3", "Root/House"]]);
-    m.folderPredictionMatches = new Set();
     const host = document.createElement("div");
-    renderTooltip(host, buildTooltip(makeTrack(), m, pinned()));
-    const chips = [...host.querySelectorAll<HTMLElement>(".tt-genres .chip")];
-    // Low confidence is the projected chip's hover title; spanning the cluster's.
-    expect(chips[1].title).toContain("low confidence");
-    expect(chips[2].title).toContain("dispersion");
-    // Neither is visible text, so the chips stay short.
-    expect(chips[1].textContent).not.toContain("low confidence");
-    expect(host.querySelector(".tt-genre-foot")).toBeNull();
+    renderTooltip(
+      host,
+      buildTooltip(
+        makeTrack({ bpm: 128, musical_key: "Am" }),
+        m,
+        pinned(),
+      ),
+    );
+    expect(host.querySelector("[title]")).toBeNull();
   });
 
-  it("explains the missing projected folder in the hover title", () => {
+  it("shows a short note when the projected folder is missing", () => {
     const host = document.createElement("div");
     renderTooltip(host, buildTooltip(makeTrack(), new Model(), pinned()));
     const chips = [...host.querySelectorAll<HTMLElement>(".tt-genres .chip")];
     expect(chips).toHaveLength(3);
-    // The projected row reads one short word; the sentence is its hover title.
+    // The projected row reads one short word.
     expect(chips[1].textContent).toContain("Loading…");
-    expect(chips[1].title).toContain("Loading the head's predicted folders");
     // …while the cluster row still reads an em dash when there is none.
     expect(chips[2].textContent).toContain("—");
   });
@@ -974,14 +971,16 @@ describe("renderDescribePanel", () => {
     const row = terms?.querySelector<HTMLElement>(".tt-describe-row");
     expect(row?.textContent).toBe("a techno track");
     expect(row?.dataset.searchTerm).toBe("a techno track");
+    expect(host.querySelector("[title]")).toBeNull();
     // Coordinates: a bipolar row, leaning pole highlighted at its percentile.
     const poles = [
       ...(coords?.querySelectorAll<HTMLElement>(".tt-coord-pole") ?? []),
     ];
     expect(poles.map((p) => p.textContent)).toEqual(["dark", "bright"]);
     expect(poles[0].classList.contains("lean")).toBe(true);
+    // The positive pole is on the left, so the 98th-percentile marker sits at 2%.
     expect(coords?.querySelector<HTMLElement>(".tt-coord-marker")?.style.left).toBe(
-      "98%",
+      "2%",
     );
   });
 

@@ -6,7 +6,7 @@ const views: SearchView[] = [];
 
 function makeView(): { view: SearchView; input: HTMLInputElement } {
   const section = document.createElement("section");
-  section.className = "search-modal hidden";
+  section.id = "search-panel";
   section.innerHTML =
     '<input id="search-input" type="search" /><div id="search-results"></div>';
   document.body.appendChild(section);
@@ -95,7 +95,7 @@ describe("SearchView live search", () => {
     expect(view.isOpen()).toBe(false);
   });
 
-  it("commits on Enter: searches and asks the popup to close", () => {
+  it("commits on Enter: searches and releases focus to the map", () => {
     const { view, input } = makeView();
     const onSearch = vi.fn();
     const onCommit = vi.fn();
@@ -123,15 +123,6 @@ describe("SearchView live search", () => {
     expect(onCommit).toHaveBeenCalledTimes(1);
   });
 
-  it("closes without clearing when the backdrop is clicked", () => {
-    const { view } = makeView();
-    const onCommit = vi.fn();
-    view.onCommit = onCommit;
-    view.open();
-    view.$el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    expect(onCommit).toHaveBeenCalledTimes(1);
-  });
-
   it("keeps the busy row across a results render while still searching", () => {
     const { view } = makeView();
     view.setBusy(true);
@@ -147,26 +138,117 @@ describe("SearchView live search", () => {
     expect(view.$el.querySelector(".search-busy")).toBeNull();
   });
 
-  it("dismisses on document capture Esc even when focus left the input", () => {
+  it("stays non-modal: Esc outside the input does not clear the search", () => {
     const { view, input } = makeView();
-    const onActiveChange = vi.fn();
     const onSearch = vi.fn();
-    const outside = vi.fn();
-    view.onActiveChange = onActiveChange;
     view.onSearch = onSearch;
     view.open();
     input.value = "techno";
-    // Another bubble-phase listener must not see Esc when the popup closes.
-    document.addEventListener("keydown", outside);
     document.body.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
     );
+    expect(view.isOpen()).toBe(true);
+    expect(input.value).toBe("techno");
+    expect(onSearch).not.toHaveBeenCalled();
+  });
+
+  it("does not leak Esc from the input to the map", () => {
+    const { view, input } = makeView();
+    const onSearch = vi.fn();
+    const outside = vi.fn();
+    view.onSearch = onSearch;
+    view.open();
+    input.value = "techno";
+    document.addEventListener("keydown", outside);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
     document.removeEventListener("keydown", outside);
-    expect(view.isOpen()).toBe(false);
-    expect(input.value).toBe("");
     expect(onSearch).toHaveBeenLastCalledWith("");
-    expect(onActiveChange).toHaveBeenLastCalledWith(false);
     expect(outside).not.toHaveBeenCalled();
+  });
+
+  it("clears the query box when the live search is cleared", () => {
+    const { view, input } = makeView();
+    input.value = "techno";
+    view.clear();
+    expect(input.value).toBe("");
+  });
+
+  it("distinguishes text and semantic results in the source column", () => {
+    const { view, input } = makeView();
+    input.value = "ambient";
+    view.renderResults(
+      [
+        { path: "a.mp3", score: 1, source: "text" },
+        { path: "b.mp3", score: 0.6 },
+        { path: "c.mp3", score: 0.8, source: "both" },
+      ],
+      { searched: 3, totalTracks: 3 },
+    );
+    const head = view.$el.querySelector(".search-results-head");
+    expect(head?.textContent?.toLowerCase()).toContain("source");
+    const rows = [...document.querySelectorAll<HTMLElement>(".search-result-row")];
+    expect(
+      rows.map((r) => r.querySelector(".search-result-source")?.textContent),
+    ).toEqual(["text", "similar", "both"]);
+    expect(
+      rows[0].querySelector(".search-result-source")?.classList.contains("source-text"),
+    ).toBe(true);
+    expect(
+      rows[1].querySelector(".search-result-source")?.classList.contains("source-semantic"),
+    ).toBe(true);
+    expect(
+      rows[2].querySelector(".search-result-source")?.classList.contains("source-both"),
+    ).toBe(true);
+  });
+
+  it("highlights matching metadata substrings in result rows", () => {
+    const { view, input } = makeView();
+    view.model.setAllTracks([
+      {
+        path: "a.mp3",
+        filename: "a.mp3",
+        folder: "GENRES/Deep House",
+        tags: {},
+        artist: "The Artist",
+        title: "Beyoncé Cabaret",
+      },
+      {
+        path: "b.mp3",
+        filename: "b.mp3",
+        folder: "GENRES/Deep House",
+        tags: {},
+        artist: "Someone",
+        title: "Unrelated",
+      },
+    ]);
+    input.value = "beyonce deep";
+    view.renderResults(
+      [
+        {
+          path: "a.mp3",
+          score: 1,
+          source: "text",
+          match: { field: "title", value: "Beyoncé Cabaret" },
+        },
+        {
+          path: "b.mp3",
+          score: 0.6,
+          source: "text",
+          match: { field: "folder", value: "GENRES/Deep House" },
+        },
+      ],
+      { searched: 2, totalTracks: 2 },
+    );
+    const rows = [...document.querySelectorAll<HTMLElement>(".search-result-row")];
+    expect(rows.every((r) => r.querySelector("[title]") === null)).toBe(true);
+    expect(rows[0].querySelector(".search-result-primary mark")?.textContent).toBe(
+      "Beyoncé",
+    );
+    expect(rows[1].querySelector(".search-result-context mark")?.textContent).toBe(
+      "Deep",
+    );
   });
 
   it("moves through results with arrows and commits the active one on Enter", () => {

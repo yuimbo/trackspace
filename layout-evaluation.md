@@ -702,8 +702,21 @@ historical configuration the weighted prepare dominated: **32.584 s** of a
 excluding the HTTP/queue/2-D-reference overhead above. Production's centroid
 prepare is cheaper (see `audio_pipeline.md` → *Projection methods*); no current
 full-scope cold centroid prepare is recorded in that artifact, so do not quote
-32.584 s as today's production cost. The 2-D full-data level resolves to FFT
-above 10k rows (coarse levels stay BH); 3-D pins BH.
+32.584 s as today's production cost. For current engine selection see
+`audio_pipeline.md` → *Projection methods*.
+
+**2-D crossover check (recipe 15).** On the seeded `--limit 7153` cohort
+(7,151 eligible, centroid basis), compare forced Barnes-Hut to production on
+the same PCA50 matrix, in ABBA order. Mean fit seconds exclude preparation
+and PCA. Recall samples 512 rows and Spearman uses 8,192 pairs (seed 42).
+
+| Recipe | Fit s | Recall@10 | Recall@100 | Broad Spearman |
+| --- | --- | --- | --- | --- |
+| `genre_full` | 7.36 → 4.35 | .5205 → .5221 | .4876 → .4916 | .8338 → .8331 |
+| `default` | 7.25 → 3.91 | .5145 → .5068 | .4806 → .4705 | .8058 → .8194 |
+
+Use `centroids` for production inputs: the benchmark's `native` and `bh`
+cases use the full folder basis. The crossover is hardware-dependent.
 
 The server serves the same directory it stores eval artifacts in:
 `<data-dir>/layout-evaluation` (default `data/layout-evaluation`). Keep the

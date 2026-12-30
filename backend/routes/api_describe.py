@@ -23,10 +23,17 @@ from flask import Blueprint, jsonify, request
 from backend.embeddings.clap_describe import (
     AxisDirections,
     PromptBank,
+    centroid_vector,
     coordinates,
     rank_descriptions,
 )
-from backend.services.request_validation import opt_int, require_str
+from backend.services.request_validation import (
+    ApiValidationError,
+    opt_int,
+    parse_json_body,
+    require_str,
+    require_str_list,
+)
 
 log = logging.getLogger(__name__)
 
@@ -35,22 +42,37 @@ MAX_LIMIT = 20
 DEFAULT_COORDINATES = 6
 MAX_COORDINATES = 12
 MAX_PATH_LEN = 1024
+MAX_SELECTION_PATHS = 20000
 #: Cosine floor for a phrase to be worth showing. Below this the match is noise,
 #: so the list is short rather than padded; the top phrase is always kept, so a
 #: track with only weak matches still shows its best one.
 MIN_SIMILARITY = 0.35
 
 
-def _audio_vector(feature_cache: Any, fp: str, version: int) -> np.ndarray | None:
-    """The track's pooled CLAP vector, falling back to its segment mean."""
-    row = feature_cache.get_all("clap", [fp], version=version).get(fp)
-    if row is not None and getattr(row, "size", 0):
-        return np.asarray(row, dtype=np.float32).reshape(-1)
-    seg = feature_cache.get_all("clap_segments", [fp], version=version).get(fp)
-    if seg is not None and getattr(seg, "size", 0):
-        mat = np.asarray(seg, dtype=np.float32)
-        return mat.reshape(-1) if mat.ndim == 1 else mat.mean(axis=0)
-    return None
+def _audio_vectors(
+    feature_cache: Any, fps: list[str], version: int
+) -> dict[str, np.ndarray]:
+    """Pooled CLAP vectors for *fps*, falling back to each track's segment mean."""
+    wanted = list(dict.fromkeys(fp for fp in fps if fp))
+    if not wanted:
+        return {}
+    pooled = feature_cache.get_all("clap", wanted, version=version)
+    out: dict[str, np.ndarray] = {}
+    missing: list[str] = []
+    for fp in wanted:
+        row = pooled.get(fp)
+        if row is not None and getattr(row, "size", 0):
+            out[fp] = np.asarray(row, dtype=np.float32).reshape(-1)
+        else:
+            missing.append(fp)
+    if missing:
+        segments = feature_cache.get_all("clap_segments", missing, version=version)
+        for fp in missing:
+            seg = segments.get(fp)
+            if seg is not None and getattr(seg, "size", 0):
+                mat = np.asarray(seg, dtype=np.float32)
+                out[fp] = mat.reshape(-1) if mat.ndim == 1 else mat.mean(axis=0)
+    return out
 
 
 def create_api_describe_blueprint(
@@ -67,10 +89,29 @@ def create_api_describe_blueprint(
     prompt_bank = bank or PromptBank()
     axes = axis_directions or AxisDirections()
 
-    @bp.route("/api/tracks/describe")
+    @bp.route("/api/tracks/describe", methods=["GET", "POST"])
     def api_describe():
-        path = require_str(request.args, "path", max_len=MAX_PATH_LEN).strip()
-        limit = opt_int(request.args, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
+        selection = request.method == "POST"
+        paths: list[str] = []
+        if selection:
+            data = parse_json_body()
+            raw_paths = require_str_list(
+                data, "paths", max_items=MAX_SELECTION_PATHS
+            )
+            for p in raw_paths:
+                if len(p) > MAX_PATH_LEN:
+                    raise ApiValidationError(
+                        f"field 'paths' item is too long (max {MAX_PATH_LEN})"
+                    )
+            paths = list(dict.fromkeys(p.strip() for p in raw_paths if p.strip()))
+            if not paths:
+                raise ApiValidationError("field 'paths' must not be empty")
+            limit = opt_int(data, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
+            path = ""
+        else:
+            path = require_str(request.args, "path", max_len=MAX_PATH_LEN).strip()
+            limit = opt_int(request.args, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
+            paths = [path]
         assert limit is not None  # a default was supplied
 
         # Never load the model from a request: ``--no-clap`` must stay a no-op.
@@ -81,23 +122,47 @@ def create_api_describe_blueprint(
             )
             return jsonify({"ok": False, "error": error}), 503
 
-        try:
-            abs_path = resolve_virtual_path(path)
-            info = cached_read_all(abs_path) if abs_path else {}
-        except Exception:
-            info = {}
-        fp = info.get("fingerprint")
-        if not isinstance(fp, str) or not fp:
-            return jsonify({"ok": False, "error": "Unknown track"}), 404
+        fps: list[str] = []
+        for p in paths:
+            try:
+                abs_path = resolve_virtual_path(p)
+                info = cached_read_all(abs_path) if abs_path else {}
+            except Exception:
+                info = {}
+            fp = info.get("fingerprint")
+            if isinstance(fp, str) and fp:
+                fps.append(fp)
+        vectors = _audio_vectors(feature_cache, fps, embedding_version)
 
-        audio = _audio_vector(feature_cache, fp, embedding_version)
-        if audio is None:
-            return (
-                jsonify(
-                    {"ok": False, "error": "This track has no cached CLAP embedding"}
-                ),
-                404,
-            )
+        if selection:
+            ordered = [vectors[fp] for fp in dict.fromkeys(fps) if fp in vectors]
+            if not ordered:
+                return jsonify(
+                    {
+                        "ok": True,
+                        "results": [],
+                        "coordinates": [],
+                        "described": 0,
+                        "total_tracks": len(paths),
+                        "n_descriptions": len(prompt_bank.prompts),
+                    }
+                )
+            audio = centroid_vector(ordered)
+        else:
+            fp = fps[0] if fps else None
+            if fp is None:
+                return jsonify({"ok": False, "error": "Unknown track"}), 404
+            audio = vectors.get(fp)
+            if audio is None:
+                return (
+                    jsonify(
+                        {
+                            "ok": False,
+                            "error": "This track has no cached CLAP embedding",
+                        }
+                    ),
+                    404,
+                )
 
         matrix = prompt_bank.matrix(clap_mod.generate_text_embeddings)
         if matrix is None:
@@ -116,14 +181,17 @@ def create_api_describe_blueprint(
             if dirs is not None
             else []
         )
-        return jsonify(
-            {
-                "ok": True,
-                "path": path,
-                "results": results,
-                "coordinates": coords,
-                "n_descriptions": len(prompt_bank.prompts),
-            }
-        )
+        body: dict[str, Any] = {
+            "ok": True,
+            "results": results,
+            "coordinates": coords,
+            "n_descriptions": len(prompt_bank.prompts),
+        }
+        if selection:
+            body["described"] = len(ordered)
+            body["total_tracks"] = len(paths)
+        else:
+            body["path"] = path
+        return jsonify(body)
 
     return bp

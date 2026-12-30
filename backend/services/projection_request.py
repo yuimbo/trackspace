@@ -16,6 +16,8 @@ from backend.embeddings.projection_config import (
     FROZEN_SOURCE_WEIGHTS,
     FROZEN_SOURCES,
     GENRE_FULL_SOURCES,
+    MAIN_TSNE_PERPLEXITY_CAP,
+    MAIN_TSNE_PERPLEXITY_FLOOR,
     OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
     OPENTSNE_COARSE_ITERATION_BUDGET,
     OPENTSNE_FINAL_EXAGGERATION,
@@ -362,7 +364,10 @@ def projection_settings_payload(
             ),
         },
         "final_perplexity": {
-            "rule": "min(30, max(5, (n - 1) / 3))",
+            "rule": (
+                f"min({MAIN_TSNE_PERPLEXITY_CAP:g}, "
+                f"max({MAIN_TSNE_PERPLEXITY_FLOOR:g}, (n - 1) / 3))"
+            ),
             "resolved": None,
             "note": "depends on the runtime track count; settings never scans",
         },

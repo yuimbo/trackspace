@@ -57,6 +57,7 @@ from .semantic_weighting import (
     _semantic_basis_param_key,
     validate_folder_basis_mode,
 )
+from .source_normalization import get_source_transform
 
 log = logging.getLogger(__name__)
 
@@ -509,13 +510,17 @@ def _get_prepared_source_row(
     feature_cache=None,
     *,
     source_version: int | None = None,
+    source_transform=None,
 ) -> np.ndarray:
     """Return one track row for *source* with the same preprocessing as composite gather.
 
     Every source is L2-normalised so a high-dimensional block (768-D MAEST)
     cannot dominate a low-dimensional one (14-D rhythm) through sheer length.
     Relative influence is then set explicitly by the per-source weights applied
-    in :func:`_gather_composite_vecs`, not by dimensionality.
+    in :func:`_gather_composite_vecs`, not by dimensionality. When a frozen
+    reference *source_transform* is available (see ``source_normalization``) the
+    row is centered and dispersion-scaled first so weights are comparable across
+    sources.
 
     ``source_version`` is the already-snapped cache version for *source*; when
     omitted it is resolved here (the direct-call path).
@@ -557,13 +562,18 @@ def _get_prepared_source_row(
             raise ValueError(f"unknown source {source!r}") from None
 
     key = (source, fp, source_version)
+    if source_transform is not None:
+        key = key + (source_transform.token(),)
     hit = _source_row_cache_get(key)
     if hit is not None:
         return hit
-    n = float(np.linalg.norm(raw))
-    if n < 1e-9:
-        n = 1.0
-    v = (raw / n).astype(np.float32)
+    if source_transform is not None:
+        v = source_transform.apply(raw)
+    else:
+        n = float(np.linalg.norm(raw))
+        if n < 1e-9:
+            n = 1.0
+        v = (raw / n).astype(np.float32)
     _source_row_cache_put(key, v)
     return v
 
@@ -670,6 +680,26 @@ def _gather_composite_vecs(
     versions_token = _source_versions_token(
         feature_cache, supervised_version=supervised_version, sources=sources
     )
+    # Resolve (and on first use fit) the frozen per-source transforms before
+    # building the config token: a transform change must fork the composite and
+    # fit caches just like a source version bump.
+    transforms = {}
+    for s in sources:
+        smap = source_maps.get(s, {})
+        if not smap:
+            continue
+        weight = float(weights.get(s, 1.0)) if weights else 1.0
+        if weight <= 0.0:
+            continue
+        transforms[s] = get_source_transform(
+            s, source_versions[s], fp_order, smap, feature_cache
+        )
+    transform_tokens = [
+        f"{s}:{t.token()}" for s, t in transforms.items() if t is not None
+    ]
+    if transform_tokens:
+        versions_token = f"{versions_token}|{','.join(transform_tokens)}"
+
     comp_key = _composite_param_key(
         paths, sources, mask, blend, weights, versions_token
     )
@@ -702,6 +732,7 @@ def _gather_composite_vecs(
         if dim <= 0:
             continue
         zero = np.zeros(dim, dtype=np.float32)
+        transform = transforms.get(s)
         rows = []
         for fp in fp_order:
             raw = smap.get(fp)
@@ -712,6 +743,7 @@ def _gather_composite_vecs(
                     _get_prepared_source_row(
                         s, fp, raw, mask, blend, feature_cache,
                         source_version=source_versions[s],
+                        source_transform=transform,
                     )
                 )
         block = np.stack(rows, axis=0)
@@ -774,6 +806,7 @@ def prepare_projection_input(
     folder_depth_boost: float = 1.5,
     folder_basis_mode: str = "full",
     apply_semantic: bool = True,
+    semantic_context_infos: list[dict] | None = None,
 ) -> ProjectionInput:
     """Gather the composite matrix and apply any semantic weighting.
 
@@ -809,9 +842,26 @@ def prepare_projection_input(
     is nothing meaningful to project or re-weight.
     """
     validate_folder_basis_mode(folder_basis_mode)
-    paths, mat, clap_dim, clap_col_lo, comp_key, comp_config, spans = (
-        _gather_composite_vecs(
-            track_infos,
+    basis_paths: list[str] | None = None
+    basis_mat: np.ndarray | None = None
+    if (
+        semantic_context_infos is not None
+        and semantic_context_infos is not track_infos
+    ):
+        # Scope refinement: gather/weight the library context exactly as the main
+        # map does, then slice the requested subset rows out of it. This reuses
+        # the same global semantic basis (folder directions) and column layout
+        # instead of rebuilding unstable directions from the small subset.
+        (
+            ctx_paths,
+            ctx_mat,
+            clap_dim,
+            clap_col_lo,
+            _ctx_comp_key,
+            comp_config,
+            spans,
+        ) = _gather_composite_vecs(
+            semantic_context_infos,
             feature_cache,
             sources=sources,
             feature_mask=feature_mask,
@@ -819,7 +869,38 @@ def prepare_projection_input(
             source_weights=source_weights,
             required_sources=required_sources,
         )
-    )
+        ctx_index = {p: i for i, p in enumerate(ctx_paths)}
+        paths: list[str] = []
+        keep: list[int] = []
+        seen: set[str] = set()
+        for t in track_infos:
+            p = t.get("path")
+            idx = ctx_index.get(p) if p is not None else None
+            if idx is None or p in seen:
+                continue
+            seen.add(p)
+            paths.append(p)
+            keep.append(idx)
+        if keep:
+            mat = ctx_mat[keep]
+        else:
+            width = ctx_mat.shape[1] if ctx_mat.ndim == 2 else 0
+            mat = np.empty((0, width), dtype=np.float32)
+        comp_key = f"{track_set_key(paths)}|{comp_config}"
+        basis_paths = ctx_paths
+        basis_mat = ctx_mat
+    else:
+        paths, mat, clap_dim, clap_col_lo, comp_key, comp_config, spans = (
+            _gather_composite_vecs(
+                track_infos,
+                feature_cache,
+                sources=sources,
+                feature_mask=feature_mask,
+                features_blend=features_blend,
+                source_weights=source_weights,
+                required_sources=required_sources,
+            )
+        )
 
     if len(paths) < 2 or mat.shape[0] < 2:
         return ProjectionInput(
@@ -827,11 +908,13 @@ def prepare_projection_input(
             mat, comp_config,
         )
 
+    basis_source_paths = basis_paths if basis_paths is not None else paths
+    basis_source_mat = basis_mat if basis_mat is not None else mat
     if scale_folders:
         folder_seeds = (
             list(context_folders)
             if context_folders
-            else _folder_seeds_from_track_paths(paths)
+            else _folder_seeds_from_track_paths(basis_source_paths)
         )
     else:
         folder_seeds = None
@@ -861,7 +944,12 @@ def prepare_projection_input(
             clap_hi = clap_col_lo + clap_dim
             tags_for_weight = context_tags if clap_dim > 0 else None
             T_n, exp = _build_semantic_basis(
-                mat, paths, tags_for_weight, folder_seeds, clap_col_lo, clap_hi,
+                basis_source_mat,
+                basis_source_paths,
+                tags_for_weight,
+                folder_seeds,
+                clap_col_lo,
+                clap_hi,
                 folder_basis_mode,
             )
             _tier_cache_put(
@@ -1105,6 +1193,9 @@ def compute_projection(
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
     gauge_scope: str | None = None,
+    fit_key_suffix: str | None = None,
+    semantic_context_infos: list[dict] | None = None,
+    local_focus: bool = False,
 ) -> list[dict] | tuple[list[dict], dict[str, np.ndarray]]:
     if layout_revision and method == "tsne":
         hit = revision_layout_cached(
@@ -1181,7 +1272,14 @@ def compute_projection(
             # it is not loaded the only possible weighting is model-free folder
             # directions, which are cheap and kept for consistency.
             apply_semantic=(method != "pca") or not is_model_ready(),
+            semantic_context_infos=semantic_context_infos,
         )
+        # An isolated fit (a refined scope subset) must never reuse or evict the
+        # library's per-config fit: namespace its fit key and keep it in-memory
+        # only (the revision-keyed layout cache owns repeat requests).
+        isolated_fit = bool(fit_key_suffix)
+        if fit_key_suffix:
+            inp.tsne_config = f"{inp.tsne_config}|fit={fit_key_suffix}"
         # `mat.shape[0] < 2` guards the degenerate all-zero-weight case, where
         # every block is dropped. The HTTP routes reject that vector before
         # reaching here; this keeps the function safe regardless.
@@ -1204,12 +1302,13 @@ def compute_projection(
                 inp.mat_proj,
                 paths=inp.paths,
                 config_key=inp.tsne_config,
-                cache_fit=cache_fit,
+                cache_fit=cache_fit and not isolated_fit,
                 feature_cache=feature_cache,
                 dims=dims,
                 tsne_n_iter=eff_n_iter,
                 tsne_early_exaggeration_iter=eff_early,
                 tsne_key_suffix=tsne_suffix,
+                local_focus=local_focus,
             )
 
         # Normalise per axis *before* gauging a 2-D layout so the orientation fit

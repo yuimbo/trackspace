@@ -6,6 +6,7 @@ import {
   type SearchResponse,
 } from "./search-coordinator";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
+import type { SearchResult } from "../components/search-view";
 
 // ─── Fakes ───────────────────────────────────────────────────
 
@@ -111,11 +112,13 @@ describe("SearchCoordinator", () => {
     expect(setField).toHaveBeenCalledWith(null);
   });
 
-  it("publishes the landmark field from the response", async () => {
-    const field = [{ path: "a.mp3", score: 0.7 }];
-    const { coord, setField } = makeHarness(async () => ({ ...HITS, field }));
+  it("publishes the matched result paths + scores as map highlights", async () => {
+    const { coord, setField } = makeHarness(async () => HITS);
     await coord.search("x");
-    expect(setField).toHaveBeenCalledWith(field);
+    expect(setField).toHaveBeenCalledWith([
+      { path: "b.mp3", score: 0.9 },
+      { path: "a.mp3", score: 0.5 },
+    ]);
   });
 
   it("clears the canvas field when the fetch fails", async () => {
@@ -273,5 +276,63 @@ describe("SearchCoordinator", () => {
     expect(setField).toHaveBeenCalledWith(null);
     expect(setResults).toHaveBeenCalledWith(null);
     expect(view.clear).toHaveBeenCalled();
+  });
+
+  it("merges metadata text hits with semantic hits", async () => {
+    const { coord, model, view, setResults } = makeHarness(async () => ({
+      ok: true,
+      results: [{ path: "b.mp3", score: 0.4 }],
+      searched: 2,
+      total_tracks: 2,
+    }));
+    model.setAllTracks([
+      makeTrack({
+        path: "a.mp3",
+        title: "Café Cabaret",
+        artist: "Solomun",
+      }),
+      makeTrack({ path: "b.mp3", title: "Other" }),
+    ]);
+    await coord.search("cafe solomun");
+    const results = view.renderResults.mock.calls[0][0] as SearchResult[];
+    expect(results.map((r) => r.path)).toEqual(["a.mp3", "b.mp3"]);
+    expect(results[0]).toMatchObject({
+      path: "a.mp3",
+      source: "text",
+      match: { field: "title" },
+    });
+    expect(results[1]).toMatchObject({ path: "b.mp3", score: 0.4 });
+    expect(setResults).toHaveBeenCalledWith(["a.mp3", "b.mp3"]);
+  });
+
+  it("marks a hit found by both text and semantics", async () => {
+    const { coord, model, view } = makeHarness(async () => HITS);
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3", title: "Ambient Light" }),
+      makeTrack({ path: "b.mp3", title: "Other" }),
+    ]);
+    await coord.search("ambient");
+    const results = view.renderResults.mock.calls[0][0] as SearchResult[];
+    expect(results.find((r) => r.path === "a.mp3")).toMatchObject({
+      source: "both",
+      match: { field: "title" },
+    });
+  });
+
+  it("keeps metadata matches when semantic ranking fails", async () => {
+    const { coord, model, view, viewMods, setField } = makeHarness(async () => {
+      throw new Error("CLAP model is still loading");
+    });
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3", title: "Ambient Light" }),
+      makeTrack({ path: "b.mp3", title: "Other" }),
+    ]);
+    await coord.search("ambient");
+    expect([...model.selected]).toEqual(["a.mp3"]);
+    expect(setField).toHaveBeenCalledWith([{ path: "a.mp3", score: expect.any(Number) }]);
+    expect(viewMods.stack[0]).toMatchObject({ kind: "search", label: "ambient" });
+    const [results, meta] = view.renderResults.mock.calls[0];
+    expect(results[0].path).toBe("a.mp3");
+    expect(meta.note).toContain("CLAP model is still loading");
   });
 });

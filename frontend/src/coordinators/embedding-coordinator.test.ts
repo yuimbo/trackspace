@@ -6,7 +6,12 @@ import {
   type Track,
   type ViewModifier,
 } from "../model";
-import { EmbeddingCoordinator, lerpPos } from "./embedding-coordinator";
+import {
+  EmbeddingCoordinator,
+  lerpPos,
+  SCOPE_OPEN_SCALE,
+} from "./embedding-coordinator";
+import { SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 
 // ─── Fakes ───────────────────────────────────────────────────
@@ -195,7 +200,7 @@ function makeHarness(
     viewMods: viewMods.sink,
     renderProjectionSettings,
   });
-  const fetchSpy = vi.fn((input: RequestInfo | URL) =>
+  const fetchSpy = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
     Promise.resolve(jsonResponse(routes(String(input)))),
   );
   vi.stubGlobal("fetch", fetchSpy);
@@ -1653,6 +1658,26 @@ describe("EmbeddingCoordinator scopes", () => {
     ]);
   }
 
+  it("honours explicit lasso membership even when other tracks sit in the bounds", async () => {
+    const { model, coord } = makeHarness();
+    threeTracks(model);
+    // Both near and far sit inside the box, but only near was lassoed.
+    await coord.openScope(
+      {
+        shape: "box",
+        cx: 0.5,
+        cy: 0.5,
+        r: 0.1,
+        rx: 0.1,
+        ry: 0.1,
+        lensId: "",
+        members: new Set(["near.mp3"]),
+      },
+      "camelot",
+    );
+    expect([...model.scopePositions.keys()]).toEqual(["near.mp3"]);
+  });
+
   it("lays out only the in-scope tracks with the scope lens", async () => {
     const { model, coord } = makeHarness();
     threeTracks(model);
@@ -1661,15 +1686,15 @@ describe("EmbeddingCoordinator scopes", () => {
     expect(model.scopePositions.has("near.mp3")).toBe(true);
     expect(model.scopePositions.has("far.mp3")).toBe(true);
     expect(model.scopePositions.has("outside.mp3")).toBe(false);
-    // Mapped onto the circle's disc: reaches the rim, never escapes it.
+    // Mapped onto the expanded circle's disc with a margin.
+    const innerR = 0.1 * SCOPE_OPEN_SCALE * (1 - SCOPE_VIEW_MARGIN);
     let reach = 0;
     for (const p of model.scopePositions.values()) {
       const d = Math.hypot(p.x - 0.5, p.y - 0.5);
-      expect(d).toBeLessThanOrEqual(0.1 + 1e-9);
+      expect(d).toBeLessThanOrEqual(innerR + 1e-9);
       reach = Math.max(reach, d);
     }
-    // The layout fills the region: an extreme of the map lands on the outline.
-    expect(reach).toBeCloseTo(0.1, 9);
+    expect(reach).toBeCloseTo(innerR, 9);
   });
 
   it("closes the scope and clears its positions", async () => {
@@ -1679,6 +1704,64 @@ describe("EmbeddingCoordinator scopes", () => {
     coord.closeScope();
     expect(model.scope).toBeNull();
     expect(model.scopePositions.size).toBe(0);
+  });
+
+  it("clears a selection-fitted scope selection and restores it on close", async () => {
+    const { model, coord } = makeHarness();
+    threeTracks(model);
+    model.selected.add("near.mp3");
+    model.selected.add("far.mp3");
+    await coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "camelot",
+      false,
+      ["far.mp3", "near.mp3"],
+    );
+    expect([...model.selected]).toEqual([]);
+    coord.closeScope();
+    expect([...model.selected].sort()).toEqual(["far.mp3", "near.mp3"]);
+  });
+
+  it("does not restore the promoted selection after another selection is made", async () => {
+    const { model, coord } = makeHarness();
+    threeTracks(model);
+    model.selected.add("near.mp3");
+    await coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "camelot",
+      false,
+      ["near.mp3"],
+    );
+    model.replaceSelection(["outside.mp3"]);
+    coord.closeScope();
+    expect([...model.selected]).toEqual(["outside.mp3"]);
+
+    // Even clearing that other selection counts as a selection having been made.
+    model.selected.clear();
+    await coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "camelot",
+      false,
+      ["near.mp3"],
+    );
+    model.replaceSelection(["outside.mp3"]);
+    model.clearSelection();
+    coord.closeScope();
+    expect([...model.selected]).toEqual([]);
+  });
+
+  it("restores the promoted selection when the scope fails to open", async () => {
+    const { model, coord } = makeHarness();
+    threeTracks(model);
+    model.selected.add("near.mp3");
+    await coord.openScope(
+      { shape: "circle", cx: 0.1, cy: 0.1, r: 0.01, lensId: "" },
+      "camelot",
+      false,
+      ["near.mp3"],
+    );
+    expect(model.scope).toBeNull();
+    expect([...model.selected]).toEqual(["near.mp3"]);
   });
 
   it("pushes a scope chip naming the lens on open", async () => {
@@ -1718,26 +1801,144 @@ describe("EmbeddingCoordinator scopes", () => {
   it("does not push a scope chip when the circle is empty", async () => {
     const { model, coord, viewMods } = makeHarness();
     threeTracks(model);
-    await coord.openScope({ shape: "circle", cx: 0.99, cy: 0.99, r: 0.01, lensId: "" }, "camelot");
+    await coord.openScope({ shape: "circle", cx: 0.1, cy: 0.1, r: 0.01, lensId: "" }, "camelot");
     expect(viewMods.stack).toEqual([]);
   });
 
   it("warns and stays closed when the circle is empty", async () => {
     const { model, coord } = makeHarness();
     threeTracks(model);
-    await coord.openScope({ shape: "circle", cx: 0.99, cy: 0.99, r: 0.01, lensId: "" }, "camelot");
+    await coord.openScope({ shape: "circle", cx: 0.1, cy: 0.1, r: 0.01, lensId: "" }, "camelot");
     expect(model.scope).toBeNull();
   });
 
-  it("fetches a projection lens layout for a projection scope", async () => {
-    const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.setAllTracks([
-      { path: "a.mp3", filename: "a.mp3", folder: "", tags: {}, artist: "", title: "" },
-    ]);
-    model.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
-    await coord.openScope({ shape: "circle", cx: 0.5, cy: 0.5, r: 0.2, lensId: "" }, "clap");
+  it("refines a projection lens scope by POSTing the in-scope subset", async () => {
+    const { model, coord, fetchSpy } = makeHarness((url) =>
+      url.startsWith("/api/embeddings/projection")
+        ? {
+            positions: [
+              { path: "near.mp3", x: 0.2, y: 0.3 },
+              { path: "far.mp3", x: 0.8, y: 0.9 },
+            ],
+            revision: "rev-subset",
+          }
+        : {},
+    );
+    threeTracks(model);
+    await coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "clap",
+    );
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
-    expect(model.scopePositions.has("a.mp3")).toBe(true);
+    const call = fetchSpy.mock.calls.find(([u]) =>
+      String(u).startsWith("/api/embeddings/projection"),
+    )!;
+    const init = call[1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({
+      paths: ["far.mp3", "near.mp3"],
+    });
+    expect(String(call[0])).toContain("sources=clap");
+    expect(String(call[0])).not.toContain("dims=3");
+    expect(model.scopePositions.has("near.mp3")).toBe(true);
+    expect(model.scopePositions.has("far.mp3")).toBe(true);
+    expect(model.scopePositions.has("outside.mp3")).toBe(false);
+  });
+
+  it("keeps the previous embedding and flags refining while a scope layout loads", async () => {
+    const { model, coord, fetchSpy } = makeHarness();
+    threeTracks(model);
+    let resolveProj!: (res: Response) => void;
+    fetchSpy.mockImplementation((input) => {
+      if (String(input).startsWith("/api/embeddings/projection")) {
+        return new Promise<Response>((res) => {
+          resolveProj = res;
+        });
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    const opening = coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "clap",
+    );
+    // Synchronously after starting: the scope exists, its in-scope dots are
+    // still drawn at their outer positions, and the throbber flag is set.
+    expect(model.scopeRefining).toBe(true);
+    expect(model.scopePositions.get("near.mp3")).toEqual({ x: 0.5, y: 0.5 });
+    expect(model.scopePositions.get("far.mp3")).toEqual({ x: 0.52, y: 0.5 });
+    expect(model.scopePositions.has("outside.mp3")).toBe(false);
+    resolveProj(
+      jsonResponse({
+        positions: [
+          { path: "near.mp3", x: 0.2, y: 0.3 },
+          { path: "far.mp3", x: 0.8, y: 0.9 },
+        ],
+        revision: "rev-subset",
+      }),
+    );
+    await opening;
+    expect(model.scopeRefining).toBe(false);
+    expect(model.scopePositions.size).toBe(2);
+  });
+
+  it("keeps the previous scope lens layout while switching to a semantic lens", async () => {
+    const { model, coord, fetchSpy } = makeHarness();
+    threeTracks(model);
+    await coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "camelot",
+    );
+    const previous = new Map(model.scopePositions);
+    let resolveProj!: (res: Response) => void;
+    fetchSpy.mockImplementation((input) => {
+      if (String(input).startsWith("/api/embeddings/projection")) {
+        return new Promise<Response>((res) => {
+          resolveProj = res;
+        });
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    const switching = coord.setScopeLens("clap");
+    expect(model.scope?.lensId).toBe("clap");
+    expect(model.scopeRefining).toBe(true);
+    expect(model.scopePositions).toEqual(previous);
+    resolveProj(
+      jsonResponse({
+        positions: [
+          { path: "near.mp3", x: 0.2, y: 0.3 },
+          { path: "far.mp3", x: 0.8, y: 0.9 },
+        ],
+        revision: "rev-subset",
+      }),
+    );
+    await switching;
+    expect(model.scopeRefining).toBe(false);
+    expect([...model.scopePositions.keys()].sort()).toEqual([
+      "far.mp3",
+      "near.mp3",
+    ]);
+  });
+
+  it("reuses the cached subset layout for the same scope membership", async () => {
+    const { model, coord, fetchSpy } = makeHarness((url) =>
+      url.startsWith("/api/embeddings/projection")
+        ? {
+            positions: [
+              { path: "near.mp3", x: 0.2, y: 0.3 },
+              { path: "far.mp3", x: 0.8, y: 0.9 },
+            ],
+            revision: "rev-subset",
+          }
+        : {},
+    );
+    threeTracks(model);
+    await coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "clap",
+    );
+    expect(model.scope).not.toBeNull();
+    await coord.resizeScope(2);
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
   });
 
   it("switches the open scope's lens and remembers it", async () => {
@@ -1761,10 +1962,44 @@ describe("EmbeddingCoordinator scopes", () => {
     pump(600); // let the open tween finish
     const pending = coord.resizeScope(2);
     // The region updates synchronously so a rapid scroll accumulates.
-    expect(model.scope?.r).toBeCloseTo(0.2, 6);
+    expect(model.scope?.r).toBeCloseTo(0.2 * SCOPE_OPEN_SCALE, 6);
     await pending;
     // A scroll resize is immediate, not animated through the overlay.
     expect(canvas.animPositions).toBeNull();
+  });
+
+  it("previews a projection resize immediately and debounces the subset refit", async () => {
+    const { model, coord, fetchSpy } = makeHarness((url) =>
+      url.startsWith("/api/embeddings/projection")
+        ? {
+            positions: [
+              { path: "near.mp3", x: 0.2, y: 0.3 },
+              { path: "far.mp3", x: 0.8, y: 0.9 },
+              { path: "outside.mp3", x: 0.1, y: 0.1 },
+            ],
+            revision: "rev-subset",
+          }
+        : {},
+    );
+    threeTracks(model);
+    await coord.openScope(
+      { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
+      "clap",
+    );
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
+    // Grow to the max radius: outside.mp3 now joins the membership.
+    const pending = coord.resizeScope(10);
+    expect(model.scope?.r).toBeCloseTo(0.75, 6);
+    expect(model.scopePositions.has("outside.mp3")).toBe(true);
+    expect(model.scopeResizing).toBe(true);
+    // No request while the wheel is still moving; the preview updated in place.
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
+    await pending;
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
+    // One debounced subset fit after the gesture settles.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(2);
+    expect(model.scopeResizing).toBe(false);
   });
 
   it("scales both half-extents of a box scope", async () => {
@@ -1775,8 +2010,8 @@ describe("EmbeddingCoordinator scopes", () => {
       "camelot",
     );
     await coord.resizeScope(2);
-    expect(model.scope?.rx).toBeCloseTo(0.16, 6);
-    expect(model.scope?.ry).toBeCloseTo(0.08, 6);
+    expect(model.scope?.rx).toBeCloseTo(0.16 * SCOPE_OPEN_SCALE, 6);
+    expect(model.scope?.ry).toBeCloseTo(0.08 * SCOPE_OPEN_SCALE, 6);
   });
 
   it("lays out a box scope across its full width and height", async () => {
@@ -1787,10 +2022,15 @@ describe("EmbeddingCoordinator scopes", () => {
       "camelot",
     );
     expect(model.scope?.shape).toBe("box");
-    // The lens layout fills the box, so dots stay within the region's extent.
+    // The lens layout fills the expanded inset box (a margin stays clear).
+    const inner = 1 - SCOPE_VIEW_MARGIN;
     for (const p of model.scopePositions.values()) {
-      expect(Math.abs(p.x - 0.5)).toBeLessThanOrEqual(0.1 + 1e-9);
-      expect(Math.abs(p.y - 0.5)).toBeLessThanOrEqual(0.05 + 1e-9);
+      expect(Math.abs(p.x - 0.5)).toBeLessThanOrEqual(
+        0.1 * SCOPE_OPEN_SCALE * inner + 1e-9,
+      );
+      expect(Math.abs(p.y - 0.5)).toBeLessThanOrEqual(
+        0.05 * SCOPE_OPEN_SCALE * inner + 1e-9,
+      );
     }
   });
 
@@ -2018,7 +2258,7 @@ describe("EmbeddingCoordinator scopes", () => {
 
     await coord.setView3D(true);
     expect(model.scope?.shape).toBe("sphere");
-    expect(model.scope?.r).toBe(0.1);
+    expect(model.scope?.r).toBeCloseTo(0.1 * SCOPE_OPEN_SCALE, 6);
     expect(model.scope?.cz).toBe(0.5);
     expect(model.scope?.lensId).toBe("camelot");
     // The chip survives the toggle: same id, still the scope modifier.
@@ -2028,7 +2268,7 @@ describe("EmbeddingCoordinator scopes", () => {
 
     await coord.setView3D(false);
     expect(model.scope?.shape).toBe("circle");
-    expect(model.scope?.r).toBe(0.1);
+    expect(model.scope?.r).toBeCloseTo(0.1 * SCOPE_OPEN_SCALE, 6);
     expect(model.scope?.cz).toBeUndefined();
     expect(model.scope?.lensId).toBe("camelot");
     expect(viewMods.stack).toHaveLength(1);
@@ -2057,7 +2297,7 @@ describe("EmbeddingCoordinator scopes", () => {
     );
     await coord.setView3D(true);
     expect(model.scope?.shape).toBe("sphere");
-    expect(model.scope?.r).toBeCloseTo(0.08, 6); // max(rx, ry)
+    expect(model.scope?.r).toBeCloseTo(0.08 * SCOPE_OPEN_SCALE, 6); // max(rx, ry)
     expect(model.scope?.rx).toBeUndefined();
     expect(model.scope?.ry).toBeUndefined();
   });
@@ -2077,7 +2317,7 @@ describe("EmbeddingCoordinator scopes", () => {
     );
     expect(model.scopePositions.size).toBe(2);
     await coord.resizeScope(2);
-    expect(model.scope?.r).toBeCloseTo(0.2, 6);
+    expect(model.scope?.r).toBeCloseTo(0.2 * SCOPE_OPEN_SCALE, 6);
     expect(model.scope?.cz).toBe(0.3); // centre depth kept, not reset
     await coord.resizeScope(0.001);
     expect(model.scope?.r).toBeCloseTo(0.02, 6); // clamped to the minimum
@@ -2088,10 +2328,10 @@ describe("EmbeddingCoordinator scopes", () => {
   it("opens an empty scope when allowEmpty is set", async () => {
     const { model, coord } = makeHarness();
     threeTracks(model);
-    // A tiny circle in a corner: no tracks, but X + scroll must still open it so it
-    // can grow in.
+    // A tiny circle away from the tracks: no tracks, but X + scroll must still
+    // open it so it can grow in.
     await coord.openScope(
-      { shape: "circle", cx: 0.99, cy: 0.99, r: 0.005, lensId: "" },
+      { shape: "circle", cx: 0.1, cy: 0.1, r: 0.005, lensId: "" },
       "camelot",
       true,
     );

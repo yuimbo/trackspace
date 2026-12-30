@@ -58,6 +58,7 @@ def layout_revision_for_projection(
     *,
     cache_versions: Sequence[int],
     gauge_scope: str | None = None,
+    revision_salt: str | None = None,
 ) -> str | None:
     """Compute layout revision for the projection slice.
 
@@ -136,4 +137,5 @@ def layout_revision_for_projection(
         tsne_n_iter=tsne_n_enc,
         tsne_early_exaggeration_iter=tsne_early_enc,
         optional_coverage_digest=coverage_digest,
+        extra_salt=revision_salt,
     )

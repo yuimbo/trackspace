@@ -26,7 +26,8 @@ import {
 } from "../lib/bloom";
 import { postJSON } from "../lib/api";
 import { confirmAction } from "../lib/util";
-import { clearOnNewTimer } from "../lib/async";
+import { clearOnNewTimer, latestSeq } from "../lib/async";
+import type { DescribeResult } from "../lib/tooltip";
 import { Modal, buildTabStrip, createKbd, placeAt } from "../lib/dom";
 import { displayFolderLeaf, displayFolderPath } from "../lib/path-presenter";
 import { hotkeyLabel } from "../hotkeys";
@@ -57,18 +58,46 @@ interface FolderAction {
 
 /**
  * Tabs of the selected-tracks overlay, in strip order: the classes the current
- * selection is broken down by. Only tabs with data are shown; folders is always
- * present while anything is selected.
+ * selection is broken down by, plus the async CLAP descriptions of the selection
+ * centroid. Only class tabs with data are shown; folders and descriptions are
+ * always present while anything is selected.
  */
-export const OVERLAY_TABS = ["folders", "bpms", "keys", "clusters"] as const;
+export const OVERLAY_TABS = [
+  "folders",
+  "bpms",
+  "keys",
+  "clusters",
+  "descriptions",
+] as const;
 export type OverlayTab = (typeof OVERLAY_TABS)[number];
+
+/** Phrase count requested for the selected-tracks description tab. */
+export const SELECTION_DESCRIBE_LIMIT = 8;
+
+interface SelectionDescribeState {
+  key: string;
+  status: "idle" | "loading" | "ready" | "error";
+  results: DescribeResult[];
+  message: string | null;
+  /** Tracks that contributed a cached CLAP vector. */
+  described: number;
+  total: number;
+}
+
+interface SelectionDescribeResponse {
+  ok: boolean;
+  results?: DescribeResult[];
+  error?: string;
+  described?: number;
+  total_tracks?: number;
+}
 
 /** One row of a selected-tracks overlay tab: a class value and its count. */
 interface OverlayItem {
   /** Display text, without the count. */
   text: string;
-  /** Hover tooltip. */
-  title: string;
+  /** Accessible label (full path or the class's description). */
+  ariaLabel: string;
   count: number;
   /** Swatch colour, or a gradient across a cluster's class colours. */
   swatch?: string;
@@ -76,6 +105,8 @@ interface OverlayItem {
   hover: HoverTarget;
   /** Folder path (folder rows only), for tree-action semantics on hover/click. */
   folderPath?: string;
+  /** Nesting depth (folder rows only), for hierarchical indentation. */
+  depth?: number;
 }
 
 /** One tab of the selected-tracks overlay: a class and its selected members. */
@@ -107,6 +138,8 @@ export interface FolderTreeDeps {
   onImprintRoot?(absPath: string): void;
   /** Run a hotkey-driven canvas action on the currently hovered folder. */
   runCanvasAction?(action: FolderCanvasAction): void;
+  /** Run a description phrase as a search (selection description row click). */
+  onSearchTerm?(term: string): void;
 }
 
 export class FolderTreeCoordinator {
@@ -135,6 +168,9 @@ export class FolderTreeCoordinator {
 
   /** Active tab of the selected-tracks overlay; falls back to folders when empty. */
   private _overlayTab: OverlayTab = "folders";
+  /** Cached centroid-description state for the current selection key. */
+  private _selectionDescribe: SelectionDescribeState | null = null;
+  private _selectionDescribeSeq = latestSeq();
 
   constructor(private deps: FolderTreeDeps) {
     this.$folderTree = document.getElementById("folder-tree")!;
@@ -251,7 +287,6 @@ export class FolderTreeCoordinator {
       btn.dataset.folderAction = def.action;
       btn.disabled = !!def.disabled;
       if (def.path) btn.dataset.folderActionPath = def.path;
-      btn.title = def.label;
       btn.setAttribute("aria-label", def.label);
       const glyph = document.createElement("span");
       glyph.className = "folder-action-glyph";
@@ -454,6 +489,15 @@ export class FolderTreeCoordinator {
         e.stopPropagation();
         this._overlayTab = tab.dataset.overlayTab as OverlayTab;
         this._renderSelectionOverlay();
+        return;
+      }
+      const desc = (e.target as HTMLElement).closest<HTMLElement>(
+        "[data-overlay-description]",
+      );
+      if (desc) {
+        e.stopPropagation();
+        const term = desc.dataset.overlayDescription ?? "";
+        if (term) this.deps.onSearchTerm?.(term);
         return;
       }
       const label = (e.target as HTMLElement).closest<HTMLElement>(
@@ -1151,10 +1195,10 @@ export class FolderTreeCoordinator {
   }
 
   /**
-   * Render the selected-tracks overlay: a tab strip plus the active class's rows.
+   * Render the selected-tracks overlay: a tab strip plus the active column.
    * Folders group by folder path, BPMs by rounded tempo, keys by musical key,
-   * clusters by assignment. Only classes present in the selection get a tab, so an
-   * unanalysed selection shows folders alone.
+   * clusters by assignment, and Descriptions ranks CLAP phrases against the
+   * selection centroid (lazily, over the sidecar `/api/tracks/describe` POST).
    */
   private _renderSelectionOverlay(): void {
     const host = document.getElementById("selected-folders-overlay");
@@ -1166,20 +1210,135 @@ export class FolderTreeCoordinator {
       return;
     }
     // A class can vanish when the selection changes; fall back to folders.
-    if (!classes.some((c) => c.id === this._overlayTab))
+    if (!classes.some((c) => c.id === this._overlayTab)) {
       this._overlayTab = "folders";
+      // A selection change while another class tab was active must invalidate
+      // the cached description state for the new selection.
+      this._selectionDescribe = null;
+    }
     const active = classes.find((c) => c.id === this._overlayTab) ?? classes[0];
     host.innerHTML = "";
     const title = document.createElement("div");
     title.className = "selected-folders-title";
     title.textContent = "Selected tracks";
-    title.title =
-      "Breakdown of the selection — hover to glow, click a row to select that class";
     host.appendChild(title);
     if (classes.length > 1) host.appendChild(this._buildOverlayTabs(classes));
-    for (const item of active.items)
-      host.appendChild(this._buildOverlayRow(item, active.id));
+    if (active.id === "descriptions") {
+      this._renderSelectionDescriptions(host);
+    } else {
+      for (const item of active.items)
+        host.appendChild(this._buildOverlayRow(item, active.id));
+    }
     host.classList.remove("hidden");
+  }
+
+  /** Lazily fetch/render top CLAP descriptions of the current selection centroid. */
+  private _renderSelectionDescriptions(host: HTMLElement): void {
+    const paths = [...this.deps.model.selected].sort();
+    const key = paths.join("\u0000");
+    let state = this._selectionDescribe;
+    if (!state || state.key !== key) {
+      state = {
+        key,
+        status: "idle",
+        results: [],
+        message: null,
+        described: 0,
+        total: paths.length,
+      };
+      this._selectionDescribe = state;
+    }
+    if (state.status === "idle") {
+      state.status = "loading";
+      const token = this._selectionDescribeSeq.next();
+      void this._loadSelectionDescriptions(paths, key, token);
+    }
+
+    if (state.status === "loading") {
+      const note = document.createElement("div");
+      note.className = "selection-description-note";
+      note.textContent = "Asking CLAP…";
+      host.appendChild(note);
+      return;
+    }
+    if (state.status === "error") {
+      const note = document.createElement("div");
+      note.className = "selection-description-note error";
+      note.textContent = state.message ?? "Describe lookup failed";
+      host.appendChild(note);
+      return;
+    }
+    if (!state.results.length) {
+      const note = document.createElement("div");
+      note.className = "selection-description-note";
+      note.textContent =
+        state.described === 0
+          ? "No selected tracks have a cached CLAP embedding yet."
+          : "No CLAP match for this selection yet.";
+      host.appendChild(note);
+      return;
+    }
+
+    const summary = document.createElement("div");
+    summary.className = "selection-description-summary";
+    summary.textContent =
+      `${state.described} of ${state.total} tracks` +
+      (state.described < state.total ? " CLAP-indexed" : "");
+    host.appendChild(summary);
+
+    for (const r of state.results) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "selection-description-row";
+      row.dataset.overlayDescription = r.text;
+      const text = document.createElement("span");
+      text.className = "selection-description-text";
+      text.textContent = r.text;
+      const meta = document.createElement("span");
+      meta.className = "selection-description-meta";
+      meta.textContent = `${r.facet} · ${r.score.toFixed(2)}`;
+      row.append(text, meta);
+      host.appendChild(row);
+    }
+  }
+
+  private async _loadSelectionDescriptions(
+    paths: string[],
+    key: string,
+    token: number,
+  ): Promise<void> {
+    let next: SelectionDescribeState;
+    try {
+      const res = await postJSON<SelectionDescribeResponse>(
+        "/api/tracks/describe",
+        { paths, limit: SELECTION_DESCRIBE_LIMIT },
+        true,
+      );
+      if (!this._selectionDescribeSeq.isCurrent(token)) return;
+      if (!this._selectionDescribe || this._selectionDescribe.key !== key) return;
+      if (!res.ok) throw new Error(res.error ?? "Describe lookup failed");
+      next = {
+        key,
+        status: "ready",
+        results: res.results ?? [],
+        message: null,
+        described: res.described ?? paths.length,
+        total: res.total_tracks ?? paths.length,
+      };
+    } catch (err) {
+      if (!this._selectionDescribeSeq.isCurrent(token)) return;
+      if (!this._selectionDescribe || this._selectionDescribe.key !== key) return;
+      next = {
+        key,
+        status: "error",
+        results: [],
+        message: err instanceof Error ? err.message : "Describe lookup failed",
+        described: 0,
+        total: paths.length,
+      };
+    }
+    this._selectionDescribe = next;
+    this._renderSelectionOverlay();
   }
 
   /** Count the selection by each class, then build one tab per non-empty class. */
@@ -1191,11 +1350,8 @@ export class FolderTreeCoordinator {
       if (t) selectedTracks.push(t);
     }
     if (selectedTracks.length === 0) return [];
-    const folderCounts = new Map<string, number>();
     const clusterCounts = new Map<number, number>();
     for (const t of selectedTracks) {
-      const folder = t.folder ?? "";
-      folderCounts.set(folder, (folderCounts.get(folder) ?? 0) + 1);
       const cid = m.clusterAssignments.get(t.path);
       if (cid !== undefined) clusterCounts.set(cid, (clusterCounts.get(cid) ?? 0) + 1);
     }
@@ -1203,14 +1359,7 @@ export class FolderTreeCoordinator {
       {
         id: "folders",
         label: "Folders",
-        items: this._sortedCounts(folderCounts).map(([folder, count]) => ({
-          text: displayFolderLeaf(folder),
-          title: displayFolderPath(folder),
-          count,
-          swatch: dirColor(folder),
-          hover: { kind: "folder", prefix: folder },
-          folderPath: folder === "" ? "." : folder,
-        })),
+        items: this._folderOverlayItems(selectedTracks),
       },
     ];
     // BPMs and keys are clustered at the current bloom range, so their rows merge
@@ -1246,14 +1395,73 @@ export class FolderTreeCoordinator {
           const name = m.clusterNames.get(cid) || `Cluster ${cid}`;
           return {
             text: name,
-            title: name,
+            ariaLabel: name,
             count,
             swatch: clusterColor(cid),
             hover: { kind: "cluster", id: cid },
           };
         }),
       });
+    classes.push({ id: "descriptions", label: "Descriptions", items: [] });
     return classes;
+  }
+
+  /**
+   * Folder rows in tree order: parents before children, but only folders that
+   * contain selected tracks (directly or via a descendant). Siblings sort by
+   * selection prevalence (count desc), so the busiest folders float up at every
+   * level. Counts aggregate the folder's whole selected subtree.
+   */
+  private _folderOverlayItems(selectedTracks: Track[]): OverlayItem[] {
+    interface FolderNode {
+      path: string;
+      count: number;
+      children: Map<string, FolderNode>;
+    }
+    const topLevel = new Map<string, FolderNode>();
+    const addTrack = (folder: string) => {
+      if (!folder) {
+        const root: FolderNode =
+          topLevel.get("") ?? { path: "", count: 0, children: new Map() };
+        root.count += 1;
+        topLevel.set("", root);
+        return;
+      }
+      const parts = folder.split("/");
+      let siblings = topLevel;
+      let path = "";
+      for (const part of parts) {
+        path = path ? `${path}/${part}` : part;
+        let node = siblings.get(path);
+        if (!node) {
+          node = { path, count: 0, children: new Map() };
+          siblings.set(path, node);
+        }
+        node.count += 1;
+        siblings = node.children;
+      }
+    };
+    for (const t of selectedTracks) addTrack(t.folder ?? "");
+
+    const items: OverlayItem[] = [];
+    const emit = (nodes: Map<string, FolderNode>, depth: number) => {
+      for (const node of this._sortedCounts(
+        new Map([...nodes].map(([p, n]) => [p, n.count])),
+      ).map(([p]) => nodes.get(p)!)) {
+        items.push({
+          text: displayFolderLeaf(node.path),
+          ariaLabel: displayFolderPath(node.path),
+          count: node.count,
+          swatch: dirColor(node.path),
+          hover: { kind: "folder", prefix: node.path },
+          folderPath: node.path === "" ? "." : node.path,
+          depth,
+        });
+        emit(node.children, depth + 1);
+      }
+    };
+    emit(topLevel, 0);
+    return items;
   }
 
   /** One BPM cluster row: a tempo range, a gradient swatch, and a path-set target. */
@@ -1270,8 +1478,7 @@ export class FolderTreeCoordinator {
     const label = lo === hi ? `${lo} BPM` : `${lo}–${hi} BPM`;
     return {
       text: label,
-      title:
-        lo === hi ? `${lo} BPM` : `Tracks from ${lo} to ${hi} BPM`,
+      ariaLabel: lo === hi ? `${lo} BPM` : `Tracks from ${lo} to ${hi} BPM`,
       count: cluster.length,
       swatch: this._classSwatch(colours),
       hover: {
@@ -1304,7 +1511,7 @@ export class FolderTreeCoordinator {
     const label = names[0]?.[0] ?? "—";
     return {
       text: label,
-      title: names.map(([n]) => n).join(", ") || "No key",
+      ariaLabel: names.map(([n]) => n).join(", ") || "No key",
       count: cluster.length,
       swatch: this._classSwatch(colours),
       hover: {
@@ -1393,6 +1600,7 @@ export class FolderTreeCoordinator {
         this.deps.model.saveLS();
       });
     }
+    if (isFolder && item.depth) row.style.paddingLeft = `${item.depth * 12}px`;
     const arrow = document.createElement("span");
     arrow.className = "folder-arrow";
     arrow.textContent = "\u2003";
@@ -1412,8 +1620,8 @@ export class FolderTreeCoordinator {
       label.setAttribute("role", "button");
       label.tabIndex = 0;
     }
-    label.title = item.title;
     label.textContent = `${item.text} (${item.count})`;
+    label.setAttribute("aria-label", `${item.ariaLabel} (${item.count})`);
     row.appendChild(label);
     return row;
   }

@@ -773,6 +773,74 @@ def test_compute_projection_uses_centroid_basis_and_canonical_boost(monkeypatch)
     assert "fbmcentroids" in seen["inp"].tsne_config
 
 
+def test_subset_context_reuses_the_full_library_semantic_basis():
+    """A scope subset must use the same folder-weighted vectors as the main map."""
+    rng = np.random.default_rng(21)
+    feats = {f"f{i}": rng.standard_normal(6).astype(np.float32) for i in range(24)}
+    infos = [
+        {
+            "path": f"{'alpha' if i < 12 else 'beta'}/t{i}.mp3",
+            "fingerprint": f"f{i}",
+        }
+        for i in range(24)
+    ]
+    cache = _StubFeatureCache(feats=feats)
+    kwargs = dict(
+        sources=("features",),
+        feature_mask=parse_audio_feature_mask("111111"),
+        required_sources=("features",),
+        scale_folders=True,
+        folder_basis_mode="centroids",
+    )
+    full = layout.prepare_projection_input(infos, cache, **kwargs)
+    # A subset confined to one folder would otherwise rebuild a one-folder basis.
+    subset_infos = infos[:6]
+    local = layout.prepare_projection_input(subset_infos, cache, **kwargs)
+    contextual = layout.prepare_projection_input(
+        subset_infos, cache, semantic_context_infos=infos, **kwargs
+    )
+    full_index = {p: i for i, p in enumerate(full.paths)}
+    keep = [full_index[p] for p in contextual.paths]
+    assert np.allclose(contextual.mat_proj, full.mat_proj[keep], atol=1e-5)
+    assert contextual.tsne_config == full.tsne_config
+    # The old subset-local basis differed from the library-weighted vectors.
+    assert not np.allclose(local.mat_proj, contextual.mat_proj)
+
+
+def test_fit_key_suffix_isolates_a_subset_tsne_fit(monkeypatch):
+    """Scope-refined subsets get a unique fit key and never cache/persist the fit."""
+    monkeypatch.setattr(layout, "is_model_ready", lambda: False)
+    calls: list[tuple[str, bool, bool]] = []
+
+    def fake_tsne(
+        mat, *, paths, config_key, cache_fit=True, local_focus=False, **_kwargs
+    ):
+        calls.append((config_key, cache_fit, local_focus))
+        return np.zeros((len(paths), 2), dtype=np.float32)
+
+    monkeypatch.setattr(layout, "_project_tsne", fake_tsne)
+    clap = {f"f{i}": np.ones(3, dtype=np.float32) for i in range(3)}
+    infos = [
+        {"path": f"t{i}.mp3", "fingerprint": f"f{i}"}
+        for i in range(3)
+    ]
+    cache = _StubFeatureCache(clap=clap)
+    compute_projection(infos, cache, method="tsne", sources=("clap",))
+    compute_projection(
+        infos,
+        cache,
+        method="tsne",
+        sources=("clap",),
+        fit_key_suffix="subset-1",
+        local_focus=True,
+    )
+    assert calls[0][1] is True
+    assert calls[0][2] is False
+    assert "|fit=subset-1" in calls[1][0]
+    assert calls[1][1] is False
+    assert calls[1][2] is True
+
+
 def test_compute_projection_pca_without_semantics():
     fp = "x"
     infos = [

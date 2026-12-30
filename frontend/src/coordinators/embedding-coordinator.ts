@@ -23,12 +23,13 @@
 
 import { type Billboard, type MapPos, type Model, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents } from "../model";
 import { type Lens, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, lensWaitSources, lensWeights } from "../lib/lenses";
+import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
 import { api, postJSON } from "../lib/api";
 import { clamp } from "../lib/util";
 import type { EvalDims } from "../lib/layout-eval";
 import type { ProjectionSettings } from "../lib/projection-settings";
-import { SseSubscription, latestSeq } from "../lib/async";
+import { SseSubscription, keyedInFlight, latestSeq } from "../lib/async";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 import {
   approximatePositions,
@@ -245,6 +246,14 @@ export interface EmbeddingDeps {
 const SCOPE_MIN_R = 0.02;
 /** Largest scope half-extent, in world units (roughly the whole unit square). */
 const SCOPE_MAX_R = 0.75;
+/** Newly created scopes open 1.5× larger than the drawn/fitted region. */
+export const SCOPE_OPEN_SCALE = 1.5;
+/**
+ * Quiet period after the last X+scroll event before a changed scope membership
+ * is refined on the server. The local preview follows every frame meanwhile, so
+ * a scroll gesture sends one subset fit when it settles instead of one per tick.
+ */
+const SCOPE_REFINE_DEBOUNCE_MS = 140;
 
 export class EmbeddingCoordinator {
   private _embedPollTimer = 0;
@@ -298,8 +307,130 @@ export class EmbeddingCoordinator {
   private _scopeSeq = latestSeq();
   /** Id of the active `scope` modifier chip, or null when no scope is open. */
   private _scopeModifierId: string | null = null;
+  /**
+   * Selection cleared when a selection-fitted scope opened. Restored when the
+   * scope exits, unless the user made another selection in the meantime.
+   */
+  private _scopeSelectionRestore: {
+    paths: string[];
+    /** Selected-paths snapshot while the scope owns an untouched empty selection. */
+    baseline: string;
+    dirty: boolean;
+  } | null = null;
+  /** Coalesce identical scope-subset projection requests (rapid resize). */
+  private _scopeLayoutFlight = keyedInFlight<string, Map<string, MapPos>>();
+  /** Raw subset-lens coordinates for the last fitted scope membership. */
+  private _scopeRawCache: {
+    signature: string;
+    raw: Map<string, MapPos>;
+    memberPaths: Set<string>;
+  } | null = null;
+  /** Cached outer (pre-scope) track positions for fast membership scans. */
+  private _scopeOuterCache: {
+    count: number;
+    items: Array<{ track: Track; wx: number; wy: number; wz?: number }>;
+    byPath: Map<string, { wx: number; wy: number; wz?: number }>;
+  } | null = null;
+  private _scopeRefineTimer: ReturnType<typeof setTimeout> | null = null;
+  private _scopeResizeIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private _scopeRefinePending: Scope | null = null;
 
-  constructor(private deps: EmbeddingDeps) {}
+  /** Toggle the scope-refining state; the canvas draws the in-scope progress pill. */
+  private _setScopeRefining(active: boolean): void {
+    const m = this.deps.model;
+    if (m.scopeRefining === active) return;
+    m.scopeRefining = active;
+    this.deps.canvas.scheduleDraw();
+  }
+
+  constructor(private deps: EmbeddingDeps) {
+    this.deps.model.on("change", () => this._onScopeSelectionChange());
+  }
+
+  /** Drop cached scope membership/raw layout (after outer layout or scope changes). */
+  private _invalidateScopeCaches(clearOuter = true): void {
+    this._scopeRawCache = null;
+    if (clearOuter) this._scopeOuterCache = null;
+  }
+
+  /** Cancel pending debounced scope refinement and clear interactive-resize state. */
+  private _clearScopeTimers(): void {
+    if (this._scopeRefineTimer !== null) {
+      clearTimeout(this._scopeRefineTimer);
+      this._scopeRefineTimer = null;
+    }
+    if (this._scopeResizeIdleTimer !== null) {
+      clearTimeout(this._scopeResizeIdleTimer);
+      this._scopeResizeIdleTimer = null;
+    }
+    this._scopeRefinePending = null;
+    const m = this.deps.model;
+    if (m.scopeResizing) {
+      m.scopeResizing = false;
+      this.deps.canvas.scheduleDraw();
+    }
+  }
+
+  /** Mark the rapid-resize window; the canvas uses it to skip the glass blur. */
+  private _markScopeResizing(): void {
+    const m = this.deps.model;
+    m.scopeResizing = true;
+    if (this._scopeResizeIdleTimer !== null) {
+      clearTimeout(this._scopeResizeIdleTimer);
+    }
+    this._scopeResizeIdleTimer = setTimeout(() => {
+      this._scopeResizeIdleTimer = null;
+      if (!m.scopeResizing) return;
+      m.scopeResizing = false;
+      this.deps.canvas.scheduleDraw();
+    }, SCOPE_REFINE_DEBOUNCE_MS);
+  }
+
+  /** Outer (pre-scope) positions for every placeable track, cached per layout. */
+  private _scopeOuterPositions(): Array<{
+    track: Track;
+    wx: number;
+    wy: number;
+    wz?: number;
+  }> {
+    const m = this.deps.model;
+    const n = m.allTracks.length;
+    if (this._scopeOuterCache?.count === n) return this._scopeOuterCache.items;
+    const items: Array<{ track: Track; wx: number; wy: number; wz?: number }> = [];
+    const byPath = new Map<string, { wx: number; wy: number; wz?: number }>();
+    for (const t of m.allTracks) {
+      const p = this.deps.canvas.outerPosForTrack(t);
+      if (p) {
+        items.push({ track: t, wx: p.wx, wy: p.wy, wz: p.wz });
+        byPath.set(t.path, { wx: p.wx, wy: p.wy, wz: p.wz });
+      }
+    }
+    this._scopeOuterCache = { count: n, items, byPath };
+    return items;
+  }
+
+  /** Stable identity of a scope lens + its in-scope track set. */
+  private _scopeSignature(lensId: string, inScope: readonly Track[]): string {
+    return `${lensId}|${inScope.map((t) => t.path).join("\u0000")}`;
+  }
+
+  private _selectionSnapshot(): string {
+    return [...this.deps.model.selected].sort().join("\u0000");
+  }
+
+  private _onScopeSelectionChange(): void {
+    const restore = this._scopeSelectionRestore;
+    if (!restore || restore.dirty) return;
+    if (this._selectionSnapshot() !== restore.baseline) restore.dirty = true;
+  }
+
+  private _maybeRestoreScopeSelection(): void {
+    const restore = this._scopeSelectionRestore;
+    this._scopeSelectionRestore = null;
+    if (!restore || restore.dirty) return;
+    if (this.deps.model.selected.size > 0) return;
+    this.deps.model.replaceSelection(restore.paths);
+  }
 
   /** Eval-gallery compute gate: no projection/lens/scope/weight work while active. */
   private get _evalInert(): boolean {
@@ -642,6 +773,8 @@ export class EmbeddingCoordinator {
     if (m.scope) {
       const next = this._convertScopeShape(m.scope);
       if (next !== m.scope) {
+        this._clearScopeTimers();
+        this._invalidateScopeCaches();
         const start = new Map(m.scopePositions);
         m.scope = next;
         const targets = await this._relayoutScope(next);
@@ -1368,6 +1501,7 @@ export class EmbeddingCoordinator {
    */
   private _applyPositions(newPositions: Map<string, MapPos>): void {
     const m = this.deps.model;
+    if (m.scope) this._invalidateScopeCaches();
     const target = this._toggleTarget;
     this._toggleTarget = null;
     if (m.viewMode === "embeddings") {
@@ -1564,10 +1698,15 @@ export class EmbeddingCoordinator {
     // A scope re-lays out its tracks over the *outer* lens; switching that lens
     // would leave the scope's positions describing a space that is no longer shown.
     if (m.scope) {
+      this._scopeSeq.next();
+      this._clearScopeTimers();
+      this._invalidateScopeCaches();
       m.scope = null;
       m.scopePositions = new Map();
       this.deps.viewMods.remove(this._scopeModifierId);
       this._scopeModifierId = null;
+      this._setScopeRefining(false);
+      this._maybeRestoreScopeSelection();
     }
     m.lensId = target;
     // A preset carries the display options it was saved with; applying them here
@@ -1672,47 +1811,98 @@ export class EmbeddingCoordinator {
     scope: Scope,
     lensId: string,
     allowEmpty = false,
+    restoreSelection?: readonly string[],
   ): Promise<void> {
     if (this._evalInert) return;
     const m = this.deps.model;
-    const active = { ...scope, lensId };
+    this._clearScopeTimers();
+    this._invalidateScopeCaches();
+    const restore = restoreSelection ? [...restoreSelection] : [];
+    if (restore.length > 0) {
+      // The selection becomes the scope: clear it now (baseline empty) and remember
+      // what to restore when the scope exits if no other selection is made.
+      this._scopeSelectionRestore = {
+        paths: restore,
+        baseline: "",
+        dirty: false,
+      };
+      m.replaceSelection([]);
+    } else {
+      this._scopeSelectionRestore = null;
+    }
+    const active = this._expandScopeForOpen({ ...scope, lensId });
+    const lens = getLens(lensId);
     const seq = this._scopeSeq.next();
-    // Show the circle immediately so X + scroll can resize it while the layout
-    // loads; the no-tracks case reverts below.
+    // Show the outline and the scope chip immediately; keep the in-scope dots at
+    // their previous (outer) positions while a refined layout loads — never blank,
+    // and the scope itself carries the non-blocking progress pill.
     m.scopeLensId = lensId;
     m.scope = active;
-    m.scopePositions = new Map();
-    this.deps.canvas.scheduleDraw();
-
-    const { raw, inScope } = await this._computeScopeRaw(active);
-    if (!this._scopeSeq.isCurrent(seq)) return;
-    if (inScope.length === 0 && !allowEmpty) {
-      m.scope = null;
-      toast("No tracks inside the scope", "warn");
-      return;
-    }
-    if (raw.size === 0 && !allowEmpty) {
-      m.scope = null;
-      toast("That lens has no positions for these tracks", "warn");
-      return;
-    }
-    const targets = this._mapIntoScope(raw, active);
-    const start = this._startFromOuter(targets.keys());
-    m.scopePositions = targets;
-    // The open scope is an active view modifier: one chip naming its lens.
     if (this._scopeModifierId) {
-      this.deps.viewMods.update(this._scopeModifierId, {
-        label: getLens(lensId).label,
-      });
+      this.deps.viewMods.update(this._scopeModifierId, { label: lens.label });
     } else {
       this._scopeModifierId = this.deps.viewMods.push(
-        { kind: "scope", label: getLens(lensId).label },
+        { kind: "scope", label: lens.label },
         () => {
           this._scopeModifierId = null;
           this._closeScopeState();
         },
       );
     }
+    const initialMembers = this._scopeMembers(active);
+    const seeded = new Map<string, MapPos>();
+    for (const t of initialMembers) {
+      const p =
+        this._scopeOuterCache?.byPath.get(t.path) ??
+        this.deps.canvas.outerPosForTrack(t);
+      if (p) {
+        seeded.set(
+          t.path,
+          p.wz === undefined
+            ? { x: p.wx, y: p.wy }
+            : { x: p.wx, y: p.wy, z: p.wz },
+        );
+      }
+    }
+    m.scopePositions = seeded;
+    this.deps.canvas.scheduleDraw();
+
+    const fail = (message: string): void => {
+      this._clearScopeTimers();
+      this._invalidateScopeCaches();
+      if (this._scopeModifierId) {
+        const id = this._scopeModifierId;
+        this._scopeModifierId = null;
+        this.deps.viewMods.remove(id);
+      }
+      m.scope = null;
+      m.scopePositions = new Map();
+      this._setScopeRefining(false);
+      this._maybeRestoreScopeSelection();
+      toast(message, "warn");
+    };
+
+    const { raw, inScope } = await this._computeScopeRaw(
+      active,
+      seq,
+      initialMembers,
+    );
+    if (!this._scopeSeq.isCurrent(seq)) return;
+    if (inScope.length === 0 && !allowEmpty) {
+      fail("No tracks inside the scope");
+      return;
+    }
+    if (raw.size === 0 && !allowEmpty) {
+      fail("That lens has no positions for these tracks");
+      return;
+    }
+    const mapped = this._mapIntoScope(raw, active);
+    const refined = lens.kind === "projection" && !lens.compute;
+    const targets = refined
+      ? alignScopeLayout(mapped, seeded, active)
+      : mapped;
+    const start = this._startFromOuter(targets.keys());
+    m.scopePositions = targets;
     if (start.size > 0) this._animateOverlay(start, targets);
     else this.deps.canvas.scheduleDraw();
   }
@@ -1729,40 +1919,172 @@ export class EmbeddingCoordinator {
     const m = this.deps.model;
     const scope = m.scope;
     if (!scope || scope.lensId === lensId) return;
+    this._clearScopeTimers();
+    this._scopeRawCache = null;
     m.scopeLensId = lensId;
     const next = { ...scope, lensId };
-    const seq = this._scopeSeq.next();
-    const { raw } = await this._computeScopeRaw(next);
-    if (!this._scopeSeq.isCurrent(seq)) return;
-    const targets = this._mapIntoScope(raw, next);
-    const start = new Map(m.scopePositions);
+    // Show the newly chosen lens immediately; the previous scopePositions stay
+    // on screen as the stale-while-refining embedding until the new layout lands.
     m.scope = next;
-    m.scopePositions = targets;
-    // The chip names the scope's lens, so switching it refreshes the chip.
     if (this._scopeModifierId) {
       this.deps.viewMods.update(this._scopeModifierId, {
         label: getLens(lensId).label,
       });
     }
+    this.deps.canvas.scheduleDraw();
+    const seq = this._scopeSeq.next();
+    const { raw } = await this._computeScopeRaw(next, seq);
+    if (!this._scopeSeq.isCurrent(seq)) return;
+    const mapped = this._mapIntoScope(raw, next);
+    const lens = getLens(lensId);
+    const refined = lens.kind === "projection" && !lens.compute;
+    const start = new Map(m.scopePositions);
+    const targets = refined ? alignScopeLayout(mapped, start, next) : mapped;
+    m.scopePositions = targets;
     this._animateOverlay(start, targets);
   }
 
   /**
-   * Scale the open scope (X + scroll). Membership can change with the region, so
-   * the in-scope set and the mapped positions are recomputed; the region updates
-   * synchronously (so a rapid scroll accumulates and the shape moves at once),
-   * while the positions follow in the same tick.
+   * Scale the open scope (X + scroll). The region updates synchronously so a
+   * rapid scroll accumulates; positions get an immediate local preview (rescaled
+   * from the previous layout, seeded from outer positions for newly included
+   * tracks) and, when membership changes under a semantic lens, one debounced
+   * server refinement after the gesture settles.
    */
   resizeScope(factor: number): Promise<void> {
     if (this._evalInert) return Promise.resolve();
     const m = this.deps.model;
     const scope = m.scope;
     if (!scope) return Promise.resolve();
+    const previous = scope;
     const next = this._scaleScope(scope, factor);
     m.scope = next;
-    // No animation here: a scroll-resize accumulates and the region updates
-    // synchronously, so the dots follow in the same tick.
-    return this._relayoutScope(next).then(() => undefined);
+    // Supersede any in-flight scope work; a stale response must never overwrite
+    // the immediate preview.
+    this._scopeSeq.next();
+    this._cancelPendingScopeRefine();
+    this._markScopeResizing();
+
+    const lens = getLens(next.lensId);
+    if (lens.kind !== "projection" && lens.compute) {
+      // Deterministic lenses compute locally and instantly: no server fit.
+      const inScope = this._scopeMembers(next);
+      const raw = new Map<string, MapPos>();
+      for (const t of inScope) {
+        const p = lens.compute(t);
+        if (p) raw.set(t.path, p);
+      }
+      m.scopePositions = this._mapIntoScope(raw, next);
+      this.deps.canvas.scheduleDraw();
+      return Promise.resolve();
+    }
+    if (lens.kind !== "projection") {
+      return this._relayoutScope(next).then(() => undefined);
+    }
+
+    const inScope = this._scopeMembers(next);
+    if (inScope.length === 0) {
+      m.scopePositions = new Map();
+      this.deps.canvas.scheduleDraw();
+      return Promise.resolve();
+    }
+    const cache = this._scopeRawCache;
+    const sameMembership =
+      cache !== null &&
+      cache.raw.size > 0 &&
+      cache.memberPaths.size === inScope.length &&
+      inScope.every((t) => cache.memberPaths.has(t.path));
+    // Rescale the visible layout immediately (preserving its orientation); newly
+    // included tracks are seeded from their outer positions.
+    this._previewScopeResize(previous, next, inScope);
+    if (!sameMembership) this._scheduleScopeRefine(next);
+    this.deps.canvas.scheduleDraw();
+    return Promise.resolve();
+  }
+
+  /** Cancel a pending debounced refinement (new resize, lens switch, close). */
+  private _cancelPendingScopeRefine(): void {
+    if (this._scopeRefineTimer !== null) {
+      clearTimeout(this._scopeRefineTimer);
+      this._scopeRefineTimer = null;
+    }
+    this._scopeRefinePending = null;
+  }
+
+  /**
+   * One rAF-free local preview during a semantic scope resize: scale the current
+   * layout with the region and seed newly included tracks from their outer
+   * positions. Exact server refinement follows after the scroll settles.
+   */
+  private _previewScopeResize(
+    previous: Scope,
+    next: Scope,
+    inScope: readonly Track[],
+  ): void {
+    const m = this.deps.model;
+    const prevExt = scopeHalfExtents(previous);
+    const nextExt = scopeHalfExtents(next);
+    const sx = prevExt.hw > 1e-9 ? nextExt.hw / prevExt.hw : 1;
+    const sy = prevExt.hh > 1e-9 ? nextExt.hh / prevExt.hh : 1;
+    const bb =
+      next.shape === "sphere"
+        ? { cx: next.cx, cy: next.cy, cz: next.cz ?? 0.5 }
+        : undefined;
+    const out = new Map<string, MapPos>();
+    for (const t of inScope) {
+      const prev = m.scopePositions.get(t.path);
+      if (prev) {
+        const x = next.cx + (prev.x - previous.cx) * sx;
+        const y = next.cy + (prev.y - previous.cy) * sy;
+        out.set(t.path, bb ? { x, y, billboard: bb } : { x, y });
+        continue;
+      }
+      const p =
+        this._scopeOuterCache?.byPath.get(t.path) ??
+        this.deps.canvas.outerPosForTrack(t);
+      if (!p) continue;
+      out.set(
+        t.path,
+        bb
+          ? { x: p.wx, y: p.wy, billboard: bb }
+          : p.wz === undefined
+            ? { x: p.wx, y: p.wy }
+            : { x: p.wx, y: p.wy, z: p.wz },
+      );
+    }
+    m.scopePositions = out;
+  }
+
+  /** Coalesce rapid resizes into one server subset fit after the gesture settles. */
+  private _scheduleScopeRefine(next: Scope): void {
+    this._scopeRefinePending = next;
+    if (this._scopeResizeIdleTimer !== null) {
+      clearTimeout(this._scopeResizeIdleTimer);
+      this._scopeResizeIdleTimer = null;
+    }
+    this._scopeRefineTimer = setTimeout(() => {
+      this._scopeRefineTimer = null;
+      const pending = this._scopeRefinePending;
+      this._scopeRefinePending = null;
+      const m = this.deps.model;
+      if (!pending || this._evalInert || m.scope !== pending) {
+        if (m.scopeResizing) {
+          m.scopeResizing = false;
+          this.deps.canvas.scheduleDraw();
+        }
+        return;
+      }
+      void this._relayoutScope(pending)
+        .catch((e) => {
+          console.warn("[trackspace] scope refine failed:", e);
+        })
+        .finally(() => {
+          if (m.scopeResizing) {
+            m.scopeResizing = false;
+            this.deps.canvas.scheduleDraw();
+          }
+        });
+    }, SCOPE_REFINE_DEBOUNCE_MS);
   }
 
   /**
@@ -1777,9 +2099,13 @@ export class EmbeddingCoordinator {
   ): Promise<Map<string, MapPos> | null> {
     const m = this.deps.model;
     const seq = this._scopeSeq.next();
-    const { raw } = await this._computeScopeRaw(next);
+    const { raw } = await this._computeScopeRaw(next, seq);
     if (!this._scopeSeq.isCurrent(seq)) return null;
-    const targets = this._mapIntoScope(raw, next);
+    const mapped = this._mapIntoScope(raw, next);
+    const lens = getLens(next.lensId);
+    const refined = lens.kind === "projection" && !lens.compute;
+    const previous = new Map(m.scopePositions);
+    const targets = refined ? alignScopeLayout(mapped, previous, next) : mapped;
     m.scopePositions = targets;
     this.deps.canvas.scheduleDraw();
     return targets;
@@ -1792,6 +2118,7 @@ export class EmbeddingCoordinator {
    *  3-D-only fields. A shape already matching the view is returned unchanged.
    */
   private _convertScopeShape(scope: Scope): Scope {
+    const keepMembers = scope.members ? { members: scope.members } : {};
     if (this.deps.model.is3d) {
       if (scope.shape === "sphere") return scope;
       const { hw, hh } = scopeHalfExtents(scope);
@@ -1802,6 +2129,7 @@ export class EmbeddingCoordinator {
         cz: 0.5,
         r: scope.shape === "box" ? Math.max(hw, hh) : scope.r,
         lensId: scope.lensId,
+        ...keepMembers,
       };
     }
     if (scope.shape === "circle") return scope;
@@ -1811,6 +2139,7 @@ export class EmbeddingCoordinator {
       cy: scope.cy,
       r: scope.r,
       lensId: scope.lensId,
+      ...keepMembers,
     };
   }
 
@@ -1828,7 +2157,14 @@ export class EmbeddingCoordinator {
   /** The raw scope close: drop the scope and animate its tracks back out. */
   private _closeScopeState(): void {
     const m = this.deps.model;
-    if (!m.scope) return;
+    this._clearScopeTimers();
+    this._invalidateScopeCaches();
+    if (!m.scope) {
+      this._setScopeRefining(false);
+      this._maybeRestoreScopeSelection();
+      return;
+    }
+    this._scopeSeq.next();
     const start = new Map<string, MapPos>();
     for (const path of m.scopePositions.keys()) {
       const p = m.scopePositions.get(path);
@@ -1836,6 +2172,8 @@ export class EmbeddingCoordinator {
     }
     m.scope = null;
     m.scopePositions = new Map();
+    this._setScopeRefining(false);
+    this._maybeRestoreScopeSelection();
 
     const targets = new Map<string, MapPos>();
     for (const path of start.keys()) {
@@ -1854,27 +2192,83 @@ export class EmbeddingCoordinator {
     this._animateOverlay(start, targets);
   }
 
+  /** Tracks belonging to *scope* (explicit member set, else geometric test). */
+  private _scopeMembers(scope: Scope): Track[] {
+    const members = scope.members;
+    const out: Track[] = [];
+    for (const e of this._scopeOuterPositions()) {
+      if (
+        members
+          ? members.has(e.track.path)
+          : scopeContains(scope, e.wx, e.wy, e.wz)
+      ) {
+        out.push(e.track);
+      }
+    }
+    return out;
+  }
+
   /** In-scope tracks and their raw scope-lens positions, in the lens's own space. */
   private async _computeScopeRaw(
     scope: Scope,
+    seq?: number,
+    membersOverride?: Track[],
   ): Promise<{
     raw: Map<string, MapPos>;
     inScope: Track[];
   }> {
-    const m = this.deps.model;
     const lens = getLens(scope.lensId);
-    const inScope = m.allTracks.filter((t) => {
-      const p = this.deps.canvas.outerPosForTrack(t);
-      return p != null && scopeContains(scope, p.wx, p.wy, p.wz);
-    });
-    const all =
-      lens.kind === "deterministic" && lens.compute
-        ? null
-        : await this._fetchLensPositions(lens);
-    const raw = new Map<string, MapPos>();
-    for (const t of inScope) {
-      const p = lens.compute ? lens.compute(t) : (all?.get(t.path) ?? null);
-      if (p) raw.set(t.path, p);
+    const inScope = membersOverride ?? this._scopeMembers(scope);
+    const isProjection = lens.kind === "projection" && !lens.compute;
+    const sig = isProjection ? this._scopeSignature(scope.lensId, inScope) : null;
+    const cachedRaw =
+      sig !== null && this._scopeRawCache?.signature === sig
+        ? this._scopeRawCache.raw
+        : null;
+    // A semantic (projection) scope refines its subset on the server; show a
+    // throbber only while a fit is actually needed (cached membership is free).
+    const refining = isProjection && inScope.length > 0 && !cachedRaw;
+    this._setScopeRefining(refining);
+    let raw = new Map<string, MapPos>();
+    try {
+      if (lens.compute) {
+        for (const t of inScope) {
+          const p = lens.compute(t);
+          if (p) raw.set(t.path, p);
+        }
+      } else if (isProjection) {
+        if (cachedRaw) {
+          raw = cachedRaw;
+        } else if (inScope.length > 0) {
+          // Semantic views refine their own subset: fresh PCA→t-SNE on the
+          // in-scope tracks instead of reusing the library-wide lens layout.
+          const all = await this._fetchSubsetLensPositions(lens, inScope);
+          for (const t of inScope) {
+            const p = all.get(t.path);
+            if (p) raw.set(t.path, p);
+          }
+          if (sig !== null && (seq === undefined || this._scopeSeq.isCurrent(seq))) {
+            this._scopeRawCache = {
+              signature: sig,
+              raw,
+              memberPaths: new Set(inScope.map((t) => t.path)),
+            };
+          }
+        }
+      } else {
+        const all = await this._fetchLensPositions(lens);
+        for (const t of inScope) {
+          const p = all.get(t.path);
+          if (p) raw.set(t.path, p);
+        }
+      }
+    } finally {
+      if (
+        refining &&
+        (seq === undefined || this._scopeSeq.isCurrent(seq))
+      ) {
+        this._setScopeRefining(false);
+      }
     }
     return { raw, inScope };
   }
@@ -1886,9 +2280,13 @@ export class EmbeddingCoordinator {
     const m = this.deps.model;
     const out = new Map<string, MapPos>();
     for (const path of paths) {
-      const t = m.trackByPath(path);
-      if (!t) continue;
-      const p = this.deps.canvas.outerPosForTrack(t);
+      const cached = this._scopeOuterCache?.byPath.get(path);
+      let p = cached;
+      if (!p) {
+        const t = m.trackByPath(path);
+        if (!t) continue;
+        p = this.deps.canvas.outerPosForTrack(t) ?? undefined;
+      }
       if (p) {
         out.set(
           path,
@@ -1899,6 +2297,17 @@ export class EmbeddingCoordinator {
       }
     }
     return out;
+  }
+
+  /** Expand a freshly created scope region by the open scale (clamped). */
+  private _expandScopeForOpen(scope: Scope): Scope {
+    const clampR = (v: number) => clamp(v, SCOPE_MIN_R, SCOPE_MAX_R);
+    if (scope.shape === "box") {
+      const rx = clampR((scope.rx ?? scope.r) * SCOPE_OPEN_SCALE);
+      const ry = clampR((scope.ry ?? scope.r) * SCOPE_OPEN_SCALE);
+      return { ...scope, rx, ry, r: Math.max(rx, ry) };
+    }
+    return { ...scope, r: clampR(scope.r * SCOPE_OPEN_SCALE) };
   }
 
   /** Scale a scope's region by *factor*, clamped to the min/max size. */
@@ -1950,6 +2359,11 @@ export class EmbeddingCoordinator {
     const rx = maxX - minX || 1;
     const ry = maxY - minY || 1;
     const { hw, hh } = scopeHalfExtents(scope);
+    // Keep a visual margin inside the scope outline so edge dots never sit on
+    // the dashed boundary.
+    const inset = 1 - SCOPE_VIEW_MARGIN;
+    const innerHw = hw * inset;
+    const innerHh = hh * inset;
     const box = scope.shape === "box";
     const bb = scope.shape === "sphere" ? { cx: scope.cx, cy: scope.cy, cz: scope.cz ?? 0.5 } : undefined;
     const out = new Map<string, MapPos>();
@@ -1960,15 +2374,15 @@ export class EmbeddingCoordinator {
       let x: number;
       let y: number;
       if (box) {
-        x = scope.cx + u * hw;
-        y = scope.cy + v * hh;
+        x = scope.cx + u * innerHw;
+        y = scope.cy + v * innerHh;
       } else {
         // FG-squircle: the unit square maps onto the unit disc (corners included),
-        // so the layout reaches the outline on every ray.
+        // so the layout reaches the inset outline on every ray.
         const bendX = Math.sqrt(1 - (v * v) / 2);
         const bendY = Math.sqrt(1 - (u * u) / 2);
-        x = scope.cx + u * bendX * hw;
-        y = scope.cy + v * bendY * hh;
+        x = scope.cx + u * bendX * innerHw;
+        y = scope.cy + v * bendY * innerHh;
       }
       out.set(path, bb ? { x, y, billboard: bb } : { x, y });
     }
@@ -1991,6 +2405,36 @@ export class EmbeddingCoordinator {
     const out = toPositionMap(positions);
     if (revision) this._layoutCachePut(qs, { revision, positions: out });
     return out;
+  }
+
+  /**
+   * Fit a fresh 2-D projection for a scope's in-scope track subset.
+   *
+   * The server receives the paths in the POST body (keeps the query short and
+   * lets it isolate the fit cache key) and runs PCA→t-SNE on just those tracks.
+   * Results are cached per (lens query, path set) and in-flight identical
+   * requests coalesce, so scroll-resizing does not hammer the fitter.
+   */
+  private async _fetchSubsetLensPositions(
+    lens: Lens,
+    tracks: readonly Track[],
+  ): Promise<Map<string, MapPos>> {
+    const paths = tracks.map((t) => t.path).sort();
+    const qs = this._projectionQueryString(undefined, lens, 2);
+    const cacheKey = `${qs}|scope:${paths.join("\n")}`;
+    const cached = this._layoutCache.get(cacheKey);
+    if (cached) return new Map(cached.positions);
+    const out = await this._scopeLayoutFlight.run(cacheKey, async () => {
+      const raw = await postJSON<unknown>(
+        `/api/embeddings/projection?${qs}`,
+        { paths },
+      );
+      const { positions, revision } = parseProjectionResponse(raw);
+      const map = toPositionMap(positions);
+      if (revision) this._layoutCachePut(cacheKey, { revision, positions: map });
+      return map;
+    });
+    return new Map(out);
   }
 
   /** Lerp a set of tracks between two position maps on the shared frame. */

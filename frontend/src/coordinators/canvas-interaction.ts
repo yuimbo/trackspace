@@ -44,6 +44,10 @@ const ZOOM_FACTOR = 1.12;
 const SCOPE_SCROLL_START_PX = 14;
 /** Screen margin (px) around a scope that still counts as "near" for X / Shift+X. */
 const SCOPE_NEAR_PX = 40;
+/** Smallest half-extent/radius for a scope fitted to the current selection. */
+const SCOPE_SELECTION_MIN = 0.02;
+/** Tiny numeric pad so a fitted boundary never excludes an extreme selected dot. */
+const SCOPE_SELECTION_PAD = 1e-6;
 
 function axisWritable(axis: string | null): boolean {
   return !!(axis && !isAudioFeatureAxisId(axis));
@@ -96,7 +100,8 @@ type MouseMode =
   | "pending"
   | "drag"
   | "txform"
-  | "scope";
+  | "scope"
+  | "scope-lasso";
 
 interface MouseState {
   mode: MouseMode;
@@ -116,13 +121,17 @@ interface MouseState {
   txSnap: Map<string, TxFormSnap> | null;
   txBounds: TxBounds | null;
   txStart: { wx: number; wy: number } | null;
-  /** 3-D orbit pivot pin: world point near the grab, kept at its start screen px. */
+  /** 3-D orbit pivot pin: world point near the grab, kept at its start screen px and size. */
   orbitPivot: {
     wx: number;
     wy: number;
     wz: number;
     sx: number;
     sy: number;
+    /** Perspective scale at the pivot when the gesture began. */
+    scale0: number;
+    /** Viewport zoom when the gesture began. */
+    zoom0: number;
   } | null;
 }
 
@@ -147,8 +156,14 @@ export interface CanvasInteractionDeps {
   /** Animate the viewport to *target* on the shared canvas animation frame. */
   tweenViewport?(target: { ox: number; oy: number; zoom: number }): void;
   /** Open a scope immediately with the given lens; *allowEmpty* opens even if it
-   *  currently contains no tracks (X + scroll grows it in). */
-  openScope(scope: Scope, lensId: string, allowEmpty?: boolean): void;
+   *  currently contains no tracks (X + scroll grows it in). When a selection is
+   *  promoted to a scope, *restoreSelection* holds its paths to clear/restore. */
+  openScope(
+    scope: Scope,
+    lensId: string,
+    allowEmpty?: boolean,
+    restoreSelection?: readonly string[],
+  ): void;
   /** Switch the open scope to a different lens. */
   setScopeLens(lensId: string): void;
   /** Scale the open scope by *factor* (X + scroll). */
@@ -229,7 +244,8 @@ export class CanvasInteractionController {
     return (
       this.mouse.mode === "drag" ||
       this.mouse.mode === "txform" ||
-      this.mouse.mode === "scope"
+      this.mouse.mode === "scope" ||
+      this.mouse.mode === "scope-lasso"
     );
   }
 
@@ -270,12 +286,51 @@ export class CanvasInteractionController {
       m.is3d && (e.button === 1 || (e.button === 0 && e.altKey && !e.shiftKey));
     if (orbiting) {
       mouse.mode = "orbit";
-      // Near a dot, pin that point and orbit around it; otherwise the normal
-      // cube-centre orbit applies.
-      const pick = cv.pickCursorWorld3D(sx, sy);
-      mouse.orbitPivot = pick.snapped
-        ? { wx: pick.wx, wy: pick.wy, wz: pick.wz, sx, sy }
-        : null;
+      // Alt/middle grab on a scope member pivots around the scope centre, not
+      // the clicked dot (the sphere's flat billboard dot is not a cube position).
+      let pivot: typeof mouse.orbitPivot = null;
+      const scope = m.scope;
+      if (scope) {
+        const hit = cv.hitTest(sx, sy);
+        const hitPath = hit >= 0 ? m.tracks[hit]?.path : undefined;
+        if (hitPath !== undefined && m.scopePositions.has(hitPath)) {
+          const wx = scope.cx;
+          const wy = scope.cy;
+          const wz = scope.cz ?? 0.5;
+          const [psx, psy, scale0] = cv.projectWorld3DWithScale(wx, wy, wz);
+          pivot = {
+            wx,
+            wy,
+            wz,
+            sx: psx,
+            sy: psy,
+            scale0,
+            zoom0: m.vp.zoom,
+          };
+        }
+      }
+      if (!pivot) {
+        // Near a dot, pin that point and orbit around it; otherwise the normal
+        // cube-centre orbit applies.
+        const pick = cv.pickCursorWorld3D(sx, sy);
+        if (pick.snapped) {
+          const [, , scale0] = cv.projectWorld3DWithScale(
+            pick.wx,
+            pick.wy,
+            pick.wz,
+          );
+          pivot = {
+            wx: pick.wx,
+            wy: pick.wy,
+            wz: pick.wz,
+            sx,
+            sy,
+            scale0,
+            zoom0: m.vp.zoom,
+          };
+        }
+      }
+      mouse.orbitPivot = pivot;
       cv.$canvas.style.cursor = "grabbing";
       return;
     }
@@ -309,25 +364,34 @@ export class CanvasInteractionController {
 
     // X + drag draws a scope box (or a sphere in 3-D); it takes priority over
     // dot selection so a scope can be opened anywhere, including over a dense
-    // cluster.
+    // cluster. X + Shift + drag lassos tracks and turns that selection into a
+    // scope fitted to its bounds.
     if (this._scopeArmed) {
       this._scopeGestureUsed = true;
-      mouse.mode = "scope";
-      const pick = m.is3d ? cv.pickCursorWorld3D(sx, sy) : null;
-      cv.scopeDrag = {
-        x0: sx,
-        y0: sy,
-        x1: sx,
-        y1: sy,
-        sphere: pick ? { cx: pick.wx, cy: pick.wy, cz: pick.wz } : undefined,
-      };
+      if (e.shiftKey) {
+        mouse.mode = "scope-lasso";
+        cv.lassoPoints = [[sx, sy]];
+        cv.intersectMode = false;
+      } else {
+        mouse.mode = "scope";
+        const pick = m.is3d ? cv.pickCursorWorld3D(sx, sy) : null;
+        cv.scopeDrag = {
+          x0: sx,
+          y0: sy,
+          x1: sx,
+          y1: sy,
+          sphere: pick ? { cx: pick.wx, cy: pick.wy, cz: pick.wz } : undefined,
+        };
+      }
       cv.scheduleDraw();
       return;
     }
 
     // A scope owns its region: a tab switches lens, a click outside closes it, and
     // a click inside falls through to normal selection. A sphere's membership is
-    // 3-D, so "inside" is a screen-space test against its projected circle.
+    // 3-D, so "inside" is a screen-space test against its projected circle. This
+    // also applies while a semantic refinement is in flight: the previous preview
+    // stays visible, but an outside click always dismisses the scope.
     if (m.scope) {
       const tab = cv.scopeTabAt(sx, sy);
       if (tab) {
@@ -571,7 +635,7 @@ export class CanvasInteractionController {
     this.mouse.lx = sx;
     this.mouse.ly = sy;
 
-    // While the Alt-pinned inspect card is open it owns the pointer's attention:
+    // While the Shift-pinned inspect card is open it owns the pointer's attention:
     // moving across the map must not retarget hover, audition, or the sibling glow
     // to another track. Keep the hover on the card's own track so hotkeys still
     // target it, and resume free hover on the next move after the card closes.
@@ -594,14 +658,6 @@ export class CanvasInteractionController {
 
     if (cv.hoveredIdx === prevIdx && newPath === prevPath) return;
 
-    clearTimeout(cv.tipTimer);
-    cv.tipReady = false;
-    cv.$tip.classList.add("hidden");
-    if (cv.hoveredIdx >= 0)
-      cv.tipTimer = setTimeout(() => {
-        cv.tipReady = true;
-        cv.scheduleDraw();
-      }, 150) as unknown as number;
     cv.scheduleDraw();
     this.deps.onHoverPreview();
     this.deps.onHoverFolderChanged();
@@ -618,8 +674,22 @@ export class CanvasInteractionController {
       orbitDrag(m.view3d, sx - mouse.lx, sy - mouse.ly);
       const pivot = mouse.orbitPivot;
       if (pivot) {
-        // Rotating about the cube centre moves the pivot point; shift the
-        // viewport by the same world delta so it stays pinned under the grab.
+        // Rotating about the cube centre both moves the pivot and changes its
+        // perspective scale (depth-dependent zoom). Compensate vp.zoom first so
+        // the pivot's projected size stays constant, then shift the viewport so
+        // the pivot stays pinned at its starting screen pixel.
+        const [, , scaleNew] = cv.projectWorld3DWithScale(
+          pivot.wx,
+          pivot.wy,
+          pivot.wz,
+        );
+        if (scaleNew > 0) {
+          m.vp.zoom = clamp(
+            pivot.zoom0 * (pivot.scale0 / scaleNew),
+            cv.minZoom(),
+            50,
+          );
+        }
         const [psx, psy] = cv.projectWorld3D(pivot.wx, pivot.wy, pivot.wz);
         const [px, py] = cv.s2w(psx, psy);
         const [ax, ay] = cv.s2w(pivot.sx, pivot.sy);
@@ -650,9 +720,9 @@ export class CanvasInteractionController {
       return;
     }
 
-    if (mouse.mode === "lasso") {
+    if (mouse.mode === "lasso" || mouse.mode === "scope-lasso") {
       cv.lassoPoints.push([sx, sy]);
-      cv.intersectMode = e.ctrlKey || e.metaKey;
+      cv.intersectMode = mouse.mode === "lasso" && (e.ctrlKey || e.metaKey);
       cv.scheduleDraw();
       return;
     }
@@ -842,6 +912,25 @@ export class CanvasInteractionController {
       this.deps.batch.render();
       this.deps.renderTagPanels();
       return;
+    }
+
+    if (mouse.mode === "scope-lasso") {
+      const lassoPts = cv.lassoPoints;
+      cv.lassoPoints = [];
+      cv.intersectMode = false;
+      const inLasso = new Set<string>(
+        cv.positions
+          .filter((p) => pointInPoly(p.sx, p.sy, lassoPts))
+          .map((p) => tracks[p.idx].path),
+      );
+      if (inLasso.size > 0) {
+        // Lasso-select then promote that selection to a scope; openScope clears
+        // it while the scope is live and restores it on exit if untouched. The
+        // exact lassoed paths are frozen as the scope membership so tracks
+        // inside the bounding box but outside the lasso are not pulled in.
+        m.replaceSelection(inLasso);
+        this._openSelectionScope(inLasso);
+      }
     }
 
     if (mouse.mode === "lasso") {
@@ -1474,7 +1563,7 @@ export class CanvasInteractionController {
       cv.scheduleDraw();
       return true;
     }
-    if (mouse.mode === "lasso") {
+    if (mouse.mode === "lasso" || mouse.mode === "scope-lasso") {
       cv.lassoPoints = [];
       cv.intersectMode = false;
       mouse.mode = "idle";
@@ -1490,7 +1579,7 @@ export class CanvasInteractionController {
     return false;
   }
 
-  /** False while typing in a text field, so X/M/Alt do not fire shortcuts there. */
+  /** False while typing in a text field, so X/M/Shift do not fire shortcuts there. */
   private _keysAllowed(target: EventTarget | null): boolean {
     return !isTextEntryTarget(target);
   }
@@ -1523,17 +1612,97 @@ export class CanvasInteractionController {
 
   /** X / Shift+X: step the open scope through the lens list and switch it. */
   private _cycleScopeLens(scope: Scope, dir: 1 | -1): void {
-    const lenses = scopeLenses();
+    const lenses = scopeLenses(this.deps.model.genreFullEnabled);
     const idx = lenses.findIndex((l) => l.id === scope.lensId);
     const next = lenses[(idx + dir + lenses.length) % lenses.length];
     if (next && next.id !== scope.lensId) this.deps.setScopeLens(next.id);
   }
 
   /**
+   * Fit a box (2-D) or sphere (3-D) scope around the selected tracks' outer
+   * positions. Returns false when the selection has no track positions at all.
+   * *members* optionally freezes the exact membership (lasso/selection), so
+   * unselected tracks inside the fitted bounding region are not pulled in.
+   */
+  private _openSelectionScope(
+    members?: ReadonlySet<string>,
+  ): boolean {
+    const m = this.deps.model;
+    const cv = this.deps.canvas;
+    const selected = [...m.selected].sort();
+    const memberSet = members ? new Set(members) : new Set(selected);
+    const pts: { wx: number; wy: number; wz: number }[] = [];
+    for (const path of selected) {
+      const t = m.trackByPath(path);
+      if (!t) continue;
+      const p = cv.outerPosForTrack(t);
+      if (p) pts.push({ wx: p.wx, wy: p.wy, wz: p.wz ?? 0.5 });
+    }
+    if (!pts.length) return false;
+    let minX = Infinity,
+      minY = Infinity,
+      minZ = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity,
+      maxZ = -Infinity;
+    for (const p of pts) {
+      minX = Math.min(minX, p.wx);
+      maxX = Math.max(maxX, p.wx);
+      minY = Math.min(minY, p.wy);
+      maxY = Math.max(maxY, p.wy);
+      minZ = Math.min(minZ, p.wz);
+      maxZ = Math.max(maxZ, p.wz);
+    }
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    if (m.shows3d) {
+      const cz = (minZ + maxZ) / 2;
+      let r = SCOPE_SELECTION_MIN;
+      for (const p of pts) {
+        r = Math.max(r, Math.hypot(p.wx - cx, p.wy - cy, p.wz - cz));
+      }
+      this.deps.openScope(
+        {
+          shape: "sphere",
+          cx,
+          cy,
+          cz,
+          r: r + SCOPE_SELECTION_PAD,
+          lensId: m.scopeLensId,
+          members: memberSet,
+        },
+        m.scopeLensId,
+        false,
+        selected,
+      );
+      return true;
+    }
+    const rx = Math.max((maxX - minX) / 2, SCOPE_SELECTION_MIN);
+    const ry = Math.max((maxY - minY) / 2, SCOPE_SELECTION_MIN);
+    this.deps.openScope(
+      {
+        shape: "box",
+        cx,
+        cy,
+        r: Math.max(rx, ry),
+        rx: rx + SCOPE_SELECTION_PAD,
+        ry: ry + SCOPE_SELECTION_PAD,
+        lensId: m.scopeLensId,
+        members: memberSet,
+      },
+      m.scopeLensId,
+      false,
+      selected,
+    );
+    return true;
+  }
+
+  /**
    * **X** arms the scope gesture: **X + drag** draws a box, **X + scroll**
-   * opens a circle or resizes the open scope. With the pointer in or near an open
-   * scope a bare **X** / **Shift+X** tap cycles its lens; far outside (or with
-   * none open) it closes the scope (**Esc** does too).
+   * opens a circle or resizes the open scope. With an open scope a bare **X** /
+   * **Shift+X** tap near it cycles its lens; far outside it (or with none open) it
+   * closes the scope (**Esc** does too). With no scope open, a bare **X** turns
+   * the current track selection into a scope fitted to its bounds.
    */
   private _bindScopeKeys(): void {
     document.addEventListener("keydown", (e: KeyboardEvent) => {
@@ -1548,7 +1717,10 @@ export class CanvasInteractionController {
       this._scopeArmed = false;
       if (this._scopeGestureUsed) return;
       const scope = this.deps.model.scope;
-      if (!scope) return;
+      if (!scope) {
+        if (this.deps.model.selected.size > 0) this._openSelectionScope();
+        return;
+      }
       // A bare tap (no drag/scroll) with the pointer in or near the scope cycles
       // its lens (X forward, Shift+X backward); far outside, it closes it.
       if (this._pointerOverCanvas && this._pointerNearScope(scope)) {
@@ -1616,7 +1788,7 @@ export class CanvasInteractionController {
   }
 
   /**
-   * **Alt** over a hovered dot pins its inspect card open (and again closes it).
+   * **Shift** over a hovered dot pins its inspect card open (and again closes it).
    * The card then survives leaving the canvas so it can be clicked.
    */
   private _bindInspectKey(): void {

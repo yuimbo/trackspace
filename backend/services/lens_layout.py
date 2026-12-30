@@ -72,6 +72,10 @@ def compute_lens_projection(
     on_progress: Callable[[str, int, int], None] | None = None,
     align_ref: list[dict[str, Any]] | None = None,
     library_root_ids: Sequence[str] | None = None,
+    fit_key_suffix: str | None = None,
+    semantic_context_infos: list[dict[str, Any]] | None = None,
+    revision_salt: str | None = None,
+    local_focus: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return ``(positions, revision)`` for one projection lens.
 
@@ -93,10 +97,13 @@ def compute_lens_projection(
     scope = gauge_scope_for(library_root_ids)
     fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
     maps = batch_fetch_maps(feature_cache, fps, source_versions)
+    revision_kwargs: dict[str, Any] = {"gauge_scope": scope}
+    if revision_salt is not None:
+        revision_kwargs["revision_salt"] = revision_salt
     revision = layout_revision_for_projection(
         infos, maps, proj,
         cache_versions=versions_tuple(source_versions, getattr(proj, "recipe_id", None)),
-        gauge_scope=scope,
+        **revision_kwargs,
     )
     # An already-warmed lens must not wait behind a background fit for another.
     if proj.method == "tsne":
@@ -117,6 +124,12 @@ def compute_lens_projection(
         extra = {} if align_ref is None else {"align_ref": align_ref}
         if scope is not None:
             extra["gauge_scope"] = scope
+        if fit_key_suffix is not None:
+            extra["fit_key_suffix"] = fit_key_suffix
+        if semantic_context_infos is not None:
+            extra["semantic_context_infos"] = semantic_context_infos
+        if local_focus:
+            extra["local_focus"] = True
         positions = embeddings_mod.compute_projection(
             infos,
             feature_cache,

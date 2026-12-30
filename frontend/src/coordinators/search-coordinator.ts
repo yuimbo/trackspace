@@ -1,16 +1,19 @@
 // ─── SearchCoordinator ───────────────────────────────────────
 //
-// Owns semantic search: run the query against `/api/search`, turn the ranked
-// hits into the canvas selection, and feed the right-panel result list. Extracted
-// from `Controller` — the fetch/select/rank flow is independent of the DOM-heavy
-// views, so the deps are structural and the coordinator is unit-testable.
+// Owns hybrid search: local metadata text matching over the loaded library plus
+// semantic ranking against `/api/search`. It turns the merged hits into the
+// canvas selection, feeds the result list, and publishes the matched paths for
+// the map highlight. Extracted from `Controller` — the fetch/select/rank flow is
+// independent of the DOM-heavy views, so the deps are structural and the
+// coordinator is unit-testable.
 //
-// Search is whole-library: the backend ranks every track with a cached CLAP
-// embedding, and the map shows the whole library too.
+// Search is whole-library: metadata is already loaded on the model, and the
+// backend ranks every track with a cached CLAP embedding.
 
 import { type Model } from "../model";
 import type { SearchResult, SearchMeta } from "../components/search-view";
 import type { SearchFieldPoint } from "../components/canvas-view";
+import { searchTracksByMetadata } from "../lib/track-search";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 
 /** Ranked result list size requested from the backend (1–200). */
@@ -23,9 +26,50 @@ export interface SearchResponse {
   results?: SearchResult[];
   searched?: number;
   total_tracks?: number;
-  /** Landmark sample for the CLAP-lens field (``field=1`` only). */
+  /** Optional semantic field sample (kept for API compatibility). */
   field?: SearchFieldPoint[];
   error?: string;
+}
+
+/**
+ * Merge metadata text hits with semantic hits: dedupe by path, keep the better
+ * score, mark the source, and sort by descending score (path breaks ties).
+ */
+export function mergeSearchResults(
+  semantic: readonly SearchResult[],
+  text: ReturnType<typeof searchTracksByMetadata>,
+  limit: number,
+): SearchResult[] {
+  const byPath = new Map<string, SearchResult>();
+  for (const r of semantic) {
+    byPath.set(r.path, { ...r });
+  }
+  for (const h of text) {
+    const prev = byPath.get(h.path);
+    const match = { field: h.field, value: h.value };
+    if (prev) {
+      byPath.set(h.path, {
+        ...prev,
+        score: Math.max(prev.score, h.score),
+        source: "both",
+        match,
+      });
+    } else {
+      byPath.set(h.path, {
+        path: h.path,
+        score: h.score,
+        section: null,
+        source: "text",
+        match,
+      });
+    }
+  }
+  return [...byPath.values()]
+    .sort(
+      (a, b) =>
+        b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    )
+    .slice(0, limit);
 }
 
 /** The parts of `SearchView` this coordinator drives (structural for tests). */
@@ -91,16 +135,28 @@ export class SearchCoordinator {
       return;
     }
 
+    const m = this.deps.model;
+    // Metadata matching is local and instant; it still covers tracks without a
+    // CLAP embedding, and becomes the fallback when semantic ranking is down.
+    const textHits = searchTracksByMetadata(m.allTracks, query, SEARCH_LIMIT);
+
     this.deps.view.setBusy(true);
-    let body: SearchResponse;
+    let body: SearchResponse | null = null;
+    let fetchError: string | null = null;
     try {
       body = await this.deps.fetchResults(query, SEARCH_LIMIT);
     } catch (err) {
-      if (this._lastQuery !== query) return;
-      this.deps.view.setBusy(false);
+      fetchError = err instanceof Error ? err.message : String(err);
+    }
+    if (this._lastQuery !== query) return;
+    this.deps.view.setBusy(false);
+
+    // A failed semantic fetch with no text fallback behaves as before: surface
+    // the error and drop the chip. With text matches, keep the usable result set
+    // and note that similarity is unavailable.
+    if (!body && textHits.length === 0) {
       this.deps.setField(null);
-      this.deps.view.showError(err instanceof Error ? err.message : String(err));
-      // No live search: drop the chip so the stack matches the canvas.
+      this.deps.view.showError(fetchError ?? "Search failed");
       if (this._modifierId) {
         const id = this._modifierId;
         this._modifierId = null;
@@ -108,17 +164,19 @@ export class SearchCoordinator {
       }
       return;
     }
-    if (this._lastQuery !== query) return;
-    this.deps.view.setBusy(false);
-    this.deps.setField(body.field ?? null);
 
-    const m = this.deps.model;
+    const semantic = (body?.results ?? []).filter((r) => m.trackByPath(r.path));
     // Drop hits for files added since the last library load: the model cannot
     // resolve them, so they must not enter the selection.
-    const results = (body.results ?? []).filter((r) => m.trackByPath(r.path));
+    const results = body
+      ? mergeSearchResults(semantic, textHits, SEARCH_LIMIT)
+      : mergeSearchResults([], textHits, SEARCH_LIMIT);
     m.replaceSelection(results.map((r) => r.path));
-    // Fade the non-matches in the map while this result set is active.
+    // Highlight and fade in the map: matched paths glow, the rest recede.
     this.deps.setResults(results.map((r) => r.path));
+    this.deps.setField(
+      results.map((r) => ({ path: r.path, score: r.score })),
+    );
     // Remember where each hit matched so the preview auditions that section.
     m.searchSections = new Map(
       results
@@ -142,8 +200,9 @@ export class SearchCoordinator {
       );
     }
     this.deps.view.renderResults(results, {
-      searched: body.searched ?? 0,
-      totalTracks: body.total_tracks ?? results.length,
+      searched: body?.searched ?? 0,
+      totalTracks: body?.total_tracks ?? m.allTracks.length,
+      ...(fetchError ? { note: `similarity unavailable: ${fetchError}` } : {}),
     });
   }
 

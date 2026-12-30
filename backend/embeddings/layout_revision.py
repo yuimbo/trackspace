@@ -61,6 +61,7 @@ def compute_layout_revision(
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
     optional_coverage_digest: str | None = None,
+    extra_salt: str | None = None,
 ) -> str:
     """Return a hex SHA-256 of the canonical payload (lexically sorted JSON keys).
 
@@ -111,6 +112,8 @@ def compute_layout_revision(
         payload["tsne_early_exaggeration_iter"] = int(tsne_early_exaggeration_iter)
     if optional_coverage_digest is not None:
         payload["optional_coverage"] = str(optional_coverage_digest)
+    if extra_salt is not None:
+        payload["extra_salt"] = str(extra_salt)
     # Only the opt-in 3-D layout carries ``dims`` and its gauge version.
     if dims != 2:
         payload["dims"] = int(dims)

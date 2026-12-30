@@ -351,9 +351,11 @@ vectors existed fall back to the pooled mean (no `section`). It is **read-only o
 `FeatureCache`** (no encoder re-runs over the library) and returns the top-N hits plus
 `searched` / `total_tracks` coverage counts. The text forward pass runs on the request
 thread under `clap.inference_lock`, exactly like semantic weighting during a projection
-request. The frontend turns the hits into the canvas selection and lists them (with score
-bars) in the Search panel; clicking a result selects it alone and fits the viewport to
-it.
+request. The frontend merges these semantic hits with local metadata text matching
+(`frontend/src/lib/track-search.ts`: normalised title/artist/filename/folder/tag-name
+substrings), turns the combined hits into the canvas selection and map highlight, and
+lists them (with score bars and matched-field badges) in the Search panel; clicking a
+result selects it alone and fits the viewport to it.
 
 **Cached vectorised index (`services/search_index.py`).** Decoding the cached
 rows and looping per track in Python cost ~108 ms per warm query on the real
@@ -725,17 +727,28 @@ rows arrive; `lensWaitSources` in the frontend mirrors `required_sources_for`, s
 layer-7/MERT. Measured wait saved (recorded 0.75 s/track MERT vs 0.4 s/track
 MAEST): ~8.5 s on a 24-track sample and ~88 min on a 15k-track library.
 
-**Weights are not comparable across sources.** The blocks have very different global
-geometry — a 519-D near-one-hot logit block vs a 14-D DSP block vs a 512-D CLAP
-embedding — so a weight of `0.5` does not mean the same thing per source; a slider
-can look inert because it is moving a block whose distances are already tiny or huge
-relative to the others. The clustering path standardises each column first
-(`clustering.build_weighted_matrix`); the layout deliberately does not, because column
-statistics depend on the current track set and a *stateful* recipe would make a track's
-projection drift as the library grows (see the `layout.py` docstring). Matching the
-distributions without that drift needs a transform fitted once on a **frozen reference
-set** and cached in a chart artifact — an open item in `TODO.md`, together with the
-`chart_revision` split the landmark extension needs.
+**Reference-calibrated blocks make weights comparable across sources.** The raw
+blocks have very different global geometry — a 519-D near-one-hot logit block vs a
+14-D DSP block vs a 512-D CLAP embedding — so L2 row-normalisation alone does not
+make a weight `0.5` mean the same thing per source. `embeddings/source_normalization.py`
+fits one frozen transform per source and source version from a deterministic
+reference sample: subtract the reference mean direction, L2-normalise the centred
+row, then scale by a scalar chosen so the reference sample's mean pairwise squared
+distance is `1`. A source's weight therefore reads as its share of typical squared
+distance (`d² = Σ w_s · d_s²`, unchanged algebra). Centring removes the shared mean
+component; the scalar aligns dispersion with a `[0.25, 4]` guard. It deliberately
+does **not** standardise columns or whiten: that would distort the cosine geometry
+the map relies on and over-amplify sparse logit columns.
+
+The stats live in `FeatureCache` metadata (`source_norm:v1:<source>:sv<version>`),
+fitted once at ≥64 present rows and updated only while a larger sample grows toward
+512 rows; after that the reference is frozen, so adding tracks never drifts an
+existing projection. The transform token is part of the composite/fit key, and
+`features` keeps its own fixed encoding (excluded from this transform). The
+clustering path still standardises each column over the current track set first
+(`clustering.build_weighted_matrix`), so map and clusters share the weight vector
+but not identical block geometry; aligning clustering to the same frozen reference
+is a TODO item.
 
 **Semantic weighting with composite vectors:** Folder centroid decomposition uses
 the **full** composite matrix.  CLAP text directions (tags, folder-name fallbacks)
@@ -763,7 +776,28 @@ disables it), `_project_tsne` routes to `_project_tsne_incremental`, which fits
 an embedding once per *vector config* and then places only newly added tracks into
 it via `TSNEEmbedding.transform` instead of refitting the library.
 
-**Production fit: multilevel sample init.** The openTSNE-only budget in
+**Scope-subset refinement.** A semantic scope (`POST /api/embeddings/projection`
+with `{"paths": [...]}`) fits a fresh PCA→t-SNE on the in-scope subset.
+`compute_projection(..., semantic_context_infos=…)` slices the requested rows from
+the main map's library-context composite matrix so the subset runs through the same
+sources, weights, PCA pre-reduction, recipe/budget, and — crucially — the same
+global folder-direction semantic basis as the main map; rebuilding folder directions
+from the small subset produced unstable, elongated subset projections.
+`fit_key_suffix` namespaces the fit cache key with the track-set hash and disables
+fit caching/persistence for that call, so the subset layout is an independent fit —
+never a slice of the library chart — while the library fit cache stays intact. A
+`local_focus=True` (scope refinement only) makes the subset fit prioritise local
+neighbourhoods over the main map's global overview: it skips the library-scale
+multilevel sample-init chain for a single PCA-initialised t-SNE fit and lowers the
+perplexity cap to 8 / floor to 3 (main map: 20 / 5). A revision salt keeps these
+context-based local-focus subset layouts distinct from earlier subset cache
+entries; the revision-keyed layout cache still avoids refitting an identical
+subset request.
+
+**Production fit: multilevel sample init.** For 2–5 tracks the projection uses
+PCA directly, padding missing axes with zeros. Larger 2-D fits use Barnes-Hut
+below 5,000 rows per level and FFT from 5,000 (`OPENTSNE_FFT_MIN_ROWS`).
+The openTSNE-only budget in
 `projection_config` is `OPENTSNE_N_ITER=250` / `OPENTSNE_EARLY_EXAGGERATION_ITER=150`
 (the Balanced profile), but those are only the *final* full-data fit. `_fit_tsne`
 runs the shared chain in `embeddings/multilevel_tsne.py`: 16 geometrically spaced
@@ -771,8 +805,8 @@ fraction levels from 1/256 to 1/16 of the runtime track count, a fixed **16 norm
 iterations across the coarse chain** (one or more per surviving level, early
 exaggeration 100 on the coarsest only), coarse perplexity `30 + 50·(1−t)^4`
 anchored at 1/256, each level expanded from the previous level's coordinates, then
-the full-data fit at 250/150 using the production perplexity rule (`min(30, max(5, (n−1)/3))`, i.e. 30 for
-n ≥ 91 and lower on tiny libraries) and late exaggeration
+the full-data fit at 250/150 using the production perplexity rule (`min(20, max(5, (n−1)/3))`, i.e. 20 for
+n ≥ 61 and lower on tiny libraries; scope refinement uses 8/3) and late exaggeration
 `OPENTSNE_FINAL_EXAGGERATION=1.25` on the final fit only. The chain is
 dimension-agnostic (the same schedule in 3-D, pinned to Barnes-Hut) and
 size-adaptive (fractions resolve against the actual `n`). The

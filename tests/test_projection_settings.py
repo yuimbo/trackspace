@@ -338,7 +338,7 @@ def test_coarse_schedule_and_final_perplexity_are_described_not_counted():
     assert "count - 1" in coarse["perplexity_rule"]
     assert "/ 3" in coarse["perplexity_rule"]
 
-    assert payload["final_perplexity"]["rule"] == "min(30, max(5, (n - 1) / 3))"
+    assert payload["final_perplexity"]["rule"] == "min(20, max(5, (n - 1) / 3))"
     assert payload["final_perplexity"]["resolved"] is None
     assert payload["audio_features"]["blend"] == pytest.approx(0.42)
     assert payload["audio_features"]["dim"] == 6

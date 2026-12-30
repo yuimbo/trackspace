@@ -44,8 +44,6 @@ interface FakeCanvas {
     { wx: number; wy: number; wz?: number; folder: string }
   > | null;
   positions: { sx: number; sy: number; idx: number }[];
-  tipTimer: unknown;
-  tipReady: boolean;
   _txWorld: { minX: number; maxX: number; minY: number; maxY: number } | null;
   hitTest: ReturnType<typeof vi.fn>;
   hitTestTransform: ReturnType<typeof vi.fn>;
@@ -53,6 +51,7 @@ interface FakeCanvas {
   minZoom: ReturnType<typeof vi.fn>;
   clearHover: ReturnType<typeof vi.fn>;
   worldPosForTrack: ReturnType<typeof vi.fn>;
+  outerPosForTrack: ReturnType<typeof vi.fn>;
   scopeTabAt: ReturnType<typeof vi.fn>;
   topLensTabAt: ReturnType<typeof vi.fn>;
   topColorTabAt: ReturnType<typeof vi.fn>;
@@ -65,6 +64,7 @@ interface FakeCanvas {
   showBloomHud: ReturnType<typeof vi.fn>;
   pickCursorWorld3D: ReturnType<typeof vi.fn>;
   projectWorld3D: ReturnType<typeof vi.fn>;
+  projectWorld3DWithScale: ReturnType<typeof vi.fn>;
   worldRadiusForPx: ReturnType<typeof vi.fn>;
   scopeScreenCircle: ReturnType<typeof vi.fn>;
 }
@@ -83,8 +83,6 @@ function makeCanvas(): FakeCanvas {
     scopeDrag: null,
     dragGhosts: null,
     positions: [],
-    tipTimer: 0,
-    tipReady: false,
     _txWorld: null,
     hitTest: vi.fn(() => -1),
     hitTestTransform: vi.fn(() => null),
@@ -93,6 +91,7 @@ function makeCanvas(): FakeCanvas {
     minZoom: vi.fn(() => 0.1),
     clearHover: vi.fn(),
     worldPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
+    outerPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
     scopeTabAt: vi.fn(() => null),
     topLensTabAt: vi.fn(() => null),
     topColorTabAt: vi.fn(() => null),
@@ -110,6 +109,7 @@ function makeCanvas(): FakeCanvas {
       snapped: true,
     })),
     projectWorld3D: vi.fn(() => [100, 100]),
+    projectWorld3DWithScale: vi.fn(() => [100, 100, 1]),
     worldRadiusForPx: vi.fn(() => 0.01),
     scopeScreenCircle: vi.fn(() => null),
   };
@@ -430,6 +430,21 @@ describe("CanvasInteractionController gesture state", () => {
     expect(canvas.scheduleDraw).toHaveBeenCalled();
   });
 
+  it("shows the hover card immediately without a debounce timer", () => {
+    const { model, canvas } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    canvas.hitTest.mockReturnValue(0);
+    vi.useFakeTimers();
+    try {
+      move(canvas, 10, 10);
+      expect(canvas.hoveredIdx).toBe(0);
+      expect(canvas.$tip.classList.contains("hidden")).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opens a box scope on an X + drag with the default lens", () => {
     const { model, canvas, deps } = makeHarness();
     model.setAllTracks([makeTrack({ path: "a.mp3" })]);
@@ -466,6 +481,162 @@ describe("CanvasInteractionController gesture state", () => {
     expect(deps.closeScope).toHaveBeenCalledTimes(1);
   });
 
+  it("fits a box scope around the selection on a bare X tap", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+      makeTrack({ path: "c.mp3" }),
+    ]);
+    canvas.outerPosForTrack.mockImplementation((t: Track) =>
+      t.path === "a.mp3"
+        ? { wx: 0.2, wy: 0.3 }
+        : t.path === "b.mp3"
+          ? { wx: 0.4, wy: 0.5 }
+          : { wx: 0.9, wy: 0.9 },
+    );
+    model.selected.add("a.mp3");
+    model.selected.add("b.mp3");
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyX", bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "KeyX", bubbles: true }),
+    );
+    expect(deps.openScope).toHaveBeenCalledTimes(1);
+    const [scope, lensId, allowEmpty, restoreSelection] = (
+      deps.openScope as ReturnType<typeof vi.fn>
+    ).mock.calls[0] as [
+      { shape: string; cx: number; cy: number; rx: number; ry: number },
+      string,
+      boolean,
+      string[],
+    ];
+    expect(scope.shape).toBe("box");
+    expect(scope.cx).toBeCloseTo(0.3);
+    expect(scope.cy).toBeCloseTo(0.4);
+    expect(scope.rx).toBeCloseTo(0.1);
+    expect(scope.ry).toBeCloseTo(0.1);
+    expect(lensId).toBe(model.scopeLensId);
+    expect(allowEmpty).toBe(false);
+    expect(restoreSelection).toEqual(["a.mp3", "b.mp3"]);
+  });
+
+  it("lasso-selects with X + Shift + drag and turns the result into a scope", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+      makeTrack({ path: "c.mp3" }),
+    ]);
+    canvas.positions = [
+      { sx: 20, sy: 20, idx: 0 },
+      { sx: 60, sy: 40, idx: 1 },
+      { sx: 300, sy: 300, idx: 2 },
+    ];
+    canvas.outerPosForTrack.mockImplementation((t: Track) =>
+      t.path === "a.mp3"
+        ? { wx: 0.2, wy: 0.2 }
+        : t.path === "b.mp3"
+          ? { wx: 0.4, wy: 0.4 }
+          : { wx: 0.9, wy: 0.9 },
+    );
+    canvas.hitTest.mockReturnValue(-1);
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyX", bubbles: true }),
+    );
+    down(canvas, 0, 0, { shiftKey: true });
+    move(canvas, 100, 0, { shiftKey: true });
+    move(canvas, 100, 100, { shiftKey: true });
+    expect(canvas.lassoPoints.length).toBeGreaterThan(1);
+    up(canvas, 0, 100, { shiftKey: true });
+    document.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "KeyX", bubbles: true }),
+    );
+    expect(deps.openScope).toHaveBeenCalledTimes(1);
+    const [scope, lensId, allowEmpty, restoreSelection] = (
+      deps.openScope as ReturnType<typeof vi.fn>
+    ).mock.calls[0] as [
+      {
+        shape: string;
+        cx: number;
+        cy: number;
+        rx: number;
+        ry: number;
+        members?: ReadonlySet<string>;
+      },
+      string,
+      boolean,
+      string[],
+    ];
+    expect(scope.shape).toBe("box");
+    expect(scope.cx).toBeCloseTo(0.3);
+    expect(scope.cy).toBeCloseTo(0.3);
+    expect(scope.rx).toBeCloseTo(0.1);
+    expect(scope.ry).toBeCloseTo(0.1);
+    expect([...(scope.members ?? [])].sort()).toEqual(["a.mp3", "b.mp3"]);
+    expect(lensId).toBe(model.scopeLensId);
+    expect(allowEmpty).toBe(false);
+    expect(restoreSelection).toEqual(["a.mp3", "b.mp3"]);
+    expect(canvas.lassoPoints).toEqual([]);
+  });
+
+  it("closes an active scope on an outside click even while it is refining", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    model.scope = {
+      shape: "circle",
+      cx: 0.1,
+      cy: 0.1,
+      r: 0.05,
+      lensId: "clap",
+    };
+    model.scopeRefining = true;
+    canvas.hitTest.mockReturnValue(0);
+    down(canvas, 500, 500);
+    up(canvas, 500, 500);
+    expect(deps.closeScope).toHaveBeenCalledTimes(1);
+    expect(model.selected.size).toBe(0);
+  });
+
+  it("fits a sphere scope around the selection in 3-D", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.lensId = "clap";
+    model.view3d.on = true;
+    model.setAllTracks([makeTrack({ path: "a.mp3" }), makeTrack({ path: "b.mp3" })]);
+    canvas.outerPosForTrack.mockImplementation((t: Track) =>
+      t.path === "a.mp3"
+        ? { wx: 0.4, wy: 0.4, wz: 0.4 }
+        : { wx: 0.6, wy: 0.6, wz: 0.6 },
+    );
+    model.selected.add("a.mp3");
+    model.selected.add("b.mp3");
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyX", bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "KeyX", bubbles: true }),
+    );
+    const [scope] = (deps.openScope as ReturnType<typeof vi.fn>).mock
+      .calls[0] as [{ shape: string; cx: number; cy: number; cz: number; r: number }];
+    expect(scope.shape).toBe("sphere");
+    expect(scope.cx).toBeCloseTo(0.5);
+    expect(scope.cy).toBeCloseTo(0.5);
+    expect(scope.cz).toBeCloseTo(0.5);
+    expect(scope.r).toBeCloseTo(Math.hypot(0.1, 0.1, 0.1), 5);
+  });
+
+  it("does not open a scope on a bare X tap with no selection", () => {
+    const { deps } = makeHarness();
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyX", bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "KeyX", bubbles: true }),
+    );
+    expect(deps.openScope).not.toHaveBeenCalled();
+  });
+
   it("cycles the scope lens on a bare X tap near the scope", () => {
     const { model, canvas, deps } = makeHarness();
     model.setAllTracks([makeTrack({ path: "a.mp3" })]);
@@ -481,6 +652,28 @@ describe("CanvasInteractionController gesture state", () => {
     // Near the scope a tap switches its lens instead of closing it.
     expect(deps.setScopeLens).toHaveBeenCalled();
     expect(deps.closeScope).not.toHaveBeenCalled();
+  });
+
+  it("cycles a genre_full scope lens through the genre-enabled list", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.genreFullEnabled = true;
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    model.scope = {
+      shape: "circle",
+      cx: 0.1,
+      cy: 0.1,
+      r: 0.05,
+      lensId: "genre_full",
+    };
+    canvas.$canvas.dispatchEvent(mouseEvent("mouseenter"));
+    move(canvas, 100, 100);
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyX", bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "KeyX", bubbles: true }),
+    );
+    expect(deps.setScopeLens).toHaveBeenCalledWith("clap");
   });
 
   it("cycles the scope lens backward on Shift+X near the scope", () => {
@@ -677,23 +870,23 @@ describe("CanvasInteractionController gesture state", () => {
     expect(canvas.boxSel).not.toBeNull();
   });
 
-  it("toggles the inspect card on the Alt key without ending the audition", () => {
+  it("toggles the inspect card on the Shift key without ending the audition", () => {
     const { canvas, deps } = makeHarness();
     document.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Alt", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "Shift", bubbles: true }),
     );
     expect(canvas.toggleInspect).toHaveBeenCalled();
     // Unpinning only releases the card's hold; the hover audition keeps playing.
     expect(deps.stopPreview).not.toHaveBeenCalled();
   });
 
-  it("ignores Alt while typing in a text field", () => {
+  it("ignores Shift while typing in a text field", () => {
     const { canvas } = makeHarness();
     const input = document.createElement("input");
     input.type = "text";
     document.body.appendChild(input);
     input.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Alt", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "Shift", bubbles: true }),
     );
     expect(canvas.toggleInspect).not.toHaveBeenCalled();
   });
@@ -791,6 +984,50 @@ describe("CanvasInteractionController 3-D orbit", () => {
     up(canvas, 200, 120, { altKey: true });
 
     // Viewport shifts by the pivot's screen delta in world units (1 px → 0.001).
+    expect(model.vp.ox).toBeCloseTo(vpBefore.ox + 0.02, 5);
+    expect(model.vp.oy).toBeCloseTo(vpBefore.oy, 5);
+  });
+
+  it("pivots around the scope centre on Alt+drag from a scope member dot", () => {
+    const { model, canvas } = makeHarness();
+    set3D(model);
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    model.scope = {
+      shape: "sphere",
+      cx: 0.5,
+      cy: 0.5,
+      cz: 0.5,
+      r: 0.2,
+      lensId: "clap",
+    };
+    model.scopePositions = new Map([
+      ["a.mp3", { x: 0.5, y: 0.5, billboard: { cx: 0.5, cy: 0.5, cz: 0.5 } }],
+    ]);
+    model.view3d.yaw = 0.6;
+    model.view3d.pitch = 0.35;
+    const vpBefore = { ...model.vp };
+    canvas.hitTest.mockReturnValue(0);
+    // Scope centre projects to 140,100 at grab; after the orbit step 160,100
+    // and the depth change doubles its perspective scale.
+    canvas.projectWorld3DWithScale
+      .mockReturnValueOnce([140, 100, 1])
+      .mockReturnValue([0, 0, 2]);
+    canvas.projectWorld3D.mockReturnValue([160, 100]);
+    canvas.pickCursorWorld3D.mockReturnValue({
+      wx: 0.9,
+      wy: 0.9,
+      wz: 0.9,
+      snapped: true,
+    });
+
+    down(canvas, 100, 100, { altKey: true });
+    move(canvas, 200, 120);
+    up(canvas, 200, 120, { altKey: true });
+
+    expect(canvas.projectWorld3DWithScale).toHaveBeenCalledWith(0.5, 0.5, 0.5);
+    // Perspective scale doubled, so vp.zoom halves to keep scale × zoom equal
+    // (constant on-screen size), while the viewport shift pins the centre.
+    expect(model.vp.zoom).toBeCloseTo(0.5, 5);
     expect(model.vp.ox).toBeCloseTo(vpBefore.ox + 0.02, 5);
     expect(model.vp.oy).toBeCloseTo(vpBefore.oy, 5);
   });

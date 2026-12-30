@@ -28,6 +28,7 @@ backend/
                           (`status_payload.py`: model readiness + generating progress)
   embeddings/
     layout.py             composite vectors + compute_projection orchestration
+    source_normalization.py frozen per-source mean/dispersion calibration for composite weights
     semantic_weighting.py folder centroid decomposition + CLAP text directions
     projection_backends.py PCA preview + cuML / mlx-vis / sklearn t-SNE
     maest.py              primary genre model: 519 logits + 768-D embedding
@@ -52,9 +53,10 @@ frontend/src/
                             head-coordinator       head info/train/export/import/compare + imprint + undo
                             embedding-coordinator  layout cache + SSE + position animations
                             folder-tree-coordinator HTMX tree, roots, highlights, overlay
+                            playlist-coordinator   selection playlist + sequential playback
                             canvas-interaction     pointer gestures + transforms + fit view
                             options-panel          status-bar hover-preview control
-                            search-coordinator     semantic search: fetch, selection, results panel
+                            search-coordinator     hybrid search: metadata text + semantic fetch, selection, results panel
                             evaluation-coordinator read-only eval gallery: manifest + artifacts + ratings
                             view-modifier-coordinator  active-view-modifier stack + chips
   components/             one view per file (canvas, tags, properties, batch, status, search, eval-toolbar)
@@ -309,8 +311,10 @@ fan-out's pre-move relative folder survives the move journal being pruned.
   `postJSON` read `error` from the JSON body into the toast, so messages must stay
   client-safe (never include a traceback or absolute paths).
 - **Analysis reads are read-only over `FeatureCache`.** `/api/search` (CLAP text
-  ranking), `/api/tracks/describe` (zero-shot phrase ranking + semantic
-  coordinates against one track's cached CLAP audio vector),
+  ranking; the frontend merges local metadata text matching with it), `/api/tracks/describe` (GET one track: zero-shot phrase ranking + semantic
+  coordinates against its cached CLAP audio vector; POST `paths` list: the same
+  ranking/coordinates against the selection's unit-mean CLAP centroid, partial over
+  tracks without embeddings),
   `/api/tracks/structure` (cached intro/drop/break + genre-spanning flag, plus
   the header-probed track duration the seekbar needs) and
   `/api/tracks/similar` (nearest/anti-track over the composite vectors) never
@@ -366,10 +370,23 @@ fan-out's pre-move relative folder survives the move journal being pruned.
   sources/weights, not the optimiser. Production folder weighting is the
   centroid-only semantic basis (`audio_pipeline.md` → *Semantic weighting*), and
   data-driven folder directions apply without CLAP when the recipe has no CLAP
-  column and no tags. The fit is cached and persisted under
-  `PROJECTION_RECIPE_VERSION` (10), so a cold fit is paid once and later library
-  additions are placed with `TSNEEmbedding.transform`.
+  column and no tags. Non-`features` source blocks pass through the frozen
+  reference-calibrated transform in `embeddings/source_normalization.py` (mean
+  direction + dispersion scale cached in `feature_cache` metadata) so slider
+  weights are comparable across sources without per-request drift. The fit is
+  cached and persisted under `PROJECTION_RECIPE_VERSION` (14), so a cold fit is
+  paid once and later library additions are placed with `TSNEEmbedding.transform`.
 - **The projection request selects a canonical recipe and an openTSNE budget.**
+  `POST /api/embeddings/projection` with `{"paths": [...]}` fits a fresh 2-D
+  PCA→t-SNE on exactly that subset (scope refinement): it filters the library infos to
+  the paths, treats them as one fit scope (no Nyström split), slices the subset rows
+  from the main map's library-context composite matrix (`semantic_context_infos`) so it
+  uses the same global folder-direction semantic basis, and passes a track-set-hashed
+  `fit_key_suffix` so the subset fit neither reuses nor evicts the library's
+  per-config fit (and is not persisted as a library fit). Subset requests run with
+  `local_focus` (single PCA-initialised t-SNE, perplexity cap 8 vs the main
+  map's 20) for tighter local clusters and do not trigger the background
+  whole-library view prefetch.
   `GET /api/embeddings/projection` accepts `recipe=genre_full` (the default pure-genre
   lens — Genre is the default; `--no-genre-full` disables its analysis blocks — which
   fixes its sources/weights/budget, mutually exclusive with `sources=`/`w=`) and
@@ -457,7 +474,8 @@ with vitest coverage:
   `canvas.animPositions` overlay and the single animation frame, so tag-axis and
   embedding animations cannot fight over the overlay.
 - ✅ `FolderTreeCoordinator` — HTMX refresh/bind, root import/removal, tree interaction,
-  highlights, the selected-tracks overlay (tabs: folders / BPMs / keys / clusters).
+  highlights, the selected-tracks overlay (tabs: folders / BPMs / keys / clusters /
+  descriptions, the last lazily fetching the selection centroid's CLAP phrases).
   Undoable renames and root-driven library reloads stay
   in the controller via deps callbacks (`renameFolder`, `onRootsChanged`).
 - ✅ `CanvasInteractionController` — pointer gestures (click/box/lasso select, tag drag,

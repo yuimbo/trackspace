@@ -148,6 +148,7 @@ from backend.embeddings.projection_config import (
     OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
     OPENTSNE_COARSE_ITERATION_BUDGET,
     OPENTSNE_FINAL_EXAGGERATION,
+    OPENTSNE_FFT_MIN_ROWS,
     OPENTSNE_MULTILEVEL_FRACTIONS,
     OPENTSNE_PERPLEXITY_GAMMA,
     OPENTSNE_PERPLEXITY_START_FRACTION,
@@ -207,11 +208,6 @@ GALLERY_LABELS = {
     "off_exag2": "Folder off, final exaggeration 2",
     "centroids_exag15": "Folder basis: centroids, final exaggeration 1.5",
 }
-
-#: openTSNE's own auto method boundary (``tsne.py``): below 10k rows it picks
-#: Barnes-Hut, at or above it picks FFT. The 3-D path pins Barnes-Hut because FFT
-#: is 2-D only.
-_AUTO_FFT_MIN_ROWS = 10_000
 
 #: Short labels for the two quality measures; the actual helpers are imported.
 METRICS = {
@@ -412,7 +408,7 @@ def _resolved_engine(spec: CaseSpec, dims: int, rows: int) -> str:
         return "bh"
     if spec.engine is not None:
         return spec.engine
-    return "fft" if rows >= _AUTO_FFT_MIN_ROWS else "bh"
+    return "fft" if rows >= OPENTSNE_FFT_MIN_ROWS else "bh"
 
 
 def _schedule_for(n: int) -> list[tuple[int, int, int, float | None]]:
@@ -735,7 +731,7 @@ def _case_notes(
         final_engine = engines[-1]["engine"] if engines else "bh"
         if final_engine == "fft":
             notes.append(
-                "auto engine: coarse levels <10k rows use BH, the full-data "
+                f"auto engine: coarse levels <{OPENTSNE_FFT_MIN_ROWS} rows use BH, the full-data "
                 "level uses FFT."
             )
         else:

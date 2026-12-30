@@ -23,12 +23,24 @@ import numpy as np
 from .librosa_audio_features import AUDIO_FEATURE_DIM
 
 # Bump in layout_revision.compute_layout_revision payload when this recipe changes.
-PROJECTION_RECIPE_VERSION = 11
+PROJECTION_RECIPE_VERSION = 15
+
+#: Switch 2-D fits to FFT above the small-map range where grid setup dominates.
+OPENTSNE_FFT_MIN_ROWS = 5_000
 
 #: openTSNE full-data (final) fit budget (the Balanced 250/150 profile);
 #: evaluation recipes specify their own frozen budgets.
 OPENTSNE_N_ITER = 250
 OPENTSNE_EARLY_EXAGGERATION_ITER = 150
+
+#: Final-fit perplexity bounds. The main map uses a higher cap than scope
+#: refinements (perplexity 20 keeps the overall genre map legible at library
+#: scale); scope refinements keep the tighter local-focus cap so a scope's
+#: internal clusters stay legible.
+MAIN_TSNE_PERPLEXITY_CAP = 20.0
+MAIN_TSNE_PERPLEXITY_FLOOR = 5.0
+SCOPE_TSNE_PERPLEXITY_CAP = 8.0
+SCOPE_TSNE_PERPLEXITY_FLOOR = 3.0
 
 #: Late exaggeration on the full-data final fit only. The coarse chain keeps its
 #: own early-exaggeration schedule; an explicit caller value (e.g. the benchmark's

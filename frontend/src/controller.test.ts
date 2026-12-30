@@ -31,10 +31,15 @@ const SHELL_HTML = `
   <div id="toast-container"></div>
   <div id="eval-toolbar"></div>
   <audio id="preview-audio"></audio>
+  <audio id="playlist-audio"></audio>
   <button id="btn-add-tag"></button>
   <div id="folder-section"><div id="folder-tree"></div></div>
   <div id="root-drop-zone" class="hidden"></div>
   <div id="selected-folders-overlay" class="hidden"></div>
+  <section id="selection-playlist" class="hidden">
+    <button id="playlist-play"></button>
+    <div id="playlist-list"></div>
+  </section>
   <div id="root-add-modal" class="hidden">
     <input id="root-add-input" />
     <input type="checkbox" id="root-add-external" />
@@ -63,10 +68,9 @@ interface FakeCanvas {
   lassoPoints: unknown[];
   intersectMode: boolean;
   dragGhosts: unknown;
-  tipTimer: unknown;
-  tipReady: boolean;
   _txWorld: unknown;
   hoveredPath: string | null;
+  hoveredPathDock: boolean;
   searchField: unknown;
   searchActive: boolean;
   hitTest: ReturnType<typeof vi.fn>;
@@ -102,10 +106,9 @@ function makeCanvas(): FakeCanvas {
     lassoPoints: [],
     intersectMode: false,
     dragGhosts: null,
-    tipTimer: 0,
-    tipReady: false,
     _txWorld: null,
     hoveredPath: null,
+    hoveredPathDock: false,
     searchField: null,
     searchActive: false,
     hitTest: vi.fn(() => -1),
@@ -125,6 +128,9 @@ function makeCanvas(): FakeCanvas {
     showBloomHud: vi.fn(),
     setInspect: vi.fn(),
     clearHover: vi.fn(),
+    refreshTooltip: vi.fn(),
+    trackColor: vi.fn(() => "#ffdd8b"),
+    matchesHoverHighlight: vi.fn(() => false),
   };
   return new Proxy(base, {
     get(t, prop) {
@@ -279,6 +285,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+describe("Controller playlist hover", () => {
+  it("auditions the hovered playlist track in the docked card", () => {
+    const h = makeHarness();
+    h.model.hoverPreview = true;
+    h.model.selected.add("a.mp3");
+    h.model.emit("change");
+    const start = vi
+      .spyOn(h.ctrl as unknown as { _startPreview(t: unknown): void }, "_startPreview")
+      .mockImplementation(() => {});
+    const row = document.querySelector<HTMLElement>(
+      '#playlist-list [data-playlist-path="a.mp3"]',
+    )!;
+    expect(row).toBeTruthy();
+    row.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(h.canvas.hoveredPath).toBe("a.mp3");
+    expect(h.canvas.hoveredPathDock).toBe(true);
+    expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
+  });
 });
 
 describe("Controller tag filter chips", () => {

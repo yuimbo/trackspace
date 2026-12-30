@@ -490,6 +490,12 @@ export interface Scope {
   ry?: number;
   /** Lens the in-scope tracks are laid out by. */
   lensId: string;
+  /**
+   * Explicit track membership for a selection/lasso scope: only these paths
+   * belong to the scope even if other tracks' outer positions fall inside the
+   * fitted bounding region. Session-only; absent = geometric membership.
+   */
+  members?: ReadonlySet<string>;
 }
 
 /** Half-width / half-height of a scope's region, in world units. */
@@ -520,11 +526,14 @@ export function scopeContains(
     return Math.abs(wx - scope.cx) <= hw && Math.abs(wy - scope.cy) <= hh;
   }
   if (scope.shape === "sphere") {
-    return (
-      Math.hypot(wx - scope.cx, wy - scope.cy, wz - (scope.cz ?? 0.5)) <= scope.r
-    );
+    const dx = wx - scope.cx;
+    const dy = wy - scope.cy;
+    const dz = wz - (scope.cz ?? 0.5);
+    return dx * dx + dy * dy + dz * dz <= scope.r * scope.r;
   }
-  return Math.hypot(wx - scope.cx, wy - scope.cy) <= scope.r;
+  const dx = wx - scope.cx;
+  const dy = wy - scope.cy;
+  return dx * dx + dy * dy <= scope.r * scope.r;
 }
 
 const LS_KEY = "trackspace";
@@ -863,6 +872,14 @@ export class Model extends EventBus {
    */
   scope: Scope | null = null;
   scopePositions: Map<string, MapPos> = new Map();
+  /** True while a semantic scope's subset refinement layout is in flight. */
+  scopeRefining = false;
+  /**
+   * True during an active X+scroll scope resize (cleared shortly after the
+   * gesture settles). The canvas skips the expensive frosted-glass blur while
+   * the sphere is being dragged so the outline and dots stay responsive.
+   */
+  scopeResizing = false;
   /** Lens a newly drawn scope starts on; persisted so the last choice sticks. */
   scopeLensId = "camelot";
   libraryLoadProgress: {

@@ -124,8 +124,8 @@ groups, reveals, and responds**.
 ### Modals
 - Centered card, shared chrome, single scroll container, actions in
   `.ds-actions` aligned right/bottom.
-- Search modal is top-aligned; other dialogs centered. All use `--scrim` and
-  `--z-modal`.
+- Search is not a modal: its panel is folded into the left sidebar (see
+  `ui_conventions.md` → *Search panel and map highlight*).
 
 ### Canvas chrome
 - Persistent top tabbers are the single feedback for lens/colour modes; they
@@ -140,7 +140,7 @@ groups, reveals, and responds**.
 | Scenario | Primary path | Supporting affordances |
 |---|---|---|
 | **Sort the music library** | Advanced analysis → Folder head → **Sort folder…** → Analyze → Review plan → Apply moves | Train head, training folders, archive/compare under *Archive & compare*; folder-row right-click → Project structure |
-| **Discover related / compatible tracks (DJ)** | Select one track → **Find similar** (Selection panel) or Alt-pin a track → Navigate tab (nearest / anti-track slider) | Selected-tracks overlay tabs breakdown by BPM / key / cluster (click a class to select it); semantic search `/`; folder/key/BPM hover targets (S isolate, H fit, F select, Shift+F append); bloom cursor D; hover preview M |
+| **Discover related / compatible tracks (DJ)** | Select one track → **Find similar** (Selection panel) or Shift-pin a track → Navigate tab (nearest / anti-track slider) | Selected-tracks overlay tabs breakdown by BPM / key / cluster (click a class to select it); nested playlist plays the selection in order; semantic search `/`; folder/key/BPM hover targets (S isolate, H fit, F select, Shift+F append); bloom cursor D; hover preview M |
 | **Navigate the view** | Top tabbers (E lens, C colour), click/scroll/pan canvas | H fit, S solo, F select, Shift+S exclude, V externals, R refit, 3 3-D, X scope, Esc pops filters; View options display toggles; active filter chips dismiss individually |
 | **Decide what to analyse and iterate** | Analysis tab → coverage bars + broken files + **Analyse selected** | Per-stage hover ↻, Re-run all (confirm), broken-file click/retry; selection stays live so the user can narrow by folder/BPM/key/cluster and re-queue |
 

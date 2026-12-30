@@ -10,6 +10,22 @@
 
 <!-- component: sidebar -->
 <aside id="sidebar">
+  <!-- component: search-panel (⌘F): non-modal hybrid query + ranked results -->
+  <section id="search-panel" aria-label="Search tracks">
+    <div id="search-head">
+      <h2>Search</h2>
+    </div>
+    <input
+      id="search-input"
+      type="search"
+      placeholder="Search tracks or describe a sound…"
+      spellcheck="false"
+      autocomplete="off"
+      aria-label="Search tracks by title, artist, folder or sound"
+      title="Search metadata text and semantic similarity"
+    />
+    <div id="search-results" role="listbox" aria-label="Search results"></div>
+  </section>
   <!-- component: folder-panel (folder list fragment from GET /partials/folder-tree via HTMX) -->
   <section id="folder-section" x-data>
     <div id="folder-head">
@@ -22,7 +38,18 @@
 
 <!-- component: main-viewport -->
 <main id="main">
-  <div id="selected-folders-overlay" class="selected-folders-overlay hidden"></div>
+  <!-- Docked extension right of the sidebar: selection breakdown, then playlist. -->
+  <div id="selection-dock">
+    <div id="selected-folders-overlay" class="selected-folders-overlay hidden"></div>
+    <section id="selection-playlist" class="selection-playlist hidden" aria-label="Selection playlist">
+      <div class="playlist-head">
+        <span class="playlist-title">Playlist</span>
+        <button id="playlist-play" type="button" class="playlist-play" aria-label="Play selected tracks in order">▶</button>
+      </div>
+      <div id="playlist-list" class="playlist-list"></div>
+    </section>
+    <div id="tooltip" class="tooltip hidden"></div>
+  </div>
   <!-- Read-only layout-evaluation toolbar (`?layout_eval=1`); filled by EvalToolbarView. -->
   <div id="eval-toolbar" class="eval-toolbar hidden"></div>
   <canvas id="viewport"></canvas>
@@ -323,22 +350,6 @@
   </details>
 </aside>
 
-<!-- component: search-modal (⌘F): centered semantic query + ranked results -->
-<div id="search-modal" class="search-modal hidden" role="dialog" aria-modal="true" aria-label="Search tracks">
-  <div id="search-modal-content">
-    <input
-      id="search-input"
-      type="search"
-      placeholder="Describe the sound…"
-      spellcheck="false"
-      autocomplete="off"
-      aria-label="Describe the sound you are looking for"
-      title="Semantic search over the cached CLAP embeddings"
-    />
-    <div id="search-results" role="listbox" aria-label="Search results"></div>
-  </div>
-</div>
-
 <!-- component: head-modal — right-click a folder inside an External root and
      choose "Project folder structure onto here". The imprint target and its
      analyze/plan/apply/undo controls live in this dialog; training and the head
@@ -417,7 +428,6 @@
   </div>
 </div>
 
-<div id="tooltip" class="tooltip hidden"></div>
 <!-- Action popout for the hovered folder row: every row action plus its hotkey. -->
 <div id="folder-actions" class="folder-actions hidden" role="toolbar" aria-label="Folder actions"></div>
 <!-- Popped-out coordinate sliders, shown beside the pinned card on the Describe tab. -->
@@ -432,6 +442,7 @@
 </div>
 
 <audio id="preview-audio" preload="none"></audio>
+<audio id="playlist-audio" preload="none"></audio>
 
 <script type="module" src="/src/main.ts"></script>
 </body>

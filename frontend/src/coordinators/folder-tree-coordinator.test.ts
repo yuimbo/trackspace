@@ -75,6 +75,7 @@ interface Harness {
   coord: FolderTreeCoordinator;
   fetchSpy: ReturnType<typeof vi.fn>;
   refreshProjection: ReturnType<typeof vi.fn>;
+  onSearchTerm: ReturnType<typeof vi.fn>;
 }
 
 function makeCanvas() {
@@ -96,6 +97,7 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
   const isPointerBusy = vi.fn(() => false);
   const refreshProjection = vi.fn();
   const runCanvasAction = vi.fn();
+  const onSearchTerm = vi.fn();
   const coord = new FolderTreeCoordinator({
     model,
     canvas,
@@ -106,9 +108,10 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     onImprintRoot,
     refreshProjection,
     runCanvasAction,
+    onSearchTerm,
   });
   coord.bind();
-  const fetchSpy = vi.fn((input: RequestInfo | URL) =>
+  const fetchSpy = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
     Promise.resolve(jsonResponse(routes(String(input)))),
   );
   vi.stubGlobal("fetch", fetchSpy);
@@ -124,6 +127,7 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     coord,
     fetchSpy,
     refreshProjection,
+    onSearchTerm,
   };
 }
 
@@ -544,6 +548,38 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     expect(labels[1].textContent).toContain("(1)");
   });
 
+  it("renders folders hierarchically, sorting siblings by prevalence", () => {
+    const { model, coord } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House/Latin" }),
+      makeTrack({ path: "House/b.mp3", folder: "House/Latin/Deep" }),
+      makeTrack({ path: "House/c.mp3", folder: "House/Disco" }),
+      makeTrack({ path: "Techno/d.mp3", folder: "Techno" }),
+      makeTrack({ path: "Ambient/e.mp3", folder: "Ambient" }),
+    ]);
+    for (const p of [
+      "House/a.mp3",
+      "House/b.mp3",
+      "House/c.mp3",
+      "Techno/d.mp3",
+      "Ambient/e.mp3",
+    ])
+      model.selected.add(p);
+    coord.syncActiveLabels();
+    const rows = [...$overlay().querySelectorAll<HTMLElement>(".folder-row")];
+    const labels = rows.map(
+      (r) => `${r.querySelector(".folder-label")?.textContent} @${r.style.paddingLeft || "0px"}`,
+    );
+    expect(labels).toEqual([
+      "House (3) @0px",
+      "Latin (2) @12px",
+      "Deep (1) @24px",
+      "Disco (1) @12px",
+      "Ambient (1) @0px",
+      "Techno (1) @0px",
+    ]);
+  });
+
   it("hides the overlay when nothing is selected", () => {
     const { model, coord } = makeHarness();
     model.setAllTracks([makeTrack({ path: "House/a.mp3", folder: "House" })]);
@@ -566,6 +602,7 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     expect(tabs.map((t) => t.getAttribute("data-overlay-tab"))).toEqual([
       "folders",
       "bpms",
+      "descriptions",
     ]);
     (tabs[1] as HTMLElement).click();
     const labels = $overlay().querySelectorAll(".folder-label");
@@ -643,6 +680,77 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     ).toContain("linear-gradient");
   });
 
+  it("loads top descriptions for the selection when the Descriptions tab is clicked", async () => {
+    const { model, coord, fetchSpy, onSearchTerm } = makeHarness((url) => {
+      if (url === "/api/tracks/describe") {
+        return {
+          ok: true,
+          results: [
+            { text: "a deep house track", facet: "Genre", score: 0.42 },
+          ],
+          described: 2,
+          total_tracks: 3,
+        };
+      }
+      return {};
+    });
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+      makeTrack({ path: "House/c.mp3", folder: "House" }),
+    ]);
+    for (const p of ["House/a.mp3", "Techno/b.mp3", "House/c.mp3"])
+      model.selected.add(p);
+    coord.syncActiveLabels();
+    (
+      $overlay().querySelector("[data-overlay-tab='descriptions']") as HTMLElement
+    ).click();
+    expect($overlay().querySelector(".selection-description-note")?.textContent).toContain(
+      "Asking CLAP",
+    );
+    await vi.waitFor(() =>
+      expect($overlay().querySelector(".selection-description-row")).not.toBeNull(),
+    );
+    const call = fetchSpy.mock.calls.find(([u]) => u === "/api/tracks/describe")!;
+    const init = call[1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({
+      paths: ["House/a.mp3", "House/c.mp3", "Techno/b.mp3"],
+      limit: 8,
+    });
+    const row = $overlay().querySelector<HTMLElement>(
+      ".selection-description-row",
+    )!;
+    expect(row.querySelector(".selection-description-text")?.textContent).toBe(
+      "a deep house track",
+    );
+    expect($overlay().querySelector(".selection-description-summary")?.textContent).toBe(
+      "2 of 3 tracks CLAP-indexed",
+    );
+    row.click();
+    expect(onSearchTerm).toHaveBeenCalledWith("a deep house track");
+  });
+
+  it("shows a selection-description error inline", async () => {
+    const { model, coord } = makeHarness((url) => {
+      if (url === "/api/tracks/describe") {
+        return { ok: false, error: "CLAP model is still loading" };
+      }
+      return {};
+    });
+    model.setAllTracks([makeTrack({ path: "House/a.mp3", folder: "House" })]);
+    model.selected.add("House/a.mp3");
+    coord.syncActiveLabels();
+    (
+      $overlay().querySelector("[data-overlay-tab='descriptions']") as HTMLElement
+    ).click();
+    await vi.waitFor(() =>
+      expect(
+        $overlay().querySelector(".selection-description-note.error")?.textContent,
+      ).toBe("CLAP model is still loading"),
+    );
+  });
+
   it("lists clusters with their names", () => {
     const { model, coord } = makeHarness();
     model.setAllTracks([
@@ -697,6 +805,7 @@ describe("FolderTreeCoordinator action popout", () => {
     mouseenter(row("House"));
     const actions = document.getElementById("folder-actions")!;
     expect(actions.classList.contains("hidden")).toBe(false);
+    expect(actions.querySelector("[title]")).toBeNull();
     const select = actions.querySelector(
       "[data-folder-action='focus-folder']",
     ) as HTMLElement;

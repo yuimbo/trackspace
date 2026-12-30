@@ -12,6 +12,7 @@ from flask import Blueprint, jsonify, request
 
 from backend.embeddings import landmark_projection as landmark_mod
 from backend.embeddings import supervised as supervised_mod
+from backend.embeddings.layout import track_set_key as _track_set_token
 from backend.jobs import (
     KIND_CLAP,
     KIND_FEATURES,
@@ -30,11 +31,13 @@ from backend.services.projection_request import (
     projection_settings_payload,
 )
 from backend.services.request_validation import (
+    ApiValidationError,
     one_of,
     opt_bool,
     opt_str,
     opt_str_list,
     parse_json_body,
+    require_str_list,
 )
 from backend.services.status_payload import (
     analysis_progress,
@@ -61,6 +64,12 @@ RETRIGGER_STAGES: tuple[str, ...] = (
 #: visible track (the old external-inclusive behaviour). The default is ``library``,
 #: so toggling "Show external" never moves the library layout.
 FIT_SCOPES: tuple[str, ...] = ("library", "all")
+
+#: Maximum paths accepted by a scope-subset projection POST.
+MAX_PROJECTION_PATHS = 20000
+#: Revision salt for scope-subset layouts computed with the shared library semantic
+#: basis (distinct from the earlier subset-local-basis cache entries).
+SUBSET_CONTEXT_SALT = "subset-semantic-context-v3-local"
 
 
 class _Broadcaster(Protocol):
@@ -477,8 +486,8 @@ def create_api_embeddings_blueprint(
             )
         )
 
-    @bp.route("/api/embeddings/projection")
-    @bp.route("/api/embeddings/umap")  # backward compat alias
+    @bp.route("/api/embeddings/projection", methods=["GET", "POST"])
+    @bp.route("/api/embeddings/umap", methods=["GET", "POST"])  # backward compat alias
     def api_embeddings_projection():
         rel = request.args.get("folder", "")
         recursive = request.args.get("recursive", "1") == "1"
@@ -488,6 +497,18 @@ def create_api_embeddings_blueprint(
         include_external = request.args.get("include_external") == "1"
         proj = parse_projection_params_fn(request, default_when_no_method=True)
 
+        # POST carries a ``paths`` subset: a scope refinement fits a fresh
+        # PCA→t-SNE on exactly those tracks (isolated fit key, no Nyström split).
+        paths_filter: set[str] | None = None
+        if request.method == "POST":
+            data = parse_json_body()
+            raw_paths = require_str_list(
+                data, "paths", max_items=MAX_PROJECTION_PATHS
+            )
+            paths_filter = {p.strip() for p in raw_paths if p.strip()}
+            if not paths_filter:
+                raise ApiValidationError("field 'paths' must not be empty")
+
         with_jacobian = request.args.get("jacobian", "") == "1"
 
         # 3-D is a single always-fit-all chart: there is no per-lens switching to
@@ -496,13 +517,42 @@ def create_api_embeddings_blueprint(
         # The 3-D layout's alignment reference below uses that raw value.
         raw_fit_scope = _fit_scope(request)
         fit_scope = "all" if proj.dims == 3 else raw_fit_scope
-        infos = _cached_infos(rel, recursive, include_external=include_external)
-        fit_infos, place_infos = _split_fit_scope(
-            infos,
-            rel=rel,
-            include_external=include_external,
-            fit_scope=fit_scope,
+        all_infos = _cached_infos(
+            rel,
+            recursive,
+            include_external=include_external or paths_filter is not None,
         )
+        subset_key: str | None = None
+        semantic_context_infos: list[dict[str, Any]] | None = None
+        if paths_filter is not None:
+            infos = [t for t in all_infos if t.get("path") in paths_filter]
+            fit_infos, place_infos = infos, []
+            # Reuse the main map's library fit context (folder directions / semantic
+            # basis) for the subset; append any requested tracks outside that fit
+            # context so every requested row is present in the gathered matrix.
+            fit_context, _ = _split_fit_scope(
+                all_infos,
+                rel=rel,
+                include_external=include_external,
+                fit_scope=fit_scope,
+            )
+            ctx_paths = {t["path"] for t in fit_context}
+            semantic_context_infos = fit_context + [
+                t for t in infos if t["path"] not in ctx_paths
+            ]
+            # Isolate the subset fit from the library fit cache; keep the
+            # track-set hash stable regardless of request path order.
+            subset_key = _track_set_token(
+                [t["path"] for t in infos], sort=True
+            )
+        else:
+            infos = all_infos
+            fit_infos, place_infos = _split_fit_scope(
+                infos,
+                rel=rel,
+                include_external=include_external,
+                fit_scope=fit_scope,
+            )
 
         # The client keys its pending layout by its query string, so echo it here:
         # with two requests overlapping, a stale phase must not overwrite the newer
@@ -551,6 +601,12 @@ def create_api_embeddings_blueprint(
                 # One workspace family for every lens and every view: the
                 # configured library roots, never the requested folder's paths.
                 library_root_ids=library_root_ids(),
+                fit_key_suffix=subset_key,
+                semantic_context_infos=semantic_context_infos,
+                revision_salt=(
+                    SUBSET_CONTEXT_SALT if subset_key is not None else None
+                ),
+                local_focus=subset_key is not None,
             )
             placed_positions = (
                 _place_into_chart(
@@ -575,12 +631,15 @@ def create_api_embeddings_blueprint(
         align_ref = None
         if proj.dims == 3:
             ref_proj = replace(proj, dims=2)
-            ref_fit_infos, ref_place_infos = _split_fit_scope(
-                infos,
-                rel=rel,
-                include_external=include_external,
-                fit_scope=raw_fit_scope,
-            )
+            if paths_filter is not None:
+                ref_fit_infos, ref_place_infos = infos, []
+            else:
+                ref_fit_infos, ref_place_infos = _split_fit_scope(
+                    infos,
+                    rel=rel,
+                    include_external=include_external,
+                    fit_scope=raw_fit_scope,
+                )
             try:
                 _ref_positions, _ref_fit, _ref_revision = _positions_for(
                     ref_proj,
@@ -619,6 +678,7 @@ def create_api_embeddings_blueprint(
         if (
             on_view_projected is not None
             and not with_jacobian
+            and paths_filter is None
             and proj.method == "tsne"
             and rel == ""
             and recursive

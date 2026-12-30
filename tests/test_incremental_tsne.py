@@ -279,20 +279,30 @@ def test_stale_persisted_fit_ignored_after_recipe_change():
     assert ns_key in store.blobs
 
 
-def test_recipe_bump_11_invalidates_persisted_v10_fit():
-    """A version-10 fit key is a miss under the Balanced/1.25 recipe (version 11)."""
+def test_recipe_bump_invalidates_previous_persisted_fit():
     store = _FakeFitStore()
-    v10_key = "cfg|opentsne_recipe=10"
-    store.blobs[v10_key] = b"version-10 fit blob"
+    old_key = f"cfg|opentsne_recipe={pb.PROJECTION_RECIPE_VERSION - 1}"
+    store.blobs[old_key] = b"previous fit"
     mat = _matrix(120)
     out = pb._project_tsne(
         mat, paths=_paths(120), config_key="cfg", feature_cache=store
     )
     assert out.shape == (120, 2)
-    assert pb.PROJECTION_RECIPE_VERSION == 11
     assert pb.tsne_fit_stats()["fit"] == 1
-    assert store.blobs[v10_key] == b"version-10 fit blob"
-    assert "cfg|opentsne_recipe=11" in store.blobs
+    assert store.blobs[old_key] == b"previous fit"
+    assert f"cfg|opentsne_recipe={pb.PROJECTION_RECIPE_VERSION}" in store.blobs
+
+
+@pytest.mark.parametrize("n", range(2, 6))
+@pytest.mark.parametrize("dims", [2, 3])
+def test_tiny_libraries_use_pca_before_backend_selection(n, dims, monkeypatch):
+    monkeypatch.setattr(pb, "_use_opentsne", lambda: pytest.fail("selected t-SNE"))
+    mat = _matrix(n)
+    coords = pb._project_tsne(mat, paths=_paths(n), config_key="tiny", dims=dims)
+    assert coords.shape == (n, dims)
+    assert np.isfinite(coords).all()
+    assert np.linalg.norm(coords[0] - coords[1]) > 0
+    np.testing.assert_array_equal(coords, pb._project_tsne(mat, dims=dims))
 
 
 def test_fit_uses_production_iter_budget(monkeypatch):
@@ -326,7 +336,10 @@ def test_fit_uses_production_iter_budget(monkeypatch):
     assert calls[-1]["n_iter"] == OPENTSNE_N_ITER == 250
     assert calls[-1]["early_exaggeration_iter"] == OPENTSNE_EARLY_EXAGGERATION_ITER == 150
     assert calls[-1]["exaggeration"] == pytest.approx(OPENTSNE_FINAL_EXAGGERATION)
-    assert calls[-1]["perplexity"] == pytest.approx(30.0)
+    assert calls[-1]["perplexity"] == pytest.approx(20.0)
+    assert pb._tsne_perplexity(1000) == pytest.approx(pb.MAIN_TSNE_PERPLEXITY_CAP)
+    assert pb._tsne_perplexity(1000, cap=pb.SCOPE_TSNE_PERPLEXITY_CAP,
+                               floor=pb.SCOPE_TSNE_PERPLEXITY_FLOOR) == 8.0
     # Fewer than 16 coarse levels survive at this n, so the fixed 16-iteration
     # budget spreads across them (one or more each), never into the final fit.
     assert sum(c["n_iter"] for c in calls[:-1]) == 16
@@ -363,6 +376,30 @@ def test_production_fitter_multilevel_both_dims(monkeypatch):
     assert calls[-1]["n_components"] == 3
     assert calls[-1]["negative_gradient_method"] == "bh"
     assert len(calls) > 1
+
+
+def test_local_focus_fit_uses_single_pca_init_and_lower_perplexity(monkeypatch):
+    """Scope refinement skips the library landmark chain and lowers perplexity."""
+    import openTSNE
+
+    calls: list[dict] = []
+    inits: list[object] = []
+
+    class _RecordingTSNE:
+        def __init__(self, **kwargs):
+            calls.append(dict(kwargs))
+
+        def fit(self, x, initialization=None):
+            inits.append(initialization)
+            dims = calls[-1]["n_components"]
+            return np.zeros((len(x), dims), dtype=np.float32)
+
+    monkeypatch.setattr(openTSNE, "TSNE", _RecordingTSNE)
+    _emb, coords = pb._fit_tsne(_matrix(120), local_focus=True)
+    assert coords.shape == (120, 2)
+    assert len(calls) == 1
+    assert calls[0]["perplexity"] <= pb.SCOPE_TSNE_PERPLEXITY_CAP
+    assert inits == ["pca"]
 
 
 def test_fit_receives_requested_iter_budget(monkeypatch):

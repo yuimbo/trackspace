@@ -1,5 +1,6 @@
 import type { Model, Track } from "../model";
 import { actionButton } from "../lib/dom";
+import { sortedSelectedTracks } from "../lib/selected-tracks";
 
 
 export class PropertiesView {
@@ -28,20 +29,8 @@ export class PropertiesView {
 
   /* ── Sort helpers ───────────────────────────────────────── */
 
-  private _sortKey(t: Track | undefined): string {
-    if (!t) return "\x7f";
-    const a = (t.artist || "").toLowerCase().trim();
-    const ti = (t.title || t.filename || "").toLowerCase().trim();
-    return a ? `${a}\x00${ti}` : `\x7f${ti}`;
-  }
-
   private _sortedSelected(): string[] {
-    const m = this.model;
-    return [...m.selected]
-      .map((p) => m.trackByPath(p))
-      .filter((t): t is Track => Boolean(t))
-      .sort((a, b) => (this._sortKey(a) < this._sortKey(b) ? -1 : 1))
-      .map((t) => t.path);
+    return sortedSelectedTracks(this.model).map((t) => t.path);
   }
 
   /* ── Render ─────────────────────────────────────────────── */
@@ -83,7 +72,6 @@ export class PropertiesView {
 
       const info = document.createElement("div");
       info.className = "props-track-info";
-      info.title = path;
 
       const primary = document.createElement("span");
       primary.className = "props-track-primary";
@@ -177,7 +165,7 @@ export class PropertiesView {
 
     // A single selected track is the anchor for neighbour discovery: one click
     // selects its nearest tracks so the DJ / related-tracks workflow starts in
-    // the Selection panel instead of requiring Alt-pin on the canvas.
+    // the Selection panel instead of requiring Shift-pin on the canvas.
     if (sorted.length === 1) {
       const actions = document.createElement("div");
       actions.className = "props-actions ds-actions";

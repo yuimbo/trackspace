@@ -47,7 +47,7 @@ const status = new StatusView();
 status.update(model);
 const search = new SearchView(
   model,
-  document.getElementById("search-modal")!,
+  document.getElementById("search-panel")!,
 );
 const viewModifiers = new ViewModifierView(
   document.getElementById("view-modifiers")!,
@@ -72,7 +72,7 @@ applyHotkeyLabels();
 
 const searchInput = document.getElementById("search-input") as HTMLInputElement | null;
 if (searchInput) {
-  searchInput.placeholder = `Describe the sound…  ${hotkeyLabel("focus-search")}`;
+  searchInput.placeholder = `Search metadata or sound…  ${hotkeyLabel("focus-search")}`;
 }
 
 // F1 shortcuts overlay: the same Modal wiring gives Esc dismissal and makes the

@@ -17,6 +17,7 @@ from backend.embeddings.clap_describe import (
     AxisDirections,
     Prompt,
     PromptBank,
+    centroid_vector,
     coordinates,
     rank_descriptions,
 )
@@ -123,6 +124,19 @@ def test_coordinates_negative_leaning_pole():
 def test_coordinates_shape_mismatch_is_empty():
     directions = np.array([[1.0, 0.0, 0.0]], dtype=np.float32)
     assert coordinates(np.array([1.0, 0.0]), directions, _AXES, limit=2) == []
+
+
+def test_centroid_vector_averages_unit_directions():
+    out = centroid_vector(
+        [
+            np.array([10.0, 0.0], dtype=np.float32),
+            np.array([0.0, 1.0], dtype=np.float32),
+        ]
+    )
+    assert out is not None
+    assert abs(float(out[0]) - float(out[1])) < 1e-6
+    assert abs(float(np.linalg.norm(out)) - 1.0) < 1e-6
+    assert centroid_vector([]) is None
 
 
 # ─── route ─────────────────────────────────────────────────
@@ -298,3 +312,86 @@ def test_describe_text_encoder_failure_is_503():
     r = c.get("/api/tracks/describe?path=a.mp3")
     assert r.status_code == 503
     assert r.get_json()["ok"] is False
+
+
+# ─── selection centroid ───────────────────────────────────
+
+
+def test_describe_selection_ranks_the_selection_centroid():
+    rows = {
+        "fp-a": np.array([1.0, 0.0], dtype=np.float32),
+        "fp-b": np.array([1.0, 0.0], dtype=np.float32),
+        "fp-c": np.array([0.0, 1.0], dtype=np.float32),
+    }
+    bp = create_api_describe_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=_FakeCache(rows=rows),
+        embedding_version=3,
+        resolve_virtual_path=lambda p: p,
+        cached_read_all=lambda p: {"fingerprint": f"fp-{p[0]}"},
+        bank=PromptBank(_PROMPTS),
+        axis_directions=AxisDirections(_AXES),
+    )
+    c = _app(bp).test_client()
+    body = c.post(
+        "/api/tracks/describe", json={"paths": ["a.mp3", "b.mp3", "c.mp3"]}
+    ).get_json()
+    assert body["ok"] is True
+    assert body["results"][0]["text"] == "a techno track"
+    assert body["described"] == 3
+    assert body["total_tracks"] == 3
+
+
+def test_describe_selection_skips_tracks_without_embeddings():
+    bp = create_api_describe_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=_FakeCache(rows={"fp-a": np.array([1.0, 0.0], dtype=np.float32)}),
+        embedding_version=3,
+        resolve_virtual_path=lambda p: p,
+        cached_read_all=lambda p: {"fingerprint": "fp-a"} if p == "a.mp3" else {"fingerprint": "fp-x"},
+        bank=PromptBank(_PROMPTS),
+        axis_directions=AxisDirections(_AXES),
+    )
+    c = _app(bp).test_client()
+    body = c.post(
+        "/api/tracks/describe", json={"paths": ["a.mp3", "missing.mp3"]}
+    ).get_json()
+    assert body["ok"] is True
+    assert body["described"] == 1
+    assert body["total_tracks"] == 2
+    assert body["results"][0]["text"] == "a techno track"
+
+
+def test_describe_selection_with_no_cached_embeddings_is_empty():
+    bp = create_api_describe_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=_FakeCache(rows={}),
+        embedding_version=3,
+        resolve_virtual_path=lambda p: p,
+        cached_read_all=lambda p: {"fingerprint": "fp-a"},
+        bank=PromptBank(_PROMPTS),
+        axis_directions=AxisDirections(_AXES),
+    )
+    body = _app(bp).test_client().post(
+        "/api/tracks/describe", json={"paths": ["a.mp3"]}
+    ).get_json()
+    assert body["ok"] is True
+    assert body["results"] == []
+    assert body["described"] == 0
+    assert body["total_tracks"] == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"paths": "a.mp3"},
+        {"paths": []},
+        {"paths": [1]},
+        {"paths": ["a.mp3"], "limit": 0},
+    ],
+)
+def test_describe_selection_bad_payload_is_400(payload):
+    c = _client()
+    r = c.post("/api/tracks/describe", json=payload)
+    assert r.status_code == 400

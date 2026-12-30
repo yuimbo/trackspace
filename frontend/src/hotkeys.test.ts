@@ -101,7 +101,7 @@ describe("renderShortcutOverlay", () => {
     const root = mount();
     const keys = new Set([...root.querySelectorAll(".cap.key")].map((k) => k.textContent));
     for (const b of HOTKEY_MAP) {
-      if (b.key === "Alt") continue; // shown as the ⌥ modifier cap
+      if (b.key === "Alt" || b.key === "Shift") continue; // shown as a modifier cap
       expect(keys.has(b.key === "Escape" ? "Esc" : b.key.length === 1 ? b.key.toUpperCase() : b.key)).toBe(true);
     }
   });

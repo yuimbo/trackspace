@@ -58,7 +58,8 @@ bare dot still mean "this dot's folder".
 
 1. Add the kind to `HoverTarget` and one `case` to `Model.trackMatchesHoverTarget`.
 2. Render the element with a `data-hover-target='{"kind":…}'` attribute (the card's
-   `markTarget()` helper does this and adds the `.tt-target` class + hint `title`).
+   `markTarget()` helper does this and adds the `.tt-target` class). Do not add a
+   browser `title` tooltip — the card is already the tooltip.
 3. If the element lives in the inspect card, it is picked up automatically: the card
    delegates `mouseover`/`mouseout` on `#tooltip` to `CanvasView.hoverTarget`.
 4. Test the matcher in `model`/`tooltip` tests and the glow in
@@ -68,12 +69,10 @@ bare dot still mean "this dot's folder".
 body text:
 
 - `.tt-target` gives it the pointer cursor and a hover background.
-- The `title` hint says what hover does (`Highlight matches · S solo · H fit`), so the
-  affordance is discoverable without the F1 overlay.
 - It must not be a click target with a different meaning: clicking a card result row
   *focuses* one track, while hovering a target *glows a set*.
 
-**Constraint.** The inspect card is `pointer-events: none` until **Alt** pins it
+**Constraint.** The inspect card is `pointer-events: none` until **Shift** pins it
 (`.tooltip.pinned`). Card targets are therefore hoverable only in the pinned card —
 the unpinned tooltip follows the cursor and must not swallow canvas hovers.
 
@@ -208,7 +207,7 @@ size.
   toggle inline and its label is itself the show/hide control — the chip is the
   control, not just a status light.
 - **Esc dismisses the newest dismissible modifier.** `Controller`'s `deselect` handler closes a
-  transient surface first (the search popup, the pinned inspect card, an in-flight
+  transient surface first (the pinned inspect card, an in-flight
   gesture), then calls `popNewest()`, and only clears the selection when the stack is
   empty.
 

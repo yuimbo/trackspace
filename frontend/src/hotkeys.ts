@@ -72,8 +72,8 @@ const IS_MAC =
 const MOD_SYMBOL = IS_MAC ? "⌘" : "Ctrl+";
 
 export const HOTKEY_MAP: HotkeyBinding[] = [
-  { action: "focus-search",   key: "/",      mod: false, shift: false, alt: false, label: "/",                      title: "Focus search",    description: "Focus semantic search" },
-  { action: "focus-search",   key: "f",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}F`,         title: "Focus search",    description: "Focus semantic search" },
+  { action: "focus-search",   key: "/",      mod: false, shift: false, alt: false, label: "/",                      title: "Focus search",    description: "Focus the sidebar search panel" },
+  { action: "focus-search",   key: "f",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}F`,         title: "Focus search",    description: "Focus the sidebar search panel" },
   { action: "toggle-preview",  key: "m",      mod: false, shift: false, alt: false, label: "M",                      title: "Hover preview",   description: "Toggle the hover preview", dispatch: false },
   { action: "preview-volume",  key: "m",      mod: false, shift: false, alt: false, gesture: "scroll", label: "M+scroll", title: "Preview volume", description: "Adjust the hover-preview volume", dispatch: false },
   { action: "fit-view",        key: "h",      mod: false, shift: false, alt: false, label: "H",                      title: "Fit view",        description: "Fit the view to the hovered element or track's folder, else the full map" },
@@ -87,7 +87,7 @@ export const HOTKEY_MAP: HotkeyBinding[] = [
   { action: "cycle-selection-bloom", key: "d", mod: false, shift: false, alt: false, label: "D",                    title: "Next bloom tab",  description: "Move the selection-bloom cursor across the colour tabs", dispatch: false },
   { action: "cycle-selection-bloom-prev", key: "d", mod: false, shift: true, alt: false, label: "Shift+D",          title: "Previous bloom tab", description: "Move the selection-bloom cursor backward", dispatch: false },
   { action: "bloom-range",     key: "d",      mod: false, shift: false, alt: false, gesture: "scroll", label: "D+scroll", title: "Bloom range", description: "Adjust how far the selection bloom reaches", dispatch: false },
-  { action: "scope-gesture",   key: "x", code: "KeyX", mod: false, shift: false, alt: false, gesture: "drag", label: "X", title: "Box scope",   description: "Scope a box at the cursor; in 3-D a sphere around the nearest dot", dispatch: false },
+  { action: "scope-gesture",   key: "x", code: "KeyX", mod: false, shift: false, alt: false, gesture: "drag", label: "X", title: "Box scope",   description: "Scope a box at the cursor, or turn the hovered selection into a scope; lasso-select into a scope too", dispatch: false },
   { action: "scope-circle",    key: "x",      mod: false, shift: false, alt: false, gesture: "scroll", label: "X+scroll", title: "Circle scope", description: "Scope a circle at the cursor", dispatch: false },
   { action: "scope-lens",      key: "x",      mod: false, shift: false, alt: false, label: "X",                      title: "Next scope lens", description: "Cycle the lens of the scope the cursor is near", dispatch: false },
   { action: "scope-lens-prev", key: "x",      mod: false, shift: true,  alt: false, label: "Shift+X",              title: "Previous scope lens", description: "Cycle the scope lens backward", dispatch: false },
@@ -96,12 +96,12 @@ export const HOTKEY_MAP: HotkeyBinding[] = [
   { action: "toggle-3d",        key: "3",      mod: false, shift: false, alt: false, label: "3",               title: "3-D view",        description: "Toggle the 3-D orbit view of the map" },
   { action: "select-all",      key: "a",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}A`,         title: "Select all",      description: "Select all tracks" },
   { action: "undo",            key: "z",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}Z`,         title: "Undo",            description: "Undo last action" },
-  { action: "deselect",        key: "Escape", mod: false, shift: false, alt: false, label: "Esc",                    title: "Close / deselect", description: "Close the search popup or inspect card, else clear the newest filter, else deselect" },
+  { action: "deselect",        key: "Escape", mod: false, shift: false, alt: false, label: "Esc",                    title: "Close / deselect", description: "Close the inspect card, else clear the newest filter, else deselect" },
   { action: "toggle-view",     key: "e",      mod: false, shift: false, alt: false, label: "E",                      title: "Next lens",       description: "Cycle lenses: tags → combined → per-source maps → feature wheels" },
   { action: "toggle-view-prev", key: "e",      mod: false, shift: true,  alt: false, label: "Shift+E",              title: "Previous lens",   description: "Cycle lenses backward" },
   { action: "toggle-clusters", key: "c",      mod: false, shift: false, alt: false, label: "C",                      title: "Next colour",     description: "Cycle dot colour: folder → predicted folder → cluster → tempo → key" },
   { action: "toggle-clusters-prev", key: "c", mod: false, shift: true,  alt: false, label: "Shift+C",              title: "Previous colour", description: "Cycle dot colour backward" },
-  { action: "pin-inspect",      key: "Alt",    mod: false, shift: false, alt: false, label: "Alt",                    title: "Pin inspect",     description: "Pin the inspect card for the hovered track", dispatch: false },
+  { action: "pin-inspect",      key: "Shift",  mod: false, shift: false, alt: false, label: "Shift",                  title: "Pin inspect",     description: "Pin the inspect card for the hovered track", dispatch: false },
   { action: "toggle-shortcuts", key: "F1",     mod: false, shift: false, alt: false, label: "F1",                     title: "Shortcuts",       description: "Show this shortcut list", dispatch: false },
 ];
 
@@ -176,7 +176,7 @@ export interface ShortcutItem {
 
 export interface ShortcutGroup {
   title?: string;
-  /** Render with a raised card surface (the search popup). */
+  /** Render with a raised card surface (the search panel). */
   card?: boolean;
   items: ShortcutItem[];
 }
@@ -357,6 +357,7 @@ const GESTURE_CAP: Record<Gesture, string> = {
 function keyCapLabel(key: string): string {
   if (key === "Escape") return "Esc";
   if (key === "Alt") return MODIFIER_CAP.alt.symbol;
+  if (key === "Shift") return MODIFIER_CAP.shift.symbol;
   return key.length === 1 ? key.toUpperCase() : key;
 }
 
