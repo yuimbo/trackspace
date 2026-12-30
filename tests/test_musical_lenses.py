@@ -12,7 +12,15 @@ from backend.services.request_validation import ApiValidationError
 
 
 @pytest.mark.parametrize(
-    "name,job", [("timbre", "clap"), ("rhythm", "rhythm"), ("harmony", "harmony")]
+    "name,job",
+    [
+        ("timbre", "clap"),
+        ("rhythm", "rhythm"),
+        ("mood", "mood"),
+        ("harmony", "harmony"),
+        ("tagging", "tagging"),
+        ("genre_l23", "genre_l23"),
+    ],
 )
 def test_named_lens_uses_warmed_projection(name, job):
     spec = next(lens for lens in PROJECTION_LENSES if lens.id == job)

@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .mert_layers import MERT_LAYER_SOURCES
+
 if TYPE_CHECKING:
     from .feature_cache import FeatureCache
 
@@ -62,9 +64,13 @@ class CachedSourceMaps:
     supervised: Mapping[str, object] = field(default_factory=dict)
     structure: Mapping[str, object] = field(default_factory=dict)
     mert_l19: Mapping[str, object] = field(default_factory=dict)
-    mert_l4: Mapping[str, object] = field(default_factory=dict)
+    mert_layers: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
 
     def for_source(self, source: str) -> Mapping[str, object]:
+        if source == "mert_l19":
+            return self.mert_l19
+        if source in MERT_LAYER_SOURCES:
+            return self.mert_layers.get(source, {})
         return {
             "clap": self.clap,
             "features": self.features,
@@ -74,8 +80,6 @@ class CachedSourceMaps:
             "rhythm": self.rhythm,
             "supervised": self.supervised,
             "structure": self.structure,
-            "mert_l19": self.mert_l19,
-            "mert_l4": self.mert_l4,
         }[source]
 
 
@@ -100,8 +104,7 @@ def batch_fetch_maps(
             "rhythm": versions.rhythm,
             "supervised": versions.supervised,
             "structure": versions.structure,
-            "mert_l19": versions.mert_l19,
-            "mert_l4": versions.mert_l19,
+            **{source: versions.mert_l19 for source in MERT_LAYER_SOURCES},
         },
         list(fingerprints),
     )
@@ -115,7 +118,11 @@ def batch_fetch_maps(
         supervised=presence.get("supervised", {}),
         structure=presence.get("structure", {}),
         mert_l19=presence.get("mert_l19", {}),
-        mert_l4=presence.get("mert_l4", {}),
+        mert_layers={
+            source: presence.get(source, {})
+            for source in MERT_LAYER_SOURCES
+            if source != "mert_l19"
+        },
     )
 
 

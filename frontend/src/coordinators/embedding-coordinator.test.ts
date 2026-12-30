@@ -1652,7 +1652,7 @@ describe("EmbeddingCoordinator lens switching", () => {
     // Genre disabled: the cycle is tags → combined (fallback map) → the feature
     // lenses; the single-source MAEST / Folder-head probes are gone.
     const seen = [model.lensId];
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 11; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
@@ -1662,8 +1662,11 @@ describe("EmbeddingCoordinator lens switching", () => {
       "timbre",
       "rhythm",
       "mood",
+      "mood_axes",
       "harmony",
       "camelot",
+      "tagging",
+      "genre_l23",
       "tempo",
       "tags",
     ]);
@@ -1679,11 +1682,11 @@ describe("EmbeddingCoordinator lens switching", () => {
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     model.genreFullEnabled = true;
     const seen = [model.lensId];
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 11; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
-    expect(seen).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "harmony", "camelot", "tempo", "tags"]);
+    expect(seen).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "genre_l23", "tempo", "tags"]);
   });
 
   it("queries a stable musical lens independently of source weights", async () => {
@@ -1702,10 +1705,10 @@ describe("EmbeddingCoordinator lens switching", () => {
       positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }],
     }));
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    await coord.switchToLens("mood");
+    await coord.switchToLens("mood_axes");
     expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.3, y: 0.6 });
     await coord.switchToLens("camelot");
-    await coord.switchToLens("mood");
+    await coord.switchToLens("mood_axes");
     expect(fetchCalls(fetchSpy, "/api/lenses/mood")).toBe(1);
     coord.invalidateLayoutCache();
     await coord.ensureAndProject();
@@ -1718,7 +1721,7 @@ describe("EmbeddingCoordinator lens switching", () => {
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     let finish!: (response: Response) => void;
     vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { finish = resolve; }));
-    const first = coord.switchToLens("mood");
+    const first = coord.switchToLens("mood_axes");
     await coord.switchToLens("camelot");
     finish(jsonResponse({ positions: [{ path: "late.mp3", x: 0.2, y: 0.8 }] }));
     await first;

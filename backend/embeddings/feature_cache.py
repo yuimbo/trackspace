@@ -20,8 +20,8 @@ source-parameterised::
     cache.put_maest(fp, embedding, logits, excerpts)   # paired escape hatch
 
 Canonical source names are ``clap``, ``features``, ``maest``, ``maest_logits``,
-``maest_excerpts``, ``maest_layer7``, ``rhythm`` and the MERT probe layers
-``mert_l1``, ``mert_l4``, ``mert_l14``, ``mert_l16``, ``mert_l19``, ``mert_l23``.
+``maest_excerpts``, ``maest_layer7``, ``rhythm`` and the MERT layers ``mert_l1``
+through ``mert_l24``.
 
 ``maest_excerpts`` stores the per-excerpt MAEST embeddings as one flat float32
 blob of shape ``(n_excerpts, MAEST_EMBED_DIM)``. It shares ``maest_version``
@@ -34,8 +34,8 @@ version column (``maest_layer7_version``) but is produced by the same model pass
 as the rest of the MAEST family, so it is purged/invalidated together with them
 via the MAEST checkpoint fingerprint (see ``maest.reconcile_checkpoint``).
 
-Each MERT probe source is a pooled 1024-D vector from the independent encoder
-(``backend.embeddings.mert``). All six layers come from one forward and share the
+Each MERT layer source is a pooled 1024-D vector from the independent encoder
+(``backend.embeddings.mert``). All 24 layers come from one forward and share the
 ``mert_version`` column, so a model/pooling change invalidates them together.
 
 Large vector sources (``clap``, ``clap_segments``, ``maest_layer7``, and the

@@ -124,24 +124,25 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
 - [ ] **Per-source lens readiness hint.** A lens whose source is disabled on the
   server (e.g. `--no-clap`) shows an empty map rather than an explanatory note.
   Files: `frontend/src/coordinators/embedding-coordinator.ts` (`ensureAndProject`).
-- [ ] **Mood lens loading/error state.** `/api/lenses/mood` returns 503 while CLAP is
+- [ ] **Mood axes lens loading/error state.** `/api/lenses/mood` returns 503 while CLAP is
   loading or disabled; `_applyDeterministic` currently treats that as an empty map
   and marks embeddings ready until the user revisits the lens. Keep the lens on a
   visible wait/error state, poll model readiness or retry, and do not settle a
   failed fixed-position fetch as ready. Files:
   `frontend/src/coordinators/embedding-coordinator.ts` (`_fixedMap` /
   `_applyDeterministic`), `backend/routes/api_embeddings.py` (`api_mood`).
-- [ ] **Wire remaining MERT layers into musical lenses (Timbre/Mood).** Production
-  captures all six probe layers (`mert_l1/l4/l14/l16/l19/l23`, `MERT_VERSION=5`,
-  float16) and bundles export them. **Harmony now uses `mert_l4`** as a learned
-  similarity projection; the key-labelled deterministic wheel remains the separate
-  `camelot` lens. Remaining: Timbre (CLAP vs MERT L1/L14 or blend), Mood (MERT
-  L14/L23 recalibration vs CLAP axes), and optionally a key-anchored L4 alignment if
-  labelled keys on the Harmony map are wanted (no exact key → embedding-position map
-  exists). Validate with listening tests before changing defaults. Files:
-  `backend/embeddings/projection_config.py`, `backend/embeddings/coverage.py`,
-  `backend/embeddings/mood.py`, `backend/embeddings/layout.py`,
-  `frontend/src/lib/lenses.ts`.
+- [ ] **Validate the layer-guide lens mappings and train probe heads.** Production
+  stores all 24 MERT hidden layers (`mert_l1` … `mert_l24`, `MERT_VERSION=6`) and
+  maps the guide layers to single-layer t-SNE lenses: L14→Timbre, L21→Rhythm,
+  L16→Mood, L4→Harmony, L22→Tagging, L23→Genre L23; Genre keeps L19 and the old
+  Mood axes/Camelot wheel remain separate deterministic lenses. These are raw-layer
+  similarity maps, not the guide's trained probes (Emotion/Chords all-layer MLPs,
+  Tagging/Genre/Instrument supervised heads, LRs). Validate with listening tests
+  before trusting defaults; the earlier proxy experiment still favored DSP for
+  rhythm. Optional: key-anchored L4 alignment (no exact key → embedding map exists)
+  and a tuned all-layer MLP head over the stored 24 layers. Files:
+  `backend/embeddings/projection_config.py`, `backend/embeddings/mood.py`,
+  `frontend/src/lib/lenses.ts`, `musical-lenses.md`.
 - [ ] **Mood axes after a semantic-model swap.** `mood.py` reuses the calibrated
   CLAP `AXES` means/stds and is non-orthogonal (axis correlation ~0.66 on the
   corrected cohort). If the semantic source changes (or a better mood calibration
@@ -521,13 +522,13 @@ done. The detailed, sliced plans for the work below live in `embedding-next-step
 
 - [ ] **WS 1 follow-up — single-pass L7 timing and peak RSS.** MERT live parity is done
   (Dec 2026: production `_extract_l19` matched an independent full forward, the frozen
-  extractor matched production within `1.14e-5`, `MERT_VERSION=5` captures all six
-  probe layers, and the early-stop pre-hook was checked across 6 alternating warm runs
+  extractor matched production within `1.14e-5`, `MERT_VERSION=6` captures all 24
+  hidden layers, and the early-stop pre-hook was checked across 6 alternating warm runs
   with no measurable delta). The 6-probe MERT extract recorded peak RSS ~864 MB and MPS
   driver ~4.76 GB. Still capture single-pass L7 wall-clock/GPU-time removal
-  (~99 ms/3-excerpt) plus peak RSS / MPS memory for `maest_layer7` alongside the six
-  `mert_l*` columns (and re-measure MERT's L23 four-block cost on real batches). Do not
-  mark these measurements done until actually taken.
+  (~99 ms/3-excerpt) plus peak RSS / MPS memory for `maest_layer7` alongside the 24
+  `mert_l*` columns (and re-measure the full MERT pass on real batches). Do not mark
+  these measurements done until actually taken.
 - [ ] **WS 3 follow-up — AllMusicCaps listening audit and adoption gate.**
   Offline comparison is complete and recorded in
   `backend/experiments/search_eval/README.md`: AllMusicCaps leads CLAP, FIGMA and

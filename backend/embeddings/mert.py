@@ -1,10 +1,9 @@
 """MERT (`m-a-p/MERT-v2-30s`) — independent 1024-D audio encoder, probe layers.
 
 An independent music audio encoder (not a MAEST extension) whose L19 embedding is
-the ``genre_full`` recipe's MERT block (weight .15). Production captures every
-probe layer (L1/L4/L14/L16/L19/L23) in one forward so the cache holds the
-intermediate representations for later musical lenses; L19 remains the only layer
-consumed by the current map recipes.
+the ``genre_full`` recipe's MERT block (weight .15). Production captures all 24
+hidden layers in one forward so the cache holds the intermediate representations
+for musical lenses and all-layer probes; L19 remains the genre_full block.
 
 **Probe layers are captured with scoped hooks per homogeneous length subgroup.**
 The pinned ``forward`` encodes each distinct waveform length separately
@@ -17,7 +16,8 @@ line 334) — run one forward per homogeneous subgroup with
 fires exactly once per subgroup, since ``_encode`` loops the layers once), then
 assemble the pooled vectors zero-padded exactly as the pinned forward does.
 Block N is ``layers[N-1]`` (``hidden_states[0]`` = ``layers[0]`` = block 1,
-config ``num_hidden_layers=24``); the forward stops before the block after L23.
+config ``num_hidden_layers=24``); a partial capture stops before the block after
+the last requested layer, while the full 24-layer capture runs to the final block.
 
 **Licence and code gates.** MERT weights are CC-BY-NC 4.0 and the repo ships
 custom modeling code, so nothing loads or runs until the caller explicitly accepts
@@ -69,7 +69,8 @@ MERT_L19_BLOCK = MERT_L19_INDEX + 1  # 19
 #: column. Parity: cosine ≥ 0.9999995, max abs error ≤ 0.008 on the real cache.
 #: v4: rebuild rotary frequencies after loading (Transformers 5.x).
 #: v5: capture and store all probe layers L1/L4/L14/L16/L19/L23 in one forward.
-MERT_VERSION = 5
+#: v6: capture and store all 24 hidden layers in one forward.
+MERT_VERSION = 6
 
 _model = None
 _extractor = None

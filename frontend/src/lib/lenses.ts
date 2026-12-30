@@ -210,9 +210,12 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   { id: "supervised", label: "Folder head", kind: "projection", sources: ["supervised"] },
   { id: "timbre", label: "Timbre", kind: "projection", musical: true },
   { id: "rhythm", label: "Rhythm", kind: "projection", musical: true },
-  { id: "mood", label: "Mood", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
+  { id: "mood", label: "Mood", kind: "projection", musical: true },
+  { id: "mood_axes", label: "Mood axes", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
   { id: "harmony", label: "Harmony", kind: "projection", musical: true },
   { id: "camelot", label: "Camelot wheel", kind: "deterministic", compute: camelotPosition, guide: "camelot" },
+  { id: "tagging", label: "Tagging", kind: "projection", musical: true },
+  { id: "genre_l23", label: "Genre L23", kind: "projection", musical: true },
   { id: "tempo", label: "Tempo spiral", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral" },
 ];
 

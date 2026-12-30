@@ -408,13 +408,12 @@ def test_run_forward_l19_asserts_single_hook_fire():
     assert not model.layers[mert_mod.MERT_L19_INDEX + 1]._forward_pre_hooks
 
 
-def test_extract_layers_matches_all_probe_hidden_states_and_stops_before_l24():
+def test_extract_layers_matches_all_24_hidden_states():
     model = _FakeMert2()
     input_values, attention_mask = _heterogeneous_batch()
     pooled = mert_mod._extract_layers(model, input_values, attention_mask, batch_len=2)
-    assert all(block.calls == 2 for block in model.layers[:23])
-    assert model.layers[23].calls == 0
-    assert not model.layers[23]._forward_pre_hooks
+    assert all(block.calls == 2 for block in model.layers)
+    assert not any(layer._forward_pre_hooks for layer in model.layers)
     out = model(input_values, attention_mask, output_hidden_states=True)
     for block in mert_mod.MERT_LAYER_BLOCKS:
         expected = mert_mod.mask_pool(

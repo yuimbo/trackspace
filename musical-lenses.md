@@ -10,25 +10,32 @@ versions, not the tab id, saved scopes or preset migration.
 
 | Lens | Kind | Current source | Coordinates |
 |------|------|----------------|-------------|
-| **Timbre** (`timbre`) | projection | `MUSICAL_PROJECTIONS["timbre"]` → `clap` block, weight 1 | t-SNE fit over the named lens |
-| **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `rhythm` block, weight 1 | t-SNE fit over the named lens |
-| **Mood** (`mood`) | fixed | pooled `clap` audio vectors | `/api/lenses/mood`: two calibrated contrasts, fixed percentiles |
-| **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4`, weight 1 | t-SNE fit over the MERT L4 similarity space |
+| **Timbre** (`timbre`) | projection | `MUSICAL_PROJECTIONS["timbre"]` → `mert_l14` (Instrument) | t-SNE fit over the MERT L14 similarity space |
+| **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `mert_l21` (Beat) | t-SNE fit over the MERT L21 similarity space |
+| **Mood** (`mood`) | projection | `MUSICAL_PROJECTIONS["mood"]` → `mert_l16` (Mood/theme) | t-SNE fit over the MERT L16 similarity space |
+| **Mood axes** (`mood_axes`) | fixed | pooled `clap` audio vectors | `/api/lenses/mood`: two calibrated contrasts, fixed percentiles |
+| **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4` (Key) | t-SNE fit over the MERT L4 similarity space |
 | **Camelot wheel** (`camelot`) | fixed | cached `features` key/mode | client-side Camelot wheel (`camelot_xy`) |
+| **Tagging** (`tagging`) | projection | `MUSICAL_PROJECTIONS["tagging"]` → `mert_l22` (Tagging) | t-SNE fit over the MERT L22 similarity space |
+| **Genre L23** (`genre_l23`) | projection | `MUSICAL_PROJECTIONS["genre_l23"]` → `mert_l23` (GTZAN genre) | t-SNE fit over the MERT L23 similarity space |
 | **Tempo spiral** (`tempo`) | fixed | cached `features` tempo | client-side spiral |
 
-Projection requests use `?lens=timbre`, `?lens=rhythm` or `?lens=harmony`; the
-backend rejects combining `lens` with `recipe`, `sources` or `w`. The prefetch job
-keeps its durable ids (`clap`, `rhythm`, `harmony`) and warms the same
-`ProjectionLens` specs, so already queued prefetch work and old
-`sources=clap`/`sources=rhythm` API requests still match the same fit.
+The `genre_full` Genre map still consumes **MERT L19** (MTG-Jamendo genre) with
+MAEST logits/embedding/layer-7 and the tunable rhythm/CLAP/supervised blocks.
 
-**Harmony has no exact key → embedding-position mapping.** MERT L4 is a learned
-1024-D representation, not the 12-key Camelot geometry. The Harmony map is an
-unlabelled t-SNE similarity map over L4 (no key guide); the deterministic
-key-labelled wheel stays available as the separate **Camelot wheel** lens
-(`camelot`). Aligning L4 to key labels would require a separate supervised
-alignment/centroid fit, which is not implemented.
+Projection requests use `?lens=timbre|rhythm|mood|harmony|tagging|genre_l23`; the
+backend rejects combining `lens` with `recipe`, `sources` or `w`. The prefetch job
+keeps its durable ids (`clap` for Timbre, `rhythm`, plus the named ids) and warms
+the same `ProjectionLens` specs; legacy `sources=clap`/`sources=rhythm` requests
+still parse as source-block projections.
+
+**MERT layers are learned similarity spaces, not key-labelled geometry.** MERT L4
+is not the 12-key Camelot plane: Harmony is an unlabelled t-SNE map over L4, while
+the deterministic key-labelled wheel stays available as **Camelot wheel**
+(`camelot`). **Mood axes** keeps the earlier CLAP-calibrated fixed contrast view.
+Aligning L4 to key labels or training the guide's supervised probe heads
+(Emotion/Chords all-layer MLPs) is not implemented; all 24 layer vectors are now
+stored so those probes can be trained later.
 
 Mood axes are the existing calibrated `AXES` contrasts:
 
@@ -54,38 +61,35 @@ expands the same values into its existing list. Status now includes
 `required_sources` for the parsed lens, so the frontend waits on the backend's
 mapping instead of mirroring source blocks for musical lenses.
 
-## Production MERT layers (v5)
+## Production MERT layers (v6)
 
-Production now captures **all six evaluated probe layers** in the existing MERT
-forward: L1, L4, L14, L16, L19, L23 (one-based blocks; `MERT_LAYER_BLOCKS` in
+Production captures **all 24 hidden layers** in the existing MERT forward:
+`mert_l1` … `mert_l24` (`MERT_CAPTURE_BLOCKS` in
 `backend/embeddings/mert_layers.py`). Scoped hooks read each block's hidden state
-with `output_hidden_states=False`; the forward now stops before block 24 instead of
-block 20, so L23 adds four transformer blocks (~21% more block passes) relative to
-the L19-only pass. L1/L4/L14/L16 are on the existing path and cost only hooks,
-pooled copies and cache writes.
+with `output_hidden_states=False`; the full capture runs through block 24 (the
+model's final block), adding one block relative to L23 and five relative to L19. The
+offline genre/musical experiments continue to use the original six probe blocks
+(`MERT_PROBE_BLOCKS = L1/L4/L14/L16/L19/L23`).
 
-Each layer is stored as a float16 blob in its own `audio_features` column
-(`mert_l1`, `mert_l4`, `mert_l14`, `mert_l16`, `mert_l19`, `mert_l23`) under the
-shared `mert_version` (bumped **4 → 5**). One MERT job writes all six atomically
+Each layer is stored as a float16 blob in its own `audio_features` column under the
+shared `mert_version` (bumped **5 → 6**). One MERT job writes all 24 atomically
 through `FeatureCache.put_many`; a track counts as cached only when every layer is
 present, so a missing or failed layer re-queues the job. Startup purge/backfill and
-portable embedding bundles include every layer. Projection now exposes `mert_l4`
-(the Harmony lens) and `mert_l19` (Genre); the remaining columns are stored for
-later lenses and can be read directly with
-`FeatureCache.get("mert_l14", fp, version=MERT_VERSION)`. The coverage panel still
-shows one `MERT` row for the shared MERT stage; `mert_l4` is mapped to that row
-while waiting for MERT analysis.
+portable embedding bundles include every layer. Projection maps the guide layers:
+L14→Timbre, L21→Rhythm, L16→Mood, L4→Harmony, L22→Tagging, L23→Genre L23, while
+Genre keeps L19. The coverage panel still shows one `MERT` row for the shared MERT
+stage; every mapped MERT source maps to that row while waiting for analysis.
 
 **Space.** 1024 dimensions × float16 = **2 KiB per layer per track**:
 
-| Tracks | One layer | All six (MERT total) | Five new columns |
-|-------:|----------:|---------------------:|-----------------:|
-| 14,401 | 28.1 MiB | 168.8 MiB (~177 MB) | 140.6 MiB (~147 MB) |
-| 15,195 (current DB rows) | 29.7 MiB | 178.1 MiB (~187 MB) | 148.4 MiB (~156 MB) |
+| Tracks | One layer | All 24 (MERT total) | 18 new columns since v5 |
+|-------:|----------:|--------------------:|------------------------:|
+| 14,401 | 28.1 MiB | 675.0 MiB (~708 MB) | 506.3 MiB (~531 MB) |
+| 15,195 (current DB rows) | 29.7 MiB | 712.3 MiB (~747 MB) | 534.2 MiB (~560 MB) |
 
 SQLite page overhead/WAL can add a few percent during backfill; the file does not
-shrink until `VACUUM`. Storing all 24 hidden layers instead of the six probes would
-be 4× larger (~700 MiB for 15k tracks) and was not done.
+shrink until `VACUUM`. L13 is included as part of the all-24 capture for all-layer
+probes, but there is no Top-50 lens.
 
 ## MERT layer evaluation (corrected v4 extraction, Dec 2026)
 
@@ -139,11 +143,16 @@ broadly populated rather than the axes being independent.
 
 These are descriptor-agreement measurements on one cohort, not listening tests and
 without confidence intervals. CLAP mood is a proxy, not ground truth. Production
-stores all six probe layers; Harmony now consumes L4 as a learned similarity map
-while Camelot wheel remains deterministic. Timbre still uses CLAP (open choice:
-L1/L14 or blend), Mood still uses CLAP-calibrated axes (open choice: MERT L14/L23
-recalibration), and Rhythm stays DSP. A key-labelled L4 map would need a separate
-alignment fit; no key → embedding-position map is assumed.
+stores all 24 layers and maps the guide's specific layers to lenses; Mood axes and
+Camelot wheel remain available as the earlier deterministic views. The guide's
+supervised probe heads (Emotion/Chords all-layer MLPs, Tagging/Genre/Instrument
+probe training and their learning rates) are not implemented; our lens mappings
+use raw-layer t-SNE similarity. The earlier layer-proxy evaluation still reported
+DSP rhythm stronger than MERT on its rhythm descriptor proxy, so the L21 Rhythm map
+is a guide-driven trial rather than a validated replacement. A key-labelled
+Harmony map would need a separate alignment fit; no key → embedding-position map
+is assumed. Top-50 (L13) has no lens; L13 is stored only as part of the full 24-layer
+capture.
 
 Mood reuses CLAP-calibrated reference means/stds; swapping the semantic model would
 need those constants recalibrated. Axis correlation is ~0.66, so a future calibration

@@ -109,6 +109,11 @@ AVAILABLE_SOURCES: tuple[str, ...] = (
     "maest",
     "maest_layer7",
     "mert_l19",
+    "mert_l14",
+    "mert_l16",
+    "mert_l21",
+    "mert_l22",
+    "mert_l23",
     "mert_l4",
     "rhythm",
     "clap",
@@ -306,12 +311,26 @@ class ProjectionLens:
 # Stable musical names map to the same specs used by prefetch. Keep durable
 # job ids separate so already queued jobs and legacy source requests still work.
 MUSICAL_PROJECTIONS = {
-    "timbre": ProjectionLens("clap", ("clap",), single_lens_weights(("clap",))),
-    "rhythm": ProjectionLens("rhythm", ("rhythm",), single_lens_weights(("rhythm",))),
-    # L4 is the best evaluated MERT layer for the Camelot-key proximity proxy;
-    # this is a learned similarity map, not key-labelled Camelot coordinates.
+    # Layer-guide mappings (MERT-v2-30s): L14 instrument/timbre, L21 beat/rhythm,
+    # L16 mood/theme, L4 key/harmony, L22 tagging, L23 genre (GTZAN); Genre keeps
+    # L19 for MTG-Jamendo genre.
+    "timbre": ProjectionLens(
+        "clap", ("mert_l14",), single_lens_weights(("mert_l14",))
+    ),
+    "rhythm": ProjectionLens(
+        "rhythm", ("mert_l21",), single_lens_weights(("mert_l21",))
+    ),
+    "mood": ProjectionLens(
+        "mood", ("mert_l16",), single_lens_weights(("mert_l16",))
+    ),
     "harmony": ProjectionLens(
         "harmony", ("mert_l4",), single_lens_weights(("mert_l4",))
+    ),
+    "tagging": ProjectionLens(
+        "tagging", ("mert_l22",), single_lens_weights(("mert_l22",))
+    ),
+    "genre_l23": ProjectionLens(
+        "genre_l23", ("mert_l23",), single_lens_weights(("mert_l23",))
     ),
 }
 

@@ -54,7 +54,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS as MERT_BLOCKS
+from backend.embeddings.mert_layers import MERT_PROBE_BLOCKS as MERT_BLOCKS
 
 MAEST_ARCH = "discogs-maest-30s-pw-129e-519l"
 #: ``configs.default_cfgs`` key in the installed maest_infer (underscore form).

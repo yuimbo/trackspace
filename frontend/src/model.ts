@@ -206,6 +206,11 @@ export const CLUSTER_WEIGHT_LABELS: Record<string, string> = {
   features: "Audio",
   maest_layer7: "MAEST layer-7",
   mert_l19: "MERT L19",
+  mert_l14: "MERT L14",
+  mert_l16: "MERT L16",
+  mert_l21: "MERT L21",
+  mert_l22: "MERT L22",
+  mert_l23: "MERT L23",
   mert_l4: "MERT L4",
 };
 
@@ -227,6 +232,16 @@ export const CLUSTER_WEIGHT_DESCRIPTIONS: Record<string, string> = {
   maest_layer7: "MAEST layer-7 (2304-D) — the opt-in pure-genre block; only active in the genre_full recipe",
   mert_l19:
     "MERT layer-19 (1024-D) — the opt-in MERT genre block; only active in the genre_full recipe",
+  mert_l14:
+    "MERT layer-14 (1024-D) — instrument/timbre embedding; backs the Timbre similarity map",
+  mert_l16:
+    "MERT layer-16 (1024-D) — mood/theme embedding; backs the Mood similarity map",
+  mert_l21:
+    "MERT layer-21 (1024-D) — beat/rhythm embedding; backs the Rhythm similarity map",
+  mert_l22:
+    "MERT layer-22 (1024-D) — audio-tagging embedding; backs the Tagging similarity map",
+  mert_l23:
+    "MERT layer-23 (1024-D) — late genre embedding; backs the Genre L23 similarity map",
   mert_l4:
     "MERT layer-4 (1024-D) — early harmonic/timbral embedding; backs the Harmony similarity map",
 };
