@@ -198,7 +198,7 @@ export const WORMHOLE_BAND = 0.18;
 export const SCOPE_SAFE_ZONE_PX = 10;
 /**
  * Frosted-glass tint over the sphere scope at full blur: the disc softens the
- * grid and the outer blobs, and this tint dims what the blur leaves.
+ * outer blobs, and this tint dims what the blur leaves.
  */
 export const GLASS_TINT = 0.5;
 /**
@@ -221,17 +221,6 @@ const GLINT_R = 0.75;
 const SKY_ALPHA = 0.05;
 const GROUND_ALPHA = 0.09;
 
-/** The 8 corners of the unit cube, (x, y, z) each 0 or 1. */
-const CUBE_CORNERS: readonly (readonly [number, number, number])[] = [
-  [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
-  [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
-];
-/** The 12 edges of the unit cube, as corner index pairs. */
-const CUBE_EDGES: readonly (readonly [number, number])[] = [
-  [0, 1], [2, 3], [4, 5], [6, 7],
-  [0, 2], [1, 3], [4, 6], [5, 7],
-  [0, 4], [1, 5], [2, 6], [3, 7],
-];
 /** The view-row tabs: a single 3-D orbit toggle. */
 const VIEW_TABS: readonly { id: string; label: string }[] = [
   { id: "3d", label: "3D" },
@@ -500,7 +489,7 @@ export class CanvasView {
 
   /**
    * Transparent WebGL layer that merges the scatter points into gooey blobs. Its
-   * canvas is blitted between the grid and the overlays; when unsupported the
+   * canvas is blitted under the overlays; when unsupported the
    * scatter falls back to plain 2-D dots.
    */
   points: MetaballLayer;
@@ -862,17 +851,6 @@ export class CanvasView {
       return;
     }
 
-    // The 2-D grid and the 3-D cube frame crossfade during the camera tween:
-    // at blend 1 only the cube, at blend 0 (or fully 2-D) only the grid. Each
-    // draws at the opposite alpha, so the transition reads as one continuous
-    // frame rather than a pop between the two guides.
-    if (this.model.shows3d) {
-      const blend = this.model.view3dBlend;
-      if (blend > 0) this._drawCube(blend);
-      if (blend < 1) this._drawGrid(w, h, 1 - blend);
-    } else {
-      this._drawGrid(w, h, 1);
-    }
     this._drawLensGuide();
     this._drawDragGhosts();
     this._drawScatter(tracks);
@@ -1090,225 +1068,6 @@ export class CanvasView {
       });
     }
     return occ;
-  }
-
-  /* ── Grid + tick labels (adaptive to zoom) ──────────────── */
-
-  private _drawGrid(w: number, h: number, alpha = 1): void {
-    const ctx = this.ctx;
-    const m = this.model;
-
-    const [wxMin] = this.s2w(0, 0);
-    const [wxMax] = this.s2w(w, 0);
-    const [, wyMin] = this.s2w(0, h);
-    const [, wyMax] = this.s2w(0, 0);
-
-    const [sLeft] = this.w2s(0, 0);
-    const [sRight] = this.w2s(1, 0);
-    const [, sBottom] = this.w2s(0, 0);
-    const [, sTop] = this.w2s(0, 1);
-
-    ctx.save();
-    // The 2-D↔3-D crossfade fades the whole grid (overlay, lines, labels)
-    // together; the frame's own save/restore resets it.
-    ctx.globalAlpha = alpha;
-
-    // Dark overlay outside [0,1] bounds
-    ctx.fillStyle = tokenAlpha("--canvas-grid-outside", 0.55);
-    if (sLeft > 0) ctx.fillRect(0, 0, sLeft, h);
-    if (sRight < w) ctx.fillRect(sRight, 0, w - sRight, h);
-    if (sBottom < h)
-      ctx.fillRect(sLeft, sBottom, sRight - sLeft, h - sBottom);
-    if (sTop > 0) ctx.fillRect(sLeft, 0, sRight - sLeft, sTop);
-
-    ctx.strokeStyle = tokenAlpha("--canvas-grid-border", 0.12);
-    ctx.lineWidth = 1;
-    ctx.strokeRect(sLeft, sTop, sRight - sLeft, sBottom - sTop);
-
-    this._drawAxisBackgroundLabels(w, h, sLeft, sRight, sTop, sBottom);
-
-    const pickStep = (worldRange: number, pxRange: number): number => {
-      const ideal = (worldRange / pxRange) * 60;
-      const steps = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1];
-      for (const s of steps) if (s >= ideal) return s;
-      return 1;
-    };
-
-    const stepX = pickStep(wxMax - wxMin, w);
-    const stepY = pickStep(wyMax - wyMin, h);
-    const startX = Math.floor(wxMin / stepX) * stepX;
-    const startY = Math.floor(wyMin / stepY) * stepY;
-
-    const EPS = 1e-9;
-    const inRange = (v: number) => v > -EPS && v < 1 + EPS;
-
-    // Adaptive grid lines
-    ctx.strokeStyle = tokenAlpha("--canvas-grid-line", 0.04);
-    ctx.lineWidth = 1;
-    for (let v = startX; v <= wxMax + stepX * 0.5; v += stepX) {
-      if (!inRange(v)) continue;
-      const [sx] = this.w2s(v, 0);
-      ctx.beginPath();
-      ctx.moveTo(sx, sTop);
-      ctx.lineTo(sx, sBottom);
-      ctx.stroke();
-    }
-    for (let v = startY; v <= wyMax + stepY * 0.5; v += stepY) {
-      if (!inRange(v)) continue;
-      const [, sy] = this.w2s(0, v);
-      ctx.beginPath();
-      ctx.moveTo(sLeft, sy);
-      ctx.lineTo(sRight, sy);
-      ctx.stroke();
-    }
-
-    // 0.1-step reference lines
-    ctx.strokeStyle = tokenAlpha("--canvas-grid-line-strong", 0.10);
-    ctx.lineWidth = 1.5;
-    const REF = 0.1;
-    const startXRef = Math.floor(Math.max(wxMin, 0) / REF) * REF;
-    const startYRef = Math.floor(Math.max(wyMin, 0) / REF) * REF;
-    for (let v = startXRef; v <= Math.min(wxMax, 1) + REF * 0.5; v += REF) {
-      if (!inRange(v)) continue;
-      const [sx] = this.w2s(v, 0);
-      ctx.beginPath();
-      ctx.moveTo(sx, sTop);
-      ctx.lineTo(sx, sBottom);
-      ctx.stroke();
-    }
-    for (let v = startYRef; v <= Math.min(wyMax, 1) + REF * 0.5; v += REF) {
-      if (!inRange(v)) continue;
-      const [, sy] = this.w2s(0, v);
-      ctx.beginPath();
-      ctx.moveTo(sLeft, sy);
-      ctx.lineTo(sRight, sy);
-      ctx.stroke();
-    }
-
-    // 0.5 origin lines
-    ctx.strokeStyle = tokenAlpha("--canvas-grid-line-origin", 0.22);
-    ctx.lineWidth = 1.5;
-    const [sx05] = this.w2s(0.5, 0);
-    ctx.beginPath();
-    ctx.moveTo(sx05, sTop);
-    ctx.lineTo(sx05, sBottom);
-    ctx.stroke();
-    const [, sy05] = this.w2s(0, 0.5);
-    ctx.beginPath();
-    ctx.moveTo(sLeft, sy05);
-    ctx.lineTo(sRight, sy05);
-    ctx.stroke();
-
-    // Tick labels along bottom edge
-    ctx.fillStyle = tokenAlpha("--canvas-grid-tick", 0.3);
-    ctx.font = "9px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-    for (let v = startX; v <= wxMax + stepX * 0.5; v += stepX) {
-      if (!inRange(v)) continue;
-      const [sx] = this.w2s(v, 0);
-      if (sx < 4 || sx > w - 4) continue;
-      ctx.fillText(v.toFixed(stepX < 0.1 ? 2 : 1), sx, h - 14);
-    }
-
-    // Tick labels along left edge
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    for (let v = startY; v <= wyMax + stepY * 0.5; v += stepY) {
-      if (!inRange(v)) continue;
-      const [, sy] = this.w2s(0, v);
-      if (sy < 4 || sy > h - 4) continue;
-      ctx.fillText(v.toFixed(stepY < 0.1 ? 2 : 1), 32, sy);
-    }
-
-    // Embedding mode caption (tag axes use large background labels only)
-    ctx.fillStyle = tokenAlpha("--canvas-grid-caption", 0.25);
-    ctx.font = "10px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "alphabetic";
-    if (m.viewMode === "embeddings" && !m.evalMode) {
-      ctx.fillText(m.lens().label, w / 2, h - 2);
-    }
-
-    ctx.restore();
-  }
-
-  /** 3-D frame replacing the 2-D grid: the 12 edges of the unit cube, projected
-   * through the same orbit as the tracks. An edge whose average end-depth lies
-   * behind the cube centre draws at half alpha, so the near face reads. The
-   * *alpha* argument crossfades it with the 2-D grid during the camera tween. */
-  private _drawCube(alpha = 1): void {
-    const ctx = this.ctx;
-    const corners = CUBE_CORNERS.map(([x, y, z]) =>
-      this._trackScreen({ wx: x, wy: y, wz: z }),
-    );
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = 1;
-    for (const [a, b] of CUBE_EDGES) {
-      const p0 = corners[a];
-      const p1 = corners[b];
-      ctx.strokeStyle =
-        (p0.depth + p1.depth) / 2 < 0.5
-          ? tokenAlpha("--canvas-cube-edge", 0.07)
-          : tokenAlpha("--canvas-cube-edge", 0.14);
-      ctx.beginPath();
-      ctx.moveTo(p0.sx, p0.sy);
-      ctx.lineTo(p1.sx, p1.sy);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  /**
-   * Large watermark-style axis titles at the plot edges (tag mode only).
-   * Drawn behind grid lines and points so they read as canvas background.
-   */
-  private _drawAxisBackgroundLabels(
-    w: number,
-    h: number,
-    sLeft: number,
-    sRight: number,
-    sTop: number,
-    sBottom: number,
-  ): void {
-    const m = this.model;
-    if (m.viewMode === "embeddings") return;
-
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.fillStyle = tokenAlpha("--canvas-axis-watermark", 0.13);
-    ctx.font = "600 28px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.textBaseline = "middle";
-
-    if (m.axisX) {
-      const cx = (sLeft + sRight) / 2;
-      const tickRowTop = h - 14;
-      const band = tickRowTop - sBottom;
-      const cy =
-        band > 6
-          ? sBottom + band * 0.48
-          : Math.min(sBottom + 18, h - 22);
-      ctx.textAlign = "center";
-      ctx.fillText(m.axisDisplayName(m.axisX), cx, cy);
-    }
-
-    if (m.axisY) {
-      const cy = (sTop + sBottom) / 2;
-      const idealX = sLeft - 22;
-      const cx =
-        sLeft > w - 20
-          ? 24
-          : Math.max(24, Math.min(idealX, w - 24));
-      ctx.textAlign = "center";
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(-Math.PI / 2);
-      ctx.fillText(m.axisDisplayName(m.axisY), 0, 0);
-      ctx.restore();
-    }
-
-    ctx.restore();
   }
 
   /* ── Scatter plot (filter-aware) ────────────────────────── */
@@ -1609,7 +1368,7 @@ export class CanvasView {
   }
 
   /**
-   * Render the metaball field and blit it over the grid; crisp dots come later.
+   * Render the metaball field and blit it; crisp dots come later.
    *
    * The fogged background (the cloud's far cap, see `fogAmount`) goes first as its
    * own depth-of-field layer: the field is rendered on its own, blitted *blurred*
@@ -1620,7 +1379,7 @@ export class CanvasView {
    * With a sphere scope in 3-D the disc is frosted glass: the outer (non-member)
    * field is blitted first, a blurred + tinted circle covers it (`_drawGlass`),
    * then the scope's member field goes over it — the glass softens what sits
-   * behind the disc (the grid/cube and the pushed-out non-members) while the
+   * behind the disc (the outer blobs and the pushed-out non-members) while the
    * members stay sharp on top.
    */
   private _renderBlobs(depthAware: boolean): void {
@@ -1692,7 +1451,7 @@ export class CanvasView {
 
   /**
    * The sphere scope's frosted-glass disc: clip to the projected circle, blur
-   * the canvas bitmap under it (the grid + the outer blobs), then tint the disc
+   * the canvas bitmap under it (the outer blobs), then tint the disc
    * with the map background. The blur softens what the disc covers, so the tint
    * alone — at higher alpha — must do the hiding where the canvas `filter` is
    * unavailable (Safari, and headless fakes). The scope's member splats render
@@ -1749,7 +1508,7 @@ export class CanvasView {
   }
 
   /**
-   * Blit the merged field over the grid, then draw the crisp hover/selected dots
+   * Blit the merged field, then draw the crisp hover/selected dots
    * on top — they are excluded from the field so a single track never dissolves
    * into a blob. Falls through to nothing when the layer is unsupported, since
    * `_drawScatter` already drew every dot.
@@ -2365,6 +2124,12 @@ export class CanvasView {
     const [rx, ry] = this.s2w(sx, sy);
     const [wx, wy, wz] = orbitUnproject(cam, rx, ry, 0, cam.persp);
     return { wx, wy, wz, snapped: false };
+  }
+
+  /** Screen position of a cube coordinate through the current 3-D camera. */
+  projectWorld3D(wx: number, wy: number, wz: number): [number, number] {
+    const { sx, sy } = this._trackScreen({ wx, wy, wz });
+    return [sx, sy];
   }
 
   /**

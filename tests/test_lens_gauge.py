@@ -163,6 +163,45 @@ def test_head_on_fit_recovers_reference_xy():
     assert np.allclose(d_out[m] / d_in[m], d_out[m].max() / d_in[m].max(), rtol=1e-6)
 
 
+def test_head_on_fit_recovers_anisotropic_linear_reference_exactly():
+    """The head-on fit is a general linear map, not only a similarity: an
+    anisotropically stretched 2-D frame (as served after per-axis normalisation)
+    is recovered exactly, with no residual scale/rotation disagreement."""
+    pts = _cloud3(160, seed=29)
+    paths = [f"t{i}" for i in range(len(pts))]
+    ref_xy = np.column_stack([
+        2.5 * pts[:, 0] + 0.7 * pts[:, 2] + 1.2,
+        -0.4 * pts[:, 1] + 0.9 * pts[:, 2] - 0.8,
+    ])
+    out = lens_gauge.head_on_fit(paths, pts, paths, ref_xy)
+    assert out is not None
+    assert np.abs(out[:, :2] - ref_xy).max() < 1e-6
+    # z stays a finite depth axis orthogonal to the fitted plane.
+    assert np.all(np.isfinite(out[:, 2]))
+
+
+def test_head_on_fit_matches_reference_extents_and_keeps_ls_floor():
+    """Under structural 2-D/3-D mismatch the fit still spans the reference's
+    extents (so display normalisation cannot add scale disagreement) and leaves
+    no further affine residual below the least-squares floor."""
+    pts = _cloud3(180, seed=37)
+    rng = np.random.default_rng(11)
+    ref = rng.normal(size=(len(pts), 2))
+    ref = (ref - ref.min(0)) / np.ptp(ref, axis=0)
+    paths = [f"t{i}" for i in range(len(pts))]
+    out = lens_gauge.head_on_fit(paths, pts, paths, ref)
+    assert out is not None
+    assert np.allclose(out[:, :2].min(0), ref.min(0), atol=1e-6)
+    assert np.allclose(out[:, :2].max(0), ref.max(0), atol=1e-6)
+    design = np.column_stack([pts, np.ones(len(pts))])
+    ls = np.linalg.lstsq(design, ref, rcond=None)[0]
+    floor = np.linalg.norm(design @ ls - ref)
+    out_design = np.column_stack([out[:, :2], np.ones(len(pts))])
+    out_ls = np.linalg.lstsq(out_design, ref, rcond=None)[0]
+    residual = np.linalg.norm(out_design @ out_ls - ref)
+    assert residual == pytest.approx(floor, rel=1e-6, abs=1e-6)
+
+
 def test_head_on_fit_partial_overlap_still_aligns_all():
     pts = _cloud3(200, seed=13)
     paths = [f"t{i}" for i in range(len(pts))]
@@ -172,7 +211,7 @@ def test_head_on_fit_partial_overlap_still_aligns_all():
     out = lens_gauge.head_on_fit(paths, pts, ref_paths, ref_xy[keep])
     assert out is not None
     assert np.abs(out[keep][:, :2] - ref_xy[keep]).max() < 1e-6
-    # The transform applies to every track, shared or not.
+    # The linear transform applies to every track, shared or not.
     d_in = np.linalg.norm(pts[:, None] - pts[None], axis=-1)
     d_out = np.linalg.norm(out[:, None] - out[None], axis=-1)
     m = d_in > 1e-9

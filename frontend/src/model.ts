@@ -152,6 +152,11 @@ function _migrateLibrosaAxisId(axis: string | null): string | null {
   return LEGACY_LIBROSA_AXIS_MAP[axis] ?? axis;
 }
 
+/** True when *r* keeps every value, so it is not an active filter. */
+export function isFullFilterRange(r: [number, number]): boolean {
+  return r[0] <= 0 && r[1] >= 1;
+}
+
 function _migrateFilterRanges(
   raw: Record<string, [number, number]> | undefined,
 ): Record<string, [number, number]> {
@@ -159,6 +164,9 @@ function _migrateFilterRanges(
   const out: Record<string, [number, number]> = {};
   for (const [k, v] of Object.entries(raw)) {
     const nk = LEGACY_LIBROSA_AXIS_MAP[k] ?? k;
+    // Old saves persisted the identity range for tags whose slider was reset;
+    // it filters nothing, so drop it instead of resurrecting stale chips.
+    if (Array.isArray(v) && isFullFilterRange(v)) continue;
     out[nk] = v;
   }
   return out;
@@ -649,9 +657,10 @@ export class Model extends EventBus {
    * Per-dimensionality openTSNE iteration-budget overrides, keyed by ``d2``/``d3``.
    * Every embedding-map lens shares the budget for its dimensionality: a budget
    * chosen on the 2-D Genre map is shared by all other 2-D map lenses, and 3-D
-   * keeps its own separate budget. ``null`` entries mean "use the active recipe's
-   * default" (the production multilevel 50/0 budget). Sent as ``tsne_n_iter`` /
-   * ``tsne_early_exaggeration_iter`` only when set.
+   * keeps its own separate budget. Missing entries use the default Balanced
+   * 250/150 profile. Sent as ``tsne_n_iter`` / ``tsne_early_exaggeration_iter``
+   * when set (the default profile is sent explicitly so the request matches the
+   * server's recipe default).
    */
   tsneIteration: Record<string, { nIter: number | null; early: number | null }> = {};
 
@@ -754,25 +763,36 @@ export class Model extends EventBus {
     return `d${dims}`;
   }
 
-  /** The active dimensionality's openTSNE budget override, or
-   *  ``{nIter:null, early:null}`` (use the recipe default). Shared by every
-   *  embedding-map lens of that dimensionality. The per-dimensionality lookup is
-   *  hidden here so the projection query and the iteration control read one seam. */
+  /** Default openTSNE budget (the Balanced profile), shared by 2-D and 3-D. */
+  static readonly DEFAULT_TSNE_ITERATION = { nIter: 250, early: 150 } as const;
+
+  /** The active dimensionality's openTSNE budget, defaulting to Balanced
+   *  250/150. Shared by every embedding-map lens of that dimensionality. The
+   *  per-dimensionality lookup is hidden here so the projection query and the
+   *  iteration control read one seam. */
   tsneIterationFor(): { nIter: number | null; early: number | null } {
     return (
-      this.tsneIteration[Model.tsneIterationKey(this.is3d ? 3 : 2)] ??
-      { nIter: null, early: null }
+      this.tsneIteration[Model.tsneIterationKey(this.is3d ? 3 : 2)] ?? {
+        ...Model.DEFAULT_TSNE_ITERATION,
+      }
     );
   }
 
   /** Persist a budget override for the *active* dimensionality (``d2``/``d3``),
    *  shared by all embedding-map lenses of that dimensionality. ``null``/``null``
-   *  clears it (recipe default). The coordinator owns when to save/refetch; this
-   *  only mutates the stored per-dimensionality value. */
+   *  or the default Balanced profile clears the entry. The coordinator owns when
+   *  to save/refetch; this only mutates the stored per-dimensionality value. */
   setTsneIterationForActiveView(nIter: number | null, early: number | null): void {
     const key = Model.tsneIterationKey(this.is3d ? 3 : 2);
-    if (nIter === null && early === null) delete this.tsneIteration[key];
-    else this.tsneIteration[key] = { nIter, early };
+    const d = Model.DEFAULT_TSNE_ITERATION;
+    if (
+      (nIter === null && early === null) ||
+      (nIter === d.nIter && early === d.early)
+    ) {
+      delete this.tsneIteration[key];
+    } else {
+      this.tsneIteration[key] = { nIter, early };
+    }
   }
 
   /** The map lens the "tags → embeddings" toggle lands on: genre when enabled. */
@@ -1780,7 +1800,8 @@ export class Model extends EventBus {
   }
 
   setFilterRange(tag: string, r: [number, number]): void {
-    this.filterRanges[tag] = r;
+    if (isFullFilterRange(r)) delete this.filterRanges[tag];
+    else this.filterRanges[tag] = r;
     this.emit("change");
   }
 

@@ -2553,85 +2553,56 @@ kbd {
   border-color: var(--accent);
 }
 
-/* ── Shortcuts modal ──────────────────────────────────────── */
-#shortcuts-modal {
+/* ── Shortcuts overlay ────────────────────────────────────── */
+/* F1 shows a non-modal HUD: each zone card floats over the real UI, anchored
+   near the affordance it describes. The layer ignores pointer events (cards
+   opt back in for their hover titles) so the map stays visible and clickable. */
+#shortcuts-overlay {
   position: fixed;
   inset: 0;
-  background: var(--scrim);
-  backdrop-filter: blur(3px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: var(--z-modal);
+  z-index: calc(var(--z-modal) - 1);
+  pointer-events: none;
 }
 
-#shortcuts-content {
-  background: var(--surface-panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-panel);
-  padding: 24px 32px 28px;
-  width: min(1560px, 97vw);
-  max-height: 95vh;
-  overflow-y: auto;
-}
-
-#shortcuts-content h2 {
-  font-size: 1.05rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--text-primary);
-  margin-bottom: 16px;
-}
-
-/* The F1 modal mirrors the main screen: each zone sits where its UI
-   affordance does (sidebar left, tab bar top, canvas centre, ghost properties
-   right, statusbar full-width at the bottom). */
-.shortcut-wireframe {
-  display: grid;
-  grid-template-columns: minmax(250px, 1fr) minmax(0, 3.4fr) minmax(150px, 0.8fr);
-  grid-template-areas:
-    "folders topbar    properties"
-    "folders canvas    properties"
-    "status  status    status";
-  gap: 16px;
+.shortcut-list {
+  position: absolute;
+  inset: 0;
 }
 
 .shortcut-zone {
-  background: var(--surface-raised);
-  border: 1px solid var(--line-soft);
+  position: absolute;
+  pointer-events: auto;
+  width: max-content;
+  max-width: min(720px, calc(100vw - 16px));
+  padding: 8px 11px 10px;
+  background: var(--surface-glass-strong);
+  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--accent-border-soft);
   border-radius: var(--radius);
-  padding: 14px 18px 18px;
+  box-shadow: var(--shadow-popover);
   min-width: 0;
 }
 
 .shortcut-zone-title {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--accent-text);
-  margin-bottom: 12px;
+  margin-bottom: 6px;
 }
-
-.zone-folders { grid-area: folders; }
-.zone-topbar { grid-area: topbar; }
-.zone-canvas { grid-area: canvas; }
-.zone-properties { grid-area: properties; background: var(--surface-sunken); }
-.zone-properties .shortcut-zone-title { color: var(--text-muted); }
-.zone-status { grid-area: status; }
 
 .shortcut-groups {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 10px;
 }
 
-/* Side-by-side groups fill the zone width and wrap onto new lines instead of overflowing. */
 .shortcut-groups.row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 18px 28px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 18px;
 }
 
 /* A group is a two-column grid (chords | text); rows and clusters join it via
@@ -2640,24 +2611,22 @@ kbd {
   min-width: 0;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: 14px;
-  row-gap: 12px;
+  column-gap: 8px;
+  row-gap: 5px;
   align-content: start;
 }
 
 .shortcut-group > * { grid-column: 1 / -1; }
 
-/* The floating Search card spans the full canvas row, like the popup. */
 .shortcut-group.card {
-  grid-column: 1 / -1;
   background: var(--surface-panel);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
-  padding: 10px 14px;
+  padding: 6px 8px;
 }
 
 .shortcut-group-title {
-  font-size: 10px;
+  font-size: 9px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--fg-dim);
@@ -2674,8 +2643,8 @@ kbd {
    together; their caps share fixed slots so modifiers line up row to row. */
 .shortcut-cluster {
   border-left: 2px solid var(--accent);
-  padding-left: 10px;
-  row-gap: 8px;
+  padding-left: 7px;
+  row-gap: 4px;
 }
 
 .shortcut-cluster > .shortcut-row { grid-column: 1 / -1; }
@@ -2683,7 +2652,7 @@ kbd {
 .chords {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
   justify-self: end;
 }
@@ -2691,34 +2660,34 @@ kbd {
 .chord {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 .chord-sep {
-  font-size: 10px;
+  font-size: 9px;
   color: var(--fg-dim);
 }
 
 .cap,
 .cap-slot {
   box-sizing: border-box;
-  min-width: 24px;
+  min-width: 19px;
   text-align: center;
 }
 
 .cap {
-  padding: 1px 5px;
-  font-size: 11px;
+  padding: 1px 4px;
+  font-size: 10px;
   font-family: inherit;
   color: var(--fg);
 }
 
 .cap.mod { color: var(--accent-hi); }
 .cap.gesture,
-.cap-slot.gesture { min-width: 62px; }
+.cap-slot.gesture { min-width: 48px; }
 .cap.gesture {
   color: var(--fg-dim);
-  font-size: 10px;
+  font-size: 9px;
   background: transparent;
   border-style: dashed;
 }
@@ -2729,14 +2698,17 @@ kbd {
 
 .shortcut-title {
   display: block;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--fg);
-  line-height: 1.4;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
+/* Descriptions are carried as the row's hover title; keep the text in the DOM
+   for assistive tech and tests without bloating the compact cards. */
 .shortcut-desc {
+  display: none;
   font-size: 10px;
   color: var(--fg-dim);
   line-height: 1.45;

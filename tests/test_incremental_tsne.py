@@ -279,20 +279,20 @@ def test_stale_persisted_fit_ignored_after_recipe_change():
     assert ns_key in store.blobs
 
 
-def test_recipe_bump_10_invalidates_persisted_v9_fit():
-    """A version-9 fit key is a miss under the centroid/1.25 recipe (version 10)."""
+def test_recipe_bump_11_invalidates_persisted_v10_fit():
+    """A version-10 fit key is a miss under the Balanced/1.25 recipe (version 11)."""
     store = _FakeFitStore()
-    v9_key = "cfg|opentsne_recipe=9"
-    store.blobs[v9_key] = b"version-9 fit blob"
+    v10_key = "cfg|opentsne_recipe=10"
+    store.blobs[v10_key] = b"version-10 fit blob"
     mat = _matrix(120)
     out = pb._project_tsne(
         mat, paths=_paths(120), config_key="cfg", feature_cache=store
     )
     assert out.shape == (120, 2)
-    assert pb.PROJECTION_RECIPE_VERSION == 10
+    assert pb.PROJECTION_RECIPE_VERSION == 11
     assert pb.tsne_fit_stats()["fit"] == 1
-    assert store.blobs[v9_key] == b"version-9 fit blob"
-    assert "cfg|opentsne_recipe=10" in store.blobs
+    assert store.blobs[v10_key] == b"version-10 fit blob"
+    assert "cfg|opentsne_recipe=11" in store.blobs
 
 
 def test_fit_uses_production_iter_budget(monkeypatch):
@@ -314,7 +314,7 @@ def test_fit_uses_production_iter_budget(monkeypatch):
 
         def fit(self, x, initialization=None):
             dims = calls[-1]["n_components"]
-            if initialization is not None:
+            if isinstance(initialization, np.ndarray):
                 assert initialization.shape == (len(x), dims)
             return np.zeros((len(x), dims), dtype=np.float32)
 
@@ -323,8 +323,8 @@ def test_fit_uses_production_iter_budget(monkeypatch):
 
     # Multilevel: a coarse chain then the full-data final fit.
     assert len(calls) > 1
-    assert calls[-1]["n_iter"] == OPENTSNE_N_ITER == 50
-    assert calls[-1]["early_exaggeration_iter"] == OPENTSNE_EARLY_EXAGGERATION_ITER == 0
+    assert calls[-1]["n_iter"] == OPENTSNE_N_ITER == 250
+    assert calls[-1]["early_exaggeration_iter"] == OPENTSNE_EARLY_EXAGGERATION_ITER == 150
     assert calls[-1]["exaggeration"] == pytest.approx(OPENTSNE_FINAL_EXAGGERATION)
     assert calls[-1]["perplexity"] == pytest.approx(30.0)
     # Fewer than 16 coarse levels survive at this n, so the fixed 16-iteration

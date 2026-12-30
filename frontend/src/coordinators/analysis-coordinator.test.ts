@@ -307,6 +307,76 @@ describe("AnalysisCoordinator queue stream", () => {
     expect(scheduleDraw).toHaveBeenCalled();
   });
 
+  it("clears the stage when the worker's batch stats event lands", async () => {
+    const { model, coord } = makeHarness();
+    const es = await startSettled(coord);
+    model.queueStatus = makeQueueStatus({
+      active: true,
+      outstanding: 1,
+      total: 1,
+      order: ["layout"],
+      kinds: {
+        layout: makeKind({
+          label: "View layouts",
+          running: 1,
+          outstanding: 1,
+          total: 1,
+          stage: { phase: "layout clap", done: 1, total: 1, at: 1 },
+        }),
+      },
+    });
+    es.emit("stats", {
+      kind: "layout",
+      pending: 0,
+      running: 0,
+      done: 1,
+      failed: 0,
+      total: 1,
+      finished: 1,
+      outstanding: 0,
+    });
+    expect(model.queueStatus.kinds.layout.stage).toBeUndefined();
+    expect(model.queueStatus.active).toBe(false);
+  });
+
+  it("refreshes the Analysis coverage whenever an analysis batch lands", async () => {
+    const { model, coord } = makeHarness();
+    const es = await startSettled(coord);
+    model.queueStatus = makeQueueStatus({
+      active: true,
+      outstanding: 12,
+      order: ["mert"],
+      kinds: {
+        mert: makeKind({ label: "MERT analysis", running: 4, pending: 8, outstanding: 12, total: 100, done: 60 }),
+      },
+    });
+    const spy = vi.spyOn(coord, "fetchCoverage").mockResolvedValue();
+    es.emit("stats", {
+      kind: "mert",
+      pending: 8,
+      running: 4,
+      done: 64,
+      failed: 0,
+      total: 100,
+      finished: 64,
+      outstanding: 12,
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // A background layout batch does not change cached analysis coverage.
+    es.emit("stats", {
+      kind: "layout",
+      pending: 0,
+      running: 0,
+      done: 1,
+      failed: 0,
+      total: 1,
+      finished: 1,
+      outstanding: 0,
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores a stage phase for an unknown kind", async () => {
     const { model, coord } = makeHarness();
     const es = await startSettled(coord);
@@ -370,6 +440,18 @@ describe("AnalysisCoordinator queue stream", () => {
     es.emit("drained");
     await flush();
     expect(toast).toHaveBeenCalledWith("Analysis complete", "ok");
+  });
+
+  it("stays silent when only the background layout prefetch drains", async () => {
+    const { model, coord } = makeHarness();
+    const es = await startSettled(coord);
+    vi.spyOn(coord, "refreshQueueStatus").mockImplementation(async () => {
+      model.queueStatus = makeQueueStatus({ outstanding: 0 });
+    });
+    vi.mocked(toast).mockClear();
+    es.emit("drained", { kind: "layout", outstanding: 0 });
+    await flush();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("closes the stream on stop", async () => {
@@ -1108,6 +1190,37 @@ describe("AnalysisCoordinator panel bindings", () => {
     expect(note.textContent).not.toContain("exact");
   });
 
+  it("enables layer-7 from coverage even before the genre gate bootstrap lands", async () => {
+    const { model, coord } = makeHarness((url) =>
+      url.startsWith("/api/embeddings/status")
+        ? {
+            tracks_total: 10,
+            tracks_with_fingerprint: 10,
+            sources: [
+              { id: "maest", label: "MAEST", done: 10, pending: 0, failed: 0 },
+              { id: "maest_layer7", label: "MAEST layer-7", done: 10, pending: 0, failed: 0 },
+              { id: "rhythm", label: "Rhythm", done: 10, pending: 0, failed: 0 },
+              { id: "clap", label: "CLAP", done: 10, pending: 0, failed: 0 },
+              { id: "supervised", label: "Supervised", done: 10, pending: 0, failed: 0 },
+              // No mert_l19 row → MERT is not enabled on this server.
+            ],
+          }
+        : {},
+    );
+    // Coverage can arrive before EmbeddingCoordinator learns genre_full_enabled.
+    model.genreFullEnabled = false;
+    coord.bindPanel();
+    await coord.fetchCoverage();
+    const layer7 = document.querySelector<HTMLInputElement>(
+      "#genre-weights input[data-source='maest_layer7']",
+    )!;
+    expect(layer7.disabled).toBe(false);
+    const mert = document.querySelector<HTMLInputElement>(
+      "#genre-weights input[data-source='mert_l19']",
+    )!;
+    expect(mert.disabled).toBe(true);
+  });
+
   it("disables a genre contributor the server has off, keeping its canonical weight", async () => {
     const { model, coord } = makeHarness((url) =>
       url.startsWith("/api/embeddings/status")
@@ -1452,6 +1565,64 @@ describe("AnalysisCoordinator coverage panel", () => {
     expect(rows.map(hasIcon)).toEqual([true, false, true, true, true, false]);
   });
 
+  it("flags an unavailable MERT model in the coverage summary and row", async () => {
+    const { coord } = makeHarness((url) =>
+      url.startsWith("/api/embeddings/status")
+        ? {
+            ...COVERAGE,
+            mert_model_ready: false,
+            mert_error: "OSError: missing preprocessor_config.json",
+            sources: [
+              { id: "mert_l19", label: "MERT L19", done: 0, pending: 10, failed: 0 },
+            ],
+          }
+        : {},
+    );
+    await coord.fetchCoverage();
+
+    const summary = document.querySelector(".analysis-coverage-summary")!;
+    expect(summary.textContent).toContain("MERT unavailable");
+    expect(summary.getAttribute("title")).toContain("preprocessor_config.json");
+    const row = document.querySelector(".analysis-coverage-row")!;
+    expect(row.getAttribute("title")).toContain("MERT model unavailable");
+  });
+
+  it("maps the MERT coverage row to its own retriggerable stage", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const { coord, fetchSpy } = makeHarness((url) =>
+      url.startsWith("/api/embeddings/status")
+        ? {
+            ...COVERAGE,
+            sources: [
+              { id: "mert_l19", label: "MERT L19", done: 0, pending: 10, failed: 0 },
+            ],
+          }
+        : {},
+    );
+    coord.bindPanel();
+    await coord.fetchCoverage();
+
+    const rerun = document.querySelector<HTMLButtonElement>(
+      ".analysis-coverage-rerun",
+    );
+    expect(rerun).not.toBeNull();
+    rerun!.click();
+    await flush();
+
+    const post = fetchSpy.mock.calls.find(
+      ([url, init]) =>
+        String(url) === "/api/embeddings/generate" &&
+        (init as RequestInit)?.method === "POST",
+    );
+    expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({
+      folder: "",
+      recursive: true,
+      stages: ["mert"],
+      force: false,
+    });
+  });
+
   it("does not re-run when the confirmation is dismissed", async () => {
     vi.stubGlobal("confirm", vi.fn(() => false));
     const { coord, fetchSpy } = makeHarness((url) =>
@@ -1668,10 +1839,10 @@ function makeProjectionSettings(
     weights_editable: true,
     weights_editable_keys: ids.filter((id) => id !== "features"),
     budget: {
-      tsne_n_iter: 50,
-      tsne_early_exaggeration_iter: 0,
-      default_tsne_n_iter: 50,
-      default_tsne_early_exaggeration_iter: 0,
+      tsne_n_iter: 250,
+      tsne_early_exaggeration_iter: 150,
+      default_tsne_n_iter: 250,
+      default_tsne_early_exaggeration_iter: 150,
       final_exaggeration: 1.25,
     },
     folder_basis: {

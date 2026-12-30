@@ -116,6 +116,14 @@ interface MouseState {
   txSnap: Map<string, TxFormSnap> | null;
   txBounds: TxBounds | null;
   txStart: { wx: number; wy: number } | null;
+  /** 3-D orbit pivot pin: world point near the grab, kept at its start screen px. */
+  orbitPivot: {
+    wx: number;
+    wy: number;
+    wz: number;
+    sx: number;
+    sy: number;
+  } | null;
 }
 
 export interface CanvasInteractionDeps {
@@ -203,6 +211,7 @@ export class CanvasInteractionController {
       txSnap: null,
       txBounds: null,
       txStart: null,
+      orbitPivot: null,
     };
   }
 
@@ -261,6 +270,12 @@ export class CanvasInteractionController {
       m.is3d && (e.button === 1 || (e.button === 0 && e.altKey && !e.shiftKey));
     if (orbiting) {
       mouse.mode = "orbit";
+      // Near a dot, pin that point and orbit around it; otherwise the normal
+      // cube-centre orbit applies.
+      const pick = cv.pickCursorWorld3D(sx, sy);
+      mouse.orbitPivot = pick.snapped
+        ? { wx: pick.wx, wy: pick.wy, wz: pick.wz, sx, sy }
+        : null;
       cv.$canvas.style.cursor = "grabbing";
       return;
     }
@@ -601,6 +616,16 @@ export class CanvasInteractionController {
 
     if (mouse.mode === "orbit") {
       orbitDrag(m.view3d, sx - mouse.lx, sy - mouse.ly);
+      const pivot = mouse.orbitPivot;
+      if (pivot) {
+        // Rotating about the cube centre moves the pivot point; shift the
+        // viewport by the same world delta so it stays pinned under the grab.
+        const [psx, psy] = cv.projectWorld3D(pivot.wx, pivot.wy, pivot.wz);
+        const [px, py] = cv.s2w(psx, psy);
+        const [ax, ay] = cv.s2w(pivot.sx, pivot.sy);
+        m.vp.ox += px - ax;
+        m.vp.oy += py - ay;
+      }
       mouse.lx = sx;
       mouse.ly = sy;
       cv.scheduleDraw();
@@ -862,7 +887,10 @@ export class CanvasInteractionController {
     // The orbit angle is persisted once when the gesture ends, not per move
     // (mirrors how the 2-D viewport changes persist on release, and pan's
     // reset path below — `_finalizeSelection` — restores the idle mode/cursor).
-    if (mouse.mode === "orbit") m.saveLS();
+    if (mouse.mode === "orbit") {
+      mouse.orbitPivot = null;
+      m.saveLS();
+    }
 
     if (mouse.mode !== "drag") {
       this._finalizeSelection();
@@ -983,7 +1011,7 @@ export class CanvasInteractionController {
       return;
     }
 
-    if (e.ctrlKey) {
+    if (e.ctrlKey || e.metaKey) {
       const factor = Math.exp(-dy * 0.005);
       const [wx, wy] = cv.s2w(sx, sy);
       const zMin = cv.minZoom();

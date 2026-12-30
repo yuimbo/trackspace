@@ -77,10 +77,10 @@ class ProjectionParams:
     #: Canonical recipe id (``None``/``"default"`` = the frozen app defaults, ``"genre_full"``
     #: = the opt-in pure-genre lens). Part of ``layout_revision`` and the fit-cache key.
     recipe_id: str | None = None
-    #: openTSNE full-fit iteration budget (effective values; default 50/0 for both
-    #: recipes unless overridden — the gallery 500/250 is an explicit override). A
-    #: deviation from the recipe default is part of ``layout_revision`` and the
-    #: fit-cache key, so two iteration budgets never share a fitted embedding.
+    #: openTSNE full-fit iteration budget (effective values; default 250/150 for
+    #: both recipes unless overridden — the gallery 500/250 is an explicit
+    #: override). A deviation from the recipe default is part of ``layout_revision``
+    #: and the fit-cache key, so two iteration budgets never share a fitted embedding.
     tsne_n_iter: int = DEFAULT_RECIPE_TSNE_N_ITER
     tsne_early_exaggeration_iter: int = DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER
 
@@ -390,7 +390,7 @@ def parse_projection_params(
     for explicitly (an unknown value is a structured 400).
 
     ``recipe`` selects a canonical recipe: ``recipe=genre_full`` fixes the source
-    set to the pure-genre lens and its 50/0 openTSNE budget (a disabled server
+    set to the pure-genre lens and its 250/150 openTSNE budget (a disabled server
     rejects it with a 400). Its weights may be tuned with ``w=`` — only the
     recipe's canonical source keys are valid overrides, completed from the genre
     defaults, and the vector is still part of ``layout_revision`` so a re-weighting

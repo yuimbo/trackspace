@@ -36,11 +36,11 @@ plus a per-cell count badge. Two passes over a transparent canvas:
    isolated point reads as the old 4 px disc and a dense knot bulges into one merged blob.
 
 `CanvasView` builds one `PointSpec` per visible track from the same screen positions the
-scatter would have drawn, then blits the layer's canvas between the grid and the overlays. When
+scatter would have drawn, then blits the layer's canvas under the overlays. When
 the layer is unsupported (no WebGL2 or no renderable half-float target) the scatter falls
 back to the plain 2-D `_dot` loop. The blob edge is anti-aliased with a screen-space
 derivative ramp (~1 px at any density), and a weak dark ring (~1.5 px, ~0.35 alpha) sits just
-outside it so blobs stay legible against the grid and the glow. Colour is the kernel-weighted
+outside it so blobs stay legible against the background and the glow. Colour is the kernel-weighted
 average, so a blob of one hue stays pure and a mixed blob blends proportionally; the summed weight
 is divided out, so a blob's interior stays at full saturation however many points stack. Point alpha
 dims a blob's colour (search fade, external tracks) without shrinking its shape, so faded points still
@@ -79,15 +79,17 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   animates it on its own rAF handle (it moves a camera parameter, not a dot, so it may run
   alongside a position lerp). A toggle is one gesture: the blend tween and the dot lerp start
   together (`TOGGLE_MS`) once the new layout is applied, so a slow 3-D fit delays the whole
-  motion rather than splitting it. The grid and the cube frame crossfade with it.
+  motion rather than splitting it. The map draws no grid, units, or bounding frame.
 - **Gauge.** A 3-D layout is fitted so its head-on orientation matches the same lens's
   2-D layout (`lens_gauge.gauge_layout_3d`; z sign anchored per stable gauge family).
   The served frame is then normalised per axis, so x, y and z each fill `[0, 1]`: the
   2-D x/y overlay is approximate, not exact, and the map fills the unit volume. The 2-D
   layouts are already aligned across lenses, so 2-D↔3-D and 3-D lens switches keep a
   consistent orientation.
-- **Controls.** Alt+drag or middle-drag orbits; Alt+Shift+drag and trackpad scroll pan; wheel
-  zooms. In 2-D, Alt/middle-drag still pan. Orbit persists on mouse-up, not per move.
+- **Controls.** Alt+drag or middle-drag orbits; with the cursor near a point, Alt+drag pivots
+  around that nearest point instead of the cube centre. Alt+Shift+drag and trackpad scroll pan;
+  wheel zooms, and Ctrl/Cmd+scroll zooms too. In 2-D, Alt/middle-drag still pan. Orbit persists
+  on mouse-up, not per move.
 - **Depth-aware metaballs.** `MetaballLayer.render(points, true, shade)` MAX-blends each pixel's
   front depth, then splats only points within a thin slab behind it, so depth layers stay
   separate blobs. Far points are also darkened (`depthShade`). Hit testing picks the front-most
@@ -147,7 +149,7 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
     `CanvasView._viewFrame` — never lerped in world coordinates, which would glide toward an
     unrelated cube point before snapping.
   - **Frosted glass.** The scope disc is a pane of glass over the rest of the map: it blurs and
-    tints the grid, cube and outer blobs (`_drawGlass`: clip + `ctx.filter` blur self-copy +
+    tints the outer blobs (`_drawGlass`: clip + `ctx.filter` blur self-copy +
     background tint). The scope's members render sharp on top. Blur radius is `?glass=<css px>`
     (default 7, `0` = tint only); without `ctx.filter` support (Safari) the tint alone is used,
     stronger. Two faint curvature cues sit on the pane so it reads as a sphere rather than a flat
@@ -156,7 +158,7 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
 - **Weight sliders** work live in 3-D: the landmark Jacobian is dimension-agnostic and the
   frontend approximates z like x/y; a Jacobian fetched for the other dimensionality is never
   applied (`_jacobianKey` carries `dims`).
-- **Off in 3-D:** the 2-D grid (a cube frame is drawn), tag drag/transform.
+- **Off in 3-D:** tag drag/transform.
 
 ---
 
@@ -408,28 +410,32 @@ already provides optimistic behavior for that hot path.
 
 - **`HOTKEY_MAP`** — single array of `{ action, key, code?, mod?, shift?, alt?, gesture?, label, title, description, dispatch? }`.
   Each entry defines a named action (e.g. `"undo"`, `"fit-view"`) with its key binding. `title` is the
-  short F1 heading; `description` is one plain sentence and **never mentions another key or modifier**
+  short overlay heading; `description` is one plain sentence and **never mentions another key or modifier**
   (a vitest guards this) — a variant that behaves differently is its own entry (`Shift+X` is
   `scope-lens-prev`, `M`+scroll is `preview-volume`), and `gesture` marks a pointer gesture performed
-  while the key is held. Entries with `dispatch: false` are still declared here for the F1 list and for
+  while the key is held. Entries with `dispatch: false` are still declared here for the F1 overlay and for
   UI badges, but their keydown/keyup is owned elsewhere: the canvas gesture keys
-  **X**/**M**/**D**/**Alt** by `CanvasInteractionController`, and **F1** by the Alpine shortcuts modal.
-- **`MOUSE_HINTS`** — pointer-only hints shown in the F1 modal but not dispatched. Each has a stable `id`
+  **X**/**M**/**D**/**Alt** by `CanvasInteractionController`, and **F1** by the shortcuts overlay in `main.ts`.
+- **`MOUSE_HINTS`** — pointer-only hints shown in the F1 overlay but not dispatched. Each has a stable `id`
   (referenced by the F1 zone table), a `title`, and `chords` (`{ mods, key?, gesture? }`) so the
   modifier is data, not prose.
-- **`SHORTCUT_ZONES`** — the F1 modal's wireframe layout: one zone per main-screen region
-  (Folders sidebar, Top bar, Canvas, Properties, Statusbar), each zone listing groups of actions and
-  mouse-hint ids. `shortcutCoverageProblems()` asserts every binding and hint appears in exactly one
-  zone (covered by vitest), so a new shortcut can't silently vanish from the F1 list.
+- **`SHORTCUT_ZONES`** — the F1 overlay's layout: one zone per main-screen affordance, each carrying
+  `anchors` (CSS selectors + attachment points, tried in order) and groups of actions and mouse-hint ids.
+  `shortcutCoverageProblems()` asserts every binding and hint appears in exactly one zone (covered by
+  vitest), so a new shortcut can't silently vanish from the F1 overlay.
 - **`HotkeyManager`** — listens to `keydown`, matches against `HOTKEY_MAP`, and fires
   registered handlers for the matching action. The controller calls `hk.on("action", fn)`.
-- **`renderShortcutList(container)`** — populates the F1 shortcuts modal (near-fullscreen): zones as a grid
-  mirroring the screen layout, each action a two-line row (`[caps] Title` over a small description) whose
-  titles align per group via subgrid. Every chord renders as icon caps — modifiers (⌘/Ctrl, ⌥/Alt, ⇧) in
-  fixed slots, the key, and a dashed gesture cap (`drag`, `scroll`, …). **Sibling** entries (same key or
-  gesture, different modifiers) listed next to each other in a group form one `.shortcut-cluster` with a
-  left rule and aligned cap slots, so the modifier — not text — distinguishes them. Multi-key actions
-  (`/` and ⌘F) show both chords in one row. Called once at startup in `main.ts`.
+- **`renderShortcutOverlay(container)` / `layoutShortcutOverlay(container)`** — populate and position
+  the F1 overlay. The overlay is a non-modal, pointer-transparent HUD: each zone is a compact floating
+  card glued near the real UI affordance it describes (folders beside the sidebar, lens/colour below the
+  canvas tabbers, filters by the active-filter chips, properties over the right panel, statusbar hints
+  above the statusbar, canvas gestures around the viewport edges). Every chord renders as icon caps —
+  modifiers (⌘/Ctrl, ⌥/Alt, ⇧) in fixed slots, the key, and a dashed gesture cap (`drag`, `scroll`, …).
+  **Sibling** entries (same key or gesture, different modifiers) listed next to each other in a group
+  form one `.shortcut-cluster` with a left rule and aligned cap slots, so the modifier — not text —
+  distinguishes them. Multi-key actions (`/` and ⌘F) show both chords in one row; each row carries its
+  description as a hover title. `layoutShortcutOverlay` runs on open and resize. Rendered once at startup
+  in `main.ts`.
 - **`hotkeyLabel` / `hotkeyBinding` / `hotkeyCode` / `hotkeyKey`** — lookups every render site uses
   (folder-row popout, view-modifier chips, tooltip seekbar) and the gesture handlers use to match their
   physical key, so no key or label is hard-coded outside this module.
@@ -527,7 +533,7 @@ a hovered dot, so its keydown lives in `CanvasInteractionController._bindInspect
 1. Add an entry to `HOTKEY_MAP` in `hotkeys.ts` with its key, display `label`, and `description`.
 2. Register a handler in `Controller._bindKeyboard` via `hk.on("your-action", () => { ... })`; a gesture
    key instead matches in `CanvasInteractionController` using `hotkeyCode` / `hotkeyKey`.
-3. The F1 modal and every `<kbd>` badge update automatically; static markup opts in with
+3. The F1 overlay and every `<kbd>` badge update automatically; static markup opts in with
    `data-hotkey-action` / `data-hotkey-title`.
 
 ---
@@ -569,13 +575,15 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   options** panel (draft through the in-memory Jacobian; **Apply** re-clusters + exact
   refit; **Reset** restores the exact applied baseline; a server-off source's slider is
   disabled). See README → *Genre lens & Genre-full rebuild*.
-- Layouts are **pre-warmed in the background**: after the cluster pass drains, the
-  durable queue runs one low-priority `layout` job per built-in projection lens, so the
-  first switch to a lens is a cache hit instead of a seconds-long fit (measured;
-  see `audio_pipeline.md` → *Projection methods*). A **user request
-  preempts the prefetch** (`services/projection_priority.py`), so a switch never queues
-  behind several prefetched fits. The status bar shows it as **Preparing views**; a lens
-  whose revision is unchanged is a no-op.
+- Layouts are **pre-warmed in the background**: after the cluster pass drains the
+  durable queue runs one low-priority `layout` job per built-in projection lens, and
+  whenever a full projection response is served it also enqueues every other built-in
+  lens for the same view options (dimensionality, fit scope, external flag, iteration
+  budget) — so the current view warms the other views ahead of time instead of leaving
+  them cold on first switch (measured; see `audio_pipeline.md` → *Projection methods*).
+  A **user request preempts the prefetch** (`services/projection_priority.py`), so a
+  switch never queues behind several prefetched fits. The status bar shows it as
+  **Preparing views**; a lens whose revision is unchanged is a no-op.
 - While a lens is loading, a **throbber pill** names the **target** lens and an elapsed
   readout (`Loading CLAP timbre · laying out · 12s`) — the map keeps showing the previous
   lens until the new layout lands, so the spinner is what makes the wait legible. It is
@@ -587,8 +595,8 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 - The deterministic lenses are a pure function of the cached audio features and are
   computed client-side with no server round-trip. They draw their guide under the
   dots: the Camelot rings + key labels, or the tempo spiral.
-- In embedding mode: canvas positions come from the selected lens, the grid caption
-  names it, transform handles and tag-drag are disabled.  Tracks without embedding
+- In embedding mode: canvas positions come from the selected lens, transform handles and
+  tag-drag are disabled.  Tracks without embedding
   data are **hidden** (not shown at tag-space positions).
 - Mode transitions animate: positions lerp over ~340 ms via `canvas.animPositions`.
   During animation, tracks have interpolated positions; after animation completes,

@@ -37,6 +37,7 @@ const STAGE_LABELS: Record<string, string> = {
   features: "Audio features",
   structure: "Track structure",
   maest: "MAEST embeddings",
+  mert: "MERT embeddings",
   clap: "CLAP embeddings",
   supervise: "Folder supervision",
   cluster: "Clustering",
@@ -65,7 +66,7 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 /** Kinds that produce the per-track embeddings the map is built from. */
-const GENERATING_KINDS = new Set(["features", "maest", "clap"]);
+const GENERATING_KINDS = new Set(["features", "maest", "mert", "clap"]);
 
 /** Library-wide singleton kinds, each one job among thousands of per-track rows. */
 const TAIL_KINDS = new Set(["supervise", "cluster", "layout"]);

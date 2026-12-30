@@ -63,6 +63,9 @@ def compute_track_features(
 
 def warm() -> None:
     """Pool initializer: build this child's decoders and madmom processors once."""
+    from backend.runtime_logging import configure_runtime_logging
+
+    configure_runtime_logging()
     try:
         from backend.embeddings import librosa_audio_features, rhythm_features
 

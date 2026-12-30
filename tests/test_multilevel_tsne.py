@@ -115,14 +115,14 @@ def test_production_fraction_preset_shape_and_range():
     assert OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER == 100
     assert OPENTSNE_PERPLEXITY_GAMMA == 4.0
     assert OPENTSNE_PERPLEXITY_START_FRACTION == fr[0]
-    assert (OPENTSNE_N_ITER, OPENTSNE_EARLY_EXAGGERATION_ITER) == (50, 0)
+    assert (OPENTSNE_N_ITER, OPENTSNE_EARLY_EXAGGERATION_ITER) == (250, 150)
     assert OPENTSNE_FINAL_EXAGGERATION == pytest.approx(1.25)
-    assert PROJECTION_RECIPE_VERSION == 10
+    assert PROJECTION_RECIPE_VERSION == 11
     assert (FROZEN_FOLDER_BASIS_MODE, FROZEN_FOLDER_BOOST,
             FROZEN_FOLDER_DEPTH_BOOST) == ("centroids", 2.4, 3.0)
     for rid in ("default", "genre_full"):
         r = PROJECTION_RECIPES[rid]
-        assert (r.tsne_n_iter, r.tsne_early_exaggeration_iter) == (50, 0)
+        assert (r.tsne_n_iter, r.tsne_early_exaggeration_iter) == (250, 150)
 
 
 def test_eval_fraction_recipes_keep_their_own_frozen_literals():

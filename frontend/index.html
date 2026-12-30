@@ -390,21 +390,16 @@
   </div>
 </div>
 
-<!-- component: shortcuts-modal (toggled by F1 / close click; Esc and backdrop dismiss) -->
+<!-- component: shortcuts-overlay (F1 toggles; Esc closes). Non-modal HUD:
+     each hotkey card floats near the affordance it describes, pointer-events
+     only on the cards themselves so the map stays visible underneath. -->
 <div
-  id="shortcuts-modal"
-  class="hidden"
+  id="shortcuts-overlay"
+  class="shortcuts-overlay hidden"
   role="dialog"
-  aria-modal="true"
-  aria-labelledby="shortcuts-title"
+  aria-label="Keyboard shortcuts"
 >
-  <div id="shortcuts-content">
-    <div class="modal-head">
-      <h2 id="shortcuts-title">Shortcuts</h2>
-      <button type="button" class="modal-close" title="Close (Esc)" aria-label="Close">×</button>
-    </div>
-    <div id="shortcut-list" class="shortcut-list"></div>
-  </div>
+  <div id="shortcut-list" class="shortcut-list"></div>
 </div>
 
 <div id="root-add-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="root-add-title">

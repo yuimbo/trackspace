@@ -6,6 +6,7 @@ import {
   type Track,
   type TrackStructure,
   isAudioFeatureAxisId,
+  isFullFilterRange,
   previewGain,
 } from "./model";
 import type {
@@ -220,6 +221,8 @@ export class Controller {
       status: statusView,
       canvas: canvasView,
       viewMods: this.viewMods,
+      // Lens switches change `viewMode`, which scopes the tag-filter chips.
+      syncViewModifiers: () => this._syncViewModifierChips(),
       // The influences panel reuses the analysis weight builder and shared
       // labels; this coordinator only supplies the backend's effective config.
       renderProjectionSettings: (settings, error) =>
@@ -571,7 +574,14 @@ export class Controller {
 
   private _syncFilterModifiers(): void {
     const m = this.model;
-    const tags = Object.keys(m.filterRanges);
+    // Tag filters only apply in tags mode (ViewRule.scope = "tags"), so their
+    // chips must not appear as active filters on the map/feature lenses.
+    const tags =
+      m.viewMode === "tags"
+        ? Object.keys(m.filterRanges).filter(
+            (tag) => !isFullFilterRange(m.filterRanges[tag]),
+          )
+        : [];
     for (const [tag, id] of [...this.filterModifierIds]) {
       if (tags.includes(tag)) continue;
       this.filterModifierIds.delete(tag);
@@ -597,6 +607,7 @@ export class Controller {
             () => {
               delete m.filterRanges[tag];
               m.emit("change");
+              m.saveLS();
             },
           ),
         );
@@ -1208,7 +1219,7 @@ export class Controller {
 
   /** Ids of the overlay dialogs that block global hotkeys while open. */
   private static readonly MODAL_IDS = [
-    "shortcuts-modal",
+    "shortcuts-overlay",
     "search-modal",
     "root-add-modal",
     "head-modal",

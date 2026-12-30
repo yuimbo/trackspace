@@ -99,6 +99,7 @@ def create_api_embeddings_blueprint(
     mert_enabled: bool,
     rhythm_version: int,
     structure_version: int,
+    on_view_projected: Callable[[dict[str, Any]], None] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_embeddings", __name__)
 
@@ -610,6 +611,33 @@ def create_api_embeddings_blueprint(
         positions, fit_positions, revision = _positions_for(
             proj, fit_infos, place_infos, align_ref=align_ref,
         )
+
+        # The current view is ready: warm every other built-in lens/view variant
+        # in the background so switching views is a cache hit instead of a cold
+        # fit. Only full-map requests for the whole library trigger this; PCA
+        # previews, Jacobian drags and folder slices are transient.
+        if (
+            on_view_projected is not None
+            and not with_jacobian
+            and proj.method == "tsne"
+            and rel == ""
+            and recursive
+            and len(fit_positions) >= 2
+        ):
+            try:
+                on_view_projected(
+                    {
+                        "dims": proj.dims,
+                        "fit_scope": raw_fit_scope,
+                        "include_external": include_external,
+                        "tsne_n_iter": proj.tsne_n_iter,
+                        "tsne_early_exaggeration_iter": (
+                            proj.tsne_early_exaggeration_iter
+                        ),
+                    }
+                )
+            except Exception:
+                log.exception("view projection: background prefetch trigger failed")
 
         if not with_jacobian:
             return jsonify({"positions": positions, "revision": revision})

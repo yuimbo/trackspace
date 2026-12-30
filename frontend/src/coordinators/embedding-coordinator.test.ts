@@ -364,7 +364,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect(String(proj![0])).not.toContain("recipe=genre_full");
   });
 
-  it("sends the tsne iteration override only when set", async () => {
+  it("sends the default Balanced budget and updated overrides", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
     model.viewMode = "embeddings";
     model.genreFullEnabled = true;
@@ -373,16 +373,17 @@ describe("EmbeddingCoordinator projection fetch", () => {
     const first = fetchSpy.mock.calls.find(([u]) =>
       String(u).startsWith("/api/embeddings/projection"),
     );
-    expect(String(first![0])).not.toContain("tsne_n_iter");
+    expect(String(first![0])).toContain("tsne_n_iter=250");
+    expect(String(first![0])).toContain("tsne_early_exaggeration_iter=150");
 
-    coord.setTsneIteration(250, 150);
+    coord.setTsneIteration(500, 250);
     await flush();
     const calls = fetchSpy.mock.calls.filter(([u]) =>
       String(u).startsWith("/api/embeddings/projection"),
     );
     const url = String(calls[calls.length - 1][0]);
-    expect(url).toContain("tsne_n_iter=250");
-    expect(url).toContain("tsne_early_exaggeration_iter=150");
+    expect(url).toContain("tsne_n_iter=500");
+    expect(url).toContain("tsne_early_exaggeration_iter=250");
   });
 
   it("setTsneIteration mutates the model and refetches the layout", async () => {
@@ -406,22 +407,22 @@ describe("EmbeddingCoordinator projection fetch", () => {
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     // Set a budget on the 2-D genre view.
-    coord.setTsneIteration(250, 150);
-    expect(model.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
-    // Toggling to 3-D reads an empty (recipe-default) budget — 2-D must not spill.
+    coord.setTsneIteration(300, 150);
+    expect(model.tsneIterationFor()).toEqual({ nIter: 300, early: 150 });
+    // Toggling to 3-D reads the default Balanced budget — 2-D must not spill.
     model.view3d.on = true;
-    expect(model.tsneIterationFor()).toEqual({ nIter: null, early: null });
+    expect(model.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
     // Setting a 3-D budget does not touch the 2-D one.
     coord.setTsneIteration(500, 250);
     model.view3d.on = false;
-    expect(model.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
+    expect(model.tsneIterationFor()).toEqual({ nIter: 300, early: 150 });
   });
 
-  it("binds the iteration control to the 50/0 default and accepts 50", () => {
+  it("binds the iteration control to the Balanced default and accepts 50", () => {
     document.body.insertAdjacentHTML(
       "beforeend",
       `<select id="tsne-iteration-preset">
-         <option value="default">Default · 50 / 0</option>
+         <option value="balanced">Balanced · 250 / 150</option>
          <option value="fast">Fast · 100 / 100</option>
          <option value="custom" disabled>Custom</option>
        </select>
@@ -437,30 +438,29 @@ describe("EmbeddingCoordinator projection fetch", () => {
     ) as HTMLSelectElement;
     const $nIter = document.getElementById("tsne-n-iter") as HTMLInputElement;
 
-    // A fresh model sends no override: the server uses the recipe's 50/0 budget.
-    expect($preset.value).toBe("default");
-    expect($nIter.value).toBe("");
+    // A fresh model uses the default Balanced 250/150 profile.
+    expect($preset.value).toBe("balanced");
+    expect($nIter.value).toBe("250");
 
-    // 50 is the production default and is accepted as an explicit override.
+    // 50 (the cheap profile floor) is accepted as an explicit override.
     $nIter.value = "50";
     $nIter.dispatchEvent(new Event("change"));
-    expect(model.tsneIterationFor()).toEqual({ nIter: 50, early: null });
-    // An explicit budget is remembered as Custom, not mislabelled Default.
+    expect(model.tsneIterationFor()).toEqual({ nIter: 50, early: 150 });
+    // An explicit budget is remembered as Custom, not mislabelled Balanced.
     expect($preset.value).toBe("custom");
 
     // Below the floor is ignored rather than clamped or sent.
     $nIter.value = "49";
     $nIter.dispatchEvent(new Event("change"));
-    expect(model.tsneIterationFor()).toEqual({ nIter: 50, early: null });
+    expect(model.tsneIterationFor()).toEqual({ nIter: 50, early: 150 });
   });
 
-  it("makes Default clear the override after a preset, and rejects invalid fields", () => {
+  it("restores Balanced from a preset and rejects invalid fields", () => {
     document.body.insertAdjacentHTML(
       "beforeend",
       `<select id="tsne-iteration-preset">
-         <option value="default">Default · 50 / 0</option>
-         <option value="fast">Fast · 100 / 100</option>
          <option value="balanced">Balanced · 250 / 150</option>
+         <option value="fast">Fast · 100 / 100</option>
          <option value="gallery">Gallery · 500 / 250</option>
          <option value="custom" disabled>Custom</option>
        </select>
@@ -482,12 +482,12 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect(model.tsneIterationFor()).toEqual({ nIter: 100, early: 100 });
     expect($preset.value).toBe("fast");
 
-    // ``default`` maps to null, which used to be swallowed by a truthiness guard.
-    $preset.value = "default";
+    $preset.value = "balanced";
     $preset.dispatchEvent(new Event("change"));
-    expect(model.tsneIterationFor()).toEqual({ nIter: null, early: null });
-    expect($preset.value).toBe("default");
-    expect($nIter.value).toBe("");
+    expect(model.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
+    expect($preset.value).toBe("balanced");
+    expect($nIter.value).toBe("250");
+    expect($early.value).toBe("150");
 
     // Rejected values show the stored budget again instead of the bad text.
     $preset.value = "fast";
@@ -508,7 +508,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     document.body.insertAdjacentHTML(
       "beforeend",
       `<select id="tsne-iteration-preset">
-         <option value="default">Default · 50 / 0</option>
+         <option value="balanced">Balanced · 250 / 150</option>
          <option value="fast">Fast · 100 / 100</option>
          <option value="custom" disabled>Custom</option>
        </select>
@@ -543,10 +543,10 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect($preset.value).toBe("custom");
     expect($nIter.value).toBe("300");
 
-    // 3-D has its own empty budget; switching back restores the 2-D custom one.
+    // 3-D has its own default Balanced budget; switching back restores the custom one.
     model.view3d.on = true;
     coord.syncLensChrome();
-    expect($preset.value).toBe("default");
+    expect($preset.value).toBe("balanced");
     model.view3d.on = false;
     coord.syncLensChrome();
     expect($preset.value).toBe("custom");
@@ -1463,6 +1463,67 @@ describe("EmbeddingCoordinator generation stream", () => {
     );
   });
 
+  it("does not let a PCA progress preview supersede an in-flight full layout", async () => {
+    const statusGenerating = {
+      ...STATUS_OK,
+      genre_full_enabled: true,
+      generating: true,
+      sources: [
+        ...STATUS_OK.sources,
+        { id: "maest_layer7", label: "MAEST layer-7", done: 1, pending: 4, failed: 0 },
+        { id: "mert_l19", label: "MERT L19", done: 0, pending: 6, failed: 0 },
+      ],
+    };
+    let resolveProjection!: () => void;
+    const { model, coord, fetchSpy } = makeHarness();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/embeddings/status")) {
+          return Promise.resolve(jsonResponse(statusGenerating));
+        }
+        if (url.startsWith("/api/embeddings/projection")) {
+          if (url.includes("method=pca")) {
+            return Promise.resolve(
+              jsonResponse({
+                positions: [{ path: "a.mp3", x: 0.5, y: 0.5 }],
+                revision: "pca-preview",
+              }),
+            );
+          }
+          return new Promise((resolve) => {
+            resolveProjection = () =>
+              resolve(
+                jsonResponse({
+                  positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }],
+                  revision: "tsne-layout",
+                }),
+              );
+          });
+        }
+        return Promise.resolve(jsonResponse({}));
+      }),
+    );
+    model.viewMode = "embeddings";
+    model.genreFullEnabled = true;
+    model.lensId = "genre_full";
+    await coord.ensureAndProject();
+    await flush();
+    const es = FakeEventSource.instances.at(-1)!;
+    // A progress tick during analysis must leave the pending full t-SNE request
+    // alone instead of fetching method=pca and superseding it.
+    es.emit("progress", { path: "a.mp3", ok: true, done: 2, total: 3 });
+    await flush();
+    expect(
+      fetchSpy.mock.calls.some(([u]) => String(u).includes("method=pca")),
+    ).toBe(false);
+    resolveProjection();
+    await flush();
+    await flush();
+    expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.1, y: 0.2 });
+  });
+
   it("closes the stream on stop", async () => {
     const { model, coord } = makeHarness((url) =>
       url.startsWith("/api/embeddings/status")
@@ -2138,7 +2199,7 @@ describe("EmbeddingCoordinator projection settings", () => {
     document.body.insertAdjacentHTML(
       "beforeend",
       `<select id="tsne-iteration-preset">
-         <option value="default">Default · 50 / 0</option>
+         <option value="balanced">Balanced · 250 / 150</option>
          <option value="fast">Fast · 100 / 100</option>
          <option value="custom" disabled>Custom</option>
        </select>
@@ -2162,10 +2223,10 @@ describe("EmbeddingCoordinator projection settings", () => {
     coord.syncLensChrome();
     expect($nIter.value).toBe("3");
 
-    // 3-D keeps its own (empty) budget, so the switch resyncs the control.
+    // 3-D keeps its own (default Balanced) budget, so the switch resyncs the control.
     model.view3d.on = true;
     coord.syncLensChrome();
-    expect($nIter.value).toBe("");
+    expect($nIter.value).toBe("250");
     model.view3d.on = false;
     coord.syncLensChrome();
     expect($nIter.value).toBe("300");

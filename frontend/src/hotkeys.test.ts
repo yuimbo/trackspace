@@ -3,7 +3,8 @@ import {
   HOTKEY_MAP,
   MOUSE_HINTS,
   SHORTCUT_ZONES,
-  renderShortcutList,
+  layoutShortcutOverlay,
+  renderShortcutOverlay,
   shortcutCoverageProblems,
 } from "./hotkeys";
 
@@ -29,10 +30,10 @@ const IS_MAC_LABEL = {
   alt: /Mac|iPhone|iPad/.test(navigator.platform) ? "⌥" : "Alt",
 };
 
-describe("renderShortcutList", () => {
+describe("renderShortcutOverlay", () => {
   function mount(): HTMLElement {
     const container = document.createElement("div");
-    renderShortcutList(container);
+    renderShortcutOverlay(container);
     return container;
   }
 
@@ -103,5 +104,34 @@ describe("renderShortcutList", () => {
       if (b.key === "Alt") continue; // shown as the ⌥ modifier cap
       expect(keys.has(b.key === "Escape" ? "Esc" : b.key.length === 1 ? b.key.toUpperCase() : b.key)).toBe(true);
     }
+  });
+
+  it("carries each row's description as its hover title", () => {
+    const root = mount();
+    for (const row of root.querySelectorAll<HTMLElement>(".shortcut-row")) {
+      expect(row.title.trim()).toBeTruthy();
+    }
+  });
+});
+
+describe("layoutShortcutOverlay", () => {
+  it("anchors every zone card near its visible affordance and clamps to viewport", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    renderShortcutOverlay(container);
+    const main = document.createElement("div");
+    main.id = "main";
+    main.getBoundingClientRect = () =>
+      ({ left: 240, top: 0, right: 1200, bottom: 800, width: 960, height: 800, x: 240, y: 0, toJSON() {} }) as DOMRect;
+    document.body.appendChild(main);
+    Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+    layoutShortcutOverlay(container);
+    const filters = container.querySelector<HTMLElement>('[data-zone="filters"]')!;
+    // Filters fall back to #main bottom-left, above the statusbar.
+    expect(filters.style.left).toBe("252px");
+    expect(parseInt(filters.style.top, 10)).toBeLessThanOrEqual(800);
+    main.remove();
+    container.remove();
   });
 });

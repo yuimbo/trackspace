@@ -66,7 +66,9 @@ def test_lens_ids_cover_the_projection_lenses():
 
 def test_layout_handler_prefetches_each_job():
     seen: list[str] = []
-    handler = make_layout_handler(lambda lens: seen.append(lens) or 12)
+    handler = make_layout_handler(
+        lambda lens, view: seen.append(lens) or 12
+    )
     out = handler([_job("combined"), _job("clap", 2)])
     assert seen == ["combined", "clap"]
     assert out[1].ok is True
@@ -75,7 +77,7 @@ def test_layout_handler_prefetches_each_job():
 
 
 def test_layout_handler_reports_a_failure_without_raising():
-    def _boom(lens: str) -> int:
+    def _boom(lens: str, view) -> int:
         raise RuntimeError("no vectors")
 
     handler = make_layout_handler(_boom)
@@ -86,11 +88,21 @@ def test_layout_handler_reports_a_failure_without_raising():
 
 def test_layout_handler_emits_phase_progress():
     phases: list[tuple] = []
+    seen: list[str] = []
+
+    def prefetch(lens: str, view) -> int:
+        # The phase is published before the fit starts, not after it completes.
+        assert phases[-1] == (f"layout {lens}", 0, 0)
+        seen.append(lens)
+        return 7
+
     handler = make_layout_handler(
-        lambda lens: 7, emit=lambda phase, done, total: phases.append((phase, done, total))
+        prefetch,
+        emit=lambda phase, done, total: phases.append((phase, done, total)),
     )
     handler([_job("combined"), _job("clap", 2)])
-    assert phases == [("layout combined", 1, 2), ("layout clap", 2, 2)]
+    assert seen == ["combined", "clap"]
+    assert phases == [("layout combined", 0, 0), ("layout clap", 0, 0)]
 
 
 def test_enqueue_layouts_is_per_lens_and_deduped(queue):
@@ -100,6 +112,32 @@ def test_enqueue_layouts_is_per_lens_and_deduped(queue):
     pending = queue.claim(KIND_LAYOUT, limit=10)
     assert {j.dedupe_key for j in pending} == set(PROJECTION_LENS_IDS)
     assert all(j.priority == 300 for j in pending)
+
+
+def test_enqueue_layouts_view_variants_have_distinct_keys(queue):
+    # A 3-D / external / custom-budget view gets its own job, not the default
+    # 2-D lens row; the route passes those options for the other views.
+    view = {
+        "dims": 3,
+        "fit_scope": "library",
+        "include_external": False,
+        "tsne_n_iter": 100,
+        "tsne_early_exaggeration_iter": 100,
+    }
+    assert enqueue_layouts(
+        queue, ["genre_full"], reason="view-request", view=view
+    ) == 1
+    # Same view does not duplicate; the default view is a separate job.
+    assert enqueue_layouts(
+        queue, ["genre_full"], reason="view-request", view=view
+    ) == 0
+    assert enqueue_layouts(queue, ["genre_full"]) == 1
+    pending = queue.claim(KIND_LAYOUT, limit=10)
+    keys = {j.dedupe_key for j in pending}
+    assert "genre_full" in keys
+    assert any(k.startswith("genre_full|d3|") for k in keys)
+    variant = next(j for j in pending if j.dedupe_key.startswith("genre_full|"))
+    assert variant.payload["view"] == view
 
 
 def test_per_source_lens_params_match_the_client_query():

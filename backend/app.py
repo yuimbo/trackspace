@@ -7,6 +7,7 @@ import logging
 import argparse
 import threading
 import time
+from dataclasses import replace
 from typing import Any
 
 from dotenv import load_dotenv
@@ -18,6 +19,8 @@ from flask import Flask
 from backend.process_limits import raise_nofile_limit
 
 raise_nofile_limit()
+
+from backend.runtime_logging import configure_runtime_logging
 
 from watchdog.observers import Observer
 
@@ -632,61 +635,138 @@ def build_app(
     # Layout prefetch — warm every lens's projection in the durable queue
     # ---------------------------------------------------------------------------
 
-    #: One-entry cache so the five lens jobs of a prefetch batch share one walk.
-    _prefetch_infos_cache: dict[str, list[dict]] = {}
+    #: Cache so the lens jobs of a prefetch batch share one walk per
+    #: (library signature, include-external) pair.
+    _prefetch_infos_cache: dict[tuple[str, bool], list[dict]] = {}
 
 
-    def _prefetch_infos() -> list[dict]:
+    def _prefetch_infos(include_external: bool = False) -> list[dict]:
         sig = _library_mtime_signature("", True)
-        cached = _prefetch_infos_cache.get(sig)
+        key = (sig, bool(include_external))
+        cached = _prefetch_infos_cache.get(key)
         if cached is not None:
             return cached
-        infos = _build_track_infos("", True, include_external=False)
+        infos = _build_track_infos(
+            "", True, include_external=bool(include_external)
+        )
         _prefetch_infos_cache.clear()
-        _prefetch_infos_cache[sig] = infos
+        _prefetch_infos_cache[key] = infos
         return infos
 
 
-    def _prefetch_lens(lens_id: str) -> int:
-        """Warm one lens's projection so a later switch is a cache hit.
+    def _prefetch_source_versions() -> SourceVersions:
+        return SourceVersions(
+            clap=EMBEDDING_VERSION,
+            features=FEATURES_VERSION,
+            maest=MAEST_VERSION,
+            rhythm=RHYTHM_VERSION,
+            supervised=supervised_mod.cache_version(state.feature_cache),
+            structure=STRUCTURE_VERSION,
+            maest_layer7=MAEST_LAYER7_VERSION,
+            mert_l19=MERT_VERSION,
+        )
 
-        Runs through the durable ``layout`` queue after the cluster pass. The
-        revision is computed exactly as the HTTP route does, so the warmed entry is
-        the one the client will request; an already-current lens is a cache hit
-        inside ``compute_projection`` and costs no fit. The opt-in genre_full lens
-        is warmed with the genre recipe when the server enabled it.
+
+    def _prefetch_lens(lens_id: str, view: dict[str, Any] | None = None) -> int:
+        """Warm one lens/view projection so a later switch is a cache hit.
+
+        Runs through the durable ``layout`` queue after the cluster pass or when
+        the user views a projection (the other lenses' views are then warmed in
+        the background). The revision is computed exactly as the HTTP route does,
+        including the 3-D head-on reference and external fit-scope split, so the
+        warmed entry is the one the client will request; an already-current lens
+        is a cache hit inside ``compute_projection`` and costs no fit.
         """
+        opts = view or {}
+        dims = int(opts.get("dims") or 2)
+        if dims not in (2, 3):
+            dims = 2
+        raw_fit_scope = str(opts.get("fit_scope") or "library").strip().lower()
+        if raw_fit_scope not in ("library", "all"):
+            raw_fit_scope = "library"
+        include_external = bool(opts.get("include_external"))
+        n_iter = opts.get("tsne_n_iter")
+        early = opts.get("tsne_early_exaggeration_iter")
+
         if lens_id == GENRE_FULL_LENS.id:
             if not genre_full_enabled:
                 raise ValueError(f"lens {lens_id!r} not enabled on this server")
-            proj = projection_params_for_recipe("genre_full", genre_full_enabled=True)
+            proj = projection_params_for_recipe(
+                "genre_full",
+                genre_full_enabled=True,
+                tsne_n_iter=n_iter,
+                tsne_early_exaggeration_iter=early,
+            )
         else:
             lens = next((l for l in PROJECTION_LENSES if l.id == lens_id), None)
             if lens is None:
                 raise ValueError(f"unknown lens {lens_id!r}")
-            proj = projection_params_for_lens(lens.sources, lens.weights)
-        positions, _revision = compute_lens_projection(
-            _prefetch_infos(),
-            state.feature_cache,
-            proj,
-            embeddings_mod=embeddings,
-            batch_fetch_maps=batch_fetch_maps,
-            layout_revision_for_projection=layout_revision_for_projection,
-            source_versions=SourceVersions(
-                clap=EMBEDDING_VERSION,
-                features=FEATURES_VERSION,
-                maest=MAEST_VERSION,
-                rhythm=RHYTHM_VERSION,
-                supervised=supervised_mod.cache_version(state.feature_cache),
-                structure=STRUCTURE_VERSION,
-                maest_layer7=MAEST_LAYER7_VERSION,
-                mert_l19=MERT_VERSION,
-            ),
-            embedding_version=EMBEDDING_VERSION,
-            user=False,
-            # Same workspace family as the HTTP route: configured library roots.
-            library_root_ids=_library_root_ids(),
-        )
+            proj = projection_params_for_lens(
+                lens.sources,
+                lens.weights,
+                tsne_n_iter=n_iter,
+                tsne_early_exaggeration_iter=early,
+            )
+        if dims != 2:
+            proj = replace(proj, dims=dims)
+
+        infos = _prefetch_infos(include_external)
+        library_ids = set(_library_root_ids())
+
+        def _fit_infos_for(fit_scope: str) -> list[dict]:
+            if fit_scope == "all" or not include_external:
+                return infos
+            return [
+                t for t in infos if t["path"].split("/", 1)[0] in library_ids
+            ]
+
+        def _compute(
+            params: Any,
+            fit_infos: list[dict],
+            *,
+            align_ref: list[dict[str, Any]] | None = None,
+        ) -> list[dict[str, Any]]:
+            positions, _revision = compute_lens_projection(
+                fit_infos,
+                state.feature_cache,
+                params,
+                embeddings_mod=embeddings,
+                batch_fetch_maps=batch_fetch_maps,
+                layout_revision_for_projection=layout_revision_for_projection,
+                source_versions=_prefetch_source_versions(),
+                embedding_version=EMBEDDING_VERSION,
+                user=False,
+                align_ref=align_ref,
+                # Same workspace family as the HTTP route: configured library roots.
+                library_root_ids=_library_root_ids(),
+            )
+            return positions
+
+        if dims == 3:
+            # 3-D always fits every visible track; its head-on reference is the
+            # same lens's 2-D layout at the requested fit scope (library by
+            # default), mirroring the HTTP route's align_ref path.
+            fit_infos = _fit_infos_for("all")
+            align_ref: list[dict[str, Any]] | None = None
+            ref_proj = replace(proj, dims=2)
+            try:
+                ref_positions = _compute(
+                    ref_proj, _fit_infos_for(raw_fit_scope)
+                )
+                if ref_positions:
+                    align_ref = [
+                        {"path": p["path"], "x": p["x"], "y": p["y"]}
+                        for p in ref_positions
+                    ]
+            except Exception:
+                log.warning(
+                    "layout prefetch: 3-D reference failed for %s; leaving 3-D ungauged",
+                    lens_id,
+                    exc_info=True,
+                )
+            positions = _compute(proj, fit_infos, align_ref=align_ref)
+        else:
+            positions = _compute(proj, _fit_infos_for(raw_fit_scope))
         return len(positions)
 
 
@@ -880,27 +960,43 @@ def build_app(
         )
 
 
-    def _prefetch_gate() -> bool:
-        """Defer speculative lens prefetch until the vector analysis tail is idle.
+    def _backfill_mert_analysis() -> dict[str, int]:
+        """Queue every track still missing MERT once its model is ready.
 
-        A t-SNE fit runs on CPU (or holds the shared accelerator lock via
-        mlx-vis) for seconds; warming lenses while the library is still being
-        analysed steals compute from the stages the user is waiting on. User
-        requests use their own priority slot and are unaffected.
+        MERT is an optional zero-fill block so the lens wait gate never queues it;
+        without this hook the first analysis pass leaves it permanently at zero
+        even on a server that wired the MERT worker.
         """
-        stats = state.job_queue.stats_by_kind()
-        for kind in (
-            KIND_FEATURES,
-            KIND_MAEST,
-            KIND_MERT,
-            KIND_CLAP,
-            KIND_SUPERVISED,
-            KIND_CLUSTER,
-        ):
-            st = stats.get(kind)
-            if st is not None and st.outstanding > 0:
-                return False
-        return True
+        return _enqueue_analysis(
+            infos=_build_track_infos("", True),
+            kinds=(KIND_MERT,),
+            revive_failed=False,
+        )
+
+    def _prefetch_views(view: dict[str, Any]) -> None:
+        """Warm every built-in projection lens for the view the user just loaded.
+
+        Triggered by a full projection response so the other views are analysed
+        ahead of time in the background instead of waiting cold on first switch.
+        The current lens is already cached, so its revision check is a no-op;
+        terminal jobs are revived so a new analysis revision (or view option)
+        rechecks/refits every other view without waiting for another cluster drain.
+        """
+        lens_ids = (
+            (GENRE_FULL_LENS.id,) + PROJECTION_LENS_IDS
+            if genre_full_enabled
+            else PROJECTION_LENS_IDS
+        )
+        try:
+            enqueue_layouts(
+                state.job_queue,
+                lens_ids,
+                reason="view-request",
+                view=view,
+            )
+            state.workers.wake(KIND_LAYOUT)
+        except Exception:
+            log.exception("layout prefetch: could not enqueue view prefetch")
 
     def _register_workers() -> None:
         """Create one worker per pipeline stage (threads start in ``main()``)."""
@@ -1024,7 +1120,6 @@ def build_app(
                 batch_size=1,
                 # No drain hook: a layout drain must not re-enqueue clustering.
                 on_event=_on_job_event,
-                gate=_prefetch_gate,
             )
         )
 
@@ -1089,6 +1184,7 @@ def build_app(
             enqueue_supervised=enqueue_supervised,
             enqueue_analysis=_enqueue_analysis,
             on_library_changed=_notify_library_changed,
+            on_view_projected=_prefetch_views,
             analysis_deps=ANALYSIS_DEPS,
             maest_mod=maest_mod,
             mert_mod=mert_mod,
@@ -1105,6 +1201,7 @@ def build_app(
         "load_roots_state": _load_roots_state,
         "schedule_root_watch": _schedule_root_watch,
         "backfill_purged_analysis": _backfill_purged_analysis,
+        "backfill_mert_analysis": _backfill_mert_analysis,
     }
     return app
 
@@ -1169,6 +1266,7 @@ def main():
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
+    configure_runtime_logging()
 
     # Build the process state *after* CLI parsing (not at import time) so that
     # importing ``backend.app`` has no side effects, and purge stale cache rows
@@ -1362,6 +1460,13 @@ def main():
             if mert_mod.is_model_ready():
                 mert_mod.warmup()
                 print("MERT model ready.")
+                try:
+                    queued = lifecycle["backfill_mert_analysis"]()
+                    missing = sum(int(v) for v in queued.values())
+                    if missing:
+                        print(f"Backfill: queued {missing} MERT job(s)")
+                except Exception:
+                    log.exception("post-load MERT backfill failed")
             else:
                 print(f"MERT not available: {mert_mod.load_error()}")
             # Workers gate on model readiness; nudge them once it flips.

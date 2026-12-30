@@ -69,8 +69,8 @@ def layout_revision_for_projection(
     optional sources' presence over the eligible tracks (see
     :func:`optional_coverage_digest`), so a zero-filled layout forks when those rows
     arrive. The ``genre_full`` recipe encodes its *effective* budget absolutely (see
-    the body) so its 50/0 default never aliases the legacy 500/250 fit/layout under
-    the same revision.
+    the body) so its 250/150 default never aliases an earlier budget's fit/layout
+    under the same revision.
 
     *gauge_scope* is the canonical configured-library scope
     (``services/lens_layout.gauge_scope_for``). It identifies the reference frame the
@@ -93,12 +93,11 @@ def layout_revision_for_projection(
     eff_early = getattr(proj, "tsne_early_exaggeration_iter", None)
     if eff_early is None:
         eff_early = recipe.tsne_early_exaggeration_iter
-    # The genre recipe encodes its *effective* budget absolutely: its default moved
-    # from 500/250 to 100/100 and then to 50/0, and the legacy 500/250 default
-    # revision carried no budget fields, so an absolute encoding is what stops the
-    # current default from hashing to (and reading) the legacy fit/layout.
-    # Every other recipe encodes only a deviation, keeping the default recipe's
-    # revision byte-identical to before.
+    # The genre recipe encodes its *effective* budget absolutely because its
+    # default has moved over time and legacy defaults carried no budget fields, so
+    # an absolute encoding is what stops the current default from hashing to (and
+    # reading) a stale fit/layout. Every other recipe encodes only a deviation,
+    # keeping the default recipe's default revision free of tsne fields.
     is_genre = recipe_id == "genre_full"
     tsne_n_enc = eff_n_iter if (is_genre or eff_n_iter != recipe.tsne_n_iter) else None
     tsne_early_enc = (

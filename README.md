@@ -25,7 +25,7 @@ cd frontend
 npm run dev:all
 ```
 
-Opens Vite at [http://localhost:5173](http://localhost:5173). `/api` and `/partials` are proxied to Flask on port 5111.
+Opens Vite at [http://localhost:5173](http://localhost:5173). `/api` and `/partials` are proxied to Flask on port 5111. `dev:all` passes `--trust-remote-code` to the backend so MERT is wired in dev mode (MERT weights still need `--allow-download` once if not cached: run `MERT_ALLOW_DOWNLOAD=1 npm run dev:all`).
 
 ## Production
 
@@ -57,10 +57,12 @@ python -m backend.app --host 0.0.0.0 # expose on LAN
 **Genre is the default (the Genre map).** The app opens on the **Genre** lens — the
 `genre_full` projection: a canonical 7-source recipe (logits .40 / maest .20 /
 layer-7 .25 / MERT-L19 .15; the other three at zero) fitted by the production
-multilevel t-SNE chain (see `audio_pipeline.md` → *Projection methods*) with a 50/0
-final-fit budget (the gallery 500/250 is an explicit override, not the default).
+multilevel t-SNE chain (see `audio_pipeline.md` → *Projection methods*) with a
+Balanced 250/150 final-fit budget (the gallery 500/250 is an explicit override, not
+the default).
 MAEST layer-7 is a **default-on** analysis block; the independent MERT encoder
-runs by default too, but only once you pass `--trust-remote-code` (see the flags below).
+runs by default too, but only once the backend is started with `--trust-remote-code`
+(`npm run dev:all` does this; plain `python -m backend.app` requires the flag).
 The legacy Combined / MAEST / Folder-head maps are replaced by the Genre map
 (CLAP and Rhythm lenses remain). Nothing downloads or executes MERT by itself — see the
 flags below.
@@ -120,8 +122,8 @@ named presets plus free numeric fields, persisted **per dimensionality** (keyed
 by `d2`/`d3`, so every 2-D embedding-map lens shares the 2-D budget and 3-D keeps
 its own separate budget):
 
-- Presets: *default* (the active recipe's production multilevel budget — no
-  override sent), *Fast* (100/100), *Balanced* (250/150), *Gallery* (500/250).
+- Presets: *Balanced* (250/150, the default and the active recipe's production
+  budget), *Fast* (100/100), *Gallery* (500/250).
 - Ranges: `tsne_n_iter` 50–2000, `tsne_early_exaggeration_iter` 0–1000 (0 disables
   early exaggeration). The iteration controls do not expose the canonical late
   exaggeration on the final fit (1.25); it is always applied unless a benchmark

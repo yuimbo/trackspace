@@ -159,11 +159,11 @@ export const MOUSE_HINTS: MouseHint[] = [
 ];
 
 /**
- * The F1 modal's wireframe: one zone per main-screen region, positioned like
- * the real UI (see the `grid-template-areas` in trackspace.css). Each group
- * lists actions and mouse-hint ids; `shortcutCoverageProblems()` asserts every
+ * The F1 overlay's layout: each zone is one floating card anchored near the
+ * real UI affordance it describes (see `OverlayAnchor`). Each group lists
+ * actions and mouse-hint ids; `shortcutCoverageProblems()` asserts every
  * binding and hint ends up in exactly one zone, so a new shortcut can't
- * silently vanish from the modal. Siblings (same key or gesture, different
+ * silently vanish from the overlay. Siblings (same key or gesture, different
  * modifiers) must sit next to each other: adjacent siblings render as one
  * cluster with aligned modifier slots.
  */
@@ -176,17 +176,30 @@ export interface ShortcutItem {
 
 export interface ShortcutGroup {
   title?: string;
-  /** Render as a floating card spanning the whole zone (the search popup). */
+  /** Render with a raised card surface (the search popup). */
   card?: boolean;
   items: ShortcutItem[];
 }
 
+/** Place a zone card against a real element; `at`/`cardAt` are 0–1 fractions. */
+export interface OverlayAnchor {
+  /** CSS selector for the affordance to hang the card near. */
+  selector: string;
+  /** Point inside the anchor's rect (0 = left/top, 1 = right/bottom). */
+  at: [number, number];
+  /** Matching point on the card (0 = left/top, 1 = right/bottom). */
+  cardAt: [number, number];
+  dx?: number;
+  dy?: number;
+}
+
 export interface ShortcutZone {
-  /** CSS grid-area (the zone classes are `.zone-<area>`). */
   area: string;
   title: string;
-  /** `"stack"` (default): groups in one column. `"row"`: groups side by side, wrapping. */
+  /** `"stack"` (default): groups in one column. `"row"`: groups side by side. */
   layout?: "stack" | "row";
+  /** Tried in order; the first visible anchor wins (else the viewport). */
+  anchors: OverlayAnchor[];
   groups: ShortcutGroup[];
 }
 
@@ -197,6 +210,10 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
   {
     area: "folders",
     title: "Folders",
+    anchors: [
+      { selector: "#folder-tree", at: [1, 0], cardAt: [0, 0], dx: 10, dy: 4 },
+      { selector: "#sidebar", at: [1, 0], cardAt: [0, 0], dx: 10, dy: 12 },
+    ],
     groups: [
       {
         items: [
@@ -212,12 +229,14 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
     ],
   },
   {
-    area: "topbar",
-    title: "Top bar",
-    layout: "row",
+    area: "filters",
+    title: "Active filters",
+    anchors: [
+      { selector: "#view-modifiers", at: [0, 0], cardAt: [0, 1], dy: -8 },
+      { selector: "#main", at: [0, 1], cardAt: [0, 1], dx: 12, dy: -40 },
+    ],
     groups: [
       {
-        title: "Active filters",
         items: [
           act("isolate-selection"),
           act("exclude-selection"),
@@ -226,6 +245,15 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
           act("toggle-external-refit"),
         ],
       },
+    ],
+  },
+  {
+    area: "canvas-top",
+    title: "Canvas",
+    layout: "row",
+    anchors: [{ selector: "#viewport", at: [0.5, 0], cardAt: [0.5, 0], dy: 82 }],
+    groups: [
+      { title: "Search", card: true, items: [act("focus-search")] },
       { title: "Lens", items: [act("toggle-view"), act("toggle-view-prev")] },
       {
         title: "Colour",
@@ -237,20 +265,15 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
           act("bloom-range"),
         ],
       },
+      { title: "3-D", items: [act("toggle-3d"), mouse("orbit")] },
     ],
   },
   {
-    area: "canvas",
-    title: "Canvas",
-    layout: "row",
+    area: "select-pan",
+    title: "Select & pan",
+    anchors: [{ selector: "#viewport", at: [0.5, 1], cardAt: [0.5, 1], dy: -12 }],
     groups: [
-      { title: "Search", card: true, items: [act("focus-search")] },
       {
-        title: "Scope",
-        items: [act("scope-gesture"), act("scope-circle"), act("scope-lens"), act("scope-lens-prev")],
-      },
-      {
-        title: "Select & pan",
         items: [
           mouse("lasso-union"),
           mouse("lasso-intersect"),
@@ -259,19 +282,40 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
           mouse("pan-3d"),
         ],
       },
-      { title: "Inspect", items: [act("pin-inspect"), act("fit-view"), mouse("click-away")] },
-      { title: "3-D", items: [act("toggle-3d"), mouse("orbit")] },
+    ],
+  },
+  {
+    area: "scope",
+    title: "Scope",
+    anchors: [{ selector: "#viewport", at: [1, 0.56], cardAt: [1, 0], dx: -12 }],
+    groups: [
+      {
+        items: [act("scope-gesture"), act("scope-circle"), act("scope-lens"), act("scope-lens-prev")],
+      },
+    ],
+  },
+  {
+    area: "inspect",
+    title: "Inspect",
+    anchors: [{ selector: "#viewport", at: [1, 0.36], cardAt: [1, 0], dx: -12 }],
+    groups: [
+      { items: [act("pin-inspect"), act("fit-view"), mouse("click-away")] },
     ],
   },
   {
     area: "properties",
     title: "Properties",
+    anchors: [
+      { selector: "#properties-section", at: [0, 0], cardAt: [0, 0], dx: 8, dy: 4 },
+      { selector: "#right-panel", at: [0, 0], cardAt: [0, 0], dx: 8, dy: 8 },
+    ],
     groups: [{ items: [mouse("dblclick-tag")] }],
   },
   {
     area: "status",
     title: "Statusbar",
     layout: "row",
+    anchors: [{ selector: "#statusbar", at: [1, 0], cardAt: [1, 1], dx: -10, dy: -6 }],
     groups: [
       {
         title: "Hover preview",
@@ -385,9 +429,10 @@ function chordEl(chord: Chord, slots?: ClusterSlots): HTMLElement {
   return wrap;
 }
 
-/** `[chords]` beside `Title` over a small description. */
+/** `[chords]` beside `Title`; `description` is the row's hover title. */
 function shortcutRow(e: ShortcutEntry, slots?: ClusterSlots): HTMLElement {
   const row = el("div", "shortcut-row");
+  row.title = e.description;
   const chords = el("span", "chords");
   e.chords.forEach((c, i) => {
     if (i > 0) chords.appendChild(el("span", "chord-sep", "/"));
@@ -426,11 +471,11 @@ function renderRows(list: HTMLElement, items: ShortcutItem[]): void {
   }
 }
 
-export function renderShortcutList(container: HTMLElement): void {
+export function renderShortcutOverlay(container: HTMLElement): void {
   container.innerHTML = "";
-  const grid = el("div", "shortcut-wireframe");
   for (const zone of SHORTCUT_ZONES) {
     const zoneEl = el("section", `shortcut-zone zone-${zone.area}`);
+    zoneEl.dataset.zone = zone.area;
     zoneEl.appendChild(el("h3", "shortcut-zone-title", zone.title));
     const groups = el("div", zone.layout === "row" ? "shortcut-groups row" : "shortcut-groups");
     for (const g of zone.groups) {
@@ -440,9 +485,60 @@ export function renderShortcutList(container: HTMLElement): void {
       groups.appendChild(groupEl);
     }
     zoneEl.appendChild(groups);
-    grid.appendChild(zoneEl);
+    container.appendChild(zoneEl);
   }
-  container.appendChild(grid);
+}
+
+interface Rect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function visibleRect(selector: string): Rect | null {
+  if (typeof document === "undefined") return null;
+  const node = document.querySelector<HTMLElement>(selector);
+  if (!node) return null;
+  const rect = node.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 ? rect : null;
+}
+
+/**
+ * Position every zone card against its anchor affordance. Called when the
+ * overlay opens and on resize, so the labels stay glued to the real UI.
+ */
+export function layoutShortcutOverlay(container: HTMLElement): void {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = 8;
+  for (const zone of SHORTCUT_ZONES) {
+    const card = container.querySelector<HTMLElement>(`[data-zone="${zone.area}"]`);
+    if (!card) continue;
+    let rect: Rect | null = null;
+    let anchor = zone.anchors[zone.anchors.length - 1];
+    for (const candidate of zone.anchors) {
+      rect = visibleRect(candidate.selector);
+      if (rect) {
+        anchor = candidate;
+        break;
+      }
+    }
+    if (!rect) {
+      rect = { left: 0, top: 0, width: vw, height: vh };
+      anchor = zone.anchors[zone.anchors.length - 1];
+    }
+    const w = card.offsetWidth;
+    const h = card.offsetHeight;
+    const px = rect.left + rect.width * anchor.at[0];
+    const py = rect.top + rect.height * anchor.at[1];
+    let left = px - w * anchor.cardAt[0] + (anchor.dx ?? 0);
+    let top = py - h * anchor.cardAt[1] + (anchor.dy ?? 0);
+    left = Math.max(margin, Math.min(left, vw - w - margin));
+    top = Math.max(margin, Math.min(top, vh - h - margin));
+    card.style.left = `${Math.round(left)}px`;
+    card.style.top = `${Math.round(top)}px`;
+  }
 }
 
 /**

@@ -124,8 +124,8 @@ def test_default_budget_and_weight_override_are_effective_without_track_reads():
 
     assert payload["budget"]["tsne_n_iter"] == 123
     assert payload["budget"]["tsne_early_exaggeration_iter"] == 7
-    assert payload["budget"]["default_tsne_n_iter"] == 50
-    assert payload["budget"]["default_tsne_early_exaggeration_iter"] == 0
+    assert payload["budget"]["default_tsne_n_iter"] == 250
+    assert payload["budget"]["default_tsne_early_exaggeration_iter"] == 150
     assert _source(payload, "rhythm")["weight"] == pytest.approx(0.3)
     assert _source(payload, "maest_logits")["weight"] == pytest.approx(0.45)
 

@@ -587,13 +587,13 @@ def test_projection_weight_spec_out_of_range_is_400():
 
 
 def test_default_recipe_is_byte_identical():
-    """An omitted recipe parses to the frozen default (50/0, no recipe id)."""
+    """An omitted recipe parses to the frozen default (250/150, no recipe id)."""
     from backend.embeddings.projection_config import FROZEN_SOURCES
 
     p = parse_projection_params(_Req({}))
     assert p.recipe_id is None
-    assert p.tsne_n_iter == 50
-    assert p.tsne_early_exaggeration_iter == 0
+    assert p.tsne_n_iter == 250
+    assert p.tsne_early_exaggeration_iter == 150
     assert p.sources == FROZEN_SOURCES
     assert p.source_weights is None
     assert p.folder_boost == pytest.approx(2.4)
@@ -639,9 +639,9 @@ def test_genre_full_recipe_enabled_sets_sources_weights_and_budget():
     assert p.recipe_id == "genre_full"
     assert p.sources == GENRE_FULL_SOURCES
     assert p.source_weights == GENRE_FULL_RECIPE_WEIGHTS
-    # The user-agreed 50/0 default (multilevel final fit).
-    assert p.tsne_n_iter == 50
-    assert p.tsne_early_exaggeration_iter == 0
+    # The Balanced 250/150 default (multilevel final fit).
+    assert p.tsne_n_iter == 250
+    assert p.tsne_early_exaggeration_iter == 150
     assert p.required_sources == ("maest_logits", "maest")
 
 
@@ -691,13 +691,13 @@ def test_genre_full_weight_override_rejects_all_zero():
 
 
 def test_genre_full_weight_override_keeps_recipe_budget():
-    """An override retains the recipe identity and its 50/0 budget."""
+    """An override retains the recipe identity and its 250/150 budget."""
     p = parse_projection_params(
         _Req({"recipe": "genre_full", "w": "rhythm:0.1"}), genre_full_enabled=True
     )
     assert p.recipe_id == "genre_full"
-    assert p.tsne_n_iter == 50
-    assert p.tsne_early_exaggeration_iter == 0
+    assert p.tsne_n_iter == 250
+    assert p.tsne_early_exaggeration_iter == 150
 
 
 def test_projection_recipe_unknown_is_400():
@@ -732,8 +732,8 @@ def test_tsne_iteration_params_apply_to_genre_recipe():
 
 
 def test_tsne_n_iter_bounds_are_validated():
-    # The production default (50/0) is accepted explicitly: the floor is the
-    # default, not an arbitrary minimum above it.
+    # The cheap 50/0 profile is accepted explicitly: the floor stays below the
+    # Balanced 250/150 default.
     p = parse_projection_params(
         _Req({"tsne_n_iter": "50", "tsne_early_exaggeration_iter": "0"})
     )

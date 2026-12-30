@@ -64,6 +64,7 @@ interface FakeCanvas {
   showVolumeHud: ReturnType<typeof vi.fn>;
   showBloomHud: ReturnType<typeof vi.fn>;
   pickCursorWorld3D: ReturnType<typeof vi.fn>;
+  projectWorld3D: ReturnType<typeof vi.fn>;
   worldRadiusForPx: ReturnType<typeof vi.fn>;
   scopeScreenCircle: ReturnType<typeof vi.fn>;
 }
@@ -108,6 +109,7 @@ function makeCanvas(): FakeCanvas {
       wz: 0.5,
       snapped: true,
     })),
+    projectWorld3D: vi.fn(() => [100, 100]),
     worldRadiusForPx: vi.fn(() => 0.01),
     scopeScreenCircle: vi.fn(() => null),
   };
@@ -195,6 +197,8 @@ function wheelEvent(opts: WheelEventInit & XY = {}): WheelEvent {
   // happy-dom does not carry modifier state through the WheelEvent init dict.
   if (opts.ctrlKey !== undefined)
     Object.defineProperty(ev, "ctrlKey", { value: opts.ctrlKey });
+  if (opts.metaKey !== undefined)
+    Object.defineProperty(ev, "metaKey", { value: opts.metaKey });
   return ev;
 }
 
@@ -336,6 +340,15 @@ describe("CanvasInteractionController wheel", () => {
     model.vp = { ox: 0, oy: 0, zoom: 1 };
     canvas.$canvas.dispatchEvent(
       wheelEvent({ x: 10, y: 10, ctrlKey: true, deltaY: -100 }),
+    );
+    expect(model.vp.zoom).toBeGreaterThan(1);
+  });
+
+  it("zooms in on cmd+wheel", () => {
+    const { model, canvas } = makeHarness();
+    model.vp = { ox: 0, oy: 0, zoom: 1 };
+    canvas.$canvas.dispatchEvent(
+      wheelEvent({ x: 10, y: 10, metaKey: true, deltaY: -100 }),
     );
     expect(model.vp.zoom).toBeGreaterThan(1);
   });
@@ -755,6 +768,49 @@ describe("CanvasInteractionController 3-D orbit", () => {
 
     expect(model.view3d.yaw).toBeCloseTo(0.6 + 50 * ORBIT_RAD_PER_PX, 5);
     expect(model.view3d.pitch).toBeCloseTo(0.35 + 30 * ORBIT_RAD_PER_PX, 5);
+    expect(model.vp).toEqual(vpBefore);
+  });
+
+  it("pivots around the nearest point under Alt+drag in 3-D", () => {
+    const { model, canvas } = makeHarness();
+    set3D(model);
+    model.view3d.yaw = 0.6;
+    model.view3d.pitch = 0.35;
+    const vpBefore = { ...model.vp };
+    canvas.pickCursorWorld3D.mockReturnValue({
+      wx: 0.7,
+      wy: 0.4,
+      wz: 0.5,
+      snapped: true,
+    });
+    // After the orbit step the picked point projects 20 px to the right.
+    canvas.projectWorld3D.mockReturnValue([120, 100]);
+
+    down(canvas, 100, 100, { altKey: true });
+    move(canvas, 200, 120);
+    up(canvas, 200, 120, { altKey: true });
+
+    // Viewport shifts by the pivot's screen delta in world units (1 px → 0.001).
+    expect(model.vp.ox).toBeCloseTo(vpBefore.ox + 0.02, 5);
+    expect(model.vp.oy).toBeCloseTo(vpBefore.oy, 5);
+  });
+
+  it("keeps the origin pivot when no point is near the Alt+drag grab", () => {
+    const { model, canvas } = makeHarness();
+    set3D(model);
+    const vpBefore = { ...model.vp };
+    canvas.pickCursorWorld3D.mockReturnValue({
+      wx: 0.7,
+      wy: 0.4,
+      wz: 0.5,
+      snapped: false,
+    });
+    canvas.projectWorld3D.mockReturnValue([150, 150]);
+
+    down(canvas, 100, 100, { altKey: true });
+    move(canvas, 200, 120);
+    up(canvas, 200, 120, { altKey: true });
+
     expect(model.vp).toEqual(vpBefore);
   });
 

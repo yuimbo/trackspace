@@ -185,6 +185,7 @@ def _make_client(
     genre_full_enabled=False,
     library_roots=None,
     job_queue=None,
+    on_view_projected=None,
 ):
     roots_map = roots
     library_roots = ["a"] if library_roots is None else list(library_roots)
@@ -285,6 +286,7 @@ def _make_client(
         mert_enabled=False,
         rhythm_version=1,
         structure_version=1,
+        on_view_projected=on_view_projected,
     )
 
     app = Flask(__name__)
@@ -543,6 +545,25 @@ def test_coordinate_revision_follows_the_configured_scope(roots, tmp_path):
             library_root_ids=library_roots,
         )
         assert revision == expected
+
+
+def test_full_projection_request_triggers_other_view_prefetch(
+    roots, tmp_path, fake_embeddings
+):
+    seen: list[dict] = []
+    client = _make_client(
+        roots, tmp_path, fake_embeddings, on_view_projected=seen.append
+    )
+    r = client.get("/api/embeddings/projection?folder=&recursive=1")
+    assert r.status_code == 200
+    assert seen and seen[-1]["dims"] == 2
+    assert seen[-1]["fit_scope"] == "library"
+    assert seen[-1]["include_external"] is False
+    # PCA previews are transient and must not kick off a full prefetch sweep.
+    before = len(seen)
+    r = client.get("/api/embeddings/projection?folder=&recursive=1&method=pca")
+    assert r.status_code == 200
+    assert len(seen) == before
 
 
 def test_list_mp3s_root_ids_limits_all_roots_walk(roots):

@@ -222,6 +222,8 @@ export interface EmbeddingDeps {
   status: { update(m: Model): void };
   /** The active-view-modifier stack: an open scope is one chip. */
   viewMods: ViewModifierSink;
+  /** Refresh mode-scoped modifier chips after a lens/view-mode switch. */
+  syncViewModifiers?(): void;
   /** The canvas overlay the position animations drive (mutable, not just a repaint). */
   canvas: {
     animPositions: Map<string, MapPos> | null;
@@ -509,14 +511,12 @@ export class EmbeddingCoordinator {
 
   /** Named presets for the openTSNE iteration control.
    *
-   *  ``default`` sends no override, so the server fits the active recipe's
-   *  production multilevel budget (50/0). The remaining presets are explicit
-   *  deviations — all longer than the default — kept as named profiles. */
+   *  Balanced (250/150) is the default production profile and matches the
+   *  server recipe's budget; Fast and Gallery are cheaper/longer named profiles. */
   private static readonly TSNE_PRESETS: Record<
     string,
-    { nIter: number; early: number } | null
+    { nIter: number; early: number }
   > = {
-    default: null,
     fast: { nIter: 100, early: 100 },
     balanced: { nIter: 250, early: 150 },
     gallery: { nIter: 500, early: 250 },
@@ -551,24 +551,20 @@ export class EmbeddingCoordinator {
       $nIter.value = ti.nIter == null ? "" : String(ti.nIter);
       $early.value = ti.early == null ? "" : String(ti.early);
       const presetId = Object.entries(EmbeddingCoordinator.TSNE_PRESETS).find(
-        ([, v]) =>
-          (v == null && ti.nIter == null && ti.early == null) ||
-          (v != null && v.nIter === ti.nIter && v.early === ti.early),
+        ([, v]) => v.nIter === ti.nIter && v.early === ti.early,
       )?.[0];
       // An explicit budget that matches no named preset reads as Custom, not as
       // Default: the stored override must be visible after a reopen/reload.
-      $preset.value =
-        presetId ?? (ti.nIter == null && ti.early == null ? "default" : "custom");
+      $preset.value = presetId ?? "custom";
     };
     this._resyncTsneControl = readModel;
     readModel();
 
     $preset.addEventListener("change", () => {
-      // ``default`` maps to ``null`` (no override), so membership — not
-      // truthiness — decides whether this is a preset. ``custom`` is display-only.
+      // ``custom`` is display-only; membership decides whether this is a preset.
       if (!($preset.value in EmbeddingCoordinator.TSNE_PRESETS)) return;
       const p = EmbeddingCoordinator.TSNE_PRESETS[$preset.value];
-      this.setTsneIteration(p?.nIter ?? null, p?.early ?? null);
+      this.setTsneIteration(p.nIter, p.early);
       readModel(true);
     });
     $nIter.addEventListener("change", () => {
@@ -1131,10 +1127,10 @@ export class EmbeddingCoordinator {
     const fit =
       m.showExternal && m.externalInProjection ? "&fit_scope=all" : "";
     // The opt-in genre_full lens is a canonical recipe: the backend fixes its
-    // sources, weights and 50/0 multilevel budget, so the query names the recipe id and
-    // omits the per-request sources/weights. When the applied genre weights
-    // deviate from the recipe defaults, the override rides as ``w=<7 keys>`` in
-    // canonical order; the default key stays recipe-only.
+    // sources, weights and Balanced 250/150 multilevel budget, so the query names
+    // the recipe id and omits the per-request sources/weights. When the applied
+    // genre weights deviate from the recipe defaults, the override rides as
+    // ``w=<7 keys>`` in canonical order; the default key stays recipe-only.
     const recipe =
       lens.id === GENRE_FULL_LENS.id ? "&recipe=genre_full" : "";
     // A per-source lens projects only its own blocks; the combined lens omits the
@@ -1151,9 +1147,8 @@ export class EmbeddingCoordinator {
       : !_weightsAreDefault(w)
         ? `&w=${_encodeWeights(w)}`
         : "";
-    // The openTSNE iteration-budget override for the *active* dimensionality, sent
-    // only when set (the backend otherwise uses the recipe's default, keeping the
-    // default query key). Reads the per-dimensionality (d2/d3) override so 2-D and
+    // The openTSNE iteration budget for the *active* dimensionality (defaults to
+    // Balanced 250/150). Reads the per-dimensionality (d2/d3) budget so 2-D and
     // 3-D carry their own budget in the query.
     const ti = m.tsneIterationFor();
     const ts =
@@ -1209,7 +1204,9 @@ export class EmbeddingCoordinator {
     } catch (e) {
       console.warn("[trackspace] incremental PCA fetch failed:", e);
     } finally {
-      this._projectionFetchPending = false;
+      if (this._projectionSeq.isCurrent(reqSeq)) {
+        this._projectionFetchPending = false;
+      }
       this._settleProjection(reqSeq);
     }
   }
@@ -1317,6 +1314,10 @@ export class EmbeddingCoordinator {
     m.pendingProjectionQuery = qs;
     m.projectionStartedAt = Date.now();
     m.layoutProgress = null;
+    // Keep the incremental-generation progress handler from launching a PCA
+    // preview that would supersede this full t-SNE request (and be shown instead
+    // of it while the fit is in flight, e.g. after a hot reload during analysis).
+    this._projectionFetchPending = true;
     this.deps.canvas.scheduleDraw();
     try {
       const raw = await api<unknown>(
@@ -1335,6 +1336,9 @@ export class EmbeddingCoordinator {
     } catch {
       /* api() already toasted */
     } finally {
+      if (this._projectionSeq.isCurrent(reqSeq)) {
+        this._projectionFetchPending = false;
+      }
       this._settleProjection(reqSeq);
     }
   }
@@ -1606,6 +1610,7 @@ export class EmbeddingCoordinator {
   syncLensChrome(): void {
     const m = this.deps.model;
     const lens = m.lens();
+    this.deps.syncViewModifiers?.();
     // Source weights only re-weight the combined lens; a per-source lens fixes
     // them, so hide the editable editor where it would do nothing. The read-only
     // influences list below still shows every source and why it is fixed.

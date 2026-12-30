@@ -69,7 +69,7 @@ body text:
 
 - `.tt-target` gives it the pointer cursor and a hover background.
 - The `title` hint says what hover does (`Highlight matches · S solo · H fit`), so the
-  affordance is discoverable without the F1 modal.
+  affordance is discoverable without the F1 overlay.
 - It must not be a click target with a different meaning: clicking a card result row
   *focuses* one track, while hovering a target *glows a set*.
 
@@ -116,10 +116,12 @@ whose output is perceived non-linearly (gain, speed, zoom):
 
 ## Pattern: hotkeys describe their target
 
-`HOTKEY_MAP` entries are the single source of truth: the F1 modal is rendered from
+`HOTKEY_MAP` entries are the single source of truth: the F1 overlay is rendered from
 them, and their `description` must name every target the action resolves
 (e.g. "Isolate to hovered cluster/folder or selection"). When an action gains a new
-target kind, update its description — the modal follows automatically.
+target kind, update its description — the overlay follows automatically. The F1
+view is a non-modal overlay, not a modal: each card is anchored near its real UI
+affordance so labels sit beside the control they describe.
 
 ---
 

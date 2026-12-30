@@ -632,6 +632,33 @@ describe("Model view rules", () => {
   });
 });
 
+describe("Model tag filter ranges", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("does not store a full-range filter as active", () => {
+    const m = new Model();
+    m.setFilterRange("energy", [0.2, 0.8]);
+    expect(m.filterRanges).toEqual({ energy: [0.2, 0.8] });
+    m.setFilterRange("energy", [0, 1]);
+    expect(m.filterRanges).toEqual({});
+  });
+
+  it("drops persisted identity ranges on load", () => {
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({
+        filterRanges: {
+          old_tag: [0, 1],
+          energy: [0.2, 0.8],
+        },
+      }),
+    );
+    const m = new Model();
+    m.loadLS();
+    expect(m.filterRanges).toEqual({ energy: [0.2, 0.8] });
+  });
+});
+
 describe("Model rule readouts", () => {
   beforeEach(() => localStorage.clear());
 
@@ -1028,7 +1055,7 @@ describe("Model per-dimensionality t-SNE iteration budget", () => {
     m.genreFullEnabled = true;
     m.lensId = "genre_full";
     m.view3d = { on: false, yaw: 0.6, pitch: 0.35, persp: DEFAULT_PERSPECTIVE };
-    m.setTsneIterationForActiveView(250, 150);
+    m.setTsneIterationForActiveView(300, 150);
     m.view3d.on = true;
     m.setTsneIterationForActiveView(500, 250);
     m.saveLS();
@@ -1039,13 +1066,13 @@ describe("Model per-dimensionality t-SNE iteration budget", () => {
     m2.lensId = "genre_full";
     // 2-D and 3-D keep their own budgets.
     m2.view3d = { on: false, yaw: 0.6, pitch: 0.35, persp: DEFAULT_PERSPECTIVE };
-    expect(m2.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
+    expect(m2.tsneIterationFor()).toEqual({ nIter: 300, early: 150 });
     m2.view3d.on = true;
     expect(m2.tsneIterationFor()).toEqual({ nIter: 500, early: 250 });
     // A different lens in the same 2-D dimension shares the 2-D budget.
     m2.view3d.on = false;
     m2.lensId = "clap";
-    expect(m2.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
+    expect(m2.tsneIterationFor()).toEqual({ nIter: 300, early: 150 });
   });
 
   it("migrates a legacy global override to the active saved dimension only", () => {
@@ -1063,9 +1090,9 @@ describe("Model per-dimensionality t-SNE iteration budget", () => {
     // The legacy override lands on the active saved dimensionality (2-D)…
     m.genreFullEnabled = true;
     expect(m.tsneIterationFor()).toEqual({ nIter: 500, early: 250 });
-    // …and nowhere else: 3-D keeps the recipe default.
+    // …and nowhere else: 3-D keeps the default Balanced budget.
     m.view3d.on = true;
-    expect(m.tsneIterationFor()).toEqual({ nIter: null, early: null });
+    expect(m.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
     // …but it is shared across every 2-D lens.
     m.view3d.on = false;
     m.lensId = "clap";
@@ -1122,16 +1149,21 @@ describe("Model per-dimensionality t-SNE iteration budget", () => {
     expect(m.tsneIterationFor()).toEqual({ nIter: 300, early: 150 });
   });
 
-  it("keeps the per-dimensionality map fresh: no stored override for a fresh 50/0", () => {
+  it("defaults to Balanced 250/150 and keeps the per-dimensionality map fresh", () => {
     const m = new Model();
     m.genreFullEnabled = true;
     m.lensId = "genre_full";
-    expect(m.tsneIterationFor()).toEqual({ nIter: null, early: null });
-    // Clearing an override removes the entry entirely (recipe default 50/0).
+    expect(m.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
+    // A non-default override is stored; setting the default (or null) clears it.
+    m.setTsneIterationForActiveView(500, 250);
+    expect(m.tsneIterationFor()).toEqual({ nIter: 500, early: 250 });
+    expect(Object.keys(m.tsneIteration)).toHaveLength(1);
     m.setTsneIterationForActiveView(250, 150);
     expect(m.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
+    expect(Object.keys(m.tsneIteration)).toHaveLength(0);
+    m.setTsneIterationForActiveView(500, 250);
     m.setTsneIterationForActiveView(null, null);
-    expect(m.tsneIterationFor()).toEqual({ nIter: null, early: null });
+    expect(m.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
     expect(Object.keys(m.tsneIteration)).toHaveLength(0);
   });
 });

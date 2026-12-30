@@ -23,12 +23,12 @@ import numpy as np
 from .librosa_audio_features import AUDIO_FEATURE_DIM
 
 # Bump in layout_revision.compute_layout_revision payload when this recipe changes.
-PROJECTION_RECIPE_VERSION = 10
+PROJECTION_RECIPE_VERSION = 11
 
-#: openTSNE full-data (final) fit budget; evaluation recipes specify their own
-#: frozen budgets.
-OPENTSNE_N_ITER = 50
-OPENTSNE_EARLY_EXAGGERATION_ITER = 0
+#: openTSNE full-data (final) fit budget (the Balanced 250/150 profile);
+#: evaluation recipes specify their own frozen budgets.
+OPENTSNE_N_ITER = 250
+OPENTSNE_EARLY_EXAGGERATION_ITER = 150
 
 #: Late exaggeration on the full-data final fit only. The coarse chain keeps its
 #: own early-exaggeration schedule; an explicit caller value (e.g. the benchmark's
@@ -69,14 +69,13 @@ OPENTSNE_PERPLEXITY_START_FRACTION = OPENTSNE_MULTILEVEL_FRACTIONS[0]
 # ``frontend/lib/cluster-weights.json`` are the app *defaults* and stay untouched;
 # these recipes are a separate, opt-in registry the frontend selects by id.
 #
-# ``default`` mirrors the pre-recipe behaviour byte-for-byte (frozen sources +
-# weights, openTSNE 50/0 multilevel final fit) so a default request hashes and
-# caches identically. ``genre_full`` is the pure-genre lens (logits .40 / maest .20 /
-# layer-7 .25 / MERT-L19 .15, the tunable rhythm/clap/supervised at 0, all other
-# sources zero) with its own 50/0 budget. Genre is the default, so the recipe is
-# always served; ``--no-genre-full`` disables the layer-7/MERT analysis blocks on
-# the server side (the recipe id itself is not gated). The gallery 500/250 profile
-# is an explicit client override, not the recipe default.
+# ``default`` is the frozen app behaviour (frozen sources + weights, openTSNE
+# 250/150 multilevel final fit). ``genre_full`` is the pure-genre lens (logits
+# .40 / maest .20 / layer-7 .25 / MERT-L19 .15, the tunable rhythm/clap/supervised
+# at 0, all other sources zero) with the same 250/150 budget. Genre is the default,
+# so the recipe is always served; ``--no-genre-full`` disables the layer-7/MERT
+# analysis blocks on the server side (the recipe id itself is not gated). The
+# gallery 500/250 profile is an explicit client override, not the recipe default.
 
 #: Every source the projection layer can consume, including the opt-in genre_full
 #: blocks. ``FROZEN_SOURCES`` (the default recipe's set) is the combined/subset
@@ -124,25 +123,23 @@ GENRE_FULL_RECIPE_WEIGHTS: dict[str, float] = {
 
 #: openTSNE iteration budget bounds for the opt-in quality fields. ``tsne_n_iter``
 #: is the full-fit iteration count, ``tsne_early_exaggeration_iter`` the early
-#: exaggeration phase (openTSNE accepts 0 to disable it). The floor equals the
-#: production default (50/0) so a client can always send the default explicitly;
-#: the multilevel sample-init chain, not the final-fit iteration count, carries
-#: the layout quality.
+#: exaggeration phase (openTSNE accepts 0 to disable it). The floor stays below
+#: the production default (250/150) so an explicit cheaper fit is still possible;
+#: the multilevel sample-init chain carries the coarse layout quality.
 TSNE_N_ITER_LO = 50
 TSNE_N_ITER_HI = 2000
 TSNE_EARLY_EXAGGERATION_ITER_LO = 0
 TSNE_EARLY_EXAGGERATION_ITER_HI = 1000
 
-#: Default recipe's openTSNE budget (unchanged from the pre-recipe constants).
+#: Default recipe's openTSNE budget (the Balanced 250/150 profile).
 DEFAULT_RECIPE_TSNE_N_ITER = OPENTSNE_N_ITER
 DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER = OPENTSNE_EARLY_EXAGGERATION_ITER
 
-#: genre_full recipe's openTSNE budget. The recipe default is 50/0 (multilevel
-#: final fit); the gallery 500/250 profile is an explicit client override. Because
-#: the genre budget is encoded *absolutely* in its cache keys, this default can
-#: move without aliasing any earlier fit/layout.
-GENRE_FULL_TSNE_N_ITER = 50
-GENRE_FULL_TSNE_EARLY_EXAGGERATION_ITER = 0
+#: genre_full recipe's openTSNE budget matches the default profile. Because the
+#: genre budget is encoded *absolutely* in its cache keys, this default can move
+#: without aliasing any earlier fit/layout.
+GENRE_FULL_TSNE_N_ITER = DEFAULT_RECIPE_TSNE_N_ITER
+GENRE_FULL_TSNE_EARLY_EXAGGERATION_ITER = DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER
 
 
 @dataclass(frozen=True)
@@ -226,18 +223,18 @@ def tsne_iteration_suffix(
     """Encode a deviation from *recipe*'s openTSNE budget for cache keys.
 
     Only a *deviation* from the recipe's default budget is encoded, so the default
-    recipe at its default 50/0 produces an empty suffix (byte-identical cache
-    keys), while a user-chosen faster/slower budget changes the fit-cache key and
-    the layout revision so the two configurations never share a fit.
+    recipe at its default 250/150 produces an empty suffix, while a user-chosen
+    faster/slower budget changes the fit-cache key and the layout revision so the
+    two configurations never share a fit.
 
     ``genre_full`` is the exception: its *effective* budget is always encoded
-    (absolute), because the recipe default moved from 500/250 to 100/100 and then
-    to 50/0, while legacy defaults were stored under bare keys. Encoding the genre
-    budget absolutely guarantees the current default never aliases an old
-    fit/layout under the same key, and that any future default change (or an
-    explicit override like the 500/250 gallery profile) refits rather than reusing
-    a stale fit. Every other recipe stays deviation-only so its default keys are
-    byte-identical.
+    (absolute), because the recipe default moved repeatedly, while legacy defaults
+    were stored under bare keys. Encoding the genre budget absolutely guarantees
+    the current default never aliases an old fit/layout under the same key, and
+    that any future default change (or an explicit override like the 500/250
+    gallery profile) refits rather than reusing a stale fit. Every other recipe
+    stays deviation-only so its default keys remain stable within one recipe
+    generation.
     """
     absolute = recipe.id == "genre_full"
     parts: list[str] = []

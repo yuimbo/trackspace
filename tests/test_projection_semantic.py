@@ -648,6 +648,51 @@ def test_prepare_projection_input_applies_folder_weighting_without_clap_or_model
     assert not np.array_equal(inp.mat_proj, inp.mat)
 
 
+def test_prepare_projection_input_keys_layout_on_present_blocks(monkeypatch):
+    """Scopes with different present blocks must not share a basis/fit key.
+
+    An optional source contributes no block when the scope has no rows for it,
+    so the matrix width changes while the configured sources/weights do not.
+    """
+    layout._semantic_basis_cache.clear()
+    layout._source_row_cache_clear()
+    monkeypatch.setattr(layout, "is_model_ready", lambda: True)
+    rng = np.random.default_rng(11)
+    clap = {f"lay{i}": rng.standard_normal(8).astype(np.float32) for i in range(16)}
+    feats = {
+        f"lay{i}": rng.standard_normal(6).astype(np.float32) for i in range(8, 16)
+    }
+    paths_a = [
+        f"{'alpha' if i < 4 else 'beta'}/a{i}.mp3" for i in range(8)
+    ]
+    paths_b = [
+        f"{'alpha' if i < 4 else 'beta'}/b{i}.mp3" for i in range(8, 16)
+    ]
+    infos_a = [
+        {"path": p, "fingerprint": f"lay{i}"} for i, p in enumerate(paths_a)
+    ]
+    infos_b = [
+        {"path": p, "fingerprint": f"lay{i}"}
+        for p, i in zip(paths_b, range(8, 16))
+    ]
+    kwargs = {
+        "sources": ("clap", "features"),
+        "feature_mask": np.ones(AUDIO_FEATURE_DIM, dtype=np.float32),
+        "source_weights": {"clap": 0.5, "features": 0.5},
+        "required_sources": ("clap",),
+        "scale_folders": True,
+    }
+    cache_a = _StubFeatureCache(clap=clap)
+    cache_b = _StubFeatureCache(clap=clap, feats=feats)
+    inp_a = layout.prepare_projection_input(infos_a, cache_a, **kwargs)
+    inp_b = layout.prepare_projection_input(infos_b, cache_b, **kwargs)
+    assert inp_a.mat.shape[1] == 8
+    assert inp_b.mat.shape[1] == 14
+    assert inp_a.comp_config != inp_b.comp_config
+    assert inp_a.mat_proj.shape == inp_a.mat.shape
+    assert inp_b.mat_proj.shape == inp_b.mat.shape
+
+
 def test_prepare_projection_input_requires_model_for_clap_or_tags(monkeypatch):
     """A CLAP column or explicit tags still need the model for text directions."""
     layout._semantic_basis_cache.clear()
@@ -1146,8 +1191,8 @@ def _pearson(a: list[float], b: list[float]) -> float:
 
 
 def test_compute_projection_dims3_keeps_xy_orientation_and_fills_volume():
-    """The final served 3-D frame keeps the head-on orientation but is stretched
-    per axis to fill the unit volume; an exact x/y overlay is not required."""
+    """The served 3-D frame is linearly aligned onto the 2-D reference and fills
+    the unit volume; remaining x/y difference is only structural fit mismatch."""
     from backend.embeddings import lens_gauge, projection_backends
 
     lens_gauge.reset_gauge_cache()

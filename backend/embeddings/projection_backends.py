@@ -464,8 +464,8 @@ def _fit_tsne(
 
     The keyword knobs after the production budget are a benchmark seam, not a
     production surface: callers that omit them get the production defaults
-    (``n_jobs=-1``, openTSNE's auto gradient method, backend-default ``theta``,
-    late exaggeration 1.25). ``final_exaggeration`` sets openTSNE's *late*
+    (``n_jobs=-1``, openTSNE's auto gradient rule pinned explicitly, backend-default
+    ``theta``, late exaggeration 1.25). ``final_exaggeration`` sets openTSNE's *late*
     exaggeration on the full-data final fit only; ``None`` means the canonical
     production value, while an explicit number (e.g. ``1.0`` for the benchmark's
     control) is used verbatim. Early exaggeration and its iteration count stay at
@@ -518,6 +518,12 @@ def _fit_tsne(
             # openTSNE auto-selects negative_gradient_method, but the fft it picks
             # above 10k points is 2-D only — pin Barnes-Hut for 3-D explicitly.
             kwargs["negative_gradient_method"] = "bh"
+        else:
+            # Mirror openTSNE's auto rule explicitly so it does not log its
+            # per-fit INFO line; the threshold is openTSNE's own (< 10_000).
+            kwargs["negative_gradient_method"] = (
+                "bh" if len(subset) < 10_000 else "fft"
+            )
         if theta is not None:
             kwargs["theta"] = float(theta)
         if late_exaggeration is not None:
@@ -526,15 +532,20 @@ def _fit_tsne(
             # phase through openTSNE's ``max(12, exaggeration)`` auto rule.
             kwargs["exaggeration"] = float(late_exaggeration)
             kwargs["early_exaggeration"] = 12
-        if init is None and len(subset) <= dims:
+        if init is None:
             # A level this small cannot satisfy PCA's ``n_components <= n_samples``
             # requirement (openTSNE's default init), so start it randomly instead
-            # of letting the whole chain fall back to another backend.
-            kwargs["initialization"] = "random"
+            # of letting the whole chain fall back to another backend. Pass the
+            # scheme to ``fit`` rather than the constructor: openTSNE logs a
+            # misleading "Precomputed initialization provided" INFO line whenever
+            # ``fit(initialization=None)`` falls back to the constructor value.
+            fit_init: str | np.ndarray = (
+                "random" if len(subset) <= dims else "pca"
+            )
+        else:
+            fit_init = scale_initialization(init)
         tsne = TSNE(**kwargs)
-        if init is None:
-            return tsne.fit(subset)
-        return tsne.fit(subset, initialization=scale_initialization(init))
+        return tsne.fit(subset, initialization=fit_init)
 
     def fit_level(
         subset: np.ndarray,

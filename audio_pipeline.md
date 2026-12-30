@@ -764,14 +764,14 @@ an embedding once per *vector config* and then places only newly added tracks in
 it via `TSNEEmbedding.transform` instead of refitting the library.
 
 **Production fit: multilevel sample init.** The openTSNE-only budget in
-`projection_config` is `OPENTSNE_N_ITER=50` / `OPENTSNE_EARLY_EXAGGERATION_ITER=0`,
-but those are only the *final* full-data fit. `_fit_tsne` runs the shared chain in
-`embeddings/multilevel_tsne.py`: 16 geometrically spaced fraction levels from
-1/256 to 1/16 of the runtime track count, a fixed **16 normal iterations across the
-coarse chain** (one or more per surviving level, early exaggeration 100 on the
-coarsest only), coarse perplexity `30 + 50·(1−t)^4` anchored at 1/256, each level
-expanded from the previous level's coordinates, then the full-data fit at 50/0
-using the production perplexity rule (`min(30, max(5, (n−1)/3))`, i.e. 30 for
+`projection_config` is `OPENTSNE_N_ITER=250` / `OPENTSNE_EARLY_EXAGGERATION_ITER=150`
+(the Balanced profile), but those are only the *final* full-data fit. `_fit_tsne`
+runs the shared chain in `embeddings/multilevel_tsne.py`: 16 geometrically spaced
+fraction levels from 1/256 to 1/16 of the runtime track count, a fixed **16 normal
+iterations across the coarse chain** (one or more per surviving level, early
+exaggeration 100 on the coarsest only), coarse perplexity `30 + 50·(1−t)^4`
+anchored at 1/256, each level expanded from the previous level's coordinates, then
+the full-data fit at 250/150 using the production perplexity rule (`min(30, max(5, (n−1)/3))`, i.e. 30 for
 n ≥ 91 and lower on tiny libraries) and late exaggeration
 `OPENTSNE_FINAL_EXAGGERATION=1.25` on the final fit only. The chain is
 dimension-agnostic (the same schedule in 3-D, pinned to Barnes-Hut) and
@@ -861,13 +861,16 @@ returns `{"path","x","y","z"}` positions and fits every visible track in one cha
 its own fit-cache namespace (`|dims=3`) and layout-revision payload, so 2-D and 3-D
 caches never collide. A 3-D layout is gauged *head-on* (`gauge_layout_3d`): the route
 first computes the same lens's 2-D layout (same query and fit scope) and the 3-D layout
-is fitted so its x,y orientation matches it, with the z sign pinned per track-set
-family (`GAUGE_3D_VERSION` is part of the 3-D revision). The served frame is then
-normalised per axis, x, y and z each spanning `[0, 1]`, so the map fills the unit
-volume; the 2-D x/y overlay is therefore approximate, not exact, by design. Because
-2-D layouts are already aligned across lenses (below), 2-D↔3-D still moves x/y only
-slightly and 3-D lens switches stay consistent; if the reference fails the 3-D layout
-is returned ungauged. The landmark extension and its weight Jacobian are
+is fitted with the least-squares linear map onto that served 2-D layout, absorbing
+rotation and the anisotropic scale of the display-normalised 2-D frame, with the z
+axis taken as the orthogonal residual and its sign pinned per track-set family
+(`GAUGE_3D_VERSION` is part of the 3-D revision). The linear fit matches the 2-D x/y
+extents, so the final per-axis normalisation leaves x/y unchanged and only normalises
+z to fill the unit volume. Remaining x/y difference between the 2-D and 3-D views is
+therefore only the structural difference between the two fits — no avoidable linear
+scale/transform/rotation disagreement is left in the served frames. Because 2-D
+layouts are already aligned across lenses (below), 3-D lens switches stay consistent;
+if the reference fails the 3-D layout is returned ungauged. The landmark extension and its weight Jacobian are
 dimension-agnostic: `?dims=3&jacobian=1` serves 3-component rows from a chart fitted
 on x/y/z, with the same gauge projection as 2-D (see below). The fallback chain is
 scikit-learn Barnes-Hut only (cuML and mlx-vis are 2-D only / unverified).
@@ -885,10 +888,11 @@ reference layout, using the tracks the two share. `compute_projection` normalise
 each axis to `[0, 1]` first, then calls `gauge_layout()`, then normalises each axis
 again for the served coordinate. That second per-axis stretch is deliberately
 anisotropic: it makes an elongated cloud fill every axis of the view instead of
-leaving one axis mostly empty, at the cost of exact 2-D/3-D x/y overlay and
-distance ratios. What the gauge guarantees is orientation and handedness, not
-metric fidelity. The final served coordinates span `[0, 1]` on every axis, and
-those are what get cached and persisted.
+leaving one axis mostly empty, at the cost of distance ratios in the 2-D served
+frame. The 3-D head-on fit targets that served 2-D layout directly (see the 3-D
+section), so the 2-D/3-D pair carries no extra linear disagreement beyond the
+structural fit difference. The final served coordinates span `[0, 1]` on every
+axis, and those are what get cached and persisted.
 
 Measured end-to-end on the five real cached lenses: **mean pairwise RMSE 0.518 →
 0.305 (−41%), every pair improved**, two reflections corrected. That comparison is
@@ -1410,7 +1414,7 @@ maest     → MAEST embedding + 519 style logits   (GPU, batch 4, gated on model
 clap      → CLAP audio embedding                 (GPU, batch 8, gated on model)
 supervise → folder-supervised projection head    (CPU, singleton, whole-library)
 cluster   → kNN graph + multi-resolution Leiden  (whole-library singleton)
-layout    → warm each lens's 2-D projection      (CPU/GPU, one job per lens)
+layout    → warm each lens/view projection      (CPU/GPU, one job per view)
 ```
 
 Names live in `backend/jobs/kinds.py` so enqueuers, workers, and routes cannot
@@ -1423,16 +1427,28 @@ fastest stages — see *Per-stage throughput*.)
 
 **Layouts are pre-warmed behind the scenes.** A t-SNE fit is seconds long at library
 scale (measured; see *Projection methods*), and the UI's lenses (combined + one per
-source) each have their own
-`layout_revision`, so the first switch to a lens would otherwise wait for a fit. Once
-the `cluster` pass drains — the last consumer of the cached vectors — the queue
-enqueues one low-priority `layout` job per lens (`PROJECTION_LENSES` in
-`projection_config.py`, kept in step with `frontend/src/lib/lenses.ts`). Each job
-calls the same `compute_lens_projection` service the HTTP route uses, so it computes
-the *same* `layout_revision` and populates the revision-keyed position cache the
-client will later read. A lens whose revision is already cached is a no-op, so the
-sweep after every cluster pass costs a revision check, not a refit. The status bar
-shows it as **Preparing views** (one job per lens, driven by the stage step count).
+source + genre_full) each have their own `layout_revision`, so the first switch to a
+lens would otherwise wait for a fit. There are two prefetch triggers:
+
+- Once the `cluster` pass drains — the last consumer of the cached vectors — the
+  queue enqueues one low-priority default-2-D `layout` job per lens
+  (`PROJECTION_LENSES` in `projection_config.py`, kept in step with
+  `frontend/src/lib/lenses.ts`).
+- Whenever a full projection request is served (a user viewing the map), the route
+  asks the queue to warm **every other built-in lens for that same view** — its
+  dimensionality (`dims=2|3`), fit scope, external flag and iteration budget — so
+  switching views is a cache hit instead of a cold fit. View-variant jobs get their
+  own dedupe keys (`lens|d3|ext|n100|e100`) and carry the route's options in their
+  payload; the layout handler mirrors the route's 3-D head-on reference and fit-scope
+  split. Terminal jobs are revived on this trigger so a new analysis revision rechecks
+  and re-warms the variants too.
+
+Each job calls the same `compute_lens_projection` service the HTTP route uses, so it
+computes the *same* `layout_revision` and populates the revision-keyed position cache
+the client will later read. A lens whose revision is already cached is a no-op, so a
+sweep after a cluster pass or view load costs a revision check, not a refit. The
+status bar shows it as **Preparing views** (one job per lens, driven by the stage
+step count).
 
 **A user projection preempts the prefetch.** A fit is seconds long and holds the shared
 accelerator lock, so without a gate a lens switch could wait behind several prefetched fits
@@ -1442,13 +1458,13 @@ prefetch yields the slot whenever a user request is active or waiting, and a use
 waits at most the one fit already in flight. The route calls
 `compute_lens_projection` with `user=True`; the prefetch passes `user=False`.
 
-The layout prefetch worker is also gated until the vector/supervision/cluster tail is
-idle, so speculative t-SNE fits do not steal CPU (or the accelerator lock) from a
-running backfill. The default `genre_full` lens is warmed first in the prefetch order
-(it used to be last, behind four other full fits), and a cluster result with fewer
-than 2 tracks does not enqueue prefetches at all. The live PCA preview skips semantic
-weighting (`prepare_projection_input(apply_semantic=False)` for `method="pca"`), so it
-stays instant and never blocks on the CLAP text lock during generation.
+The prefetch worker runs without waiting for the vector/supervision/cluster tail:
+a viewed map starts warming the other views immediately, even while a backfill is
+still draining. The default `genre_full` lens is warmed first in the prefetch order,
+and a cluster result with fewer than 2 tracks does not enqueue prefetches at all. The
+live PCA preview skips semantic weighting (`prepare_projection_input(apply_semantic=False)`
+for `method="pca"`), so it stays instant and never blocks on the CLAP text lock
+during generation.
 
 **The layout phase is correlated with its request.** `layout_progress` echoes the request's
 query string, and the client ignores a phase whose query is not the request it is currently

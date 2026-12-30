@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:all": "concurrently --names backend,frontend --prefix-colors cyan,magenta \"cd .. && .venv/bin/python -m backend.app${ROOT:+ $ROOT}\" \"wait-on tcp:127.0.0.1:5111 && vite\"",
+    "dev:all": "concurrently --names backend,frontend --prefix-colors cyan,magenta \"cd .. && .venv/bin/python -m backend.app --trust-remote-code${MERT_ALLOW_DOWNLOAD:+ --allow-download}${ROOT:+ $ROOT}\" \"wait-on tcp:127.0.0.1:5111 && vite\"",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "test:watch": "vitest",

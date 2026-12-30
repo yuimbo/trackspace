@@ -159,6 +159,48 @@ describe("pipelineProgress", () => {
     expect(prog!.background).toBe(false);
   });
 
+  it("treats MERT as a foreground generating stage", () => {
+    const prog = pipelineProgress(
+      queue({
+        active: true,
+        outstanding: 2,
+        total: 10,
+        finished: 8,
+        order: ["mert"],
+        kinds: { mert: kind({ outstanding: 2, total: 10, finished: 8 }) },
+      }),
+    );
+    expect(prog!.label).toBe("MERT embeddings");
+    expect(prog!.detail).toBe("8 / 10");
+    expect(prog!.generating).toBe(true);
+    expect(prog!.tail).toBe(false);
+    expect(prog!.background).toBe(false);
+  });
+
+  it("leaves an opaque layout phase indeterminate instead of pinned at 100 %", () => {
+    const prog = pipelineProgress(
+      queue({
+        active: true,
+        outstanding: 1,
+        total: 100,
+        finished: 99,
+        order: ["layout"],
+        kinds: {
+          layout: kind({
+            label: "View layouts",
+            running: 1,
+            outstanding: 1,
+            total: 1,
+            stage: { phase: "layout clap", done: 0, total: 0, at: 1 },
+          }),
+        },
+      }),
+    );
+    expect(prog!.detail).toBe("laying out clap");
+    expect(prog!.indeterminate).toBe(true);
+    expect(prog!.background).toBe(true);
+  });
+
   it("falls back to finished/total for per-track stages", () => {
     expect(stageDetail("maest", kind({ finished: 7, total: 12 }))).toBe("7 / 12");
   });

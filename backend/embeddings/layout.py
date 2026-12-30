@@ -427,6 +427,21 @@ def _composite_config_token(
     )
 
 
+def _with_composite_layout(
+    comp_config: str, spans: dict[str, tuple[int, int]],
+) -> str:
+    """Extend the vector-config identity with the blocks actually present.
+
+    Optional sources contribute a block only when the gathered track set has
+    rows for them, so the matrix width can differ across scopes even with the
+    same configured sources and weights. Fit and semantic-basis caches key on
+    this token, so it must describe the concrete column layout, not just the
+    requested config, or a narrower cached basis/matrix aliases a wider one.
+    """
+    layout = ",".join(f"{s}:{lo}-{hi}" for s, (lo, hi) in spans.items())
+    return f"{comp_config}|B{layout}"
+
+
 def track_set_key(paths: list[str], *, sort: bool = False) -> str:
     """Digest of the *track set* alone, independent of any lens configuration.
 
@@ -665,7 +680,10 @@ def _gather_composite_vecs(
     if cached is not None:
         _p, _mat, _cd, _clo, _spans = cached
         log.debug("projection tier: composite cache hit")
-        return paths, _mat, _cd, _clo, comp_key, comp_config, _spans
+        return (
+            paths, _mat, _cd, _clo, comp_key,
+            _with_composite_layout(comp_config, _spans), _spans,
+        )
 
     blocks: list[np.ndarray] = []
     clap_dim = 0
@@ -714,7 +732,10 @@ def _gather_composite_vecs(
     _composite_cache_put(
         comp_key, (list(paths), mat, clap_dim, clap_col_lo, spans)
     )
-    return paths, mat, clap_dim, clap_col_lo, comp_key, comp_config, spans
+    return (
+        paths, mat, clap_dim, clap_col_lo, comp_key,
+        _with_composite_layout(comp_config, spans), spans,
+    )
 
 
 @dataclass
@@ -1100,7 +1121,7 @@ def compute_projection(
 
     # Effective openTSNE budget: the recipe default unless the request overrode it.
     # The deviation suffix keys the fit cache so two budgets never share a fit; the
-    # default recipe at its default 50/0 yields an empty suffix (byte-identical).
+    # default recipe at its default 250/150 yields an empty suffix.
     _recipe = recipe_for(recipe_id)
     eff_n_iter = int(tsne_n_iter if tsne_n_iter is not None else _recipe.tsne_n_iter)
     eff_early = int(
@@ -1191,12 +1212,18 @@ def compute_projection(
                 tsne_key_suffix=tsne_suffix,
             )
 
-        # Normalise per axis *before* gauging so the orientation fit sees a
-        # comparable shape, then align to the family's reference. The gauge applies
-        # rotation/reflection/translation only; uniform scale is ignored. Rotation
-        # changes the axis extents, so the final served coordinate is normalised
-        # per axis again below to fill every axis of the view.
-        normed = _normalise_coords(coords)
+        # Normalise per axis *before* gauging a 2-D layout so the orientation fit
+        # sees a comparable shape; the 3-D head-on fit is affine, so it absorbs any
+        # pre-scale and keeping raw coords preserves the true 3-D metric for the
+        # orthogonal depth axis. The 2-D gauge applies rotation/reflection/translation
+        # only; uniform scale is ignored. Rotation changes the axis extents, so the
+        # final served coordinate is normalised per axis again below to fill every
+        # axis of the view.
+        normed = (
+            _normalise_coords(coords)
+            if dims == 2
+            else np.asarray(coords, dtype=np.float64)
+        )
         if gauge and cache_fit and (
             dims == 2 or (dims == 3 and align_ref is not None)
         ):
@@ -1219,8 +1246,9 @@ def compute_projection(
                     ref_xy,
                 )
         # Final display geometry: stretch each axis independently so the map fills
-        # the view box. This is deliberate for both 2-D and 3-D — the x/y overlay
-        # with the 2-D reference is only approximate after it, by design.
+        # the view box. The 3-D head-on fit already matches the 2-D reference's x/y
+        # extents, so this pass leaves its x/y unchanged and only normalises z; the
+        # 2-D per-axis stretch stays deliberate.
         normed = _normalise_coords(normed)
         result = [
             {

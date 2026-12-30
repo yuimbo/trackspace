@@ -10,10 +10,9 @@ two layouts share. Only the rotation (and reflection) is applied: uniform scale 
 ignored, so a lens switch never resizes the map. The pipeline normalises each axis
 to ``[0, 1]`` before this orientation fit and again after it, so the final served
 map fills every axis of the view box. That second, per-axis normalisation is
-deliberately anisotropic: it can stretch the short axis, so exact 2-D/3-D overlay
-and distance ratios in the served frame are not preserved. What is preserved is
-the thing the gauge exists for — the displayed orientation and handedness agree
-across lenses.
+deliberately anisotropic: it can stretch the short axis, so distance ratios in
+the served frame are not preserved. What is preserved is the thing the gauge
+exists for — the displayed orientation and handedness agree across lenses.
 
 Two alternatives were measured and rejected:
 
@@ -32,14 +31,17 @@ usable by the other. Layouts with fewer than :data:`MIN_SHARED` tracks never
 become the anchor (a tiny folder would otherwise strand the rest of the family).
 
 3-D layouts follow the same rule, head-on: a 3-D t-SNE layout is also invariant to
-rotation/reflection, so its (x,y) is an arbitrary frame of the same lens's 2-D
-layout. `gauge_layout_3d` fits the 3-D layout so its x,y match that 2-D layout (a
-Procrustes fit onto the head-on projection, which pins the rotation up to the sign
-of z), then fixes the z sign against the family's first-registered 3-D layout so
-"up" is consistent across lenses. The caller then normalises all three axes for
-the unit cube, so the served 3-D frame keeps the stable orientation but fills the
-full volume instead of preserving an exact 2-D x/y overlay. A 3-D layout without a
-2-D reference is left ungauged.
+rotation/reflection/scale, so its (x,y) is an arbitrary frame of the same lens's
+2-D layout. `gauge_layout_3d` fits the best least-squares linear map from the 3-D
+layout onto the served 2-D layout, absorbing the rotation and the anisotropic
+scale of the display-normalised 2-D frame, and rescales each axis to the 2-D
+reference's extents so the final per-axis normalisation leaves x/y unchanged. The
+remaining x/y difference is only the irreducible structural difference between the
+separate 2-D and 3-D fits — no avoidable linear scale/rotation disagreement is left
+in the served frames. The z axis is the direction orthogonal to the fitted map's
+row space, with its sign fixed against the family's first-registered 3-D layout so
+"up" is consistent across lenses. The caller then normalises z for the unit cube.
+A 3-D layout without a 2-D reference is left ungauged.
 """
 
 from __future__ import annotations
@@ -54,7 +56,6 @@ from .linalg_utils import (
     apply_procrustes,
     matched_indices,
     procrustes,
-    svd_singular,
 )
 
 log = logging.getLogger(__name__)
@@ -177,19 +178,20 @@ def head_on_fit(
     ref_paths: list[str],
     ref_xy: np.ndarray,
 ) -> np.ndarray | None:
-    """Similarity fit of a 3-D layout so its x,y match a 2-D reference.
+    """Best linear head-on fit of a 3-D layout onto a 2-D reference.
 
-    The fit uses only the tracks both layouts contain, then applies the resulting
-    transform to every point of *coords3*: its x,y land on the reference and its
-    z is the out-of-plane direction that completes the proper rotation. Returns
-    ``None`` when the shared tracks are too few or the layout is degenerate
-    (collinear, or a non-finite layout).
+    The fit uses only the tracks both layouts contain, solves the least-squares
+    affine map from *coords3* to *ref_xy* (``2×3`` linear part + translation), then
+    rescales each output axis to the reference's own min/max extents so a following
+    per-axis display normalisation leaves x/y unchanged. This absorbs rotation,
+    reflection and the anisotropic scale of the served 2-D frame, leaving only the
+    structural disagreement between the two fits. When the layouts are exactly
+    consistent the map is a similarity and is recovered exactly.
 
-    The plane and scale come from the polar part of the least-squares map of the
-    reference on the cloud (``b.T a (a.T a)⁻¹``): when the two layouts are exactly
-    consistent this map is already ``scale × orthonormal``, so the polar part
-    recovers the true similarity exactly. (The naive SVD of ``a.T b`` alone
-    optimises the *unscaled* fit and is exact only for isotropic clouds.)
+    z is the out-of-plane direction orthogonal to the fitted map's row space (the
+    SVD null vector), scaled to the map's RMS scale. Returns ``None`` when the
+    shared tracks are too few or the layout is degenerate (collinear, zero-span
+    reference axis, or non-finite input).
     """
     P = np.asarray(coords3, dtype=np.float64)
     Q = np.asarray(ref_xy, dtype=np.float64)
@@ -207,29 +209,46 @@ def head_on_fit(
         return None
     pm = P[mine]
     qm = Q[theirs]
-    a = pm - pm.mean(0)  # n×3, the matched rows of the 3-D cloud
-    b = qm - qm.mean(0)  # n×2, the matched rows of the 2-D reference
-    U, S, Vt = svd_singular(a.T @ b)  # U 3×2, S (2,), Vt 2×2 (degeneracy probe)
-    if S[0] <= 1e-12 or S[1] < 1e-9 * S[0] or not np.all(np.isfinite(S)):
+    design = np.column_stack([pm, np.ones(len(pm))])
+    try:
+        sol, *_ = np.linalg.lstsq(design, qm, rcond=None)
+    except np.linalg.LinAlgError:
         return None
-    W = b.T @ a @ np.linalg.pinv(a.T @ a)  # 2×3 least-squares map
-    U2, S2, Vt2 = svd_singular(W)  # U2 2×2, S2 (2,), Vt2 2×3
-    A = U2 @ Vt2  # 2×3 orthonormal rows: the head-on rotation
-    r3 = np.cross(A[0], A[1])  # out-of-plane direction completing the frame
-    proj = a @ A.T
-    denom = float((proj**2).sum())
+    W = np.asarray(sol[:3].T, dtype=np.float64)  # 2×3 linear part
+    if not np.all(np.isfinite(W)):
+        return None
+    _U, S, Vt = np.linalg.svd(W, full_matrices=True)
     if (
-        denom <= 1e-12
-        or not np.all(np.isfinite(A))
-        or not np.all(np.isfinite(r3))
+        S[0] <= 1e-12
+        or S[1] < 1e-9 * S[0]
+        or not np.all(np.isfinite(S))
     ):
         return None
-    scale = float((proj * b).sum() / denom)
-    if not np.isfinite(scale) or scale <= 0:
+    r3 = Vt[2]
+    if not np.all(np.isfinite(r3)):
         return None
-    c = P - pm.mean(0)  # every row of the 3-D cloud, same origin as the fit
-    out_xy = scale * (c @ A.T) + qm.mean(0)
-    out_z = scale * (c @ r3)
+    # Rescale each output axis to the reference's extents; this is a diagonal
+    # left-multiply of W, so its row space and the orthogonal z direction stay put.
+    fitted = design @ sol
+    W = W.copy()
+    t = np.asarray(sol[3], dtype=np.float64)
+    for j in range(2):
+        lo, hi = float(qm[:, j].min()), float(qm[:, j].max())
+        vmin, vmax = float(fitted[:, j].min()), float(fitted[:, j].max())
+        span = vmax - vmin
+        if span <= 1e-12 or not np.isfinite(span):
+            return None
+        factor = (hi - lo) / span
+        if not np.isfinite(factor) or factor <= 0:
+            return None
+        W[j] *= factor
+        t[j] = lo + (t[j] - vmin) * factor
+    out_xy = P @ W.T + t
+    z_scale = float(np.sqrt(np.mean(np.square(S))))
+    if not np.isfinite(z_scale) or z_scale <= 0:
+        return None
+    c = P - pm.mean(0)
+    out_z = z_scale * (c @ r3)
     out = np.column_stack([out_xy, out_z])
     if not np.all(np.isfinite(out)):
         return None
@@ -243,13 +262,13 @@ def gauge_layout_3d(
     ref_paths: list[str],
     ref_xy: np.ndarray,
 ) -> np.ndarray:
-    """Return *coords3* with x,y pinned to the lens's own 2-D layout.
+    """Return *coords3* with x,y optimally aligned to the lens's own 2-D layout.
 
     *family* is the family's full key (the caller namespaces 2-D and 3-D
-    separately); the head-on fit fixes the rotation up to the sign of z, which is
-    then pinned against the family's first-registered 3-D layout (a mirrored but
-    equally valid view is flipped back). Any failure returns *coords3* unchanged —
-    an unaligned map is a cosmetic regression, never an error.
+    separately); the head-on linear fit pins x/y and leaves only the sign of z
+    free, which is then fixed against the family's first-registered 3-D layout.
+    Any failure returns *coords3* unchanged — an unaligned map is a cosmetic
+    regression, never an error.
     """
     if coords3.ndim != 2 or coords3.shape[1] != 3 or len(paths) != coords3.shape[0]:
         return coords3

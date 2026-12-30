@@ -34,7 +34,7 @@ from backend.embeddings import clustering as clustering_mod
 from backend.embeddings import structure as structure_mod
 from backend.embeddings import supervised as supervised_mod
 from backend.embeddings.clustering import ClusterResult, ProgressFn
-from backend.embeddings.projection_config import SUPERVISED_INPUT_WEIGHTS
+from backend.embeddings.projection_config import SUPERVISED_INPUT_WEIGHTS, recipe_for
 from backend.jobs import (
     Job,
     JobQueue,
@@ -998,32 +998,41 @@ def make_cluster_handler(
 
 
 def make_layout_handler(
-    prefetch: Callable[[str], int],
+    prefetch: Callable[[str, dict[str, Any] | None], int],
     *,
     emit: ProgressFn | None = None,
 ) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
-    """Warm one projection lens's 2-D layout per job.
+    """Warm one projection view layout per job.
 
-    Library-wide but idempotent: a lens whose revision is already cached is a hit
-    inside ``compute_projection``, so re-running the prefetch after every cluster
-    pass costs a revision check, not a refit. *prefetch* returns the number of
-    tracks placed and is wired to the projection stack in ``app.py``.
+    Library-wide but idempotent: a lens/view whose revision is already cached is
+    a hit inside ``compute_projection``, so re-running the prefetch after every
+    cluster pass costs a revision check, not a refit. *prefetch(lens_id, view)*
+    returns the number of tracks placed and is wired to the projection stack in
+    ``app.py``. ``view`` carries the output dimensionality/fit scope/iteration
+    budget of the view being warmed (``None`` = the default 2-D library view).
     """
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
         out: dict[int, JobResult] = {}
         total = len(jobs)
-        for i, job in enumerate(jobs):
+        for job in jobs:
             lens_id = str(job.payload.get("lens") or job.dedupe_key)
+            view = job.payload.get("view")
+            if not isinstance(view, dict):
+                view = None
+            # A layout fit is one opaque step (the worker claims one lens at a
+            # time), so publish the phase before the fit and leave the step count
+            # indeterminate. Emitting afterwards only reported a completed batch
+            # as 100 % while the next lens was still running.
+            if emit is not None:
+                emit(f"layout {lens_id}", 0, 0)
             try:
-                n = int(prefetch(lens_id))
+                n = int(prefetch(lens_id, view))
             except Exception as e:
                 log.exception("Layout prefetch failed for lens %s", lens_id)
                 out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
                 continue
             out[job.id] = JobResult.success(lens=lens_id, n_tracks=n)
-            if emit is not None:
-                emit(f"layout {lens_id}", i + 1, total)
         return out
 
     return handle
@@ -2300,23 +2309,66 @@ def enqueue_clustering(queue: JobQueue, *, reason: str = "library-change") -> in
     )
 
 
+def _layout_view_key(lens_id: str, view: dict[str, Any] | None) -> str:
+    """Stable dedupe key for one (lens, view-variant) pair.
+
+    Default 2-D library views keep the bare lens id (existing queue rows and
+    status labels stay unchanged). Non-default options encode only what changes
+    the layout revision: dimensionality, fit scope, external fit scope, and an
+    iteration budget that deviates from that lens's recipe default.
+    """
+    if not view:
+        return lens_id
+    dims = int(view.get("dims") or 2)
+    fit_scope = str(view.get("fit_scope") or "library").strip().lower()
+    include_external = bool(view.get("include_external"))
+    recipe = recipe_for("genre_full" if lens_id == "genre_full" else None)
+    n_iter = view.get("tsne_n_iter")
+    early = view.get("tsne_early_exaggeration_iter")
+    parts: list[str] = []
+    if dims != 2:
+        parts.append(f"d{dims}")
+    if fit_scope != "library":
+        parts.append(fit_scope)
+    # External tracks are only fitted when 3-D always fits all or fit_scope=all;
+    # a library-scope 2-D fit is identical whether externals are displayed.
+    if include_external and (dims == 3 or fit_scope != "library"):
+        parts.append("ext")
+    if n_iter is not None and int(n_iter) != recipe.tsne_n_iter:
+        parts.append(f"n{int(n_iter)}")
+    if early is not None and int(early) != recipe.tsne_early_exaggeration_iter:
+        parts.append(f"e{int(early)}")
+    return lens_id if not parts else lens_id + "|" + "|".join(parts)
+
+
 def enqueue_layouts(
     queue: JobQueue,
     lens_ids: Sequence[str],
     *,
     reason: str = "cluster-drained",
+    view: dict[str, Any] | None = None,
+    requeue_terminal: bool = True,
 ) -> int:
-    """Request one layout-prefetch job per lens.
+    """Request one layout-prefetch job per lens (optionally per view variant).
 
     ``(kind, dedupe_key)`` uniqueness collapses repeats, so a burst of drains
     cannot queue a burst of fits; ``requeue_terminal`` revives the completed rows
-    so the next drain re-checks the revision.
+    so the next drain re-checks the revision. *view* carries optional dims /
+    fit scope / external / iteration-budget options so a 3-D or refit view has
+    its own job instead of aliasing the default 2-D lens job.
     """
+    view_payload = dict(view) if view is not None else None
+    items = []
+    for lens_id in lens_ids:
+        payload: dict[str, Any] = {"lens": lens_id, "reason": reason}
+        if view_payload is not None:
+            payload["view"] = view_payload
+        items.append((_layout_view_key(lens_id, view_payload), payload))
     return queue.enqueue_many(
         KIND_LAYOUT,
-        [(lens_id, {"lens": lens_id, "reason": reason}) for lens_id in lens_ids],
+        items,
         priority=300,
-        requeue_terminal=True,
+        requeue_terminal=requeue_terminal,
     )
 
 

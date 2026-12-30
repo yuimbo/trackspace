@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import warnings
 
 import librosa
 import numpy as np
@@ -124,7 +125,16 @@ def _get_processors():
         nn_kw = {}
         if _madmom_fast_enabled():
             nn_kw["nn_files"] = [BEATS_BLSTM[0]]
-        procs = (RNNBeatProcessor(**nn_kw), TempoEstimationProcessor(fps=100))
+        # madmom's model pickles encode ``np.dtype('f4', align=0, copy=1)``.
+        # NumPy 2.4 warns about the non-bool ``align`` positional arg but still
+        # reconstructs the same float32 dtype; keep the warning local to the
+        # unpickling it comes from instead of suppressing it process-wide.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r"dtype\(\): align should be passed.*",
+            )
+            procs = (RNNBeatProcessor(**nn_kw), TempoEstimationProcessor(fps=100))
         _local.processors = procs
     return procs
 

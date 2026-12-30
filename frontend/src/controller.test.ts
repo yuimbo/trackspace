@@ -200,6 +200,13 @@ interface Harness {
   ctrl: Controller;
   canvas: FakeCanvas;
   batch: BatchLike;
+  viewModifiers: {
+    render: ReturnType<typeof vi.fn>;
+    onDismiss: null;
+    onProximityInput: null;
+    onExternalRefit: null;
+    onExternalToggle: null;
+  };
 }
 
 function makeHarness(): Harness {
@@ -217,7 +224,13 @@ function makeHarness(): Harness {
     views.search as unknown as SearchView,
     views.viewModifiers as unknown as ViewModifierView,
   );
-  return { model, ctrl, canvas: views.canvas, batch: views.batch };
+  return {
+    model,
+    ctrl,
+    canvas: views.canvas,
+    batch: views.batch,
+    viewModifiers: views.viewModifiers,
+  };
 }
 
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -266,6 +279,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+describe("Controller tag filter chips", () => {
+  it("shows filter chips only in tags mode, not on the embedding lens", async () => {
+    const h = makeHarness();
+    h.model.filterRanges = { energy: [0.05, 1], glithy: [0.01, 1] };
+    h.model.lensId = "genre_full";
+    h.model.emit("change");
+    const hasFilters = () =>
+      (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[]).some(
+        (m) => m.kind === "filters",
+      );
+    expect(hasFilters()).toBe(false);
+
+    await (h.ctrl as unknown as { embedding: { switchToLens(id: string): Promise<void> } }).embedding.switchToLens("tags");
+    expect(hasFilters()).toBe(true);
+
+    await (h.ctrl as unknown as { embedding: { switchToLens(id: string): Promise<void> } }).embedding.switchToLens("camelot");
+    expect(hasFilters()).toBe(false);
+  });
 });
 
 describe("Controller 3D hotkey routing", () => {
@@ -378,7 +411,7 @@ describe("Controller eval read-only tag-write guard", () => {
 describe("Controller modal hotkey guard", () => {
   it("does not route hotkeys to the map while a modal is open", async () => {
     const modal = document.createElement("div");
-    modal.id = "shortcuts-modal";
+    modal.id = "shortcuts-overlay";
     modal.className = "hidden";
     modal.innerHTML = '<button class="modal-close">×</button>';
     document.body.appendChild(modal);

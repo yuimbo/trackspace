@@ -19,7 +19,8 @@ import {
   applyHotkeyLabels,
   hotkeyKey,
   hotkeyLabel,
-  renderShortcutList,
+  layoutShortcutOverlay,
+  renderShortcutOverlay,
 } from "./hotkeys";
 import { Modal } from "./lib/dom";
 
@@ -65,7 +66,8 @@ const ctrl = new Controller(
 );
 void ctrl.init();
 
-renderShortcutList(document.getElementById("shortcut-list")!);
+const shortcutList = document.getElementById("shortcut-list")!;
+renderShortcutOverlay(shortcutList);
 applyHotkeyLabels();
 
 const searchInput = document.getElementById("search-input") as HTMLInputElement | null;
@@ -73,16 +75,16 @@ if (searchInput) {
   searchInput.placeholder = `Describe the sound…  ${hotkeyLabel("focus-search")}`;
 }
 
-// F1 shortcuts modal: plain Modal wiring so it shares the backdrop/Esc close
-// with the other dialogs and the controller's modal guard sees its visibility.
-const shortcuts = new Modal("shortcuts-modal");
+// F1 shortcuts overlay: the same Modal wiring gives Esc dismissal and makes the
+// controller's modal guard disable map hotkeys while labels are visible.
+const shortcuts = new Modal("shortcuts-overlay");
 const shortcutsEl = shortcuts.el;
 if (shortcutsEl) {
-  const closeShortcuts = () => shortcuts.close();
-  shortcuts.bind(closeShortcuts);
-  shortcutsEl
-    .querySelector<HTMLElement>(".modal-close")
-    ?.addEventListener("click", closeShortcuts);
+  shortcuts.bind(() => shortcuts.close());
+  const layout = () => layoutShortcutOverlay(shortcutList);
+  window.addEventListener("resize", () => {
+    if (shortcuts.isOpen()) layout();
+  });
   const shortcutKey = hotkeyKey("toggle-shortcuts");
   if (shortcutKey) {
     document.addEventListener(
@@ -101,9 +103,7 @@ if (shortcutsEl) {
           shortcuts.close();
         } else {
           shortcuts.open();
-          shortcutsEl
-            .querySelector<HTMLElement>(".modal-close")
-            ?.focus();
+          layout();
         }
       },
       true,

@@ -120,10 +120,13 @@ interface CoverageResponse {
   tracks_with_fingerprint?: number;
   sources?: CoverageSource[];
   generating?: boolean;
+  mert_model_ready?: boolean;
+  mert_error?: string | null;
 }
 
 /** One coverage row: label, job kind to retrigger, done, pending, total. */
 interface CoverageRow {
+  id: string;
   label: string;
   stage: string;
   done: number;
@@ -143,6 +146,7 @@ const SOURCE_STAGE: Record<string, { stage: string; retrigger?: boolean }> = {
   rhythm: { stage: "features" },
   structure: { stage: "structure", retrigger: true },
   maest: { stage: "maest", retrigger: true },
+  mert_l19: { stage: "mert", retrigger: true },
   clap: { stage: "clap", retrigger: true },
   supervised: { stage: "supervise" },
 };
@@ -582,6 +586,7 @@ export class AnalysisCoordinator {
     // cache: a stale failure for a duplicate that is actually analysed is not a gap.
     // The status payload is already one row per source, in display order.
     const rows: CoverageRow[] = (d.sources ?? []).map((s) => ({
+      id: s.id,
       label: s.label,
       stage: SOURCE_STAGE[s.id]?.stage ?? s.id,
       done: s.done,
@@ -600,18 +605,21 @@ export class AnalysisCoordinator {
       );
     const failedTotal = [...failedByStage.values()].reduce((a, b) => a + b, 0);
 
+    const mertDown = d.mert_model_ready === false;
     const summary = document.createElement("div");
     summary.className = "analysis-coverage-summary";
     summary.textContent =
       total > 0
         ? `${fingerprinted} / ${total} fingerprinted${
             failedTotal > 0 ? ` · ${failedTotal} failed` : ""
-          }`
+          }${mertDown ? " · MERT unavailable" : ""}`
         : "No tracks in the library yet.";
     if (failedTotal > 0)
       summary.title =
         "Some tracks could not be analysed (unreadable audio). " +
         "Hover a stage row and press its reload icon to retry.";
+    if (mertDown)
+      summary.title = `MERT model unavailable${d.mert_error ? `: ${d.mert_error}` : ""}`;
     host.replaceChildren(summary);
 
     if (total === 0) return;
@@ -662,9 +670,14 @@ export class AnalysisCoordinator {
       bar.appendChild(fill);
 
       line.append(head, bar);
-      line.title = `${row.done} of ${total} analysed${
-        row.pending > 0 ? `, ${row.pending} pending` : ""
-      }${failed > 0 ? `, ${failed} failed (retrigger to retry)` : ""}`;
+      if (row.id === "mert_l19" && mertDown) {
+        count.classList.add("has-failed");
+        line.title = `MERT model unavailable${d.mert_error ? `: ${d.mert_error}` : ""}`;
+      } else {
+        line.title = `${row.done} of ${total} analysed${
+          row.pending > 0 ? `, ${row.pending} pending` : ""
+        }${failed > 0 ? `, ${failed} failed (retrigger to retry)` : ""}`;
+      }
       host.appendChild(line);
     }
   }
@@ -1040,14 +1053,23 @@ export class AnalysisCoordinator {
    */
   private _genreSourceAvailable(source: string): boolean {
     const m = this.deps.model;
-    if (source === "mert_l19") return m.mertEnabled;
-    if (source === "maest_layer7") return m.genreFullEnabled;
-    // maest_logits and maest share one cache source ("maest").
+    const optional = source === "mert_l19" || source === "maest_layer7";
+    // Before the coverage poll lands, use the capability gates the status
+    // bootstrap learned; normal sources stay optimistic rather than disabled on
+    // a guess.
+    if (m.coverageSources.length === 0) {
+      if (source === "mert_l19") return m.mertEnabled;
+      if (source === "maest_layer7") return m.genreFullEnabled;
+      return true;
+    }
+    // maest_logits and maest share one cache source ("maest"). Coverage is
+    // authoritative for optional stages: their rows are only reported when the
+    // server wires them, so row presence is the stage gate; ordinary sources
+    // also need at least one cached vector before a drag can matter.
     const rowId = source === "maest_logits" ? "maest" : source;
     const row = m.coverageSources.find((s) => s.id === rowId);
-    // No coverage polled yet: stay optimistic rather than disabling on a guess.
-    if (!row) return true;
-    return row.done > 0;
+    if (!row) return !optional;
+    return optional || row.done > 0;
   }
 
   /** Wire the genre Apply / Reset / Defaults actions. */
@@ -1440,6 +1462,10 @@ export class AnalysisCoordinator {
       ] as const) {
         if (typeof d[field] === "number") k[field] = d[field] as number;
       }
+      // A stats event marks the end of a worker batch, where the server has
+      // already cleared that kind's in-flight stage. Drop any stale phase so the
+      // status bar cannot keep showing the last completed step at 100 %.
+      delete k.stage;
       const kinds = Object.values(q.kinds);
       q.outstanding = kinds.reduce((sum, x) => sum + x.outstanding, 0);
       q.total = kinds.reduce((sum, x) => sum + x.total, 0);
@@ -1448,6 +1474,10 @@ export class AnalysisCoordinator {
       this.deps.status.update(m);
       this.deps.scheduleDraw();
       this._syncApplyEnabled();
+      // The Analysis panel's coverage rows come from cached vectors, not queue
+      // counters. Refresh them as each batch lands so the panel tracks the
+      // status bar's progress instead of staying at its last drain snapshot.
+      if (d.kind && d.kind !== "layout") void this.fetchCoverage();
     }) as EventListener);
 
     es.addEventListener("stage_progress", ((e: MessageEvent) => {
@@ -1541,7 +1571,16 @@ export class AnalysisCoordinator {
       }
     }) as EventListener);
 
-    es.addEventListener("drained", (() => {
+    es.addEventListener("drained", ((e: MessageEvent) => {
+      // A background layout prefetch draining is not an analysis run finishing:
+      // stay silent instead of claiming "Analysis complete".
+      let drainedKind: string | undefined;
+      try {
+        drainedKind = (JSON.parse(e.data ?? "{}") as { kind?: string }).kind;
+      } catch {
+        /* malformed event: fall through to the authoritative status check */
+      }
+      if (drainedKind === "layout") return;
       // Workers drain per kind, and every per-track drain queues the next
       // library-wide stage, so only a fully idle queue ends the whole run.
       void this.refreshQueueStatus().then(() => {

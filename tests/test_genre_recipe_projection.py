@@ -1,10 +1,10 @@
 """Opt-in genre_full recipe: layout revision, cache-version, and budget propagation.
 
-The default recipe must stay byte-identical (same revision/cache keys as before
-this slice); the opt-in genre_full recipe must key its own revision/fit on the
-genre block cache generations and its 50/0 openTSNE budget (encoded
-absolutely so a default never aliases a legacy budget), and a user-chosen
-iteration budget must never share a fit with the recipe default.
+The default recipe keys on its sources/weights and recipe version; the opt-in
+genre_full recipe must key its own revision/fit on the genre block cache
+generations and its 250/150 openTSNE budget (encoded absolutely so a default never
+aliases a legacy budget), and a user-chosen iteration budget must never share a
+fit with the recipe default.
 
 Synthetic data only — no models, no inference, no cache writes.
 """
@@ -120,10 +120,10 @@ def test_default_recipe_revision_matches_direct_payload():
 
 def test_default_recipe_tsne_suffix_is_empty():
     recipe = recipe_for(None)
-    assert (recipe.tsne_n_iter, recipe.tsne_early_exaggeration_iter) == (50, 0)
-    assert tsne_iteration_suffix(50, 0, recipe) == ""
+    assert (recipe.tsne_n_iter, recipe.tsne_early_exaggeration_iter) == (250, 150)
+    assert tsne_iteration_suffix(250, 150, recipe) == ""
     # A deviating budget is encoded, so it refits rather than reusing the default.
-    assert tsne_iteration_suffix(250, 150, recipe) == "n250|e150"
+    assert tsne_iteration_suffix(100, 100, recipe) == "n100|e100"
 
 
 # ── genre_full recipe revision ──────────────────────────────
@@ -177,67 +177,67 @@ def test_tsne_budget_deviation_changes_the_layout_revision():
     balanced_proj = parse_projection_params(_Req({"tsne_n_iter": "250", "tsne_early_exaggeration_iter": "150"}))
     # An omitted budget is the recipe default → same revision.
     assert _revision(same_proj) == _revision(default_proj)
-    # Any explicit budget (even 100/100, above the 50/0 default) deviates → a
-    # distinct revision (a different fit).
+    # The default Balanced profile encoded explicitly is still the default.
+    assert _revision(balanced_proj) == _revision(default_proj)
+    # A deviating budget gets its own revision (a different fit).
     assert _revision(fast_proj) != _revision(default_proj)
-    assert _revision(balanced_proj) != _revision(default_proj)
 
 
 def test_tsne_budget_deviation_changes_the_fit_cache_key():
     recipe = recipe_for(None)
-    assert tsne_iteration_suffix(50, 0, recipe) == ""
-    assert "n250" in tsne_iteration_suffix(250, 150, recipe)
+    assert tsne_iteration_suffix(250, 150, recipe) == ""
+    assert "n100" in tsne_iteration_suffix(100, 100, recipe)
     genre = recipe_for("genre_full")
-    # The genre recipe encodes its effective budget *absolutely*, so its 50/0
+    # The genre recipe encodes its effective budget *absolutely*, so its 250/150
     # default never aliases a legacy default fit under a bare key.
-    assert tsne_iteration_suffix(50, 0, genre) == "n50|e0"
-    assert tsne_iteration_suffix(500, 250, genre) == "n500|e250"
-    assert tsne_iteration_suffix(50, 0, genre) != tsne_iteration_suffix(500, 250, genre)
-    # A user override of the genre budget still encodes absolutely.
     assert tsne_iteration_suffix(250, 150, genre) == "n250|e150"
+    assert tsne_iteration_suffix(500, 250, genre) == "n500|e250"
+    assert tsne_iteration_suffix(250, 150, genre) != tsne_iteration_suffix(500, 250, genre)
+    # A user override of the genre budget still encodes absolutely.
+    assert tsne_iteration_suffix(100, 100, genre) == "n100|e100"
 
 
-def test_early_exaggeration_zero_matches_the_default_budget():
-    """``early=0`` is the default now, so it must not fork the revision.
+def test_early_exaggeration_zero_deviates_from_the_default_budget():
+    """``early=0`` is an explicit deviation from the Balanced 150 default.
 
     ``layout_revision_for_projection`` uses explicit ``is None`` checks, so an
-    omitted early budget and an explicit 0 resolve to the same default; a non-zero
-    early budget is still a deviation and gets its own revision.
+    explicit 0 is encoded rather than swallowed as falsy; an explicit 150 remains
+    the recipe default.
     """
     default_proj = parse_projection_params(_Req({}))
     early0_proj = parse_projection_params(_Req({"tsne_early_exaggeration_iter": "0"}))
     assert early0_proj.tsne_early_exaggeration_iter == 0
-    assert early0_proj.tsne_n_iter == 50  # n_iter unchanged by the early override
-    assert _revision(early0_proj) == _revision(default_proj)
-    # A non-zero deviation differs from the default.
-    early150_proj = parse_projection_params(_Req({"tsne_early_exaggeration_iter": "150"}))
-    assert _revision(early150_proj) != _revision(default_proj)
-    assert _revision(early150_proj) == compute_layout_revision(
+    assert early0_proj.tsne_n_iter == 250  # n_iter unchanged by the early override
+    assert _revision(early0_proj) != _revision(default_proj)
+    assert _revision(early0_proj) == compute_layout_revision(
         eligible_paths=eligible_paths_for_projection(
-            _INFOS, _MAPS, early150_proj.sources, early150_proj.required_sources
+            _INFOS, _MAPS, early0_proj.sources, early0_proj.required_sources
         ),
         cache_versions=_CV,
-        weights=early150_proj.source_weights,
-        sources=early150_proj.sources,
-        tsne_early_exaggeration_iter=150,
-        optional_coverage_digest=_coverage(early150_proj),
+        weights=early0_proj.source_weights,
+        sources=early0_proj.sources,
+        tsne_early_exaggeration_iter=0,
+        optional_coverage_digest=_coverage(early0_proj),
     )
+    # The default early budget encoded explicitly matches the omitted default.
+    early150_proj = parse_projection_params(_Req({"tsne_early_exaggeration_iter": "150"}))
+    assert _revision(early150_proj) == _revision(default_proj)
 
 
 def test_genre_full_budget_propagates_to_effective_params():
     proj = parse_projection_params(_Req({"recipe": "genre_full"}), genre_full_enabled=True)
-    # The effective budget the projection runs at is the recipe's 50/0 default.
-    assert proj.tsne_n_iter == 50
-    assert proj.tsne_early_exaggeration_iter == 0
+    # The effective budget the projection runs at is the recipe's 250/150 default.
+    assert proj.tsne_n_iter == 250
+    assert proj.tsne_early_exaggeration_iter == 150
     # The genre recipe encodes its effective budget absolutely, so the default
-    # 50/0 and the gallery 500/250 override never share a revision.
-    assert tsne_iteration_suffix(50, 0, recipe_for("genre_full")) == "n50|e0"
+    # 250/150 and the gallery 500/250 override never share a revision.
+    assert tsne_iteration_suffix(250, 150, recipe_for("genre_full")) == "n250|e150"
     default_proj = parse_projection_params(_Req({}))
     assert _revision(proj) != _revision(default_proj)
 
 
 def test_genre_default_and_gallery_budget_revisions_differ():
-    """The 50/0 default must never read the legacy 500/250 fit/layout: the
+    """The 250/150 default must never read the gallery 500/250 fit/layout: the
     genre recipe encodes its effective budget absolutely, so the two budgets fork
     their layout revisions (and fit keys)."""
     default_genre = parse_projection_params(

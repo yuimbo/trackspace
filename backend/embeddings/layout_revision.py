@@ -66,7 +66,7 @@ def compute_layout_revision(
 
     *recipe_id* and the openTSNE iteration budget are only included when they
     represent an opt-in deviation from the default recipe — the default recipe at
-    its default 50/0 budget omits them, so unrelated recipes keep sharing hashes.
+    its default 250/150 budget omits them, so unrelated recipes keep sharing hashes.
 
     *optional_coverage_digest* is the digest of optional-source presence among the
     eligible tracks (``optional_coverage_digest`` in

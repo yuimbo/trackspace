@@ -93,7 +93,8 @@ def test_fit_tsne_production_defaults_and_3d_bh_pin(monkeypatch):
     assert calls[-1]["exaggeration"] == pytest.approx(
         OPENTSNE_FINAL_EXAGGERATION
     )
-    assert "negative_gradient_method" not in calls[-1]
+    # openTSNE's auto rule is pinned explicitly (<10k -> Barnes-Hut).
+    assert calls[-1]["negative_gradient_method"] == "bh"
 
     calls.clear()
     _emb, coords = pb._fit_tsne(mat, dims=3)
@@ -107,6 +108,42 @@ def test_fit_tsne_production_defaults_and_3d_bh_pin(monkeypatch):
     calls.clear()
     pb._fit_tsne(mat, final_exaggeration=1.0)
     assert calls[-1]["exaggeration"] == pytest.approx(1.0)
+
+
+def test_fit_tsne_pins_opentsne_auto_gradient_threshold(monkeypatch):
+    """The 2-D auto gradient rule is pinned explicitly at openTSNE's 10k cutoff."""
+    import openTSNE
+
+    calls: list[dict] = []
+
+    class _RecordingTSNE:
+        def __init__(self, **kwargs):
+            calls.append(dict(kwargs))
+
+        def fit(self, x, initialization=None):
+            dims = calls[-1]["n_components"]
+            return np.zeros((len(x), dims), dtype=np.float32)
+
+    monkeypatch.setattr(openTSNE, "TSNE", _RecordingTSNE)
+    monkeypatch.setattr(pb, "resolve_fraction_schedule", lambda *a, **k: [])
+
+    for n, expected in ((9_999, "bh"), (10_000, "fft")):
+        calls.clear()
+        mat = np.zeros((n, 4), dtype=np.float32)
+        pb._fit_tsne(mat, n_jobs=1)
+        assert calls[-1]["negative_gradient_method"] == expected
+
+
+def test_fit_tsne_emits_no_opentsne_info_logs(caplog):
+    """Initialization and gradient method are passed explicitly, so openTSNE's
+    misleading per-fit INFO lines stay silent without logger filtering."""
+    import logging
+
+    mat = np.random.RandomState(1).standard_normal((64, 12)).astype(np.float32)
+    with caplog.at_level(logging.INFO, logger="openTSNE.tsne"):
+        _emb, coords = pb._fit_tsne(mat, dims=2, n_jobs=2)
+    assert coords.shape == (64, 2)
+    assert [r for r in caplog.records if r.name.startswith("openTSNE")] == []
 
 
 def test_fit_tsne_tuning_only_changes_the_requested_knobs(monkeypatch):
@@ -143,7 +180,7 @@ def test_fit_tsne_tuning_only_changes_the_requested_knobs(monkeypatch):
     assert all("exaggeration" not in c for c in calls[:-1])
     assert calls[-1]["exaggeration"] == pytest.approx(2.0)
     assert calls[-1]["early_exaggeration"] == 12
-    assert calls[-1]["early_exaggeration_iter"] == 0
+    assert calls[-1]["early_exaggeration_iter"] == 150
     assert calls[0]["early_exaggeration_iter"] == 100
     assert timings and "fit" in timings[-1]
     assert "tsne_final" in timings[-1]
@@ -677,8 +714,8 @@ def _gallery_params():
         features_blend=0.42,
         folder_boost=6.0,
         folder_depth_boost=3.0,
-        tsne_n_iter=50,
-        tsne_early_exaggeration_iter=0,
+        tsne_n_iter=250,
+        tsne_early_exaggeration_iter=150,
     )
 
 
@@ -788,8 +825,8 @@ def test_gallery_writes_paired_2d_3d_on_off(tmp_path):
         "control": "folder_off",
     }
     assert manifest["production"]["recipe"] == "genre_full"
-    assert manifest["production"]["recipe_version"] == b.PROJECTION_RECIPE_VERSION == 10
-    assert manifest["production"]["tsne_n_iter"] == 50
+    assert manifest["production"]["recipe_version"] == b.PROJECTION_RECIPE_VERSION == 11
+    assert manifest["production"]["tsne_n_iter"] == 250
     assert manifest["seed"] == 42
     assert manifest["fit_seed"] == b.FIT_SEED == 42
     # Shared prepare/PCA once per basis mode; fits/alignment once per artifact.

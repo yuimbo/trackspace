@@ -233,8 +233,8 @@ class CaseSpec:
     #: Folder-basis solver: ``none`` / ``full`` / ``centroids`` / ``approx``.
     basis_mode: str = "full"
     #: Recipe final-fit budget, filled from ``ProjectionParams`` before a run.
-    tsne_n_iter: int = 50
-    tsne_early_exaggeration_iter: int = 0
+    tsne_n_iter: int = 250
+    tsne_early_exaggeration_iter: int = 150
 
     def __post_init__(self) -> None:
         if self.basis_mode not in BASIS_MODES:

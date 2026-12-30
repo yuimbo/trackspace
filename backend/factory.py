@@ -132,6 +132,8 @@ class TrackspaceBlueprintDeps:
     structure_version: int
     #: Queue a re-cluster after a path-set change (move/rename/root change).
     on_library_changed: Callable[[], None] | None = None
+    #: Warm the other projection views in the background when a view is loaded.
+    on_view_projected: Callable[[dict[str, Any]], None] | None = None
 
 
 def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
@@ -168,6 +170,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             mert_enabled=deps.mert_enabled,
             rhythm_version=deps.rhythm_version,
             structure_version=deps.structure_version,
+            on_view_projected=deps.on_view_projected,
         )
     )
     app.register_blueprint(
