@@ -16,8 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import numpy as np
 
-from .clap import (
-    CLAP_SR,
+from .allmusiccaps import (
+    ALLMUSIC_SR,
     EMBEDDING_VERSION,
     batch_ensure_embeddings,
     generate_embedding,

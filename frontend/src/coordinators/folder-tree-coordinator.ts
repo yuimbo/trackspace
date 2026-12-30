@@ -58,7 +58,7 @@ interface FolderAction {
 
 /**
  * Tabs of the selected-tracks overlay, in strip order: the classes the current
- * selection is broken down by, plus the async CLAP descriptions of the selection
+ * selection is broken down by, plus the async AllMusicCaps descriptions of the selection
  * centroid. Only class tabs with data are shown; folders and descriptions are
  * always present while anything is selected.
  */
@@ -79,7 +79,7 @@ interface SelectionDescribeState {
   status: "idle" | "loading" | "ready" | "error";
   results: DescribeResult[];
   message: string | null;
-  /** Tracks that contributed a cached CLAP vector. */
+  /** Tracks that contributed a cached AllMusicCaps vector. */
   described: number;
   total: number;
 }
@@ -1230,7 +1230,7 @@ export class FolderTreeCoordinator {
   /**
    * Render the selected-tracks overlay: a tab strip plus the active column.
    * Folders group by folder path, BPMs by rounded tempo, keys by musical key,
-   * clusters by assignment, and Descriptions ranks CLAP phrases against the
+   * clusters by assignment, and Descriptions ranks AllMusicCaps phrases against the
    * selection centroid (lazily, over the sidecar `/api/tracks/describe` POST).
    */
   private _renderSelectionOverlay(): void {
@@ -1265,7 +1265,7 @@ export class FolderTreeCoordinator {
     host.classList.remove("hidden");
   }
 
-  /** Lazily fetch/render top CLAP descriptions of the current selection centroid. */
+  /** Lazily fetch/render top AllMusicCaps descriptions of the current selection centroid. */
   private _renderSelectionDescriptions(host: HTMLElement): void {
     const paths = [...this.deps.model.selected].sort();
     const key = paths.join("\u0000");
@@ -1290,7 +1290,7 @@ export class FolderTreeCoordinator {
     if (state.status === "loading") {
       const note = document.createElement("div");
       note.className = "selection-description-note";
-      note.textContent = "Asking CLAP…";
+      note.textContent = "Asking AllMusicCaps…";
       host.appendChild(note);
       return;
     }
@@ -1306,8 +1306,8 @@ export class FolderTreeCoordinator {
       note.className = "selection-description-note";
       note.textContent =
         state.described === 0
-          ? "No selected tracks have a cached CLAP embedding yet."
-          : "No CLAP match for this selection yet.";
+          ? "No selected tracks have a cached AllMusicCaps embedding yet."
+          : "No AllMusicCaps match for this selection yet.";
       host.appendChild(note);
       return;
     }
@@ -1316,7 +1316,7 @@ export class FolderTreeCoordinator {
     summary.className = "selection-description-summary";
     summary.textContent =
       `${state.described} of ${state.total} tracks` +
-      (state.described < state.total ? " CLAP-indexed" : "");
+      (state.described < state.total ? " AllMusicCaps-indexed" : "");
     host.appendChild(summary);
 
     for (const r of state.results) {

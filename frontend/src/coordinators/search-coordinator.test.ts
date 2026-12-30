@@ -203,12 +203,12 @@ describe("SearchCoordinator", () => {
 
   it("surfaces a fetch failure without touching the selection", async () => {
     const { coord, model, view } = makeHarness(async () => {
-      throw new Error("CLAP model is still loading");
+      throw new Error("AllMusicCaps model is still loading");
     });
     model.selected.add("a.mp3");
     await coord.search("x");
     expect(view.setBusy.mock.calls).toEqual([[true], [false]]);
-    expect(view.showError).toHaveBeenCalledWith("CLAP model is still loading");
+    expect(view.showError).toHaveBeenCalledWith("AllMusicCaps model is still loading");
     expect(view.renderResults).not.toHaveBeenCalled();
     expect([...model.selected]).toEqual(["a.mp3"]);
   });
@@ -321,7 +321,7 @@ describe("SearchCoordinator", () => {
 
   it("keeps metadata matches when semantic ranking fails", async () => {
     const { coord, model, view, viewMods, setField } = makeHarness(async () => {
-      throw new Error("CLAP model is still loading");
+      throw new Error("AllMusicCaps model is still loading");
     });
     model.setAllTracks([
       makeTrack({ path: "a.mp3", title: "Ambient Light" }),
@@ -333,6 +333,6 @@ describe("SearchCoordinator", () => {
     expect(viewMods.stack[0]).toMatchObject({ kind: "search", label: "ambient" });
     const [results, meta] = view.renderResults.mock.calls[0];
     expect(results[0].path).toBe("a.mp3");
-    expect(meta.note).toContain("CLAP model is still loading");
+    expect(meta.note).toContain("AllMusicCaps model is still loading");
   });
 });

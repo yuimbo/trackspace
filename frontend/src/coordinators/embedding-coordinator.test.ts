@@ -161,7 +161,7 @@ const STATUS_OK = {
     { id: "rhythm", label: "Rhythm", done: 1, pending: 0, failed: 0 },
     { id: "structure", label: "Structure", done: 1, pending: 0, failed: 0 },
     { id: "maest", label: "MAEST", done: 1, pending: 0, failed: 0 },
-    { id: "clap", label: "CLAP", done: 1, pending: 0, failed: 0 },
+    { id: "clap", label: "AllMusicCaps", done: 1, pending: 0, failed: 0 },
     { id: "supervised", label: "Supervised", done: 1, pending: 0, failed: 0 },
   ],
 };

@@ -363,8 +363,8 @@ backstop.
 > **Outcome (Dec 2026):** completed offline. Results, limits and the semantic-steering
 > prototype are browsable with inline audio via
 > `python -m backend.experiments.search_eval.demo` (payload built by
-> `backend.experiments.search_eval.build_demo`). AllMusicCaps led the field; fusion was
-> not supported. The original plan below is kept as the hand-off brief.
+> `backend.experiments.search_eval.build_demo`). AllMusicCaps led the field and is
+> now the production model (v6); fusion was not supported. The original plan below is kept as the hand-off brief.
 
 ## Goal
 Evaluate **MuQ-MuLan** (an audio+text model) as a possible replacement for CLAP for

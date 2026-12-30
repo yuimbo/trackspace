@@ -4,14 +4,21 @@ python-dotenv>=1.0
 numpy>=1.24
 torch>=2.0
 torchaudio>=2.0
-transformers>=4.40
+transformers>=4.50,<5.0
 # Imported directly by ``backend/experiments/genre_space/extractors.py``
 # (huggingface_hub.constants.HF_HUB_CACHE); transformers depends on it.
-huggingface-hub
+huggingface-hub>=0.20,<1.0
 librosa>=0.10
 # Imported directly by ``backend/decode_stderr.py`` for the locked native open
 # (libsndfile is not thread-safe on MP3); librosa also depends on it.
 soundfile>=0.13
+
+
+# AllMusicCaps — production audio+text encoder (CC BY-NC-SA 4.0 weights).
+# amclap pins the compatible Lightning/transformers/sentence-transformers stack;
+# the legacy LAION CLAP encoder remains available only to the offline eval toolkit.
+amclap==0.1.0
+sentence-transformers>=5.0,<5.2
 
 # MAEST — primary genre model (519 Discogs style logits + 768-D embedding).
 # Checkpoint auto-downloads to ~/.cache/torch/hub/checkpoints on first use.

@@ -144,12 +144,6 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
   and a tuned all-layer MLP head over the stored 24 layers. Files:
   `backend/embeddings/projection_config.py`, `backend/embeddings/mood.py`,
   `frontend/src/lib/lenses.ts`, `musical-lenses.md`.
-- [ ] **Mood axes after a semantic-model swap.** `mood.py` reuses the calibrated
-  CLAP `AXES` means/stds and is non-orthogonal (axis correlation ~0.66 on the
-  corrected cohort). If the semantic source changes (or a better mood calibration
-  is desired), recalibrate the contrasts and version the mood lens; do not mix
-  coordinates calibrated on two models. Files: `backend/embeddings/mood.py`,
-  `backend/embeddings/clap_describe.py`.
 - [ ] **Prefetch scope — view-driven warming done; presets remain on demand.** A full
   projection request now warms every other built-in lens for the same view options
   (2-D/3-D, fit scope, external flag, iteration budget), see
@@ -294,21 +288,20 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       scrolling over the sidebar instead falls through to the M tap toggle. Move the
       listener to the document (capture) if the gesture should work anywhere.
       Files: `frontend/src/coordinators/canvas-interaction.ts`.
-- [ ] **CLAP description bank is fixed and English-only.** `FACET_BANK`
+- [ ] **AllMusicCaps description bank is fixed and English-only.** `FACET_BANK`
       (`backend/embeddings/clap_describe.py`) is a ~160-phrase curated
       DJ/electronic list, so the Describe tab only surfaces phrases it contains
       and never this library's own vocabulary. A user-extensible bank, or ranking
       the library's tags/cluster names as candidates, would make it reflect the
       collection.
 - [ ] **The semantic axes are hand-authored and reference-calibrated.** `AXES`
-      carries a mean/std/reliability measured on the development library (15 408
-      cached CLAP vectors), so a materially different collection drifts. Re-fit the
-      reference distribution from the live library (cached by CLAP write epoch) when
-      that drift shows. A validation harness — new axes must separate known folder
-      pairs (Techno vs Ambient, …) at |Cohen's d| ≥ 0.5 — would catch a junk axis
-      before it ships, since pole separation alone misleads (`dark <-> bright` has
-      near-identical poles yet d = 2.58).
-- [ ] **Coordinates use the pooled CLAP mean only.** A section-specific concept
+      carries a mean/std/reliability fitted on AllMusicCaps v6 vectors from the
+      499-track / 21-genre evaluation cohort; the wider live library may drift.
+      Re-fit the reference distribution from the live library (cached by
+      AllMusicCaps write epoch) when that shows. A validation harness — new axes
+      must separate known folder pairs (Techno vs Ambient, …) at |Cohen's d| ≥ 0.5
+      — would catch a junk axis before it ships.
+- [ ] **Coordinates use the pooled AllMusicCaps mean only.** A section-specific concept
       (a talking-voice interlude, a breakbeat drop) is averaged away by the
       3-segment mean. Scoring each axis against the per-segment vectors and keeping
       the best, tagged with its section, would surface it — the search route
@@ -551,14 +544,14 @@ done. The detailed, sliced plans for the work below live in `embedding-next-step
   (~99 ms/3-excerpt) plus peak RSS / MPS memory for `maest_layer7` alongside the 24
   `mert_l*` columns (and re-measure the full MERT pass on real batches). Do not mark
   these measurements done until actually taken.
-- [ ] **WS 3 follow-up — AllMusicCaps listening audit and adoption gate.**
-  Offline comparison is complete and browsable with inline audio via
-  `python -m backend.experiments.search_eval.demo`: AllMusicCaps leads CLAP, FIGMA and
-  MuQ-MuLan on short, descriptive and compound queries; equal-weight fusion did not
-  help. Before any production change, use the demo to audition top-five results and
-  preview sections (folder/proxy metrics cannot judge mood/texture/space/voice or
-  preview accuracy), review the CC BY-NC-SA 4.0 license, and plan versioned semantic
-  caching.
+- [ ] **WS 3 follow-up — AllMusicCaps listening audit after the production switch.**
+  Production now uses AllMusicCaps v6 (`backend/embeddings/allmusiccaps.py`); the
+  offline comparison stays browsable with inline audio via
+  `python -m backend.experiments.search_eval.demo` (AllMusicCaps beat CLAP, FIGMA and
+  MuQ-MuLan on short, descriptive and compound queries; fusion did not help). Use the
+  demo to audition top-five results and preview sections (folder/proxy metrics cannot
+  judge mood/texture/space/voice or preview accuracy), and review the CC BY-NC-SA 4.0
+  license before distributing the app.
 - [ ] **WS 6 — Semantic steering follow-up.** Offline AllMusicCaps additive slider
   (`unit(q + alpha * axis_direction)`) is prototyped in
   `backend/experiments/search_eval/steering.py` and browsable in the same demo: alpha
@@ -670,26 +663,22 @@ Baselines and measured conclusions live in `audio_pipeline.md` → *Per-stage th
 
 ### Dependencies
 
-- [ ] **CLAP per-segment backfill.** `clap_segments` / `clap_segment_pos` are blank
-      for pooled rows written before they existed (10 197 pooled vs. 112 with segments on
-      the real library), so the CLAP stage must re-run once (decode-dominated — hours) to
-      fill them. Until it drains, `/api/search` falls back to the pooled mean and hits carry
-      no `section`. This is a schema backlog, not a version purge, so the startup backfill
-      deliberately leaves it alone — press **CLAP** in the Analysis coverage panel to start it.
-- [ ] **Retrain the supervised head after a CLAP backfill.** `EMBEDDING_VERSION` 4
-      (10 s segments; was 3) purges every cached `clap` row on next startup and the
-      queue's startup backfill regenerates it (decode-dominated — hours on the real
-      library). This also clears the old pooled-without-segments rows, so it subsumes
-      the per-segment backfill above. The supervised head consumes the `clap` block
-      (`SUPERVISED_INPUT_WEIGHTS`), so its weights are stale against the new vectors —
-      retrain via *Train* in the Analysis panel's *Folder head* section once the CLAP
-      backfill drains, or its
-      `supervised` block is misleading. (A version purge is now self-healing at startup:
-      see *Startup backfill* in `architecture.md`.)
-- [ ] **`transformers` is installed at 5.3** against a `>=4.40` floor — a major bump.
-      Pin a tested floor and smoke-test the CLAP text/audio paths. (The
-      `larger_clap_music` checkpoint bug reproduces on 4.57.1, so it is a broken
-      conversion, not a 5.x regression.)
+- [ ] **AllMusicCaps v6 backfill and supervised-head retrain.** The production swap
+      (`EMBEDDING_VERSION=6`) purges every cached v5 `clap` row on next startup and
+      the queue's startup backfill regenerates `clap` / `clap_segments` /
+      `clap_segment_pos` with AllMusicCaps (decode-dominated, likely tens of minutes
+      on the real library). Until it drains `/api/search`, Describe and Mood have no
+      current-version vectors. Let it drain, check real-track search/describe/mood,
+      then retrain the head via *Train* in Folder head — it consumes the `clap`
+      block (`SUPERVISED_INPUT_WEIGHTS`) and is stale until retrained. Files:
+      `backend/embeddings/allmusiccaps.py`, `backend/embeddings/clap_describe.py`.
+- [ ] **Rename the legacy `clap` source key and columns to model-neutral names.**
+      Production is AllMusicCaps behind the old `clap` cache source id/columns
+      (`clap_embedding`, `clap_segments`, `clap_segment_pos`) and weight key; a
+      schema/projection migration would remove the naming mismatch. Files:
+      `backend/embeddings/feature_cache.py`,
+      `backend/embeddings/projection_config.py`,
+      `frontend/src/lib/cluster-weights.json`.
 - [ ] **`madmom` is unmaintained** (last release 2020) and already emits
       `pkg_resources` (removal slated) and NumPy 2.4 `align=0` deprecations. It will
       break on a future setuptools/NumPy. Evaluate replacing the tempo/key estimators
@@ -702,10 +691,10 @@ Baselines and measured conclusions live in `audio_pipeline.md` → *Per-stage th
 
 ### Profiling & benchmarks
 
-- [ ] **CLAP `max_batch` sweep.** Measured ~0.14 s/track (~446 tracks/min) at the
-      default `batch_size=8` → 24 segments, so CLAP is *not* decode-dominated and
-      is one of the fastest stages. Low priority; sweep `max_batch` vs MPS memory
-      only if a profile ever puts CLAP near the top.
+- [ ] **AllMusicCaps `max_batch` sweep.** The 499-track evaluation run measured
+      ~31 s for 1497 excerpts (decode-dominated); production defaults to 8 tracks
+      (24 segments) per batch. Low priority; sweep `max_batch` vs MPS memory if a
+      profile puts the stage near the top.
 - [ ] **Purge leftover EffNet cache rows.** `data/audio_features.db` still holds
       `effnet_embedding` / `effnet_version` columns and rows from before the source
       was deleted (~48 MB at 9.5k tracks), and `data/models/discogs-effnet-*.onnx`

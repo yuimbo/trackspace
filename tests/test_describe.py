@@ -277,7 +277,7 @@ def test_describe_without_cached_embedding_is_404():
     c = _client(cache=_FakeCache(rows={}))
     r = c.get("/api/tracks/describe?path=a.mp3")
     assert r.status_code == 404
-    assert "CLAP" in r.get_json()["error"]
+    assert "AllMusicCaps" in r.get_json()["error"]
 
 
 def test_describe_missing_path_is_400():

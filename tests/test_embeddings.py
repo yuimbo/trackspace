@@ -1,4 +1,4 @@
-"""Smoke tests for the audio fingerprint → CLAP embedding pipeline.
+"""Smoke tests for the audio fingerprint → AllMusicCaps embedding pipeline.
 
 Run:  .venv/bin/python -m pytest tests/ -v
   or: .venv/bin/python -m tests.test_embeddings       (standalone)
@@ -27,7 +27,7 @@ def test_fingerprint():
 
 
 def test_audio_segment_loading():
-    from backend.embeddings import _load_audio_segments, CLAP_SR
+    from backend.embeddings import _load_audio_segments, ALLMUSIC_SR
 
     segments, positions, _warn = _load_audio_segments(TEST_TRACK)
     print(f"Segments: count={len(segments)}")
@@ -36,7 +36,7 @@ def test_audio_segment_loading():
     for i, seg in enumerate(segments):
         print(
             f"  segment {i}: shape={seg.shape}, dtype={seg.dtype}, "
-            f"sr={CLAP_SR}, pos={positions[i]:.2f}"
+            f"sr={ALLMUSIC_SR}, pos={positions[i]:.2f}"
         )
         assert seg.ndim == 1
         assert len(seg) > 0
@@ -44,7 +44,7 @@ def test_audio_segment_loading():
         assert 0.0 <= positions[i] <= 1.0
 
 
-def test_clap_embedding():
+def test_allmusiccaps_embedding():
     from backend.embeddings import load_model, generate_embedding
 
     load_model()
@@ -64,6 +64,6 @@ if __name__ == "__main__":
     print("  OK\n")
     test_audio_segment_loading()
     print("  OK\n")
-    test_clap_embedding()
+    test_allmusiccaps_embedding()
     print("  OK\n")
     print("All tests passed.")

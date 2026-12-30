@@ -38,7 +38,7 @@ const STAGE_LABELS: Record<string, string> = {
   structure: "Track structure",
   maest: "MAEST embeddings",
   mert: "MERT embeddings",
-  clap: "CLAP embeddings",
+  clap: "AllMusicCaps embeddings",
   supervise: "Folder supervision",
   cluster: "Clustering",
   layout: "Preparing views",
@@ -95,7 +95,7 @@ export function stageDetail(kind: string, k: QueueKindStatus): string {
  *
  * The running stage is the first (pipeline order) kind with outstanding work; the
  * overall fraction is finished/total across the whole queue, so it moves steadily
- * through features → MAEST → CLAP → supervision → clustering.
+ * through features → MAEST → AllMusicCaps → supervision → clustering.
  */
 export function pipelineProgress(q: QueueStatus | null): PipelineProgress | null {
   if (!q || !q.active) return null;

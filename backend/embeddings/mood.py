@@ -1,4 +1,4 @@
-"""Fixed mood coordinates from the same semantic contrasts as track descriptions."""
+"""Fixed AllMusicCaps mood coordinates from the same semantic contrasts as descriptions."""
 
 from __future__ import annotations
 

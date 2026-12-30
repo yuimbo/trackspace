@@ -1200,7 +1200,7 @@ describe("AnalysisCoordinator panel bindings", () => {
               { id: "maest", label: "MAEST", done: 10, pending: 0, failed: 0 },
               { id: "maest_layer7", label: "MAEST layer-7", done: 10, pending: 0, failed: 0 },
               { id: "rhythm", label: "Rhythm", done: 10, pending: 0, failed: 0 },
-              { id: "clap", label: "CLAP", done: 10, pending: 0, failed: 0 },
+              { id: "clap", label: "AllMusicCaps", done: 10, pending: 0, failed: 0 },
               { id: "supervised", label: "Supervised", done: 10, pending: 0, failed: 0 },
               // No mert_l19 row → MERT is not enabled on this server.
             ],
@@ -1230,7 +1230,7 @@ describe("AnalysisCoordinator panel bindings", () => {
             sources: [
               { id: "maest", label: "MAEST", done: 10, pending: 0, failed: 0 },
               { id: "rhythm", label: "Rhythm", done: 10, pending: 0, failed: 0 },
-              { id: "clap", label: "CLAP", done: 10, pending: 0, failed: 0 },
+              { id: "clap", label: "AllMusicCaps", done: 10, pending: 0, failed: 0 },
               { id: "supervised", label: "Supervised", done: 10, pending: 0, failed: 0 },
               // No mert_l19 row → MERT is not enabled on this server.
             ],
@@ -1263,7 +1263,7 @@ describe("AnalysisCoordinator panel bindings", () => {
             sources: [
               { id: "maest", label: "MAEST", done: 10, pending: 0, failed: 0 },
               { id: "rhythm", label: "Rhythm", done: 0, pending: 10, failed: 0 },
-              { id: "clap", label: "CLAP", done: 10, pending: 0, failed: 0 },
+              { id: "clap", label: "AllMusicCaps", done: 10, pending: 0, failed: 0 },
               { id: "supervised", label: "Supervised", done: 10, pending: 0, failed: 0 },
               { id: "mert_l19", label: "MERT", done: 10, pending: 0, failed: 0 },
             ],
@@ -1456,7 +1456,7 @@ describe("AnalysisCoordinator coverage panel", () => {
       { id: "rhythm", label: "Rhythm", done: 7, pending: 3, failed: 0 },
       { id: "structure", label: "Structure", done: 6, pending: 4, failed: 0 },
       { id: "maest", label: "MAEST", done: 9, pending: 1, failed: 0 },
-      { id: "clap", label: "CLAP", done: 5, pending: 5, failed: 0 },
+      { id: "clap", label: "AllMusicCaps", done: 5, pending: 5, failed: 0 },
       { id: "supervised", label: "Supervised", done: 0, pending: 10, failed: 0 },
     ],
   };
@@ -1477,7 +1477,7 @@ describe("AnalysisCoordinator coverage panel", () => {
       "Rhythm",
       "Structure",
       "MAEST",
-      "CLAP",
+      "AllMusicCaps",
       "Supervised",
     ]);
     const structure = rows[2];
@@ -1561,7 +1561,7 @@ describe("AnalysisCoordinator coverage panel", () => {
     const rows = [...document.querySelectorAll(".analysis-coverage-row")];
     const hasIcon = (r: Element) =>
       Boolean(r.querySelector(".analysis-coverage-rerun"));
-    // Audio features / Structure / MAEST / CLAP own a stage; Rhythm shares
+    // Audio features / Structure / MAEST / AllMusicCaps own a stage; Rhythm shares
     // features, Supervised is library-wide.
     expect(rows.map(hasIcon)).toEqual([true, false, true, true, true, false]);
   });

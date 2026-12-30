@@ -70,7 +70,7 @@ def create_api_imprint_blueprint(
                     {
                         "ok": False,
                         "error": (
-                            "CLAP is disabled on this server, so the folder head "
+                            "AllMusicCaps is disabled on this server, so the folder head "
                             "cannot place tracks."
                         ),
                     }

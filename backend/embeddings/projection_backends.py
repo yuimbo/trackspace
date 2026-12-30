@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .clap import inference_lock as _inference_lock
+from .allmusiccaps import inference_lock as _inference_lock
 from .linalg_utils import apply_procrustes, procrustes, svd_singular
 from .multilevel_tsne import (
     fit_multilevel,

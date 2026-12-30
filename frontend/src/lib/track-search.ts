@@ -1,9 +1,9 @@
 // ─── Metadata text search ────────────────────────────────────
 //
-// Cmd+F is hybrid: semantic CLAP ranking from `/api/search` plus local text
+// Cmd+F is hybrid: semantic AllMusicCaps ranking from `/api/search` plus local text
 // matching over the library's metadata (title, artist, filename, folder, and
 // custom tag names). The metadata is already loaded in the model, so matching
-// is instant, covers tracks without CLAP embeddings, and needs no server work.
+// is instant, covers tracks without AllMusicCaps embeddings, and needs no server work.
 //
 // Matching is forgiving but predictable: diacritics are folded, common
 // lookalike/ligature characters transliterated, punctuation and separators

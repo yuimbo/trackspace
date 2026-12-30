@@ -96,7 +96,7 @@ def _clap_job(job_id: int = 1) -> Job:
 
 def test_clap_kind_is_registered_and_labelled():
     assert KIND_CLAP in JOB_KINDS
-    assert kind_label(KIND_CLAP) == "CLAP analysis"
+    assert kind_label(KIND_CLAP) == "AllMusicCaps analysis"
 
 
 # ── handler ──────────────────────────────────────────────────
@@ -223,19 +223,13 @@ def test_enqueue_maest_does_not_queue_clap(tmp_path):
     assert KIND_CLAP not in queued
 
 
-def test_clap_checkpoint_is_not_the_degenerate_music_conversion():
-    """Guard against reverting to the broken ``larger_clap_music`` conversion.
+def test_production_semantic_model_is_allmusiccaps():
+    """Guard the production swap and its independent cache generation."""
+    from backend.embeddings import allmusiccaps
 
-    Its text and audio towers both collapse to near-constant vectors, making both
-    semantic weighting and text search inert (HF discussion #2 on that repo, open
-    since Dec 2023). ``larger_clap_music_and_speech`` is the working music
-    checkpoint; switching back must bump ``EMBEDDING_VERSION`` in lockstep.
-    """
-    from backend.embeddings import clap
-
-    assert clap.CLAP_MODEL_ID == "laion/larger_clap_music_and_speech"
-    assert clap.CLAP_MODEL_ID != "laion/larger_clap_music"
-    assert clap.EMBEDDING_VERSION >= 4
-    # The decoded segment must fit the processor's fixed 10 s window, otherwise
-    # the processor random-crops it (non-deterministic embeddings).
-    assert clap.SEGMENT_SECONDS == 10
+    assert allmusiccaps.ALLMUSIC_MODEL_ID == "mtg-upf/allmusiccaps_all_layers"
+    assert len(allmusiccaps.ALLMUSIC_REVISION) == 40
+    assert allmusiccaps.EMBEDDING_VERSION >= 6
+    assert allmusiccaps.SEGMENT_SECONDS == 10
+    assert allmusiccaps.ALLMUSIC_SR == 24000
+    assert allmusiccaps.EMBEDDING_DIM == 512

@@ -14,7 +14,7 @@ import logging
 
 import numpy as np
 
-from .clap import generate_text_embeddings
+from .allmusiccaps import generate_text_embeddings
 from .layout_revision import FOLDER_SEMANTIC_BASIS_VERSION
 from .linalg_utils import svd_singular
 

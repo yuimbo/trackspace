@@ -241,7 +241,7 @@ def _load_mert(device: str, revision: str | None, allow_download: bool, trust_re
         )
     from transformers import AutoFeatureExtractor, AutoModel
     from backend.embeddings.mert import restore_rotary_embedding
-    from backend.embeddings.clap import inference_lock
+    from backend.embeddings.allmusiccaps import inference_lock
 
     kw = dict(revision=revision, trust_remote_code=trust_remote_code, local_files_only=not allow_download)
     extractor = AutoFeatureExtractor.from_pretrained(MERT_REPO, **kw)
@@ -321,7 +321,7 @@ def _maest_track(model, mel, device, path, windows):
     target = int(MAEST_WINDOW_SECONDS * MAEST_SR)
     batch = np.stack([_pad_or_trim(a, target) for a in audios]).astype(np.float32)
     import torch
-    from backend.embeddings.clap import inference_lock
+    from backend.embeddings.allmusiccaps import inference_lock
 
     t1 = time.monotonic()
     try:
@@ -359,7 +359,7 @@ def _mert_track(model, extractor, device, path, windows):
     if err:
         return None, err, decode_s, 0.0
     import torch
-    from backend.embeddings.clap import inference_lock
+    from backend.embeddings.allmusiccaps import inference_lock
 
     t1 = time.monotonic()
     try:

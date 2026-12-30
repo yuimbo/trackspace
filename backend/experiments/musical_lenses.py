@@ -1,7 +1,7 @@
 """Read-only check of corrected MERT neighbourhoods against musical proxies.
 
 Run with ``python -m backend.experiments.musical_lenses data/genre-space/rotary-v4``
-using the local CLAP snapshot. Results are descriptor agreement, not human labels.
+using the local AllMusicCaps snapshot. Results are descriptor agreement, not human labels.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def load_corrected(root: Path):
 
 
 def read_cache(path: Path, tracks):
-    from backend.embeddings.clap import EMBEDDING_VERSION
+    from backend.embeddings.allmusiccaps import EMBEDDING_VERSION
     from backend.embeddings.librosa_audio_features import FEATURES_VERSION
     from backend.embeddings.rhythm_features import RHYTHM_VERSION
 
@@ -73,21 +73,13 @@ def read_cache(path: Path, tracks):
 
 
 def local_directions():
-    # A single four-prompt forward on CPU. Do not fetch models or dispatch GPU work.
-    import torch
-    from transformers import ClapModel, ClapProcessor
+    # One batched text forward. The model is already staged in the HF cache.
+    from backend.embeddings import allmusiccaps
 
-    from backend.embeddings.clap import CLAP_MODEL_ID, _extract_tensor
-
-    processor = ClapProcessor.from_pretrained(CLAP_MODEL_ID, local_files_only=True)
-    model = ClapModel.from_pretrained(CLAP_MODEL_ID, local_files_only=True).eval()
-
-    def encode(texts):
-        with torch.inference_mode():
-            inputs = processor(text=texts, padding=True, return_tensors="pt")
-            return _extract_tensor(model.get_text_features(**inputs)).numpy()
-
-    return AxisDirections(MOOD_AXES).directions(encode)
+    allmusiccaps.load_model()
+    if not allmusiccaps.is_model_ready():
+        raise RuntimeError(allmusiccaps.load_error() or "AllMusicCaps model unavailable")
+    return AxisDirections(MOOD_AXES).directions(allmusiccaps.generate_text_embeddings)
 
 
 def score(neighbours, proxies, dev, held, k=5):

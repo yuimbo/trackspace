@@ -9,7 +9,7 @@ clustering, plus the durable job queue that runs it. System shape lives in
 ## Overview
 
 Trackspace supports content-based audio similarity via **chromaprint** fingerprinting
-and several embedding models (**CLAP**, **MAEST**, **rhythm**, **librosa
+and several embedding models (**AllMusicCaps**, **MAEST**, **rhythm**, **librosa
 audio features**). Expensive analysis runs through a durable SQLite-backed job queue.
 
 ```
@@ -17,7 +17,7 @@ scan      → ID3 tags + Chromaprint fingerprint
 features  → classical 6-D + rhythm 14-D
 structure → intro/drop/break timestamps (loudness envelope, no model)
 maest     → MAEST embedding + 519 style logits + per-excerpt vectors
-clap      → CLAP audio embedding (the column span text directions project onto)
+clap      → AllMusicCaps audio embedding (the column span text directions project onto)
 supervise → folder-supervised 128-D projection head over the cached vectors
 cluster   → weighted blocks → PCA → cosine kNN → multi-resolution Leiden
 layout    → warm the per-lens 2-D projections (background, after cluster)
@@ -76,7 +76,7 @@ serialised. `tests/test_decode_stderr.py` pins the contract.
 **Probe and duration costs.** `_probe_long_track_decode` reads a short opening window
 (`PROBE_SECONDS = 2`) to detect a truncated start instead of a discarded whole-segment
 decode, and `librosa_get_duration` memoises its result per `(path, mtime, size)` so the
-features/rhythm/CLAP/MAEST/MERT/structure stages do not each pay the native probe open.
+features/rhythm/AllMusicCaps/MAEST/MERT/structure stages do not each pay the native probe open.
 
 **Whole-track reads can fail on valid MP3s.** libsndfile's *full* read can raise
 ("Unspecified internal error") on an MP3 whose container metadata lies about the frame
@@ -96,7 +96,7 @@ worker thread per stage, so decode that was serial by construction now overlaps.
 | Cache | File | Key | Stores |
 |-------|------|-----|--------|
 | `TrackCache` | `data/track_cache.db` | `(path, mtime)` | ID3 tags, metadata, chromaprint fingerprint hash |
-| `FeatureCache` | `data/audio_features.db` | `fingerprint` (SHA-256 of chromaprint) | one row per source: CLAP/MAEST/rhythm/features vectors + version |
+| `FeatureCache` | `data/audio_features.db` | `fingerprint` (SHA-256 of chromaprint) | one row per source: AllMusicCaps/MAEST/rhythm/features vectors + version |
 
 The split means identical audio content (same recording, different filenames) shares one
 embedding entry. `TrackCache` still invalidates on mtime change; `FeatureCache` is
@@ -118,7 +118,7 @@ only itself) and is part of `layout_revision`.
 | MAEST logits | `backend/embeddings/maest.py` | 519 | `discogs-maest-30s-pw-129e-519l` (primary genre signal) |
 | MAEST embedding | `backend/embeddings/maest.py` | 768 | same model pass |
 | Rhythm | `backend/embeddings/rhythm_features.py` | 14 | `librosa` DSP |
-| CLAP | `backend/embeddings/clap.py` | 512 | `laion/larger_clap_music_and_speech` (HuggingFace) |
+| AllMusicCaps | `backend/embeddings/allmusiccaps.py` | 512 | `mtg-upf/allmusiccaps_all_layers` (HuggingFace; legacy `clap.py` is eval-only) |
 | Audio features | `backend/embeddings/feature_encoding.py` | 6 | perceptual re-encoding of `librosa_audio_features` (Camelot + tempo spiral) |
 | Supervised | `backend/embeddings/supervised.py` | 128 | folder-labelled projection head over the cached blocks (no encoder) |
 
@@ -130,7 +130,7 @@ is absent from `FROZEN_SOURCES` and from the source-weight sliders.
 
 | Source | Version constant | Cache columns | Storage |
 |--------|-----------------|---------------|---------|
-| CLAP | `EMBEDDING_VERSION` (`embeddings/clap.py`) | `clap_embedding` + `clap_segments` + `clap_segment_pos`, `version` | float16 (embedding/segments) |
+| AllMusicCaps | `EMBEDDING_VERSION` (`embeddings/allmusiccaps.py`) | `clap_embedding` + `clap_segments` + `clap_segment_pos`, `version` (legacy column names) | float16 (embedding/segments) |
 | Audio features | `FEATURES_VERSION` (`embeddings/librosa_audio_features.py`) | `features`, `features_version` | float32 |
 | MAEST | `MAEST_VERSION` (`embeddings/maest.py`) | `maest_embedding` + `maest_logits` + `maest_excerpts` + `maest_excerpts_logits`, `maest_version` | float32 |
 | MAEST layer-7 | `MAEST_LAYER7_VERSION` (`embeddings/maest.py`) | `maest_layer7` + `maest_excerpts_layer7`, `maest_layer7_version` | float16 |
@@ -262,100 +262,61 @@ adds ~3.1 s lazy import of encoder version constants (torch/transformers).
 
 ---
 
-## CLAP embeddings (`backend/embeddings/clap.py`)
+## AllMusicCaps embeddings (`backend/embeddings/allmusiccaps.py`)
 
-- Model: `laion/larger_clap_music_and_speech` loaded in a background thread at server startup
-  (does not block Flask from accepting requests).
-- **Inference lock:** `clap.inference_lock` is the single process-wide accelerator
-  lock. It serialises every forward pass that touches MPS/CUDA: CLAP audio, CLAP
-  text, MAEST's transformer (which imports the same lock rather than defining its
-  own), and mlx-vis (`UMAP` / `TSNE`) on Apple Metal. MPS/CUDA are not safe for
-  concurrent dispatches from multiple threads; without one shared lock, a CLAP worker
-  and the MAEST worker dispatching to MPS at the same time, or a Flask request
-  running semantic-weighting text inference while a worker produces audio
-  embeddings, would crash or hang (IOGPU `commit command buffer with uncommitted
-  encoder` assertions). Only the device transfer and forward run under the lock; the
-  CLAP processor (CPU feature extraction) is built before acquiring it.
-- **Rule for new GPU code paths:** If a path dispatches work to MPS/Metal/CUDA
-  from request threads, either (1) guard it with `clap.inference_lock`, or
-  (2) prove the backend is thread-safe under mixed-framework load before
-  allowing concurrent execution. Do not define a second lock.
-- **Rule for env-toggle tests:** Backend enable flags are cached lazily; after
-  changing `TRACKSPACE_CUML` / `TRACKSPACE_MLX_VIS` in tests, call
-  `reset_projection_backend_cache()` before running a projection.
-- Uses MPS (Apple Silicon), CUDA, or CPU — whichever is available.
-- Audio is loaded via librosa at 48 kHz.  Three 10 s segments (at 20 %/50 %/80 %
-  through the file) are embedded independently and averaged for robustness.
-  Short tracks (≤ 15 s) use the whole file as a single segment. The 10 s segment
-  matches the processor's `max_length_s=10` / `nb_max_samples=480000` window, so
-  no audio is discarded by truncation and embeddings are deterministic.
-- **Per-segment vectors are cached too.** `analyze_batch_segments` returns each
-  segment's vector and its centre fraction; `make_clap_handler` stores them as the
-  `clap_segments` / `clap_segment_pos` blobs (sharing the CLAP `version` column)
-  alongside the pooled mean. CLAP already stores every segment, so the
-  per-excerpt storage change needs no CLAP version bump. Text search ranks against them so a hit auditions the
-  best-matching section (see *Text search* below). `analyze_batch` remains the
-  mean-pooled view for layout/clustering. A pooled row without segments is
-  re-queued once to backfill them.
+- Model: `mtg-upf/allmusiccaps_all_layers` @ pinned revision
+  `57d0a28c37cffd715ce2419f9768eb496d702b7e`, loaded in a background thread at
+  server startup (does not block Flask from accepting requests). Weights are
+  CC BY-NC-SA 4.0; runtime dependencies are `amclap==0.1.0` +
+  `sentence-transformers>=5.0,<5.2` + `transformers>=4.50,<5.0`.
+- The former LAION CLAP implementation (`backend/embeddings/clap.py`, v5) is kept
+  **only as the offline evaluation baseline** for
+  `backend.experiments.search_eval.extract clap`; production code and the worker
+  import `allmusiccaps`.
+- **Inference lock:** `allmusiccaps.inference_lock` is the single process-wide
+  accelerator lock. It serialises every forward pass that touches MPS/CUDA:
+  AllMusicCaps audio, text, MAEST's transformer, MERT and mlx-vis on Apple Metal.
+  Only device transfers and forwards run under the lock. If a path dispatches work
+  to MPS/Metal/CUDA from request threads, guard it with this exact lock or prove
+  thread safety; do not define a second lock.
+- **Audio:** 24 kHz, three 10 s segments at 20 % / 50 % / 80 % through the file,
+  decoded with `load_resilient_audio_segments_with_positions` and padded/trimmed to
+  exactly 240000 samples per segment. Each segment embedding is L2-normalised; the
+  pooled track vector is the mean of its three segments. Per-segment vectors and
+  centre fractions are cached as `clap_segments` / `clap_segment_pos` (legacy
+  column names) and text search ranks against them so a hit auditions the best
+  excerpt. A pooled row without segments is re-queued once.
 - **The queue stage.** `KIND_CLAP` (`backend/jobs/kinds.py`) drains one job per
-  track through `make_clap_handler`. `clap.analyze_batch` decodes per track on the
-  worker thread, then runs one forward pass per batch of segments (the feature
-  extractor pads each segment independently, so variable-length segments batch
-  safely) — one `inference_lock` acquisition per batch instead of one per segment.
-  **10 s segments (v4)** match the processor's `max_length_s=10` window, so nothing is
-  random-cropped (`truncation="rand_trunc"` is a no-op on an exact-length clip:
-  repeated processor calls differ by 0.0, vs 29.2 on the old 15 s clip). Embedding
-  repeat max-abs-diff is ~5e-4 (MPS)/~2e-3 (CPU) from float reduction order, not
-  cropping. Measured on a 24-track GENRES sample, `profile_pipeline.py --stages clap
-  --clap-batch 4` (best of 2–3 repeats): **0.115 → 0.099 s/track (521 → 604
-  tracks/min, −14% / +16%)**; an interleaved same-process A/B (6 alternating runs,
-  batch 4) gave **2.611 → 2.234 s / 24 tracks (−14.4%, +16.8%)**.
-  Progress is streamed via the queue's SSE feed (`/api/jobs/stream`), so tracks
-  appear incrementally. The frontend sends `priority_paths` so tracks currently
-  visible on screen are processed first. A CLAP drain triggers a re-cluster, so the
-  map and clusters pick up the new block without a manual rebuild.
-- **The block is load-bearing.** The audio embedding is not just a low-weight
-  texture signal: it is the column span that `layout`'s semantic weighting projects
-  tag/folder-name text directions onto. With no cached CLAP rows, the block is absent
-  and tag-based weighting is silently inert. `--no-clap` therefore skips the stage
-  entirely (the enqueue filter and worker gate both key off it) rather than queueing
-  jobs behind a model that will never load.
+  track through `make_clap_handler`; its human label is "AllMusicCaps analysis".
+  The handler calls `allmusiccaps.analyze_batch_segments` (one batched forward per
+  chunk inside `inference_lock`) and writes the three cache rows in one transaction.
+  A drain triggers a re-cluster like any per-track stage.
+- **The block is load-bearing.** Its 512-D block is the column span semantic
+  weighting projects tag/folder text directions onto. With no cached AllMusicCaps
+  rows, the block is absent and tag-based weighting is silently inert. `--no-clap`
+  retains its legacy flag name but skips the AllMusicCaps stage/model.
 
 ### Embedding versioning
 
-`EMBEDDING_VERSION` (int) in `backend/embeddings/clap.py` encodes the current CLAP
-embedding strategy. All `FeatureCache` reads filter by version, so bumping the
-constant auto-invalidates stale entries. Old-version rows are purged on server startup.
+`EMBEDDING_VERSION` (int) in `backend/embeddings/allmusiccaps.py` encodes the
+current semantic embedding source. All `FeatureCache` reads filter by version, so
+bumping the constant auto-invalidates stale entries; old-version rows are purged on
+server startup and the startup backfill queues their replacement.
 
 | Version | Strategy |
 |---------|----------|
-| 0 | Legacy (pre-versioning) |
-| 1 | Single 30 s middle-of-track chunk |
-| 2 | Multi-segment: 3 × 15 s at 20 %/50 %/80 %, averaged |
-| 3 | Model switched `laion/larger_clap_music` → `laion/larger_clap_music_and_speech` (see below) |
-| 4 | Segments 15 s → 10 s, matching the processor's 10 s window (no `rand_trunc` crop; deterministic) |
-| 5 | Store `clap_embedding` / `clap_segments` blobs as float16 (decoded to float32 on read) |
+| 0–5 | Historical LAION CLAP generations (`backend/embeddings/clap.py`; eval baseline only) |
+| 6 | **Production AllMusicCaps** (`mtg-upf/allmusiccaps_all_layers`, 24 kHz / 3 × 10 s); purges every cached v5 `clap` row on next startup and queues AllMusicCaps backfill |
 
-When changing how embeddings are produced (model, chunk strategy, post-processing),
-bump `EMBEDDING_VERSION` and add a row to the table above.
-
-**The `laion/larger_clap_music` HF checkpoint is broken — do not use it.** Its
-converted weights are degenerate: both towers collapse to near-constant vectors
-(text-vs-text cosine ≈ 0.999, audio-vs-audio ≈ 0.95–0.996, text-vs-audio ≈ 0.00), so
-the canonical HF pipeline returns a uniform softmax (0.0834 across 12 labels on a techno
-track; white noise, silence and a sine tone give *identical* outputs). Reproduced on CPU and
-MPS and under transformers 4.57.1 and 5.3.0, with exact weight loading and no missing
-checkpoint keys — it is the checkpoint, not our decode or the transformers version (HF
-discussion #2 on that repo, open since Dec 2023). `laion/larger_clap_music_and_speech` is the
-music-trained conversion that works (real-track check: a techno track ranks "techno" 0.59 over
-"deep house" 0.36; a deep-house track ranks "deep house" 0.55). Switching it invalidated
-every cached `clap` row (`EMBEDDING_VERSION` 2 → 3), so a one-off CLAP re-analysis is
-required; the supervised head also consumes the `clap` block and should be retrained afterwards.
+The persisted source key/columns remain `clap` / `clap_embedding` /
+`clap_segments` / `clap_segment_pos` for schema compatibility; model identity is
+carried by the version constant. Retrain the `supervised` head after the v6
+backfill drains because it consumes the semantic block.
 
 ### Text search (`backend/routes/api_search.py`)
 
-`GET /api/search?q=…&limit=50` encodes the query with CLAP's text tower and ranks
-the cached per-segment CLAP audio vectors by cosine similarity — the retrieval use of
+`GET /api/search?q=…&limit=50` encodes the query with AllMusicCaps' text tower and ranks
+the cached per-segment AllMusicCaps audio vectors by cosine similarity — the retrieval use of
 the same text encoder that semantic weighting already projects tag/folder names with.
 Each track scores on its **best-matching segment** and the hit carries that segment's
 centre as a `section` fraction, so the hover preview auditions the part that actually
@@ -363,7 +324,7 @@ matched the query rather than the track's drop. Tracks analysed before per-segme
 vectors existed fall back to the pooled mean (no `section`). It is **read-only over
 `FeatureCache`** (no encoder re-runs over the library) and returns the top-N hits plus
 `searched` / `total_tracks` coverage counts. The text forward pass runs on the request
-thread under `clap.inference_lock`, exactly like semantic weighting during a projection
+thread under `allmusiccaps.inference_lock`, exactly like semantic weighting during a projection
 request. The frontend merges these semantic hits with local metadata text matching
 (`frontend/src/lib/track-search.ts`: normalised title/artist/filename/folder/tag-name
 substrings), turns the combined hits into the canvas selection and map highlight, and
@@ -401,9 +362,9 @@ The client has every track's 2-D map position, so it splats the sample into the
 local-density view, not a calibrated similarity contour (t-SNE preserves only local
 neighbourhoods).
 
-Retrieval quality depends on the CLAP checkpoint above — with the working
-`larger_clap_music_and_speech` conversion the query ranking is meaningful; with the
-old `larger_clap_music` conversion it was query-insensitive.
+Retrieval quality is measured in `backend/experiments/search_eval/` (the local demo
+page): AllMusicCaps led CLAP, FIGMA and MuQ-MuLan on the 499-track benchmark and is
+the production source.
 
 ---
 
@@ -520,7 +481,7 @@ frontend opens on the Genre map, layer-7 is captured single-pass, and MERT runs 
 independent worker (see README → *Genre lens & Genre-full rebuild*). MERT stays gated:
 it needs `--trust-remote-code` (the CC-BY-NC licence is accepted by default for this
 personal project) and its weights are fetched only with `--allow-download`; the wiring
-deployed no new encoder weights and ran no MERT inference. CLAP/rhythm live outside this
+deployed no new encoder weights and ran no MERT inference. AllMusicCaps/rhythm live outside this
 isolated genre experiment and are unaffected. The plan that adopted it is
 `embedding-next-steps.md` → *WS 1*. Source
 analysis files:
@@ -1510,7 +1471,7 @@ scan      → ID3 tags + Chromaprint fingerprint   (CPU, batch 8)
 features  → classical 6-D + rhythm 14-D          (CPU, N processes, batch = N)
 structure → intro/drop/break timestamps          (CPU, N threads, batch = N)
 maest     → MAEST embedding + 519 style logits   (GPU, batch 4, gated on model)
-clap      → CLAP audio embedding                 (GPU, batch 8, gated on model)
+clap      → AllMusicCaps audio embedding          (GPU, batch 8, gated on model)
 supervise → folder-supervised projection head    (CPU, singleton, whole-library)
 cluster   → kNN graph + multi-resolution Leiden  (whole-library singleton)
 layout    → warm each lens/view projection      (CPU/GPU, one job per view)
@@ -1520,7 +1481,7 @@ Names live in `backend/jobs/kinds.py` so enqueuers, workers, and routes cannot
 drift apart.
 
 `clap` sits after `maest` so the primary genre signal lands first and the map
-renders while the CLAP backfill continues; its drain triggers a re-cluster like any
+renders while the AllMusicCaps backfill continues; its drain triggers a re-cluster like any
 other per-track stage. (CLAP is not the long pole: measured ~0.14 s/track, one of the
 fastest stages — see *Per-stage throughput*.)
 

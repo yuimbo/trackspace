@@ -445,13 +445,13 @@ describe("InspectCoordinator", () => {
   });
 
   it("surfaces the Describe error and clears the results", async () => {
-    const h = makeHarness({ ok: true, results: [] }, { ok: false, error: "No cached CLAP embedding" });
+    const h = makeHarness({ ok: true, results: [] }, { ok: false, error: "No cached AllMusicCaps embedding" });
     await h.coord.action("show-describe", "a.mp3");
     expect(lastInspect(h.view)).toMatchObject({
       describe: {
         path: "a.mp3",
         busy: false,
-        message: "No cached CLAP embedding",
+        message: "No cached AllMusicCaps embedding",
         results: [],
       },
     });

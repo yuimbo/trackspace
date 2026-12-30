@@ -1090,7 +1090,7 @@ export class EmbeddingCoordinator {
         return;
       }
 
-      // Only a lens that needs MAEST waits on the MAEST model: a CLAP/rhythm
+      // Only a lens that needs MAEST waits on the MAEST model: a AllMusicCaps/rhythm
       // lens must still render on a server where MAEST is loading or disabled —
       // blocking on it left the canvas stuck on "loading models…" forever.
       const waitSources = status.required_sources ?? lensWaitSources(lens);
@@ -1411,7 +1411,7 @@ export class EmbeddingCoordinator {
   /** Fetch PCA positions during ongoing generation, animating the transition.
    *
    *  Context (semantic weighting) is intentionally skipped: PCA is a quick
-   *  preview and the CLAP model is busy with audio inference on the generation
+   *  preview and the AllMusicCaps model is busy with audio inference on the generation
    *  thread — concurrent text inference can fail on MPS / CUDA.
    */
   private async _fetchProjectionIncremental(): Promise<void> {

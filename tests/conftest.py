@@ -55,7 +55,7 @@ def build_layout_cache(tmp_path, n, seed=0):
     """``FeatureCache`` plus ``infos`` for *n* synthetic four-source tracks."""
     import numpy as np
 
-    from backend.embeddings.clap import EMBEDDING_VERSION
+    from backend.embeddings.allmusiccaps import EMBEDDING_VERSION
     from backend.embeddings.feature_cache import FeatureCache
     from backend.embeddings.maest import MAEST_VERSION
     from backend.embeddings.rhythm_features import RHYTHM_VERSION

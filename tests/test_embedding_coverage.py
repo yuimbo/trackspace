@@ -27,7 +27,7 @@ def test_coverage_payload_lists_sources_in_display_order():
         "clap",
         "supervised",
     ]
-    assert _source(p, "clap")["label"] == "CLAP"
+    assert _source(p, "clap")["label"] == "AllMusicCaps"
 
 
 def test_coverage_genre_full_rows_gated_by_enablement():

@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 
 from backend.cache import TrackCache
-from backend.embeddings import clap
+from backend.embeddings import allmusiccaps as clap
 from backend.embeddings.feature_cache import (
     LIBRARY_MEMORY_BYTES,
     LIBRARY_MEMORY_ENTRIES,

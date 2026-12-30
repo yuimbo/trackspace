@@ -1,7 +1,7 @@
-"""Zero-shot text descriptions and semantic coordinates for a track in CLAP's space.
+"""Zero-shot text descriptions and semantic coordinates in AllMusicCaps space.
 
-CLAP has no text decoder, so it cannot *generate* a caption token by token. Two
-readings are produced instead, both from the same cached CLAP audio embedding:
+The text-audio encoder has no text decoder, so it cannot *generate* a caption token
+by token. Two readings are produced instead, both from the same cached embedding:
 
 * **Descriptions** — zero-shot retrieval: encode a flat bank of DJ/electronic phrases
   with the text tower and rank them by cosine to the track. The result is the bank
@@ -12,8 +12,8 @@ readings are produced instead, both from the same cached CLAP audio embedding:
   "where in this collection" (a percentile and a leaning pole), not an absolute
   cosine that would top out on whichever axis is loudest for the whole library.
 
-The reference mean/std/reliability per axis were measured on the development library
-(15 408 cached CLAP vectors). ``reliability`` is |Cohen's d| of the best folder-genre
+The reference mean/std/reliability per axis are calibrated on AllMusicCaps v6
+embeddings (see the parity/calibration note below). ``reliability`` is |Cohen's d| of the best folder-genre
 contrast the axis separates; it weights the axis, because pole separation alone
 misleads (``dark <-> bright`` has near-identical poles yet separates genres at
 d = 2.58). Re-calibrate when the collection changes materially.
@@ -54,8 +54,8 @@ class Prompt:
 
 
 #: The candidate phrases ranked against a track's audio embedding, grouped by facet.
-#: Phrased as short captions, matching the audio-caption distribution CLAP's text
-#: tower was trained on. Articles are written out in full (no "a acid").
+#: Phrased as short captions, matching the audio-caption distribution the
+#: AllMusicCaps audio/text encoder was trained on. Articles are written out in full (no "a acid").
 FACET_BANK: dict[str, tuple[str, ...]] = {
     FACET_GENRE: (
         "a techno track",
@@ -278,24 +278,29 @@ class Axis:
         return f"{self.pos} <-> {self.neg}"
 
 
+#: Reference distribution fitted on AllMusicCaps v6 pooled embeddings of the
+#: 499-track / 21-genre evaluation cohort (`data/genre-space/first/cohort.json`).
+#: ``mean`` / ``std`` are the projection distribution; ``reliability`` is the
+#: max pairwise |Cohen's d| across folders. Re-fit when the model or collection
+#: changes materially; do not mix CLAP and AllMusicCaps calibration constants.
 AXES: tuple[Axis, ...] = (
-    Axis("sparse", "dense", mean=-0.1597, std=0.0747, reliability=0.720),
-    Axis("hypnotic", "attention-grabbing", mean=0.0916, std=0.0540, reliability=0.605),
-    Axis("repetitive", "evolving", mean=-0.0537, std=0.1024, reliability=2.594),
-    Axis("dark", "bright", mean=-0.0327, std=0.0883, reliability=2.577),
-    Axis("dry", "spacious", mean=-0.0513, std=0.1101, reliability=1.963),
-    Axis("mechanical", "organic", mean=-0.1800, std=0.0747, reliability=0.898),
-    Axis("restrained", "explosive", mean=-0.0788, std=0.0594, reliability=0.775),
-    Axis("beatless", "beat-driven", mean=-0.2689, std=0.0944, reliability=1.800),
-    Axis("meditative", "stimulating", mean=0.0285, std=0.0855, reliability=1.562),
-    Axis("instrumental", "vocal-driven", mean=-0.0886, std=0.0807, reliability=0.639),
-    Axis("melancholic", "euphoric", mean=-0.1309, std=0.1013, reliability=2.411),
-    Axis("smooth", "punchy", mean=-0.0547, std=0.1267, reliability=2.074),
-    Axis("static", "constantly changing", mean=0.2047, std=0.0971, reliability=3.397),
-    Axis("minimal", "ornate", mean=0.1754, std=0.0967, reliability=1.599),
-    Axis("warm", "cold", mean=-0.0598, std=0.0873, reliability=1.300),
-    Axis("jazzy", "electronic", mean=-0.2730, std=0.0997, reliability=2.123),
-    Axis("loungy", "energetic", mean=-0.0467, std=0.1394, reliability=2.420),
+    Axis("sparse", "dense", mean=0.0078, std=0.0740, reliability=3.819),
+    Axis("hypnotic", "attention-grabbing", mean=0.1705, std=0.1236, reliability=5.134),
+    Axis("repetitive", "evolving", mean=0.0251, std=0.1098, reliability=12.494),
+    Axis("dark", "bright", mean=0.1162, std=0.1108, reliability=2.904),
+    Axis("dry", "spacious", mean=-0.0925, std=0.0985, reliability=4.606),
+    Axis("mechanical", "organic", mean=-0.0756, std=0.1122, reliability=6.182),
+    Axis("restrained", "explosive", mean=0.1042, std=0.1269, reliability=4.408),
+    Axis("beatless", "beat-driven", mean=-0.2166, std=0.0665, reliability=3.306),
+    Axis("meditative", "stimulating", mean=0.2094, std=0.1356, reliability=4.113),
+    Axis("instrumental", "vocal-driven", mean=0.0577, std=0.0899, reliability=2.980),
+    Axis("melancholic", "euphoric", mean=-0.0919, std=0.1319, reliability=5.224),
+    Axis("smooth", "punchy", mean=0.0885, std=0.1293, reliability=5.214),
+    Axis("static", "constantly changing", mean=0.0989, std=0.0685, reliability=2.753),
+    Axis("minimal", "ornate", mean=0.0747, std=0.0897, reliability=3.621),
+    Axis("warm", "cold", mean=-0.1004, std=0.1197, reliability=3.480),
+    Axis("jazzy", "electronic", mean=-0.2377, std=0.1075, reliability=2.812),
+    Axis("loungy", "energetic", mean=0.0109, std=0.0985, reliability=4.284),
 )
 
 
@@ -304,7 +309,7 @@ class PromptBank:
 
     Encoding the bank is one batched text forward pass and the result is a property of
     the bank + loaded checkpoint, so it is built at most once. *embed_fn* is injected
-    (``clap.generate_text_embeddings``) to keep the bank testable.
+    (``allmusiccaps.generate_text_embeddings``) to keep the bank testable.
     """
 
     def __init__(self, prompts: Sequence[Prompt] = PROMPT_BANK) -> None:
@@ -325,7 +330,7 @@ class PromptBank:
             mat = np.asarray(vecs, dtype=np.float32)
             if mat.ndim != 2 or mat.shape[0] != len(self.prompts):
                 log.warning(
-                    "CLAP prompt bank encoded %s rows for %d prompts; disabling describe",
+                    "AllMusicCaps prompt bank encoded %s rows for %d prompts; disabling describe",
                     mat.shape,
                     len(self.prompts),
                 )

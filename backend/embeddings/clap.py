@@ -1,4 +1,8 @@
-"""Laion CLAP (``larger_clap_music_and_speech``) — audio + text embeddings for Trackspace.
+"""Legacy Laion CLAP (``larger_clap_music_and_speech``) — OFFLINE EVAL BASELINE ONLY.
+
+Production Trackspace uses :mod:`backend.embeddings.allmusiccaps`; this module is
+retained so ``backend.experiments.search_eval.extract clap`` can still reproduce
+the previous production baseline in offline comparisons.
 
 Segment decode uses `load_resilient_audio_segments` from `audio_decode`.
 `inference_lock` is the process-wide GPU/accelerator serialisation point: it is

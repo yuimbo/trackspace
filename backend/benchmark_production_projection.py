@@ -118,7 +118,7 @@ from backend.benchmark_layout_scaling import (
     broad_distance_spearman,
 )
 from backend.cache import TrackCache
-from backend.embeddings import clap
+from backend.embeddings import allmusiccaps as clap
 from backend.embeddings.feature_cache import (
     LIBRARY_MEMORY_BYTES,
     LIBRARY_MEMORY_ENTRIES,

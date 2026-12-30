@@ -118,7 +118,7 @@ def create_api_describe_blueprint(
         if not clap_mod.is_model_ready():
             error = (
                 clap_mod.load_error()
-                or "CLAP model is still loading — try again shortly"
+                or "AllMusicCaps model is still loading — try again shortly"
             )
             return jsonify({"ok": False, "error": error}), 503
 
@@ -158,7 +158,7 @@ def create_api_describe_blueprint(
                     jsonify(
                         {
                             "ok": False,
-                            "error": "This track has no cached CLAP embedding",
+                            "error": "This track has no cached AllMusicCaps embedding",
                         }
                     ),
                     404,
@@ -166,7 +166,7 @@ def create_api_describe_blueprint(
 
         matrix = prompt_bank.matrix(clap_mod.generate_text_embeddings)
         if matrix is None:
-            return jsonify({"ok": False, "error": "CLAP text encoder unavailable"}), 503
+            return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
 
         results = [
             r

@@ -727,7 +727,7 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
       $overlay().querySelector("[data-overlay-tab='descriptions']") as HTMLElement
     ).click();
     expect($overlay().querySelector(".selection-description-note")?.textContent).toContain(
-      "Asking CLAP",
+      "Asking AllMusicCaps",
     );
     await vi.waitFor(() =>
       expect($overlay().querySelector(".selection-description-row")).not.toBeNull(),
@@ -746,7 +746,7 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
       "a deep house track",
     );
     expect($overlay().querySelector(".selection-description-summary")?.textContent).toBe(
-      "2 of 3 tracks CLAP-indexed",
+      "2 of 3 tracks AllMusicCaps-indexed",
     );
     row.click();
     expect(onSearchTerm).toHaveBeenCalledWith("a deep house track");
@@ -755,7 +755,7 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
   it("shows a selection-description error inline", async () => {
     const { model, coord } = makeHarness((url) => {
       if (url === "/api/tracks/describe") {
-        return { ok: false, error: "CLAP model is still loading" };
+        return { ok: false, error: "AllMusicCaps model is still loading" };
       }
       return {};
     });
@@ -768,7 +768,7 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     await vi.waitFor(() =>
       expect(
         $overlay().querySelector(".selection-description-note.error")?.textContent,
-      ).toBe("CLAP model is still loading"),
+      ).toBe("AllMusicCaps model is still loading"),
     );
   });
 

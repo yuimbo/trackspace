@@ -246,12 +246,12 @@ def create_api_search_blueprint(
 
         # Never load the model from a request: ``--no-clap`` must stay a no-op.
         if not clap_mod.is_model_ready():
-            error = clap_mod.load_error() or "CLAP model is still loading — try again shortly"
+            error = clap_mod.load_error() or "AllMusicCaps model is still loading — try again shortly"
             return jsonify({"ok": False, "error": error}), 503
 
         text_vecs = clap_mod.generate_text_embeddings([query])
         if text_vecs is None or len(text_vecs) == 0:
-            return jsonify({"ok": False, "error": "CLAP text encoder unavailable"}), 503
+            return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
 
         infos, key_track = _infos_and_token()
         dim = int(np.asarray(text_vecs[0]).reshape(-1).size)

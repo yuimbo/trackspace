@@ -64,7 +64,7 @@ MAEST layer-7 is a **default-on** analysis block; the independent MERT encoder
 runs by default too, but only once the backend is started with `--trust-remote-code`
 (`npm run dev:all` does this; plain `python -m backend.app` requires the flag).
 The legacy Combined / MAEST / Folder-head maps are replaced by the Genre map
-(CLAP and Rhythm lenses remain). Nothing downloads or executes MERT by itself — see the
+(AllMusicCaps and Rhythm lenses remain). Nothing downloads or executes MERT by itself — see the
 flags below.
 
 Run the full genre blocks (MAEST layer-7 + MERT) with the default start; add
@@ -109,7 +109,7 @@ genre_full state). The plain rebuild button is a re-run, not a reset; only an ex
 `recipe=genre_full` switches the clustering weights to the genre vector.
 
 **Genre map weights preview.** While the Genre map is active, its seven tunable sources
-(logits / maest / layer-7 / MERT / rhythm / clap / supervised) live in the **View
+(logits / maest / layer-7 / MERT / rhythm / AllMusicCaps / supervised) live in the **View
 options** panel. Dragging a slider previews the map through the in-memory weight
 Jacobian (a draft is never written to disk and never triggers a request on its own);
 **Apply** commits the vector — a cluster rebuild + exact re-layout — and **Reset**

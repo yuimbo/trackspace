@@ -84,7 +84,7 @@ The rules most likely to be violated. Each links to its full explanation.
 6. **Every HTTP failure is JSON** (`{"ok": false, "error": "…"}`) and every request is
    validated in `backend/services/request_validation.py`. Batch IO keeps partial success
    and error messages stay client-safe. → `architecture.md`
-7. **Guard GPU work from request threads** with `clap.inference_lock`, or prove the
+7. **Guard GPU work from request threads** with `allmusiccaps.inference_lock`, or prove the
    backend is thread-safe under mixed PyTorch/MLX load. → `audio_pipeline.md`
 8. **Version every embedding source independently.** Changing how a source is produced
    means bumping that source's version constant; all cache reads use

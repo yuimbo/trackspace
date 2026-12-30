@@ -1,4 +1,4 @@
-"""CLAP / librosa features, FeatureCache, coverage, and 2-D layout.
+"""AllMusicCaps / librosa features, FeatureCache, coverage, and 2-D layout.
 
 Public symbols are loaded lazily so ``import backend.embeddings.audio_features`` does not
 import the layout / projection stack.
@@ -7,7 +7,7 @@ import the layout / projection stack.
 from __future__ import annotations
 
 _PUBLIC = frozenset({
-    "CLAP_SR",
+    "ALLMUSIC_SR",
     "EMBEDDING_VERSION",
     "_load_audio_segments",
     "batch_ensure_embeddings",

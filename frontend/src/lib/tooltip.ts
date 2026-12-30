@@ -74,7 +74,7 @@ export interface TooltipSeek {
   markers: StructureMarker[];
 }
 
-/** One zero-shot phrase CLAP ranked for the track (a phrase bank candidate). */
+/** One zero-shot phrase AllMusicCaps ranked for the track (a phrase bank candidate). */
 export interface DescribeResult {
   text: string;
   /** Bank facet the phrase belongs to (Genre / Mood / …). */
@@ -144,7 +144,7 @@ export interface InspectState {
    * does not rebuild the slider under the pointer.
    */
   proximity: number;
-  /** Active tab: the neighbour ranking or the CLAP descriptions. */
+  /** Active tab: the neighbour ranking or the AllMusicCaps descriptions. */
   tab: InspectTab;
   /** Zero-shot descriptions, fetched when the Describe tab is first opened. */
   describe: DescribeState;
@@ -803,7 +803,7 @@ function navigateBody(inspect: InspectState, results: ResultRow[]): HTMLElement 
 /**
  * The Describe panel: a wide two-column fold-out beside the pinned card.
  *
- * Left is the flat list of phrases CLAP ranks closest to the track; right is the
+ * Left is the flat list of phrases AllMusicCaps ranks closest to the track; right is the
  * semantic coordinates. Both live here rather than in the 300 px card, so the term
  * list and the sliders get the width they need. There is no title: the tab already
  * says Describe. *host* is hidden unless the Describe tab is active and something
@@ -822,12 +822,12 @@ export function renderDescribePanel(
   const terms = el("div", "tt-desc-col");
   const coords = el("div", "tt-coord-col");
   if (describe.busy) {
-    terms.appendChild(el("div", "tt-note", "Asking CLAP…"));
+    terms.appendChild(el("div", "tt-note", "Asking AllMusicCaps…"));
   } else if (describe.message) {
     terms.appendChild(el("div", "tt-note tt-note-error", describe.message));
   } else if (!describe.results.length) {
     terms.appendChild(
-      el("div", "tt-note", "No CLAP match for this track yet."),
+      el("div", "tt-note", "No AllMusicCaps match for this track yet."),
     );
   } else {
     for (const r of describe.results) {

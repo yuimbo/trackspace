@@ -114,6 +114,8 @@
   summary { cursor: pointer; font-weight: 700; font-size: 14px; }
   details > *:not(summary) { margin-top: 12px; }
   .loading { color: var(--muted); padding: 40px 0; text-align: center; }
+  .toolkit-footer { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--faint); font-size: 12px; line-height: 1.7; }
+  .toolkit-footer code { background: rgba(255,255,255,.05); padding: 1px 5px; border-radius: 4px; color: var(--muted); overflow-wrap: anywhere; }
   .hidden { display: none !important; }
   @media (max-width: 1180px) { .model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 760px) {
@@ -153,6 +155,14 @@
       <div id="steering-view" class="loading">Loading steering results…</div>
     </section>
   </main>
+
+  <footer class="toolkit-footer">
+    <strong>Offline toolkit</strong> — reuse the same aligned cohort and scorer for new model comparisons:
+    <code>python -m backend.experiments.search_eval.prepare data/genre-space/first/cohort.json data/audio_features.db /tmp/search-eval/aligned</code> ·
+    <code>python -m backend.experiments.search_eval.extract &lt;clap|allmusic|figma|muq&gt; /tmp/search-eval /tmp/search-eval/aligned --noncommercial</code> ·
+    <code>python -m backend.experiments.search_eval.build_demo /tmp/search-eval/aligned --out data/search_eval/demo.json</code> ·
+    <code>python -m backend.experiments.search_eval.demo</code>
+  </footer>
 </div>
 
 <script>
@@ -320,6 +330,9 @@ function renderOverview() {
           ${signedPts(comparisons.allmusic_vs_figma.all.delta[0])} points. On descriptive prompts,
           AllMusicCaps vs runner-up MuQ-MuLan is +${descDelta.toFixed(1)} points, but that slice's
           CI crosses zero (${descCi[0] * 100 >= 0 ? '+' : ''}${(descCi[0] * 100).toFixed(1)} to ${(descCi[1] * 100).toFixed(1)}).
+          <br><br><strong>Production status:</strong> AllMusicCaps is now the production model
+          (<code>EMBEDDING_VERSION=6</code>); old v5 CLAP rows are purged and backfilled by the
+          existing startup queue on the next server restart.
         </div>
       </section>
 

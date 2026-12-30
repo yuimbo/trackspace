@@ -54,7 +54,7 @@ if str(ROOT) not in sys.path:
 
 from backend import audio_features  # noqa: E402
 from backend.cache import TrackCache  # noqa: E402
-from backend.embeddings import clap as clap_mod  # noqa: E402
+from backend.embeddings import allmusiccaps as clap_mod  # noqa: E402
 from backend.embeddings import maest as maest_mod  # noqa: E402
 from backend.embeddings import rhythm_features as rhythm_mod  # noqa: E402
 from backend.embeddings.feature_cache import FeatureCache  # noqa: E402

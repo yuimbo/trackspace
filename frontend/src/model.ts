@@ -201,7 +201,7 @@ export const CLUSTER_WEIGHT_LABELS: Record<string, string> = {
   maest_logits: "Genre",
   maest: "MAEST",
   rhythm: "Rhythm",
-  clap: "CLAP",
+  clap: "AllMusicCaps",
   supervised: "Folders",
   features: "Audio",
   maest_layer7: "MAEST layer-7",
@@ -224,7 +224,7 @@ export const CLUSTER_WEIGHT_DESCRIPTIONS: Record<string, string> = {
     "Discogs style/genre logits (519-D) — the primary genre signal; sparse, near one-hot",
   maest: "MAEST hidden embedding (768-D) — audio semantics",
   rhythm: "librosa/madmom DSP (14-D) — groove, tempo and onset",
-  clap: "CLAP audio embedding (512-D) — text-aligned semantics; the only block with a text tower",
+  clap: "AllMusicCaps audio embedding (512-D) — text-aligned semantics; the only block with a text tower",
   supervised:
     "Folder-supervised head output (128-D) — your own folder organisation; derived, not an encoder",
   features:
@@ -1069,7 +1069,7 @@ export class Model extends EventBus {
   trackStructure: Map<string, TrackStructure> = new Map();
 
   /* ── Search match sections ─────────────────────────────────
-   * Per path, the best-matching CLAP segment centre as a fraction of the track
+   * Per path, the best-matching AllMusicCaps segment centre as a fraction of the track
    * duration, set by the current search. The hover preview seeks there instead of
    * the drop so a hit auditions the part that actually matched the query.
    */

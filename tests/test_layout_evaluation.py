@@ -20,7 +20,7 @@ pytest.importorskip("openTSNE")
 
 import backend.embeddings.layout_evaluation as le
 import backend.embeddings.projection_backends as pb
-from backend.embeddings.clap import EMBEDDING_VERSION
+from backend.embeddings.allmusiccaps import EMBEDDING_VERSION
 from backend.embeddings.feature_cache import FeatureCache
 from backend.embeddings.layout import prepare_projection_input
 from backend.embeddings.librosa_audio_features import FEATURES_VERSION

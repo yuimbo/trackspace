@@ -967,7 +967,7 @@ describe("renderDescribePanel", () => {
     const panel = host.querySelector(".tt-desc-panel");
     const terms = panel?.querySelector(".tt-desc-col");
     const coords = panel?.querySelector(".tt-coord-col");
-    // Terms: the phrase is the row, and clicking it runs a CLAP search.
+    // Terms: the phrase is the row, and clicking it runs a AllMusicCaps search.
     const row = terms?.querySelector<HTMLElement>(".tt-describe-row");
     expect(row?.textContent).toBe("a techno track");
     expect(row?.dataset.searchTerm).toBe("a techno track");
@@ -998,20 +998,20 @@ describe("renderDescribePanel", () => {
       describe({ busy: true, results: [], coordinates: [] }),
       true,
     );
-    expect(busy.querySelector(".tt-note")?.textContent).toContain("CLAP");
+    expect(busy.querySelector(".tt-note")?.textContent).toContain("AllMusicCaps");
 
     const failed = document.createElement("div");
     renderDescribePanel(
       failed,
       describe({
-        message: "No cached CLAP embedding",
+        message: "No cached AllMusicCaps embedding",
         results: [],
         coordinates: [],
       }),
       true,
     );
     expect(failed.querySelector(".tt-note-error")?.textContent).toBe(
-      "No cached CLAP embedding",
+      "No cached AllMusicCaps embedding",
     );
   });
 });

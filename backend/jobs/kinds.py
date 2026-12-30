@@ -10,7 +10,7 @@ Pipeline order (each stage's output feeds the next):
     structure → intro/drop/break timestamps (CPU, whole-track loudness envelope)
     maest     → MAEST embedding + 519 genre logits (GPU, batched)
     mert      → MERT layer-19 embedding (GPU, batched, opt-in CC-BY-NC)
-    clap      → CLAP audio embedding (GPU, batched; text encoder shared with layout)
+    clap      → AllMusicCaps audio embedding (GPU, batched; text encoder shared with layout)
     supervise → folder-supervised projection head over cached vectors (CPU, singleton)
     cluster   → kNN graph + multi-resolution Leiden (whole-library, singleton)
     layout    → warm the per-lens 2-D projections (CPU/GPU, singleton per lens)
@@ -47,7 +47,7 @@ _LABELS: dict[str, str] = {
     KIND_STRUCTURE: "Track structure",
     KIND_MAEST: "MAEST analysis",
     KIND_MERT: "MERT analysis",
-    KIND_CLAP: "CLAP analysis",
+    KIND_CLAP: "AllMusicCaps analysis",
     KIND_SUPERVISED: "Folder supervision",
     KIND_CLUSTER: "Clustering",
     KIND_LAYOUT: "View layouts",

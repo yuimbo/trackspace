@@ -2,7 +2,7 @@
 //
 // The search palette folded into the left sidebar (never modal, so the map stays
 // fully interactive while searching). Focused by `/` or `⌘/Ctrl+F`. It is hybrid:
-// metadata text matches are computed locally and merged with server-side CLAP
+// metadata text matches are computed locally and merged with server-side AllMusicCaps
 // semantic similarity.
 //
 // Views never mutate the model directly — the controller implements
@@ -19,7 +19,7 @@ export interface SearchResult {
   path: string;
   score: number;
   /**
-   * Best-matching CLAP segment centre as a fraction of the track duration, or
+   * Best-matching AllMusicCaps segment centre as a fraction of the track duration, or
    * ``null`` for a pooled-only hit. The hover preview seeks here.
    */
   section?: number | null;
@@ -283,7 +283,7 @@ export class SearchView {
     summary.textContent =
       `${results.length} result${results.length === 1 ? "" : "s"}` +
       (meta.totalTracks > 0 ? ` · ${meta.totalTracks} tracks` : "") +
-      (meta.searched > 0 ? ` · ${meta.searched} CLAP-indexed` : "") +
+      (meta.searched > 0 ? ` · ${meta.searched} AllMusicCaps-indexed` : "") +
       (meta.note ? ` · ${meta.note}` : "");
     this.$results.appendChild(summary);
 

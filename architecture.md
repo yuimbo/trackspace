@@ -30,7 +30,7 @@ backend/
   embeddings/
     layout.py             composite vectors + compute_projection orchestration
     source_normalization.py frozen per-source mean/dispersion calibration for composite weights
-    semantic_weighting.py folder centroid decomposition + CLAP text directions
+    semantic_weighting.py folder centroid decomposition + AllMusicCaps text directions
     projection_backends.py PCA preview + cuML / mlx-vis / sklearn t-SNE
     maest.py              primary genre model: 519 logits + 768-D embedding
     clustering.py         weighted blocks → PCA → cosine kNN → multi-resolution Leiden
@@ -39,7 +39,8 @@ backend/
     multilevel_tsne.py    reusable multilevel t-SNE core: expansion, level loop, fraction schedule
     hierarchical_layout.py recursive k-means cluster-tree layout (production default)
     rhythm_features.py    14-D rhythm/DSP descriptors
-    clap.py               CLAP audio + text encoder
+    allmusiccaps.py       AllMusicCaps audio + text encoder (production)
+    clap.py               legacy LAION CLAP encoder (offline eval baseline only)
     clap_describe.py      zero-shot phrase bank + contrastive semantic coordinates
     feature_cache.py      content-addressed SQLite cache (versioned sources)
     embedding_bundle.py   portable FeatureCache bundle export/import (CLI + API)
@@ -313,22 +314,22 @@ fan-out's pre-move relative folder survives the move journal being pruned.
   see `/api/tracks/tags` and `/api/tracks/move`.  The frontend's `api()` /
   `postJSON` read `error` from the JSON body into the toast, so messages must stay
   client-safe (never include a traceback or absolute paths).
-- **Analysis reads are read-only over `FeatureCache`.** `/api/search` (CLAP text
+- **Analysis reads are read-only over `FeatureCache`.** `/api/search` (AllMusicCaps text
   ranking; the frontend merges local metadata text matching with it), `/api/tracks/describe` (GET one track: zero-shot phrase ranking + semantic
-  coordinates against its cached CLAP audio vector; POST `paths` list: the same
-  ranking/coordinates against the selection's unit-mean CLAP centroid, partial over
+  coordinates against its cached AllMusicCaps audio vector; POST `paths` list: the same
+  ranking/coordinates against the selection's unit-mean AllMusicCaps centroid, partial over
   tracks without embeddings),
   `/api/tracks/structure` (cached intro/drop/break + genre-spanning flag, plus
   the header-probed track duration the seekbar needs) and
   `/api/tracks/similar` (nearest/anti-track over the composite vectors) never
   re-encode a track's *audio* on a request thread; expensive analysis goes
   through the queue. `/api/search` ranks against a cached vectorised index
-  (`services/search_index.py`, ~91 MB at 15k tracks) keyed on `(CLAP version,
+  (`services/search_index.py`, ~91 MB at 15k tracks) keyed on `(AllMusicCaps version,
   FeatureCache write epoch, library signature/track set)` and uses the shared
   signature-keyed track-infos cache — warm scoring is ~1.7 ms with no cache
   decode or tree walk (numbers in `audio_pipeline.md` → *Text search*);
-  `/api/search` and `/api/tracks/describe` run only the CLAP
-  text tower, under `clap.inference_lock`; describe's phrase bank and axis
+  `/api/search` and `/api/tracks/describe` run only the AllMusicCaps
+  text tower, under `allmusiccaps.inference_lock`; describe's phrase bank and axis
   directions are encoded once per process and cached
   (`embeddings/clap_describe.PromptBank` / `AxisDirections`), it drops phrases
   below `MIN_SIMILARITY` so the list is not padded with noise, and its

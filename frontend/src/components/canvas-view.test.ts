@@ -370,7 +370,7 @@ describe("CanvasView search field", () => {
     expect(cv.collectSearchGlowPoints()).toEqual([]);
   });
 
-  it("highlights matched tracks on every lens (CLAP or not)", () => {
+  it("highlights matched tracks on every lens (AllMusicCaps or not)", () => {
     const cv = makeCanvas();
     cv.searchField = [{ path: "a.mp3", score: 0.5 }];
     cv.searchActive = true;
@@ -402,7 +402,7 @@ describe("CanvasView search field", () => {
     expect(cv.collectSearchGlowPoints()).toEqual([]);
   });
 
-  it("collects the field under a CLAP scope", () => {
+  it("collects the field under a AllMusicCaps scope", () => {
     const cv = makeCanvas();
     cv.searchField = [{ path: "a.mp3", score: 0.5 }];
     cv.searchActive = true;

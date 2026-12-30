@@ -1964,7 +1964,7 @@ def recipe_revision(
 
 
 def _source_versions(feature_cache) -> dict[str, int]:
-    from .clap import EMBEDDING_VERSION
+    from .allmusiccaps import EMBEDDING_VERSION
     from .librosa_audio_features import FEATURES_VERSION
     from .maest import MAEST_VERSION
     from .rhythm_features import RHYTHM_VERSION

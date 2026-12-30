@@ -8,7 +8,7 @@
 // coordinator is unit-testable.
 //
 // Search is whole-library: metadata is already loaded on the model, and the
-// backend ranks every track with a cached CLAP embedding.
+// backend ranks every track with a cached AllMusicCaps embedding.
 
 import { type Model } from "../model";
 import type { SearchResult, SearchMeta } from "../components/search-view";
@@ -137,7 +137,7 @@ export class SearchCoordinator {
 
     const m = this.deps.model;
     // Metadata matching is local and instant; it still covers tracks without a
-    // CLAP embedding, and becomes the fallback when semantic ranking is down.
+    // AllMusicCaps embedding, and becomes the fallback when semantic ranking is down.
     const textHits = searchTracksByMetadata(m.allTracks, query, SEARCH_LIMIT);
 
     this.deps.view.setBusy(true);

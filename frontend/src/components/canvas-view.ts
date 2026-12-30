@@ -487,7 +487,7 @@ export class CanvasView {
   /** Inspect-card action clicked (``anti``/``near``/``proximity``/``focus``/``close``). */
   onInspectAction: ((action: string, path: string, value?: number) => void) | null =
     null;
-  /** A Describe-tab term clicked: run it as a CLAP search for similar tracks. */
+  /** A Describe-tab term clicked: run it as a AllMusicCaps search for similar tracks. */
   onSearchTerm: ((term: string) => void) | null = null;
   /** Seekbar clicked or dragged: seek the audition to *fraction* of the track. */
   onSeek: ((path: string, fraction: number) => void) | null = null;
@@ -641,7 +641,7 @@ export class CanvasView {
     this.$tip.addEventListener("input", (e) => this._onTipInput(e));
     this.$tip.addEventListener("mouseover", (e) => this._onTipOver(e));
     this.$tip.addEventListener("mouseout", (e) => this._onTipOut(e));
-    // The Describe panel is a sibling of the card, so its term rows (a CLAP
+    // The Describe panel is a sibling of the card, so its term rows (a AllMusicCaps
     // search on click) need the same click routing as the card's own controls.
     this.$coords.addEventListener("click", (e) => this._onTipClick(e));
     // Leaving the open card ends the audition it owns (the card is

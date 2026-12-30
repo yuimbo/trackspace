@@ -70,7 +70,7 @@ export interface InspectCoordinatorDeps {
     mode: "near" | "far",
     k: number,
   ): Promise<SimilarResponse>;
-  /** Fetch the zero-shot CLAP descriptions (injectable so tests avoid `fetch`). */
+  /** Fetch the zero-shot AllMusicCaps descriptions (injectable so tests avoid `fetch`). */
   fetchDescribe(path: string, limit: number): Promise<DescribeResponse>;
   /** Fit the canvas viewport to the given paths. */
   fitToPaths(paths: Iterable<string>): void;

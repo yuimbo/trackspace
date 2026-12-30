@@ -3,7 +3,7 @@
 # On Apple Silicon, install ``mlx-vis`` (see requirements.txt marker) for
 # Metal-accelerated t-SNE; disable with ``TRACKSPACE_MLX_VIS=0``.
 #
-# cuML is not available for Apple Silicon / Metal (MPS). CLAP inference still
+# cuML is not available for Apple Silicon / Metal (MPS). AllMusicCaps inference still
 # uses MPS when PyTorch exposes it.
 #
 # Install RAPIDS matching your CUDA version:
