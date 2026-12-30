@@ -360,6 +360,11 @@ backstop.
 
 # WS 3 — MuQ-MuLan audio+text evaluation vs CLAP (needs semantic UI)
 
+> **Outcome (Dec 2026):** completed offline. Protocol, results, limits and the
+> semantic-steering prototype are recorded in `backend/experiments/search_eval/README.md`.
+> AllMusicCaps led the field; fusion was not supported. The original plan below is kept
+> as the hand-off brief.
+
 ## Goal
 Evaluate **MuQ-MuLan** (an audio+text model) as a possible replacement for CLAP for
 semantic search / describe / weighting — **offline and read-only**, in parallel with

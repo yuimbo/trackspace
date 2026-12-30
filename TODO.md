@@ -528,13 +528,21 @@ done. The detailed, sliced plans for the work below live in `embedding-next-step
   (~99 ms/3-excerpt) plus peak RSS / MPS memory for `maest_layer7` alongside the six
   `mert_l*` columns (and re-measure MERT's L23 four-block cost on real batches). Do not
   mark these measurements done until actually taken.
-- [ ] **WS 3 — Compare music search on short and detailed prompts separately.**
-  Extend the offline comparison in `embedding-next-steps.md:361` with
-  [AllMusicCaps](https://huggingface.co/mtg-upf/allmusiccaps_all_layers) for
-  descriptive queries and [FIGMA](https://huggingface.co/nishitanand/FIGMA)
-  for compound attributes. Keep the CLAP and MuQ-MuLan baselines, match the
-  audio windows, and measure blind top-five relevance, preview accuracy and MPS
-  cost. Caption benchmarks alone cannot predict results for short library tags.
+- [ ] **WS 3 follow-up — AllMusicCaps listening audit and adoption gate.**
+  Offline comparison is complete and recorded in
+  `backend/experiments/search_eval/README.md`: AllMusicCaps leads CLAP, FIGMA and
+  MuQ-MuLan on short, descriptive and compound queries; equal-weight fusion did not
+  help. Before any production change, audition top-five results and preview sections
+  (folder/proxy metrics cannot judge mood/texture/space/voice or preview accuracy),
+  review the CC BY-NC-SA 4.0 license, and plan versioned semantic caching.
+- [ ] **WS 6 — Semantic steering follow-up.** Offline AllMusicCaps additive slider
+  (`unit(q + alpha * axis_direction)`) is prototyped in
+  `backend/experiments/search_eval/steering.py`: alpha 0.25–0.5 keeps genre NDCG near
+  baseline while nudging brightness/tempo, but the bass proxy failed and the published
+  MuQ SAE cross-check collapsed preservation. Next: audition the seven axes (especially
+  bass and mood/texture/space/voice), then design the UI slider (alpha 0–1, default
+  ~0.5) only if listening passes. Files:
+  `backend/experiments/search_eval/steering.py`, `backend/experiments/search_eval/README.md`.
 - [ ] **WS 4 — Larger real microgenre validation, if viable.** The 33 eligible depth-2
   parents gave tiny per-parent query counts (often nq=1), so confidence is low; a bigger
   real cohort would firm it up. `genre_full` is recorded and selected, not proven at scale —
