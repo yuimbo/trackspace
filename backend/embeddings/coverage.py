@@ -23,7 +23,7 @@ SOURCE_ROWS: tuple[tuple[str, str], ...] = (
     ("maest", "MAEST"),
     ("maest_layer7", "MAEST layer-7"),
     ("clap", "CLAP"),
-    ("mert_l19", "MERT L19"),
+    ("mert_l19", "MERT"),
     ("supervised", "Supervised"),
 )
 

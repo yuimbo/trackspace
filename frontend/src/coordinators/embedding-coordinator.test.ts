@@ -1479,7 +1479,7 @@ describe("EmbeddingCoordinator generation stream", () => {
       sources: [
         ...STATUS_OK.sources,
         { id: "maest_layer7", label: "MAEST layer-7", done: 1, pending: 4, failed: 0 },
-        { id: "mert_l19", label: "MERT L19", done: 0, pending: 6, failed: 0 },
+        { id: "mert_l19", label: "MERT", done: 0, pending: 6, failed: 0 },
       ],
     };
     const { model, coord, fetchSpy } = makeHarness((url) => {
@@ -1507,7 +1507,7 @@ describe("EmbeddingCoordinator generation stream", () => {
       sources: [
         ...STATUS_OK.sources,
         { id: "maest_layer7", label: "MAEST layer-7", done: 1, pending: 4, failed: 0 },
-        { id: "mert_l19", label: "MERT L19", done: 0, pending: 6, failed: 0 },
+        { id: "mert_l19", label: "MERT", done: 0, pending: 6, failed: 0 },
       ],
     };
     const { model, coord, fetchSpy } = makeHarness((url) => {
@@ -1560,7 +1560,7 @@ describe("EmbeddingCoordinator generation stream", () => {
       sources: [
         ...STATUS_OK.sources,
         { id: "maest_layer7", label: "MAEST layer-7", done: 1, pending: 4, failed: 0 },
-        { id: "mert_l19", label: "MERT L19", done: 0, pending: 6, failed: 0 },
+        { id: "mert_l19", label: "MERT", done: 0, pending: 6, failed: 0 },
       ],
     };
     let resolveProjection!: () => void;

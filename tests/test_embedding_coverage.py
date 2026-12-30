@@ -72,6 +72,7 @@ def test_coverage_genre_full_rows_gated_by_enablement():
         mert_enabled=True,
     )
     assert _source(p, "maest_layer7")["done"] == 1
+    assert _source(p, "mert_l19")["label"] == "MERT"
     assert _source(p, "mert_l19")["done"] == 0
     assert _source(p, "mert_l19")["pending"] == 1
 

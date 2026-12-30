@@ -1265,7 +1265,7 @@ describe("AnalysisCoordinator panel bindings", () => {
               { id: "rhythm", label: "Rhythm", done: 0, pending: 10, failed: 0 },
               { id: "clap", label: "CLAP", done: 10, pending: 0, failed: 0 },
               { id: "supervised", label: "Supervised", done: 10, pending: 0, failed: 0 },
-              { id: "mert_l19", label: "MERT L19", done: 10, pending: 0, failed: 0 },
+              { id: "mert_l19", label: "MERT", done: 10, pending: 0, failed: 0 },
             ],
           }
         : {},
@@ -1573,7 +1573,7 @@ describe("AnalysisCoordinator coverage panel", () => {
             mert_model_ready: false,
             mert_error: "OSError: missing preprocessor_config.json",
             sources: [
-              { id: "mert_l19", label: "MERT L19", done: 0, pending: 10, failed: 0 },
+              { id: "mert_l19", label: "MERT", done: 0, pending: 10, failed: 0 },
             ],
           }
         : {},
@@ -1595,7 +1595,7 @@ describe("AnalysisCoordinator coverage panel", () => {
         ? {
             ...COVERAGE,
             sources: [
-              { id: "mert_l19", label: "MERT L19", done: 0, pending: 10, failed: 0 },
+              { id: "mert_l19", label: "MERT", done: 0, pending: 10, failed: 0 },
             ],
           }
         : {},

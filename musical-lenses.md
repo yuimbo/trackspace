@@ -73,7 +73,7 @@ portable embedding bundles include every layer. Projection now exposes `mert_l4`
 (the Harmony lens) and `mert_l19` (Genre); the remaining columns are stored for
 later lenses and can be read directly with
 `FeatureCache.get("mert_l14", fp, version=MERT_VERSION)`. The coverage panel still
-shows one `MERT L19` row for the shared MERT stage; `mert_l4` is mapped to that row
+shows one `MERT` row for the shared MERT stage; `mert_l4` is mapped to that row
 while waiting for MERT analysis.
 
 **Space.** 1024 dimensions × float16 = **2 KiB per layer per track**:
