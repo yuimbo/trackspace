@@ -9,7 +9,8 @@
 //   lens projects every frozen source; a per-source lens projects one block (or the
 //   MAEST pair) so each embedding space can be inspected on its own.
 // - **deterministic** — a pure function of the cached audio features, computed
-//   locally (Harmony, Tempo) or by a batched server read (Mood).
+//   locally (Camelot wheel, Tempo) or by a batched server read (Mood). Harmony
+//   is a learned projection (MERT L4), not the key-labelled Camelot wheel.
 //
 // Presets (a base lens plus tweaked display options) live on the model, not here;
 // this module is the built-in registry and the deterministic geometry.
@@ -210,7 +211,8 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   { id: "timbre", label: "Timbre", kind: "projection", musical: true },
   { id: "rhythm", label: "Rhythm", kind: "projection", musical: true },
   { id: "mood", label: "Mood", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
-  { id: "harmony", label: "Harmony", kind: "deterministic", compute: camelotPosition, guide: "camelot" },
+  { id: "harmony", label: "Harmony", kind: "projection", musical: true },
+  { id: "camelot", label: "Camelot wheel", kind: "deterministic", compute: camelotPosition, guide: "camelot" },
   { id: "tempo", label: "Tempo spiral", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral" },
 ];
 
@@ -269,7 +271,6 @@ const GENRE_HIDDEN_IDS = new Set(["maest", "supervised"]);
 /** Old view and preset IDs keep working independently of genre availability. */
 export function musicalLensId(id: string): string {
   if (id === "clap") return "timbre";
-  if (id === "camelot") return "harmony";
   return id;
 }
 

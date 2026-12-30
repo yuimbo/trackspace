@@ -13,14 +13,22 @@ versions, not the tab id, saved scopes or preset migration.
 | **Timbre** (`timbre`) | projection | `MUSICAL_PROJECTIONS["timbre"]` → `clap` block, weight 1 | t-SNE fit over the named lens |
 | **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `rhythm` block, weight 1 | t-SNE fit over the named lens |
 | **Mood** (`mood`) | fixed | pooled `clap` audio vectors | `/api/lenses/mood`: two calibrated contrasts, fixed percentiles |
-| **Harmony** (`harmony`) | fixed | cached `features` key/mode | client-side Camelot wheel (`camelot_xy`) |
+| **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4`, weight 1 | t-SNE fit over the MERT L4 similarity space |
+| **Camelot wheel** (`camelot`) | fixed | cached `features` key/mode | client-side Camelot wheel (`camelot_xy`) |
 | **Tempo spiral** (`tempo`) | fixed | cached `features` tempo | client-side spiral |
 
-Projection requests use `?lens=timbre` or `?lens=rhythm`; the backend rejects
-combining `lens` with `recipe`, `sources` or `w`. The prefetch job keeps its durable
-ids (`clap`, `rhythm`) and warms the same `ProjectionLens` specs, so already queued
-prefetch work and old `sources=clap`/`sources=rhythm` API requests still match the
-same fit.
+Projection requests use `?lens=timbre`, `?lens=rhythm` or `?lens=harmony`; the
+backend rejects combining `lens` with `recipe`, `sources` or `w`. The prefetch job
+keeps its durable ids (`clap`, `rhythm`, `harmony`) and warms the same
+`ProjectionLens` specs, so already queued prefetch work and old
+`sources=clap`/`sources=rhythm` API requests still match the same fit.
+
+**Harmony has no exact key → embedding-position mapping.** MERT L4 is a learned
+1024-D representation, not the 12-key Camelot geometry. The Harmony map is an
+unlabelled t-SNE similarity map over L4 (no key guide); the deterministic
+key-labelled wheel stays available as the separate **Camelot wheel** lens
+(`camelot`). Aligning L4 to key labels would require a separate supervised
+alignment/centroid fit, which is not implemented.
 
 Mood axes are the existing calibrated `AXES` contrasts:
 
@@ -36,9 +44,10 @@ batched cache query and encodes the four pole prompts once per process.
 ## Compatibility
 
 Legacy ids migrate in the frontend wherever lens state is read: `clap → timbre`,
-`camelot → harmony`, including saved active lens, scope lens, presets, scope chips and
-per-view t-SNE iteration keys. Backend prefetch ids are unchanged, and legacy
-projection requests by `sources=` still parse.
+including saved active lens, scope lens, presets, scope chips and per-view t-SNE
+iteration keys. `camelot` stays the Camelot wheel; `harmony` is the learned L4 map.
+Backend prefetch ids are unchanged for Timbre/Rhythm, and legacy projection requests
+by `sources=` still parse.
 
 New top-level keys are `MUSICAL_PROJECTIONS` and `mood.py`; `PROJECTION_LENSES`
 expands the same values into its existing list. Status now includes
@@ -60,9 +69,12 @@ Each layer is stored as a float16 blob in its own `audio_features` column
 shared `mert_version` (bumped **4 → 5**). One MERT job writes all six atomically
 through `FeatureCache.put_many`; a track counts as cached only when every layer is
 present, so a missing or failed layer re-queues the job. Startup purge/backfill and
-portable embedding bundles include every layer. The coverage panel and projection
-sources still expose only `mert_l19`; the extra columns are stored for later lenses
-and can be read directly with `FeatureCache.get("mert_l4", fp, version=MERT_VERSION)`.
+portable embedding bundles include every layer. Projection now exposes `mert_l4`
+(the Harmony lens) and `mert_l19` (Genre); the remaining columns are stored for
+later lenses and can be read directly with
+`FeatureCache.get("mert_l14", fp, version=MERT_VERSION)`. The coverage panel still
+shows one `MERT L19` row for the shared MERT stage; `mert_l4` is mapped to that row
+while waiting for MERT analysis.
 
 **Space.** 1024 dimensions × float16 = **2 KiB per layer per track**:
 
@@ -126,13 +138,12 @@ broadly populated rather than the axes being independent.
 ## Limits and open tweaks
 
 These are descriptor-agreement measurements on one cohort, not listening tests and
-without confidence intervals. CLAP mood is a proxy, not ground truth. Production now
-stores all six probe layers, but the musical lenses still consume the previous
-sources; wiring a layer into a lens still needs a `MUSICAL_PROJECTIONS` mapping and
-a listening/A-B check before changing a default. Open choices: whether Harmony stays
-the deterministic Camelot wheel or becomes an L4-driven similarity map (or adds a
-second mode); whether Timbre swaps CLAP for / blends with L1 or L14; whether Mood
-recalibrates on MERT L14/L23 instead of CLAP axes; Rhythm currently stays DSP.
+without confidence intervals. CLAP mood is a proxy, not ground truth. Production
+stores all six probe layers; Harmony now consumes L4 as a learned similarity map
+while Camelot wheel remains deterministic. Timbre still uses CLAP (open choice:
+L1/L14 or blend), Mood still uses CLAP-calibrated axes (open choice: MERT L14/L23
+recalibration), and Rhythm stays DSP. A key-labelled L4 map would need a separate
+alignment fit; no key → embedding-position map is assumed.
 
 Mood reuses CLAP-calibrated reference means/stds; swapping the semantic model would
 need those constants recalibrated. Axis correlation is ~0.66, so a future calibration

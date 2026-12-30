@@ -68,7 +68,7 @@ describe("lens registry", () => {
   it("Shift+E cycles backward and wraps", () => {
     expect(prevLensId("tags")).toBe("tempo");
     expect(prevLensId("combined")).toBe("tags");
-    expect(prevLensId("tempo")).toBe("harmony");
+    expect(prevLensId("tempo")).toBe("camelot");
   });
 
   it("cycles from a preset's base lens", () => {
@@ -110,9 +110,12 @@ describe("lens registry", () => {
   it("waits on the right analysis stages per lens", () => {
     expect(lensWaitSources(getLens("tags"))).toEqual([]);
     expect(getLens("clap")).toBe(getLens("timbre"));
-    expect(getLens("camelot")).toBe(getLens("harmony"));
+    expect(getLens("camelot").id).toBe("camelot");
+    expect(getLens("camelot").guide).toBe("camelot");
     expect(getLens("mood").guide).toBe("mood");
     expect(getLens("rhythm").musical).toBe(true);
+    expect(getLens("harmony").musical).toBe(true);
+    expect(getLens("harmony").kind).toBe("projection");
     expect(lensWaitSources(getLens("supervised"))).toEqual(["supervised"]);
     expect(lensWaitSources(getLens("camelot"))).toEqual(["features"]);
     // Multi-source lenses require only the MAEST pair; optional blocks zero-fill.
@@ -137,6 +140,7 @@ describe("lens registry", () => {
       "rhythm",
       "mood",
       "harmony",
+      "camelot",
       "tempo",
     ]);
   });
@@ -144,7 +148,7 @@ describe("lens registry", () => {
   it("genre_full replaces the redundant map tabs when enabled, and the cycle reaches it", () => {
     // Combined / MAEST / Folder-head are gone; the genre map takes the map slot.
     const ids = availableLenses(true).map((l) => l.id);
-    expect(ids).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "harmony", "tempo"]);
+    expect(ids).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "harmony", "camelot", "tempo"]);
     // E from the last feature lens wraps into the genre map; back out on Shift+E.
     expect(nextLensId("tempo", undefined, availableLenses(true))).toBe("tags");
     expect(prevLensId("genre_full", undefined, availableLenses(true))).toBe("tags");

@@ -60,6 +60,7 @@ def test_lens_ids_cover_the_projection_lenses():
         "maest",
         "clap",
         "rhythm",
+        "harmony",
         "supervised",
     )
 
@@ -106,7 +107,7 @@ def test_layout_handler_emits_phase_progress():
 
 
 def test_enqueue_layouts_is_per_lens_and_deduped(queue):
-    assert enqueue_layouts(queue, PROJECTION_LENS_IDS) == 5
+    assert enqueue_layouts(queue, PROJECTION_LENS_IDS) == 6
     # A second drain collapses onto the same dedupe keys.
     assert enqueue_layouts(queue, PROJECTION_LENS_IDS) == 0
     pending = queue.claim(KIND_LAYOUT, limit=10)
@@ -154,6 +155,17 @@ def test_per_source_lens_params_match_the_client_query():
     assert warm.sources == client.sources
     assert warm.required_sources == client.required_sources
     assert warm.source_weights == client.source_weights
+
+
+def test_harmony_lens_params_match_the_named_client_query():
+    lens = next(l for l in PROJECTION_LENSES if l.id == "harmony")
+    warm = projection_params_for_lens(lens.sources, lens.weights)
+    client = parse_projection_params(_Req({"lens": "harmony"}))
+    assert warm.sources == client.sources == ("mert_l4",)
+    assert warm.required_sources == client.required_sources == ("mert_l4",)
+    assert warm.source_weights == client.source_weights
+    assert warm.source_weights is not None
+    assert warm.source_weights["mert_l4"] == 1.0
 
 
 def test_combined_lens_params_match_the_default_query():

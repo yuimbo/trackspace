@@ -29,6 +29,7 @@ from .clap import (
 )
 from .feature_encoding import FEATURE_ENCODING_VERSION, encode_feature_vector
 from .layout_revision import GAUGE_3D_VERSION
+from .mert_layers import MERT_LAYER_SOURCES
 from .lens_gauge import (
     GAUGE_VERSION2,
     MIN_SHARED,
@@ -404,6 +405,8 @@ def _source_versions_token(
     # default lens never includes them, so its token is byte-identical to before.
     if sources and ("maest_layer7" in sources or "mert_l19" in sources):
         token += f"L{MAEST_LAYER7_VERSION}E{MERT_VERSION}"
+    elif sources and any(s.startswith("mert_") for s in sources):
+        token += f"E{MERT_VERSION}"
     return token
 
 
@@ -486,7 +489,7 @@ def _static_source_version(source: str) -> int:
         "maest": MAEST_VERSION,
         "maest_logits": MAEST_VERSION,
         "maest_layer7": MAEST_LAYER7_VERSION,
-        "mert_l19": MERT_VERSION,
+        **{mert_source: MERT_VERSION for mert_source in MERT_LAYER_SOURCES},
         "rhythm": RHYTHM_VERSION,
     }[source]
 

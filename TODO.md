@@ -131,16 +131,14 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
   failed fixed-position fetch as ready. Files:
   `frontend/src/coordinators/embedding-coordinator.ts` (`_fixedMap` /
   `_applyDeterministic`), `backend/routes/api_embeddings.py` (`api_mood`).
-- [ ] **Wire stored MERT layers into musical lenses.** Production now captures and
-  caches all six probe layers (`mert_l1/l4/l14/l16/l19/l23`, `MERT_VERSION=5`,
-  float16) and bundles export them, but coverage/projection still expose only
-  `mert_l19` and the lenses still consume the old sources. Corrected-layer results
-  (`musical-lenses.md`): L4 is distinctly better for Harmony (22.5 vs 2.3 for L19),
-  L23/L14 are marginally better for Mood, L1 is best for the spectral Timbre proxy,
-  and L19 is already near-best for Rhythm. Next: decide Harmony (Camelot vs L4 map
-  or second mode), Timbre (CLAP vs L1/L14 or blend) and Mood (MERT recalibration),
-  add chosen sources to projection/bundle/coverage vocabulary and validate with
-  listening tests before changing defaults. Files:
+- [ ] **Wire remaining MERT layers into musical lenses (Timbre/Mood).** Production
+  captures all six probe layers (`mert_l1/l4/l14/l16/l19/l23`, `MERT_VERSION=5`,
+  float16) and bundles export them. **Harmony now uses `mert_l4`** as a learned
+  similarity projection; the key-labelled deterministic wheel remains the separate
+  `camelot` lens. Remaining: Timbre (CLAP vs MERT L1/L14 or blend), Mood (MERT
+  L14/L23 recalibration vs CLAP axes), and optionally a key-anchored L4 alignment if
+  labelled keys on the Harmony map are wanted (no exact key → embedding-position map
+  exists). Validate with listening tests before changing defaults. Files:
   `backend/embeddings/projection_config.py`, `backend/embeddings/coverage.py`,
   `backend/embeddings/mood.py`, `backend/embeddings/layout.py`,
   `frontend/src/lib/lenses.ts`.

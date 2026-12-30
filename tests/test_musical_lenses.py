@@ -11,7 +11,9 @@ from backend.services.projection_request import parse_projection_params
 from backend.services.request_validation import ApiValidationError
 
 
-@pytest.mark.parametrize("name,job", [("timbre", "clap"), ("rhythm", "rhythm")])
+@pytest.mark.parametrize(
+    "name,job", [("timbre", "clap"), ("rhythm", "rhythm"), ("harmony", "harmony")]
+)
 def test_named_lens_uses_warmed_projection(name, job):
     spec = next(lens for lens in PROJECTION_LENSES if lens.id == job)
     params = parse_projection_params(SimpleNamespace(args={"lens": name, "dims": "3", "perplexity": "9"}))
@@ -24,6 +26,20 @@ def test_named_lens_uses_warmed_projection(name, job):
 def test_named_lens_rejects_unknown_or_ambiguous_request(extra):
     with pytest.raises(ApiValidationError):
         parse_projection_params(SimpleNamespace(args={"lens": "rhythm", **extra}))
+
+
+def test_versions_tuple_includes_the_mert_family_for_mert_lenses():
+    from backend.services.lens_layout import versions_tuple
+
+    versions = SimpleNamespace(
+        clap=1, features=2, maest=3, rhythm=4, supervised=5,
+        maest_layer7=6, mert_l19=7,
+    )
+    assert versions_tuple(versions, None, ("mert_l4",)) == (1, 2, 3, 4, 5, 7)
+    assert versions_tuple(versions, "genre_full", ("mert_l4",)) == (
+        1, 2, 3, 4, 5, 6, 7
+    )
+    assert versions_tuple(versions, None, ("clap",)) == (1, 2, 3, 4, 5)
 
 
 def test_mood_matches_track_description_percentiles():

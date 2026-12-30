@@ -289,7 +289,7 @@ describe("Model lens", () => {
   });
 
   it("migrates saved musical lenses, presets and scopes together", () => {
-    for (const [id, current] of Object.entries({ camelot: "harmony", clap: "timbre", rhythm: "rhythm", mood: "mood" })) {
+    for (const [id, current] of Object.entries({ camelot: "camelot", harmony: "harmony", clap: "timbre", rhythm: "rhythm", mood: "mood" })) {
       localStorage.setItem("trackspace", JSON.stringify({
         lensId: id, scopeLensId: id, lensPresets: [{ id: "p", name: "Saved", baseLens: id }],
       }));

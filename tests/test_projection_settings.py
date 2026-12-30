@@ -243,6 +243,23 @@ def test_invalid_projection_query_is_json_400(query):
     assert body["error"]
 
 
+def test_mert_l4_harmony_lens_is_fixed_weight_one_and_gated_by_mert():
+    payload = _client(mert_enabled=True).get(
+        "/api/embeddings/projection-settings?lens=harmony"
+    ).get_json()
+    mert_l4 = _source(payload, "mert_l4")
+    assert mert_l4["weight"] == 1.0
+    assert mert_l4["in_lens"] is True
+    assert mert_l4["available"] is True
+    assert payload["weights_editable"] is False
+    assert payload["weights_editable_keys"] == []
+
+    disabled = _client(mert_enabled=False).get(
+        "/api/embeddings/projection-settings?lens=harmony"
+    ).get_json()
+    assert _source(disabled, "mert_l4")["available"] is False
+
+
 def test_disabled_optional_model_blocks_are_annotated_truthfully():
     payload = _client(genre_full_enabled=False, mert_enabled=False).get(
         "/api/embeddings/projection-settings"

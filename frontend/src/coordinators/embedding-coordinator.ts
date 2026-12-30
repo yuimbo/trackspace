@@ -70,6 +70,7 @@ const COVERAGE_SOURCE: Record<string, string> = {
   maest: "maest",
   maest_layer7: "maest_layer7",
   mert_l19: "mert_l19",
+  mert_l4: "mert_l19",
   clap: "clap",
   rhythm: "rhythm",
   features: "features",

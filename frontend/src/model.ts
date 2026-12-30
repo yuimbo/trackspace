@@ -206,6 +206,7 @@ export const CLUSTER_WEIGHT_LABELS: Record<string, string> = {
   features: "Audio",
   maest_layer7: "MAEST layer-7",
   mert_l19: "MERT L19",
+  mert_l4: "MERT L4",
 };
 
 /**
@@ -226,6 +227,8 @@ export const CLUSTER_WEIGHT_DESCRIPTIONS: Record<string, string> = {
   maest_layer7: "MAEST layer-7 (2304-D) — the opt-in pure-genre block; only active in the genre_full recipe",
   mert_l19:
     "MERT layer-19 (1024-D) — the opt-in MERT genre block; only active in the genre_full recipe",
+  mert_l4:
+    "MERT layer-4 (1024-D) — early harmonic/timbral embedding; backs the Harmony similarity map",
 };
 
 function _migrateClusterWeights(raw: unknown): Record<string, number> {
@@ -942,7 +945,7 @@ export class Model extends EventBus {
    */
   scopeResizing = false;
   /** Lens a newly drawn scope starts on; persisted so the last choice sticks. */
-  scopeLensId = "harmony";
+  scopeLensId = "camelot";
   libraryLoadProgress: {
     done: number;
     total: number;

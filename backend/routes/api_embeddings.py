@@ -382,7 +382,11 @@ def create_api_embeddings_blueprint(
                     _scope_infos(infos, proj.dims),
                     maps,
                     proj,
-                    cache_versions=versions_tuple(versions, getattr(proj, "recipe_id", None)),
+                    cache_versions=versions_tuple(
+                        versions,
+                        getattr(proj, "recipe_id", None),
+                        getattr(proj, "sources", None),
+                    ),
                     gauge_scope=scope,
                 ),
             )

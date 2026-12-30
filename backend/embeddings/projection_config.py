@@ -101,14 +101,15 @@ OPENTSNE_PERPLEXITY_START_FRACTION = OPENTSNE_MULTILEVEL_FRACTIONS[0]
 # gallery 500/250 profile is an explicit client override, not the recipe default.
 
 #: Every source the projection layer can consume, including the opt-in genre_full
-#: blocks. ``FROZEN_SOURCES`` (the default recipe's set) is the combined/subset
-#: production set — the opt-in ``maest_layer7`` / ``mert_l19`` blocks appear only
-#: here (they are not a suffix of ``FROZEN_SOURCES``).
+#: blocks and the MERT L4 harmony source. ``FROZEN_SOURCES`` (the default recipe's
+#: set) is the combined/subset production set — opt-in blocks appear only here
+#: (they are not a suffix of ``FROZEN_SOURCES``).
 AVAILABLE_SOURCES: tuple[str, ...] = (
     "maest_logits",
     "maest",
     "maest_layer7",
     "mert_l19",
+    "mert_l4",
     "rhythm",
     "clap",
     "supervised",
@@ -274,13 +275,18 @@ def tsne_iteration_suffix(
 
 
 def single_lens_weights(sources: tuple[str, ...]) -> dict[str, float]:
-    """Exact weight vector the frontend sends for a per-source lens.
+    """Exact weight vector for a per-source lens.
 
-    Every source is listed explicitly (0 except the lens's own), matching the
-    frontend's ``lensWeights`` so a warmed layout and the request that later reads
-    it share one ``layout_revision``.
+    Frozen keys are always listed explicitly (0 except the lens's own), matching
+    the frontend's ``lensWeights`` for existing lenses. An opt-in source outside
+    the frozen set (e.g. ``mert_l4``) is appended with weight 1 so its lens has a
+    complete, deterministic vector.
     """
-    return {k: (1.0 if k in sources else 0.0) for k in FROZEN_SOURCE_WEIGHTS}
+    keys = tuple(dict.fromkeys((
+        *FROZEN_SOURCE_WEIGHTS,
+        *(s for s in sources if s not in FROZEN_SOURCE_WEIGHTS),
+    )))
+    return {k: (1.0 if k in sources else 0.0) for k in keys}
 
 
 @dataclass(frozen=True)
@@ -302,6 +308,11 @@ class ProjectionLens:
 MUSICAL_PROJECTIONS = {
     "timbre": ProjectionLens("clap", ("clap",), single_lens_weights(("clap",))),
     "rhythm": ProjectionLens("rhythm", ("rhythm",), single_lens_weights(("rhythm",))),
+    # L4 is the best evaluated MERT layer for the Camelot-key proximity proxy;
+    # this is a learned similarity map, not key-labelled Camelot coordinates.
+    "harmony": ProjectionLens(
+        "harmony", ("mert_l4",), single_lens_weights(("mert_l4",))
+    ),
 }
 
 #: Projection lenses the layout-prefetch job warms, in E-cycle order.
@@ -337,7 +348,7 @@ def required_sources_for(sources: tuple[str, ...]) -> tuple[str, ...]:
     it is present, and a lens with no required source at all is rejected — it would
     place every fingerprinted track and make the "analysis ready" gate meaningless.
     """
-    srcs = tuple(s for s in sources if s in FROZEN_SOURCES)
+    srcs = tuple(s for s in sources if s in AVAILABLE_SOURCES)
     if len(srcs) == 1:
         return srcs
     required = tuple(s for s in REQUIRED_SOURCES if s in srcs)

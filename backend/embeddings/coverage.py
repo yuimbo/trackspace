@@ -62,6 +62,7 @@ class CachedSourceMaps:
     supervised: Mapping[str, object] = field(default_factory=dict)
     structure: Mapping[str, object] = field(default_factory=dict)
     mert_l19: Mapping[str, object] = field(default_factory=dict)
+    mert_l4: Mapping[str, object] = field(default_factory=dict)
 
     def for_source(self, source: str) -> Mapping[str, object]:
         return {
@@ -74,6 +75,7 @@ class CachedSourceMaps:
             "supervised": self.supervised,
             "structure": self.structure,
             "mert_l19": self.mert_l19,
+            "mert_l4": self.mert_l4,
         }[source]
 
 
@@ -99,6 +101,7 @@ def batch_fetch_maps(
             "supervised": versions.supervised,
             "structure": versions.structure,
             "mert_l19": versions.mert_l19,
+            "mert_l4": versions.mert_l19,
         },
         list(fingerprints),
     )
@@ -112,6 +115,7 @@ def batch_fetch_maps(
         supervised=presence.get("supervised", {}),
         structure=presence.get("structure", {}),
         mert_l19=presence.get("mert_l19", {}),
+        mert_l4=presence.get("mert_l4", {}),
     )
 
 

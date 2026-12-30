@@ -329,7 +329,7 @@ def projection_settings_payload(
             genre_full_enabled
             if s == "maest_layer7"
             else mert_enabled
-            if s == "mert_l19"
+            if s.startswith("mert_")
             else True
         )
         for s in AVAILABLE_SOURCES

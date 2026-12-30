@@ -19,14 +19,18 @@ from backend.embeddings.projection_config import PROJECTION_MAP_METHODS
 from backend.services.projection_request import effective_source_weights
 
 
-def versions_tuple(versions: Any, recipe_id: str | None = None) -> tuple[int, ...]:
+def versions_tuple(
+    versions: Any,
+    recipe_id: str | None = None,
+    sources: Sequence[str] | None = None,
+) -> tuple[int, ...]:
     """Cache generations that feed the layout revision hash.
 
     Order matches ``embeddings/layout_revision.compute_layout_revision``'s
     ``cache_versions`` payload; ``structure`` is deliberately excluded (it is not a
     projection source). An opt-in genre recipe additionally appends the genre block
-    generations (layer-7, MERT-L19) so a version bump invalidates the genre layout;
-    the default recipe's tuple is byte-identical to before.
+    generations (layer-7, MERT-L19); a lens backed by any MERT source appends the
+    MERT family generation. The default recipe's tuple is byte-identical to before.
     """
     base = (
         versions.clap,
@@ -37,6 +41,8 @@ def versions_tuple(versions: Any, recipe_id: str | None = None) -> tuple[int, ..
     )
     if recipe_id == "genre_full":
         return base + (versions.maest_layer7, versions.mert_l19)
+    if sources and any(s.startswith("mert_") for s in sources):
+        return base + (versions.mert_l19,)
     return base
 
 
@@ -103,7 +109,11 @@ def compute_lens_projection(
         revision_kwargs["revision_salt"] = revision_salt
     revision = layout_revision_for_projection(
         infos, maps, proj,
-        cache_versions=versions_tuple(source_versions, getattr(proj, "recipe_id", None)),
+        cache_versions=versions_tuple(
+            source_versions,
+            getattr(proj, "recipe_id", None),
+            getattr(proj, "sources", None),
+        ),
         **revision_kwargs,
     )
     # An already-warmed lens must not wait behind a background fit for another.
