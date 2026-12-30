@@ -570,6 +570,78 @@ done. The detailed, sliced plans for the work below live in `embedding-next-step
   analysis pass. No further speculative model tests are planned. Plan:
   `embedding-next-steps.md` → *WS 4*.
 
+## AllMusicCaps lens fit (report, Dec 2026)
+
+After the production semantic swap to AllMusicCaps v6, the 13 current lens entries were
+analysed against the same question: does the 512-D joint audio/text embedding carry
+genre, timbre, mood, harmonic or rhythm information useful to that lens? AllMusicCaps
+is trained on Discogs metadata + ~245k album-review-derived descriptions, so it is a
+strong semantic/genre/tag space and a credible mood/timbre-texture source, but it has
+no key/chord supervision and no exact-tempo output. Its text-retrieval win
+(`data/search_eval/demo.json`: 41.4% / 41.6% NDCG@10 on short / descriptive prompts vs
+legacy CLAP 12.2% / 15.8%) is not proof of better audio-cluster geometry.
+
+**Prior/current CLAP role.** CLAP previously powered: the Combined map (`clap` weight
+0.10), the Folder-head input (0.10), the `genre_full` tunable slot (0.00), Mood axes,
+Tags semantic weighting, and the Describe/search text tower. The old CLAP-only lens id
+is now a legacy alias to Timbre/MERT L14. The current Timbre, Rhythm, Mood, Harmony
+and Tagging maps are MERT single-layer maps; MAEST genre is pure MAEST; Camelot wheel
+and Tempo spiral are deterministic DSP lenses.
+
+**Coalesced fit.**
+- **Keep/use AllMusicCaps:** Combined map (0.10), Folder-head input (0.10 after retrain),
+  Tags/Describe/search, Mood axes (already reads pooled AllMusicCaps + refitted AXES).
+  Genre (`genre_full`) stays at `clap: 0.00` until an audio-geometry ablation clears.
+- **Test as lens candidate (after v6 backfill):** Timbre (strongest candidate; currently
+  MERT L14), Mood projection (credible complement; currently MERT L16), Tagging
+  (complement; currently MERT L22), plus Combined/Genre weight sweeps and Describe prompt
+  audit. Text steering shows real but coarse movement on brightness/bpm/mood/texture;
+  bass proxy did not move reliably.
+- **Keep specialised sources:** Rhythm (MERT L21; DSP is stronger on tempo/beat),
+  Harmony (MERT L4; AllMusicCaps has no key/chord supervision), Camelot wheel and Tempo
+  spiral (DSP key/mode/tempo), MAEST genre (trained Discogs logits). Do not replace
+  these on retrieval/self-proxy evidence.
+- **Correctness guard:** `project_supervised_missing` now skips a head whose recorded
+  `source_versions` differ from current encoders (via `bundle_version_mismatches`),
+  preventing a CLAP-v5 head from silently projecting AllMusicCaps-v6 vectors; covered in
+  `tests/test_supervised.py`. The head still needs retraining after backfill.
+
+- [ ] **Retrain the Folder head after the AllMusicCaps v6 backfill.** Let the startup
+      backfill drain, retrain via *Train* in Folder head, verify
+      `supervised_head.json` records `source_versions.clap == 6`, then compare folder
+      prediction quality with the old run before touching `SUPERVISED_INPUT_WEIGHTS`.
+      Files: `backend/services/analysis_pipeline.py`, `backend/embeddings/supervised.py`.
+- [ ] **Timbre lens A/B (highest-priority lens experiment).** Compare `clap`
+      (AllMusicCaps) only vs `mert_l14` only vs a blend (e.g. 0.7/0.3) on the same
+      cohort: timbre/texture descriptor agreement, held-out genre/NDCG and a listening
+      pass for instrument/texture/brightness. Keep `MERT L14` until the blend wins;
+      change `MUSICAL_PROJECTIONS["timbre"]` + `frontend/src/lib/lenses.ts` in lockstep
+      and bump the lens cache version if adopted. Files:
+      `backend/embeddings/projection_config.py`, `frontend/src/lib/lenses.ts`.
+- [ ] **Mood projection lens A/B.** Compare `mert_l16` only vs `mert_l16 + clap`
+      (e.g. 70/30) vs `clap` only with a listening/holdout mood check (MERT L23 is
+      another candidate from the layer-proxy table). Note Mood axes already uses
+      AllMusicCaps; keep the map on L16 unless the blend wins. Files:
+      `backend/embeddings/projection_config.py`, `backend/embeddings/mood.py`.
+- [ ] **Tagging lens A/B + Describe audit.** Compare `mert_l22` only vs
+      `mert_l22 + clap` (50/50) vs `clap` only on tag/descriptor agreement (not text
+      search NDCG), and audit `FACET_BANK` top matches with AllMusicCaps (threshold
+      `MIN_SIMILARITY=0.35` already lets ~96% of the evaluation cohort through). Files:
+      `backend/embeddings/clap_describe.py`, `backend/routes/api_describe.py`,
+      `backend/embeddings/projection_config.py`.
+- [ ] **Genre / Combined weight sweeps.** Add the AllMusicCaps `clap` block (512-D)
+      as a sixth source to the frozen 499-track genre-space cohort; sweep `genre_full`
+      weights 0.05/0.10/0.15 against the current recipe with paired bootstrap CIs and
+      broad-P@10/micro-P@5 scoring. Separately sweep Combined `clap` 0.10/0.15/0.20
+      against cluster purity/neighbour metrics. Promote only if evidence clears zero
+      and map legibility holds. Files: `backend/experiments/genre_space/`,
+      `backend/embeddings/projection_config.py`.
+- [ ] **Mood axes validation.** The refitted AllMusicCaps v6 `AXES` constants are
+      fitted on the 499-track / 21-genre cohort; on 143 held-out tracks check axis
+      correlation, p10/p50/p90 stability and human/listened mood agreement before
+      trusting the lens. Files: `backend/embeddings/mood.py`,
+      `backend/embeddings/clap_describe.py`, `backend/experiments/musical_lenses.py`.
+
 ## Analysis performance
 
 Making the pipeline faster. Ordered roughly by expected value; measure before and after.

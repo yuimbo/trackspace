@@ -142,7 +142,7 @@ def evaluate(root: Path, db: Path):
         .tolist(),
         "mood_axis_corr": round(float(np.corrcoef(mood.T)[0, 1]), 3),
         "distance_reduction_pct_at_5": score(
-            {**sources, "CLAP": clap, "DSP": rhythm}, proxies, dev, held
+            {**sources, "AllMusicCaps": clap, "DSP": rhythm}, proxies, dev, held
         ),
     }
 

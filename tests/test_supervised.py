@@ -435,6 +435,28 @@ def test_train_supervised_writes_versioned_rows(tmp_path):
     assert fc.has("supervised", new_fp, version=1)
 
 
+def test_project_supervised_missing_skips_stale_source_versions(tmp_path):
+    """An old head must not silently project vectors from a newer encoder."""
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _library_infos(tmp_path, fc)
+    deps = _deps(tmp_path, fc)
+    deps.clap_version = 5
+    stats = train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+    assert stats.get("skipped") is not True
+
+    new_fp = "fp-new"
+    fc.put_maest(new_fp, np.ones(768, np.float32), np.ones(519, np.float32), version=1)
+    infos.append({"path": "Root/Folder0/new.mp3", "fingerprint": new_fp})
+
+    deps.clap_version = 6  # e.g. AllMusicCaps v6 invalidates the v5 CLAP head
+    assert project_supervised_missing(deps, infos) == 0
+    assert not fc.has("supervised", new_fp, version=1)
+
+    deps.clap_version = 5
+    assert project_supervised_missing(deps, infos) == 1
+    assert fc.has("supervised", new_fp, version=1)
+
+
 def test_supervised_handler_skips_without_folders(tmp_path):
     fc = FeatureCache(str(tmp_path / "features.db"))
     fc.put_maest("fp", np.ones(768, np.float32), np.ones(519, np.float32), version=1)

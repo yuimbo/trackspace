@@ -1512,6 +1512,19 @@ def project_supervised_missing(
     version = int(meta.get("run_id", 0))
     if version <= 0:
         return 0
+    mismatches = supervised_mod.bundle_version_mismatches(
+        head, _current_source_versions(deps)
+    )
+    if mismatches:
+        detail = ", ".join(
+            f"{source} trained {v['trained']} now {v['current']}"
+            for source, v in sorted(mismatches.items())
+        )
+        log.warning(
+            "Supervised projection skipped: head encoder versions changed (%s) — retrain the folder head",
+            detail,
+        )
+        return 0
 
     paths, blocks, _logits = gather_source_blocks(
         deps, infos, clap_version=deps.clap_version
