@@ -403,6 +403,15 @@ export class Controller {
       applyPreviewGain: (gain) => {
         this.$audio.volume = gain;
       },
+      applyMotionBlur: (exposureMs, maxPx) => {
+        canvasView.setMotionBlur(exposureMs, maxPx);
+      },
+      applyPerspective: (persp) => {
+        canvasView.setPerspective(persp);
+      },
+      redraw: () => {
+        canvasView.scheduleDraw();
+      },
     });
 
     this.playlist = new PlaylistCoordinator({

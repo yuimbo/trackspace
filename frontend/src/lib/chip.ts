@@ -7,7 +7,7 @@
 // ``title`` so the pill itself stays short.
 
 import { el } from "./dom";
-import { hslToRgb } from "./colors";
+import { parseColor } from "./colors";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 /** Feather-style folder / tag glyphs, stroked in the chip's contrast colour. */
@@ -59,9 +59,9 @@ export function tagFill(colors: string[]): string | null {
   return `linear-gradient(135deg, ${colors.join(", ")})`;
 }
 
-/** Relative luminance of an `hsl(h,s%,l%)` colour, for contrast decisions. */
-function hslLuminance(h: number, s: number, l: number): number {
-  const [r, g, b] = hslToRgb(h, s / 100, l / 100);
+/** Relative luminance of any palette colour (hex/rgb/hsl), for contrast decisions. */
+function colorLuminance(css: string): number {
+  const [r, g, b] = parseColor(css);
   const linear = (v: number): number =>
     v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
   return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
@@ -69,10 +69,7 @@ function hslLuminance(h: number, s: number, l: number): number {
 
 /** Icon/name colour with enough contrast for the tag's fill(s). */
 export function tagTextColor(colors: string[]): string {
-  const luminances = colors.map((c) => {
-    const m = /hsl\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%\s*\)/.exec(c);
-    return m ? hslLuminance(+m[1], +m[2], +m[3]) : 0.5;
-  });
+  const luminances = colors.map((c) => colorLuminance(c));
   // 0.179 is where dark and light text have equal contrast against the fill.
   const avg = luminances.reduce((a, b) => a + b, 0) / luminances.length;
   return avg > 0.179 ? "var(--text-on-light)" : "var(--text-on-dark)";

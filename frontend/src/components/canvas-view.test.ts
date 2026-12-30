@@ -30,7 +30,7 @@ import {
 } from "./canvas-view";
 import type { GlowOccluder, GlowPoint } from "../lib/glow-layer";
 import { cssToken, tokenAlpha } from "../lib/tokens";
-import { POINT_SPLAT_R, type PointSpec } from "../lib/point-layer";
+import { POINT_RADIUS, type PointSpec } from "../lib/point-layer";
 
 function makeTrack(over: Partial<Track> = {}): Track {
   return {
@@ -171,6 +171,38 @@ describe("CanvasView cluster hover glow", () => {
     expect(callbacks).toHaveLength(2);
   });
 
+  it("schedules a trailing settle redraw after motion stops", () => {
+    vi.useFakeTimers();
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const cv = makeCanvas();
+      Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+      Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+      cv.draw();
+      // A panned frame carries motion and arms the settle timer.
+      now += 16;
+      cv.model.vp.ox += 0.1;
+      cv.draw();
+      const state = cv as unknown as { _motionSettleTimer: number };
+      expect(state._motionSettleTimer).not.toBe(0);
+
+      // Letting time pass without further input requests the crisp redraw.
+      const schedule = vi.spyOn(cv, "scheduleDraw").mockImplementation(() => {});
+      vi.advanceTimersByTime(60);
+      expect(schedule).toHaveBeenCalledTimes(1);
+      expect(state._motionSettleTimer).toBe(0);
+      schedule.mockRestore();
+
+      // That redraw draws the same positions, so it has no motion and arms no timer.
+      now += 16;
+      cv.draw();
+      expect(state._motionSettleTimer).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("collects a halo for a hovered cluster's members in its swatch colour", () => {
     const cv = makeCanvas();
     cv.model.clusterAssignments = new Map([["a.mp3", 2]]);
@@ -281,13 +313,18 @@ describe("CanvasView cluster hover glow", () => {
 
     cv.draw();
     // Normal view: the external track is secondary in the dot pass.
-    expect(arcs.some((a) => a.alpha === 0.5)).toBe(true);
+    expect(arcs.some((a) => a.alpha === 0.3)).toBe(true);
+
+    m.externalOpacity = 0.75;
+    arcs.length = 0;
+    cv.draw();
+    expect(arcs.some((a) => a.alpha === 0.75)).toBe(true);
 
     m.setEvalMode(true);
     arcs.length = 0;
     cv.draw();
     // Eval: the artifact cohort is all equally visible; no external fade.
-    expect(arcs.some((a) => a.alpha === 0.5)).toBe(false);
+    expect(arcs.some((a) => a.alpha === 0.3)).toBe(false);
   });
 });
 
@@ -481,7 +518,7 @@ describe("CanvasView 3-D glow compositing", () => {
     // footprints match what is drawn.
     expect(crisp.radius).toBeCloseTo(6 * pa.scale, 5);
     expect(crisp.depth).toBe(pa.depth);
-    expect(splat.radius).toBeCloseTo(POINT_SPLAT_R * pb.scale, 5);
+    expect(splat.radius).toBeCloseTo(POINT_RADIUS * pb.scale, 5);
     expect(splat.depth).toBe(pb.depth);
   });
 
@@ -521,6 +558,33 @@ describe("CanvasView 3-D glow compositing", () => {
       (call) => call[0] as PointSpec[],
     );
     expect(splats).toHaveLength(1); // only the unselected near dot
+  });
+
+  it("routes external tracks through the external layer outside eval", () => {
+    const { cv, points } = make3dCanvas();
+    cv.model.setExternalRoots(["House"]);
+    cv.model.setShowExternal(true);
+    cv.draw();
+    const specs = points.render.mock.calls.flatMap(
+      (call) => call[0] as PointSpec[],
+    );
+    // b.mp3 lives under the external House root; its inner layer alpha is not
+    // multiplied by externalOpacity (the layer composite owns that).
+    const external = specs.filter((s) => s.external);
+    expect(external).toHaveLength(1);
+    expect(external[0].alpha).toBeGreaterThan(0);
+    // Every render call receives the layer opacity argument.
+    for (const call of points.render.mock.calls) {
+      expect(call[3]).toBeCloseTo(cv.model.externalOpacity, 5);
+    }
+
+    cv.model.setEvalMode(true);
+    points.render.mockClear();
+    cv.draw();
+    const evalSpecs = points.render.mock.calls.flatMap(
+      (call) => call[0] as PointSpec[],
+    );
+    expect(evalSpecs.some((s) => s.external)).toBe(false);
   });
 
   it("blits the fog layer, the sharp blobs, then the glow in 3-D", () => {
@@ -2059,25 +2123,26 @@ describe("CanvasView sphere scope frosted glass", () => {
     expect(cv.positions.map((p) => p.idx)).toEqual([0, 2]);
   });
 
-  it("blits the fog, outer blobs, the frosted glass, then the member blobs", () => {
+  it("blits the fog, outer points, the frosted glass, then the member points", () => {
     const { cv, points, glow } = makeCanvas();
     cv.draw();
-    // The composition order: fog → outer blobs → glass → member blobs → glow.
+    // The composition order: fog → outer points → glass → member points. With no
+    // halo active there is no glow blit (it skips the full-canvas copy).
     const blits = log.filter(
       (e): e is Extract<Ev, { type: "drawImage" }> => e.type === "drawImage",
     );
     const glassFill = log.find(
       (e) => e.type === "fill" && e.style === cssToken("--canvas-map-bg"),
     ) as Extract<Ev, { type: "fill" }>;
-    expect(blits).toHaveLength(4);
+    expect(blits).toHaveLength(3);
     expect(log.indexOf(glassFill)).toBeGreaterThan(log.indexOf(blits[1]));
     expect(log.indexOf(glassFill)).toBeLessThan(log.indexOf(blits[2]));
-    // Fog, outer field and member blobs all go through the metaball canvas; the
-    // glow blits last, over all of them.
+    // Fog, outer points and member points all go through the point canvas; no
+    // empty glow blit is layered over them.
     expect(blits[0].img).toBe(points.canvas);
     expect(blits[1].img).toBe(points.canvas);
     expect(blits[2].img).toBe(points.canvas);
-    expect(blits[3].img).toBe(glow.canvas);
+    expect(blits.some((b) => b.img === glow.canvas)).toBe(false);
     // The glass is a clip of the projected circle, tinted with the map
     // background, between the outer and the member blits.
     const clipIdx = log.findIndex((e) => e.type === "clip");

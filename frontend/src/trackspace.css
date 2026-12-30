@@ -1198,9 +1198,23 @@ input[type="range"] {
   width: 58px;
 }
 #perspective-fold input[type="range"],
-#shading-fold input[type="range"] {
+#shading-fold input[type="range"],
+#render-effects-fold input[type="range"] {
   width: 84px;
   margin: 0;
+}
+#render-effects-fold label {
+  justify-content: space-between;
+  margin-top: 4px;
+}
+#render-effects-fold .option-value {
+  flex-basis: 40px;
+}
+#render-effects-fold .view-options-heading {
+  margin-top: 7px;
+}
+#render-effects-fold .view-options-heading:first-of-type {
+  margin-top: 2px;
 }
 .view-option label {
   display: flex;
@@ -1912,8 +1926,12 @@ kbd {
 /* ── Tooltip ("hockey card") ───────────────────────────────── */
 .tooltip {
   position: fixed;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  left: 0;
+  top: 0;
+  /* The hover card moves every animation frame; keep it opaque (no live
+     backdrop-filter to re-blur the repainted canvas) and compositor-driven via
+     a transform set by CanvasView. */
+  background: var(--surface-panel);
   color: var(--text-primary);
   font-size: 11px;
   padding: 0;
@@ -1928,6 +1946,7 @@ kbd {
   border: 1px solid var(--line);
   box-shadow: var(--shadow-panel);
   overflow: hidden;
+  will-change: transform;
 }
 
 .tt-card { padding: 10px 12px; }
@@ -2384,13 +2403,15 @@ kbd {
 /* Describe panel: a wide two-column fold-out beside the pinned card. */
 .coords-panel {
   position: fixed;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  left: 0;
+  top: 0;
+  background: var(--surface-panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 10px 12px;
   z-index: 100;
   box-shadow: var(--shadow-panel);
+  will-change: transform;
 }
 
 .tt-desc-panel {

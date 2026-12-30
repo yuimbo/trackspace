@@ -59,6 +59,60 @@ describe("Model external-root view", () => {
     m2.loadLS();
     expect(m2.externalInProjection).toBe(true);
   });
+
+  it("persists and clamps client-side rendering effects", () => {
+    const m = new Model();
+    m.motionExposureMs = 20;
+    m.motionMaxPx = 96;
+    m.externalOpacity = 0.7;
+    m.shading = {
+      azimuth: 210,
+      elevation: 30,
+      shadowEdge: 0.4,
+      shadowTone: 0.35,
+    };
+    m.saveLS();
+    const m2 = new Model();
+    m2.loadLS();
+    expect(m2.motionExposureMs).toBe(20);
+    expect(m2.motionMaxPx).toBe(96);
+    expect(m2.externalOpacity).toBe(0.7);
+    expect(m2.shading).toEqual({
+      azimuth: 210,
+      elevation: 30,
+      shadowEdge: 0.4,
+      shadowTone: 0.35,
+    });
+
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({
+        motionExposureMs: 999,
+        motionMaxPx: -5,
+        externalOpacity: 0.05,
+        shading: { azimuth: 999, elevation: -3, shadowEdge: 2, shadowTone: 0.2 },
+      }),
+    );
+    const clamped = new Model();
+    clamped.loadLS();
+    expect(clamped.motionExposureMs).toBe(100);
+    expect(clamped.motionMaxPx).toBe(0);
+    expect(clamped.externalOpacity).toBe(0.2);
+
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({ externalOpacity: 0.5 }),
+    );
+    const migrated = new Model();
+    migrated.loadLS();
+    expect(migrated.externalOpacity).toBe(0.3);
+    expect(clamped.shading).toEqual({
+      azimuth: 360,
+      elevation: 0,
+      shadowEdge: 1,
+      shadowTone: 0.2,
+    });
+  });
 });
 
 describe("Model proximity keep", () => {

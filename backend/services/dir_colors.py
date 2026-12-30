@@ -11,8 +11,9 @@ anchor, and a deeper folder inherits its top-level ancestor's hue. ``anchors``
 overrides that per folder with the semantic anchor from
 ``backend/services/folder_anchors.py`` (a sub-genre anchors to its genre; an
 unrelated folder is its own anchor), so ``GENRES/<genre>/<subgenre>`` reads as one
-family while uncorrelated folders stay distinct. With no override the result is
-byte-identical to the structural rule, which keeps the golden vectors valid.
+family while uncorrelated folders stay distinct. Palette coordinates are OKLCH
+(fixed perceptual lightness/chroma per tier), emitted as sRGB hex; the frontend
+mirrors this conversion exactly and both suites assert the golden vectors.
 """
 
 from __future__ import annotations
@@ -36,25 +37,84 @@ def _signed_unit(h: int) -> float:
     return (h % 2001) / 1000 - 1
 
 
+# ─── OKLCH → sRGB ────────────────────────────────────────────
+# Keep this bit-for-bit aligned with frontend/src/lib/colors.ts: both produce
+# the shared golden vectors, so folder-tree swatches and canvas dots agree.
+
+def _oklab_to_linear(l_ok: float, a: float, b: float) -> tuple[float, float, float]:
+    l_ = l_ok + 0.3963377774 * a + 0.2158037573 * b
+    m_ = l_ok - 0.1055613458 * a - 0.0638541728 * b
+    s_ = l_ok - 0.0894841775 * a - 1.2914855480 * b
+    lc = l_ ** 3
+    mc = m_ ** 3
+    sc = s_ ** 3
+    return (
+        4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc,
+        -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc,
+        -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc,
+    )
+
+
+def _oklch_to_linear(l_ok: float, c: float, h: float) -> tuple[float, float, float]:
+    rad = h * math.pi / 180
+    return _oklab_to_linear(l_ok, c * math.cos(rad), c * math.sin(rad))
+
+
+def _in_srgb_gamut(rgb: tuple[float, float, float]) -> bool:
+    return all(0 <= channel <= 1 for channel in rgb)
+
+
+def _encode_srgb(v: float) -> float:
+    x = min(1.0, max(0.0, v))
+    return 12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055
+
+
+def _hex_byte(v: float) -> str:
+    return f"{math.floor(max(0.0, min(255.0, v * 255 + 0.5))):02x}"
+
+
+def oklch_to_hex(l_ok: float, c: float, h: float) -> str:
+    linear = _oklch_to_linear(l_ok, c, h)
+    if not _in_srgb_gamut(linear):
+        lo, hi = 0.0, c
+        for _ in range(24):
+            mid = (lo + hi) / 2
+            if _in_srgb_gamut(_oklch_to_linear(l_ok, mid, h)):
+                lo = mid
+            else:
+                hi = mid
+        linear = _oklch_to_linear(l_ok, lo, h)
+    return (
+        "#"
+        + _hex_byte(_encode_srgb(linear[0]))
+        + _hex_byte(_encode_srgb(linear[1]))
+        + _hex_byte(_encode_srgb(linear[2]))
+    )
+
+
+# Folder palette in OKLCH: slightly darker and richer than the old HSL look.
+_FOLDER_L = 0.6
+_FOLDER_C = 0.19
+_FOLDER_DL = 0.08
+_FOLDER_DC = 0.04
+
+
 def dir_color(folder_path: str, anchors: Mapping[str, str] | None = None) -> str:
     if not folder_path:
-        return "hsl(350,60%,55%)"
+        return oklch_to_hex(0.56, 0.19, 20)
     segments = folder_path.split("/")
     depth = len(segments) - 1
     anchor = anchors.get(folder_path) if anchors else None
     if not anchor:
         anchor = folder_path if depth <= 1 else f"{segments[0]}/{segments[1]}"
     below = depth - anchor.count("/")
-    if below <= 0:
-        return f"hsl({_hash_path(anchor, 31, 0) % 360},65%,60%)"
-
     hue = _hash_path(anchor, 31, 0) % 360
-    # One level below the anchor is the widest tint; each further level halves the
-    # deviation. The amplitude is deliberately wide (lightness ±30, saturation ±18
-    # one level below the anchor) so sibling subgenres stay separable on the map.
+    if below <= 0:
+        return oklch_to_hex(_FOLDER_L, _FOLDER_C, hue)
+
+    # A subtree shares the anchor's OKLCH hue; lightness and chroma deviate by
+    # a deterministic hash and halve per nesting level below the anchor.
     f = 0.5 ** (below - 1)
-    dl = _signed_unit(_hash_path(folder_path, 7, 11)) * 30 * f
-    ds = _signed_unit(_hash_path(folder_path, 13, 23)) * 18 * f
-    light = math.floor(60 + dl + 0.5)
-    sat = math.floor(65 + ds + 0.5)
-    return f"hsl({hue},{sat}%,{light}%)"
+    dl = _signed_unit(_hash_path(folder_path, 7, 11)) * _FOLDER_DL * f
+    dc = _signed_unit(_hash_path(folder_path, 13, 23)) * _FOLDER_DC * f
+    return oklch_to_hex(_FOLDER_L + dl, _FOLDER_C + dc, hue)

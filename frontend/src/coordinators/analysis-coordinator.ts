@@ -173,6 +173,8 @@ export class AnalysisCoordinator {
   private _clusterFetch = new CoalescedTask(() => this._fetchClusters());
   /** One predictions fetch at a time; a head change mid-fetch queues one more. */
   private _predictionsFetch = new CoalescedTask(() => this._fetchFolderPredictions());
+  /** One coverage fetch at a time; stats bursts queue at most one trailing refresh. */
+  private _coverageFetch = new CoalescedTask(() => this._fetchCoverageOnce());
   /** Supervise jobs outstanding at the previous status poll, to spot a finish. */
   private _prevSuperviseOutstanding: number | null = null;
   /** True while the on-screen positions are an approximate genre-draft preview.
@@ -412,6 +414,10 @@ export class AnalysisCoordinator {
 
   /** Fetch per-track analysis coverage for the coverage panel. */
   async fetchCoverage(): Promise<void> {
+    await this._coverageFetch.run();
+  }
+
+  private async _fetchCoverageOnce(): Promise<void> {
     try {
       const d = await api<CoverageResponse>(
         "/api/embeddings/status?folder=&recursive=1",

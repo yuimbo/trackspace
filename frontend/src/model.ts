@@ -34,8 +34,15 @@ import {
 } from "./lib/camera3d";
 import {
   DEFAULT_SHADING,
+  sanitizeShadingTune,
   type ShadingTune,
 } from "./lib/point-layer";
+import {
+  MOTION_EXPOSURE_MS,
+  MOTION_MAX_PX,
+  sanitizeMotionExposureMs,
+  sanitizeMotionMaxPx,
+} from "./lib/screen-motion";
 import { displayFolderPath } from "./lib/path-presenter";
 import type { EvalDims } from "./lib/layout-eval";
 import { clamp01 } from "./lib/util";
@@ -573,6 +580,21 @@ export function previewGain(volume: number): number {
   return v * v;
 }
 
+// ─── External-track rendering ─────────────────────────────────
+
+/** Default opacity of the external-root dot layer. */
+export const DEFAULT_EXTERNAL_OPACITY = 0.3;
+export const EXTERNAL_OPACITY_MIN = 0.2;
+export const EXTERNAL_OPACITY_MAX = 1;
+
+/** Clamp an external-track opacity to its tunable range; invalid → default. */
+export function sanitizeExternalOpacity(value?: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return DEFAULT_EXTERNAL_OPACITY;
+  }
+  return Math.min(EXTERNAL_OPACITY_MAX, Math.max(EXTERNAL_OPACITY_MIN, value));
+}
+
 // ─── Model ───────────────────────────────────────────────────
 export class Model extends EventBus {
   allTracks: Track[] = [];
@@ -640,10 +662,14 @@ export class Model extends EventBus {
    */
   view3dBlend = 0;
   /**
-   * 3-D cel-shading state fed to the splat shader; starts at the shipped
-   * ``DEFAULT_SHADING``. Transient: the View-options tuning sliders are parked
-   * (commented out in ``index.html``), so nothing writes it in normal use.
+   * Client-side rendering effects (View options → Rendering). Persisted.
+   * Motion shutter exposure in ms (0 disables blur), sweep cap in px, opacity of
+   * external-root dots, and the 3-D cel-shading sun/terminator tunables.
    */
+  motionExposureMs = MOTION_EXPOSURE_MS;
+  motionMaxPx = MOTION_MAX_PX;
+  externalOpacity = DEFAULT_EXTERNAL_OPACITY;
+  /** 3-D cel-shading state fed to the point shader; persisted. */
   shading: ShadingTune = { ...DEFAULT_SHADING };
   _knownTags: string[] = [];
 
@@ -1060,6 +1086,7 @@ export class Model extends EventBus {
 
   /** True when *t* belongs to a root marked external (analysed, not My library). */
   isExternalTrack(t: Track): boolean {
+    if (this.externalRootIds.size === 0) return false;
     const folder = t.folder ?? "";
     const slash = folder.indexOf("/");
     const rootId = slash >= 0 ? folder.slice(0, slash) : folder;
@@ -1088,6 +1115,12 @@ export class Model extends EventBus {
    */
   isVisible(t: Track): boolean {
     if (!this.trackInViewUnion(t) || this.isTrackHidden(t)) return false;
+    return this.passesViewRules(t);
+  }
+
+  /** The rule-filter part of `isVisible` for tracks already known to be in view. */
+  passesViewRules(t: Track): boolean {
+    if (!this.viewRules.length) return true;
     for (const r of this.viewRules) {
       if (!r.matches) continue;
       if (r.scope === "tags" && this.viewMode !== "tags") continue;
@@ -2017,6 +2050,10 @@ export class Model extends EventBus {
         externalInProjection: this.externalInProjection,
         rightPanelTab: this.rightPanelTab,
         view3d: this.view3d,
+        motionExposureMs: this.motionExposureMs,
+        motionMaxPx: this.motionMaxPx,
+        externalOpacity: this.externalOpacity,
+        shading: this.shading,
         tsneIteration: this.tsneIteration,
       }),
     );
@@ -2139,6 +2176,28 @@ export class Model extends EventBus {
             this.view3d.persp = persp;
           }
         }
+        const rawExposure = (d as { motionExposureMs?: unknown })
+          .motionExposureMs;
+        this.motionExposureMs = sanitizeMotionExposureMs(
+          typeof rawExposure === "number" ? rawExposure : undefined,
+        );
+        const rawMax = (d as { motionMaxPx?: unknown }).motionMaxPx;
+        this.motionMaxPx = sanitizeMotionMaxPx(
+          typeof rawMax === "number" ? rawMax : undefined,
+        );
+        const rawOpacity = (d as { externalOpacity?: unknown })
+          .externalOpacity;
+        // 0.5 was the previous shipped default; treat it as unset so the
+        // tightened 30 % default reaches existing saved sessions.
+        this.externalOpacity =
+          rawOpacity === 0.5
+            ? DEFAULT_EXTERNAL_OPACITY
+            : sanitizeExternalOpacity(
+                typeof rawOpacity === "number" ? rawOpacity : undefined,
+              );
+        this.shading = sanitizeShadingTune(
+          (d as { shading?: unknown }).shading,
+        );
         const ti = (d as { tsneIteration?: unknown }).tsneIteration;
         if (ti && typeof ti === "object") {
           // Legacy global override — a single ``{nIter, early}`` that used to apply

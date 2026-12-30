@@ -12,11 +12,12 @@
 // gradual Gaussian, so a dense region reads as one soft zone rather than a pile of
 // bright circles.
 //
-// In 3-D each halo carries a depth and `render` takes occluders — the blobs in
-// front of it. A pre-pass splats the occluders' solid kernels (MAX-blended) into
-// a half-float depth target, and the glow pass hides any halo pixel a nearer or
-// equal-depth occluder covers, so a halo sits behind its own blob yet shows over
-// deeper ones. The caller blits the glow between the blobs and the crisp dots.
+// In 3-D each halo carries a depth and `render` takes occluders — the discs in
+// front of it. A pre-pass draws the occluders' solid footprints (MAX-blended)
+// into a half-float depth target, and the glow pass hides any halo pixel a
+// nearer or equal-depth occluder covers, so a halo sits behind its own dot yet
+// shows over deeper ones. The caller blits the glow between the dots and the
+// crisp dots.
 //
 // The 2-D canvas stays the single source of truth for *where* things are; this
 // module only turns points into light.
@@ -24,11 +25,9 @@
 import {
   CORNERS,
   WEBGL_OPTS,
-  bindAttrib,
   deviceSize,
   link,
 } from "./webgl-layer";
-import { CORE, DEPTH_MASK } from "./point-layer";
 
 /** One glow splat, in CSS pixels. */
 export interface GlowPoint {
@@ -50,8 +49,8 @@ export interface GlowPoint {
 }
 
 /**
- * A solid disc that can hide a halo behind it: the same kernel the metaball
- * layer uses, so the occlusion footprint matches the blob on screen.
+ * A solid disc that can hide a halo behind it: the same radius the point layer
+ * draws, so the occlusion footprint matches the dot on screen.
  */
 export interface GlowOccluder {
   x: number;
@@ -120,9 +119,9 @@ void main() {
   outColor = vec4(v_color.rgb * a, a);
 }`;
 
-// Occluder pre-pass: the same kernel as the metaball depth pre-pass, MAX-blended
-// into a second target so each pixel holds the depth of the nearest solid
-// occluder (0 where none is). The glow pass reads this to hide halos behind it.
+// Occluder pre-pass: the point discs' solid footprint, MAX-blended into a
+// second target so each pixel holds the depth of the nearest solid occluder
+// (0 where none is). The glow pass reads this to hide halos behind it.
 const OCC_VERT_SRC = `#version 300 es
 in vec2 a_center;
 in vec2 a_corner;
@@ -146,12 +145,10 @@ precision mediump float;
 in vec2 v_local;
 in float v_radius;
 in float v_depth;
-uniform float u_core;
 out vec4 outColor;
 void main() {
   float d = length(v_local) / v_radius;
-  float w = 1.0 - smoothstep(u_core, 1.0, d);
-  outColor = vec4(w > ${DEPTH_MASK} ? v_depth : 0.0, 0.0, 0.0, 0.0);
+  outColor = vec4(d <= 1.0 ? v_depth : 0.0, 0.0, 0.0, 0.0);
 }`;
 
 /**
@@ -225,7 +222,6 @@ export class GlowLayer {
   private occProgram: WebGLProgram | null = null;
   private occBuffer: WebGLBuffer | null = null;
   private occResolutionLoc: WebGLUniformLocation | null = null;
-  private occCoreLoc: WebGLUniformLocation | null = null;
   private depthTexture: WebGLTexture | null = null;
   private depthFramebuffer: WebGLFramebuffer | null = null;
   /** True once the depth target has storage and is a complete framebuffer. */
@@ -239,6 +235,9 @@ export class GlowLayer {
   /** Reused vertex buffer, so a frame does not allocate one per draw. */
   private _vertexData = new Float32Array(0);
   private _occVertexData = new Float32Array(0);
+  /** Attribute locations resolved once at init, not per draw. */
+  private attribs: Record<string, number> = {};
+  private occAttribs: Record<string, number> = {};
 
   constructor(host: HTMLElement, reference: HTMLCanvasElement) {
     this.reference = reference;
@@ -265,6 +264,14 @@ export class GlowLayer {
     this.resolutionLoc = gl.getUniformLocation(program, "u_resolution");
     this.frontLoc = gl.getUniformLocation(program, "u_front");
     this.occludeLoc = gl.getUniformLocation(program, "u_occlude");
+    this.attribs = {
+      a_center: gl.getAttribLocation(program, "a_center"),
+      a_corner: gl.getAttribLocation(program, "a_corner"),
+      a_radius: gl.getAttribLocation(program, "a_radius"),
+      a_core: gl.getAttribLocation(program, "a_core"),
+      a_color: gl.getAttribLocation(program, "a_color"),
+      a_depth: gl.getAttribLocation(program, "a_depth"),
+    };
     // Occlusion is optional: without a renderable half-float target the halos
     // simply draw un-occluded — the layer itself stays supported.
     this.depthExt =
@@ -280,7 +287,12 @@ export class GlowLayer {
       this.depthTexture = depthTexture;
       this.depthFramebuffer = depthFramebuffer;
       this.occResolutionLoc = gl.getUniformLocation(occProgram, "u_resolution");
-      this.occCoreLoc = gl.getUniformLocation(occProgram, "u_core");
+      this.occAttribs = {
+        a_center: gl.getAttribLocation(occProgram, "a_center"),
+        a_corner: gl.getAttribLocation(occProgram, "a_corner"),
+        a_radius: gl.getAttribLocation(occProgram, "a_radius"),
+        a_depth: gl.getAttribLocation(occProgram, "a_depth"),
+      };
       // NEAREST is enough — the glow pass only indexes the target per pixel.
       gl.bindTexture(gl.TEXTURE_2D, depthTexture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -359,7 +371,7 @@ export class GlowLayer {
 
   /**
    * Clear the overlay and additively splat every point in one draw call. In 3-D
-   * `occluders` (the blobs in front of the halos) first splat their depth into
+   * `occluders` (the dots in front of the halos) first write their depth into
    * the occlusion target, so each halo shows only where nothing at its own or a
    * nearer depth covers the pixel.
    */
@@ -384,13 +396,14 @@ export class GlowLayer {
       gl.DYNAMIC_DRAW,
     );
     const stride = FLOATS_PER_VERTEX * Float32Array.BYTES_PER_ELEMENT;
-    const program = this.program!;
-    bindAttrib(gl, program, "a_center", 2, stride, 0);
-    bindAttrib(gl, program, "a_corner", 2, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
-    bindAttrib(gl, program, "a_radius", 1, stride, 4 * Float32Array.BYTES_PER_ELEMENT);
-    bindAttrib(gl, program, "a_core", 1, stride, 5 * Float32Array.BYTES_PER_ELEMENT);
-    bindAttrib(gl, program, "a_color", 4, stride, 6 * Float32Array.BYTES_PER_ELEMENT);
-    bindAttrib(gl, program, "a_depth", 1, stride, 10 * Float32Array.BYTES_PER_ELEMENT);
+    this._bindAttribs(this.attribs, stride, {
+      a_center: [2, 0],
+      a_corner: [2, 2],
+      a_radius: [1, 4],
+      a_core: [1, 5],
+      a_color: [4, 6],
+      a_depth: [1, 10],
+    });
     gl.uniform2f(this.resolutionLoc, this.width, this.height);
     // Always point `u_front` at the depth target on unit 1, even when occlusion
     // is off: WebGL validates sampler bindings regardless of the dynamic branch,
@@ -404,7 +417,7 @@ export class GlowLayer {
     gl.drawArrays(gl.TRIANGLES, 0, points.length * VERTICES_PER_POINT);
   }
 
-  /** Splat the occluders' solid kernels' depth into the occlusion target with
+  /** Write the occluders' solid disc depth into the occlusion target with
    * MAX blending, so each pixel holds the depth of the nearest solid occluder
    * (0 where none is). Only called when the depth target is usable. */
   private _splatOccluders(occluders: readonly GlowOccluder[]): void {
@@ -428,17 +441,33 @@ export class GlowLayer {
       gl.DYNAMIC_DRAW,
     );
     const stride = OCC_FLOATS_PER_VERTEX * Float32Array.BYTES_PER_ELEMENT;
-    const program = this.occProgram!;
-    bindAttrib(gl, program, "a_center", 2, stride, 0);
-    bindAttrib(gl, program, "a_corner", 2, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
-    bindAttrib(gl, program, "a_radius", 1, stride, 4 * Float32Array.BYTES_PER_ELEMENT);
-    bindAttrib(gl, program, "a_depth", 1, stride, 5 * Float32Array.BYTES_PER_ELEMENT);
+    this._bindAttribs(this.occAttribs, stride, {
+      a_center: [2, 0],
+      a_corner: [2, 2],
+      a_radius: [1, 4],
+      a_depth: [1, 5],
+    });
     gl.uniform2f(this.occResolutionLoc!, this.width, this.height);
-    gl.uniform1f(this.occCoreLoc!, CORE);
     gl.drawArrays(gl.TRIANGLES, 0, occluders.length * VERTICES_PER_POINT);
     // Back to the glow pass's own target and equation.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.blendEquation(gl.MAX);
+  }
+
+  /** Enable and point the cached attribute locations at the current buffer. */
+  private _bindAttribs(
+    locations: Record<string, number>,
+    stride: number,
+    layout: Record<string, [number, number]>,
+  ): void {
+    const gl = this.gl!;
+    const floatBytes = Float32Array.BYTES_PER_ELEMENT;
+    for (const [name, [size, floatOffset]] of Object.entries(layout)) {
+      const loc = locations[name];
+      if (loc === undefined || loc < 0) continue;
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, floatOffset * floatBytes);
+    }
   }
 }

@@ -2,7 +2,7 @@
 
 -> Add a third tabbable view layer "iso-surfaces":
   Off / Predicted folders / Clusters
-  Or maybe it should just be an "iso-surface" toggle when inside the predicted folder or cluster colour mode? (which would renfer those iso-blobs instead of the per-track metaballs)
+  Or maybe it should just be an "iso-surface" toggle when inside the predicted folder or cluster colour mode? (which would render those iso-blobs instead of the per-track dots)
 
 -> Move into "view options"
   2D/3D toggle
@@ -215,16 +215,6 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       event shape and a vitest for the controller's handler so a wire change cannot
       land without both sides updated. Files: `backend/services/library_scan.py`,
       `frontend/src/controller.ts`.
-- [ ] **Metaball density tuning.** The scatter is one WebGL metaball pass
-      (`frontend/src/lib/point-layer.ts`); at far zoom a whole region coalesces into
-      one blob, which reads as density but can saturate. The kernel radius and iso
-      threshold are module constants (the edge ramp is screen-space derivative-based, so it
-      is already ~1 px at any density) — expose the constants (Options → View) if the
-      far-zoom look needs live fiddling, or add a density clamp so a very large stack
-      does not balloon without bound. A second note: colour is the kernel-weighted
-      *mean*, so where many different hues overlap the blob desaturates toward pale;
-      if that reads as washed out, switch the composite to a dominant-hue pick (or weight
-      the mean toward the densest kernel). Files: `frontend/src/lib/point-layer.ts`.
 - [ ] **No legend for the tempo/key colour modes.** `tempoColor`/`keyColor`
       (`frontend/src/lib/colors.ts`) reuse the lens polar geometry, but the canvas
       gives no key for what a hue or a bright/dark shade means. Add a small legend
@@ -359,6 +349,23 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
       remove the risk that a new mode silently misses a bloom slot or label;
       deferred as the three domains (colour by, bloom range, clustering weight) may
       not share enough to justify one registry.
+- [ ] **Remaining rendering hot-path follow-ups (from the parallel audit).**
+      (a) `analysis-coordinator.ts` / `embedding-coordinator.ts` still call
+      `status.update(m)` per SSE `progress` event; coalesce to one rAF/100 ms tick
+      and batch worker progress server-side (`backend/jobs/worker.py`,
+      `routes/api_embeddings.py`). (b) The filter-slider `input` still emits
+      model `"change"` per tick, rebuilding tag panels/properties/playlist/folder
+      tree and sync `saveLS`; coalesce the DOM fan-out and persist on settle.
+      (c) `CanvasView._updateTooltip` still calls `buildTooltip` on every pan
+      frame for a pinned/hovered track; cache the built card keyed by model
+      revision/track identity. (d) Tempo/key colour strings are still generated
+      and parsed per visible track per frame; cache linear RGB per track with
+      colour-mode invalidation. (e) Cap WebGL target DPR at 2 on DPR-3 displays
+      (`lib/webgl-layer.ts`, `PointLayer` viewport/depth targets).
+      (f) Server: cache status while `running` by `write_epoch`/queue epoch and
+      split `coverage_only` from layout-revision hashing; raise idle worker sleep
+      / pre-check before `BEGIN IMMEDIATE`; run projection fits off the request
+      thread and hold one `user_projection()` slot around the 2-D+3-D pair.
 
 ### Backend
 

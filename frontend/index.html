@@ -186,6 +186,56 @@
         </details>
       </div>
     </details>
+    <!-- Client-side rendering effects. Always available while the canvas is
+         shown; persisted with the other view settings. -->
+    <div id="render-effects-fold" class="view-option">
+      <details id="render-effects-details" class="ds-disclosure ds-disclosure-compact">
+        <summary>Rendering</summary>
+        <div class="view-options-heading">Motion blur</div>
+        <label title="Motion shutter exposure in milliseconds (0 disables motion blur)">
+          Blur
+          <span id="motion-exposure-value" class="option-value">12 ms</span>
+          <input id="motion-exposure-slider" type="range" min="0" max="100" step="1" value="12" />
+        </label>
+        <label title="Cap on the swept trail length in CSS pixels">
+          Trail
+          <span id="motion-max-value" class="option-value">128 px</span>
+          <input id="motion-max-slider" type="range" min="0" max="256" step="4" value="128" />
+        </label>
+        <div class="view-options-heading">3-D</div>
+        <label title="3-D perspective strength (0 = orthographic)">
+          Perspective
+          <span id="perspective-value" class="option-value">0.60</span>
+          <input id="perspective-slider" type="range" min="0" max="0.6" step="0.05" value="0.6" />
+        </label>
+        <label title="Cel-shading sun azimuth in degrees (0 = right, 90 = above)">
+          Sun az
+          <span id="shading-azimuth-value" class="option-value">120°</span>
+          <input id="shading-azimuth-slider" type="range" min="0" max="360" step="1" value="120" />
+        </label>
+        <label title="Cel-shading sun elevation in degrees (90 = head-on)">
+          Sun el
+          <span id="shading-elevation-value" class="option-value">60°</span>
+          <input id="shading-elevation-slider" type="range" min="0" max="90" step="1" value="60" />
+        </label>
+        <label title="Lambert terminator threshold: higher = larger shadow">
+          Shadow edge
+          <span id="shading-shadow-edge-value" class="option-value">0.60</span>
+          <input id="shading-shadow-edge-slider" type="range" min="0" max="1" step="0.01" value="0.6" />
+        </label>
+        <label title="Shadow brightness as a fraction of the lit colour: lower = darker">
+          Shadow tone
+          <span id="shading-shadow-tone-value" class="option-value">0.60</span>
+          <input id="shading-shadow-tone-slider" type="range" min="0" max="1" step="0.01" value="0.6" />
+        </label>
+        <div class="view-options-heading">Dots</div>
+        <label title="Opacity of external-root dots">
+          External
+          <span id="external-opacity-value" class="option-value">30%</span>
+          <input id="external-opacity-slider" type="range" min="0.2" max="1" step="0.05" value="0.3" />
+        </label>
+      </details>
+    </div>
   </div>
 
   <footer id="statusbar">

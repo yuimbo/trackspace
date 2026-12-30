@@ -40,12 +40,18 @@ import { hotkeyLabel } from "../hotkeys";
 import { pipelineProgress, phaseLabel, type PipelineProgress } from "../lib/pipeline";
 import { GlowLayer, type GlowOccluder, type GlowPoint } from "../lib/glow-layer";
 import {
-  MetaballLayer,
-  POINT_SPLAT_R,
+  POINT_RADIUS,
+  PointLayer,
   sunDirection,
   type PointSpec,
   type Shading,
 } from "../lib/point-layer";
+import {
+  createMotionTracker,
+  motionConfigFromQuery,
+  reducedMotionPreferred,
+  type MotionSample,
+} from "../lib/screen-motion";
 import {
   buildTooltip,
   describeKey,
@@ -138,15 +144,10 @@ const TAB_EDGE_PAD = 6;
 const VIEW_OPTIONS_GAP = 12;
 /** Fallback reserve (px) for the View options panel when it cannot be measured. */
 const VIEW_OPTIONS_FALLBACK_W = 190;
-const DOT_R = 4;
+const DOT_R = POINT_RADIUS;
 const DOT_R_SEL = 6;
 /** A track the folder head cannot place confidently, under "Confident only". */
 export const CONFIDENT_MISS_COLOR = cssToken("--canvas-confident-miss");
-/**
- * Colour priority of a grey dot in a merged blob: it still adds shape, but almost
- * none of its colour, so it cannot wash out the hue of its coloured neighbours.
- */
-const GREY_COLOUR_WEIGHT = 0.15;
 const HIT_RADIUS = 10;
 /** Screen-grid cell for the blob-aware hit fallback; ~3×3 cells ≈ 72 px reach. */
 const HIT_CELL = 24;
@@ -442,6 +443,20 @@ export class CanvasView {
   private _seekKey = "";
   /** Identity of the rendered Describe panel (``""`` while hidden). */
   private _describeKey = "";
+  /** Anchor of the hovered/pinned track captured during this frame's scatter. */
+  private _frameAnchor: { path: string; sx: number; sy: number } | null = null;
+  /** Cached hover-bloom membership for the current hover/selection state. */
+  private _frameBloomPaths: Set<string> | null = null;
+  private _bloomCacheKey = "";
+  private _inDrawFrame = false;
+  /** Cached tooltip/describe panel sizes; refreshed only when their content changes. */
+  private _tipW = 0;
+  private _tipH = 0;
+  private _coordsW = 0;
+  private _coordsH = 0;
+  private _tipDocked = false;
+  /** Cached width reserved by the View options panel for the top tabbers. */
+  private _viewOptionsReserve: number | null = null;
   /**
    * Pinned inspect card state (Shift over a track). ``null`` = the plain hover
    * tooltip; while set, the card is interactive and ignores hover changes.
@@ -509,12 +524,27 @@ export class CanvasView {
   glow: GlowLayer;
 
   /**
-   * Transparent WebGL layer that merges the scatter points into gooey blobs. Its
-   * canvas is blitted under the overlays; when unsupported the
-   * scatter falls back to plain 2-D dots.
+   * Transparent WebGL layer that draws the scatter points as individual discs,
+   * with analytic shutter motion blur. Its canvas is blitted under the overlays;
+   * when unsupported the scatter falls back to plain 2-D dots.
    */
-  points: MetaballLayer;
-  /** This frame's splats for the blurred background (DoF) layer. */
+  points: PointLayer;
+  /**
+   * Analytic shutter motion blur: previous screen projection per track, fed
+   * every visible track (offscreen too) once per draw.
+   */
+  private _motion = createMotionTracker<string>();
+  private _motionLast = 0;
+  /** Trailing redraw timer: draws the crisp settled frame once motion stops. */
+  private _motionSettleTimer = 0;
+  private _motionSamples: MotionSample<string>[] = [];
+  private _motionSamplePool: MotionSample<string>[] = [];
+  private _motionTargetSpecs: PointSpec[] = [];
+  private _motionTargetIds: string[] = [];
+  /** Reused per-frame PointSpec objects (cleared by count each frame). */
+  private _specPool: PointSpec[] = [];
+  private _specPoolUsed = 0;
+  /** This frame's points for the blurred background (DoF) layer. */
   private _fogSpecs: PointSpec[] = [];
   /**
    * This frame's background (fogged) dots in screen space, so the glow pass can
@@ -527,10 +557,10 @@ export class CanvasView {
     depth: number;
     fog: number;
   }[] = [];
-  /** This frame's splats (all points except the crisp hover/selected ones). */
+  /** This frame's points (all except the crisp hover/selected ones). */
   private _pointSpecs: PointSpec[] = [];
   /**
-   * The open sphere scope's member splats (3-D only), rendered in a second pass
+   * The open sphere scope's member points (3-D only), rendered in a second pass
    * above the scope's frosted glass; empty everywhere else.
    */
   private _scopeSpecs: PointSpec[] = [];
@@ -571,18 +601,23 @@ export class CanvasView {
 
   constructor(model: Model) {
     this.model = model;
-    // `?persp=` overrides the persisted setting for this session only.
-    this.persp = readPerspective(
-      typeof location !== "undefined" ? location.search : "",
-      model.view3d.persp,
+    const search = typeof location !== "undefined" ? location.search : "";
+    // Query knobs override the persisted rendering effects for this session only.
+    this._motion.setConfig(
+      motionConfigFromQuery(search, {
+        exposureMs: model.motionExposureMs,
+        maxPx: model.motionMaxPx,
+      }),
     );
+    // `?persp=` overrides the persisted setting for this session only.
+    this.persp = readPerspective(search, model.view3d.persp);
     this.$canvas = document.getElementById("viewport") as HTMLCanvasElement;
     this.ctx = this.$canvas.getContext("2d")!;
     this.glow = new GlowLayer(
       this.$canvas.parentElement as HTMLElement,
       this.$canvas,
     );
-    this.points = new MetaballLayer();
+    this.points = new PointLayer();
     this.$tip = document.getElementById("tooltip")!;
     this.$coords = document.getElementById("coords-panel")!;
     this.$tip.addEventListener("click", (e) => this._onTipClick(e));
@@ -598,6 +633,14 @@ export class CanvasView {
     this.$tip.addEventListener("mouseleave", () =>
       this.onInspectAction?.("leave", this.inspect?.path ?? ""),
     );
+    if (typeof ResizeObserver !== "undefined") {
+      const opts = document.getElementById("view-options");
+      if (opts) {
+        new ResizeObserver(() => {
+          this._viewOptionsReserve = null;
+        }).observe(opts);
+      }
+    }
   }
 
   /* ── Coordinate transforms ──────────────────────────────── */
@@ -626,6 +669,34 @@ export class CanvasView {
       (sx - PAD) / (vp.zoom * iw) + vp.ox,
       (h - PAD - sy) / (vp.zoom * ih) + vp.oy,
     ];
+  }
+
+  /** Apply live client-side motion-blur settings from View options → Rendering. */
+  setMotionBlur(exposureMs: number, maxPx: number): void {
+    this._cancelMotionSettle();
+    this._motion.setConfig({ exposureMs, maxPx });
+    this._motionLast = 0;
+    this.scheduleDraw();
+  }
+
+  /**
+   * A moving frame carries a trailing shutter vector; if no further frame is
+   * requested after input stops (wheel burst, or mouseup racing a pending rAF),
+   * that last blurred frame would stay on screen. Schedule one settle redraw
+   * after a short quiet period; active frames keep pushing it forward.
+   */
+  private _scheduleMotionSettle(): void {
+    this._cancelMotionSettle();
+    this._motionSettleTimer = window.setTimeout(() => {
+      this._motionSettleTimer = 0;
+      this.scheduleDraw();
+    }, 60);
+  }
+
+  private _cancelMotionSettle(): void {
+    if (!this._motionSettleTimer) return;
+    window.clearTimeout(this._motionSettleTimer);
+    this._motionSettleTimer = 0;
   }
 
   /**
@@ -788,11 +859,33 @@ export class CanvasView {
 
   resize(): void {
     const dpr = devicePixelRatio || 1;
-    this.$canvas.width = this.$canvas.clientWidth * dpr;
-    this.$canvas.height = this.$canvas.clientHeight * dpr;
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const pw = Math.max(
+      1,
+      Math.round(this.$canvas.clientWidth * dpr),
+    );
+    const ph = Math.max(
+      1,
+      Math.round(this.$canvas.clientHeight * dpr),
+    );
+    const changed = this.$canvas.width !== pw || this.$canvas.height !== ph;
+    if (changed) {
+      this.$canvas.width = pw;
+      this.$canvas.height = ph;
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this._tipW = 0;
+      this._tipH = 0;
+      this._coordsW = 0;
+      this._coordsH = 0;
+      this._viewOptionsReserve = null;
+    }
     this.glow.sync();
     this.points.sync(this.$canvas);
+    if (changed) {
+      // Screen coordinates jump on resize; never smear across the discontinuity.
+      this._cancelMotionSettle();
+      this._motion.reset();
+      this._motionLast = 0;
+    }
   }
 
   /**
@@ -829,24 +922,42 @@ export class CanvasView {
   hitTest(sx: number, sy: number): number {
     const is3d = this.model.shows3d;
     let best = -1,
-      bestD = HIT_RADIUS,
+      bestD2 = HIT_RADIUS * HIT_RADIUS,
       bestDepth = -Infinity;
-    for (const p of this.positions) {
-      const d = Math.hypot(p.sx - sx, p.sy - sy);
-      if (d >= HIT_RADIUS) continue;
+    const test = (p: DotPosition): void => {
+      const dx = p.sx - sx;
+      const dy = p.sy - sy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= HIT_RADIUS * HIT_RADIUS) return;
       // In 3-D the front-most candidate wins and distance breaks ties; in 2-D
       // the nearest candidate wins, as always.
       const better = is3d
-        ? p.depth > bestDepth || (p.depth === bestDepth && d < bestD)
-        : d < bestD;
+        ? p.depth > bestDepth || (p.depth === bestDepth && d2 < bestD2)
+        : d2 < bestD2;
       if (better) {
-        bestD = d;
+        bestD2 = d2;
         bestDepth = p.depth;
         best = p.idx;
       }
+    };
+    if (this._hitGrid.size > 0) {
+      // HIT_CELL > 2 × HIT_RADIUS, so the 3×3 cell neighbourhood around the
+      // cursor holds every possible hit; pointer moves stay O(1) instead of
+      // scanning the whole visible set.
+      const gx = Math.round(sx / HIT_CELL);
+      const gy = Math.round(sy / HIT_CELL);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const cell = this._hitGrid.get(`${gx + dx},${gy + dy}`);
+          if (cell) for (const p of cell) test(p);
+        }
+      }
+    } else {
+      // Fallback for the 2-D non-WebGL path, where there is no hit grid.
+      for (const p of this.positions) test(p);
     }
-    // A merged blob is wider than a single dot's hit radius, so a click inside
-    // one falls through to the nearest member of its neighbourhood.
+    // A dense dot neighbourhood is wider than a single dot's hit radius, so a
+    // click between dots falls through to the nearest member of that cluster.
     if (best < 0 && this.points.supported) {
       best = nearestInBlob(this._hitGrid, sx, sy);
     }
@@ -878,6 +989,7 @@ export class CanvasView {
 
   /** Capture frame-constant size / camera values at the start of a draw. */
   private _beginDrawFrame(): void {
+    this._inDrawFrame = true;
     const w = this.$canvas.clientWidth;
     const h = this.$canvas.clientHeight;
     this._frameW = w;
@@ -892,6 +1004,7 @@ export class CanvasView {
   }
 
   private _endDrawFrame(): void {
+    this._inDrawFrame = false;
     this._frameW = 0;
     this._frameH = 0;
     this._frameTrig = null;
@@ -905,11 +1018,14 @@ export class CanvasView {
     this._clampVP();
     // In 3-D the glow is blitted into the scatter canvas (see the draw order
     // below); hide its own stacked canvas so it is not composited a second time.
-    this.glow.canvas.style.visibility = this.model.shows3d ? "hidden" : "";
+    const glowVisibility = this.model.shows3d ? "hidden" : "";
+    if (this.glow.canvas.style.visibility !== glowVisibility) {
+      this.glow.canvas.style.visibility = glowVisibility;
+    }
     const m = this.model;
     const tracks = m.tracks;
-    const w = this.$canvas.clientWidth,
-      h = this.$canvas.clientHeight;
+    const w = this._frameW,
+      h = this._frameH;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
     this.positions = [];
@@ -930,6 +1046,9 @@ export class CanvasView {
       ctx.textAlign = "start";
       this._drawLasso();
       this._drawTopTabs(w);
+      this._cancelMotionSettle();
+      this._motion.reset();
+      this._motionLast = 0;
       this.points.render([]);
       this.glow.render([]);
       this._syncHoverHighlight();
@@ -940,13 +1059,12 @@ export class CanvasView {
     this._drawDragGhosts();
     this._drawScatter(tracks);
     if (this.model.shows3d) {
-      // The 3-D glow is composed into the scatter canvas between the blobs and
-      // the crisp dots: it renders first, occluded by the blobs' depth field,
-      // then is blitted over the blobs so a halo shows over deeper blobs yet
+      // The 3-D glow is composed into the scatter canvas between the dots and
+      // the crisp dots: it renders first, occluded by the points' depth field,
+      // then is blitted over the dots so a halo shows over deeper dots yet
       // stays under its own and anything nearer (the crisp dots).
-      this._renderBlobs(true);
-      this._renderGlow(tracks);
-      this._blitGlow();
+      this._renderDiscs(true);
+      if (this._renderGlow(tracks)) this._blitGlow();
       this._drawCrispDots(tracks);
     } else {
       this._renderPoints(tracks);
@@ -1142,9 +1260,10 @@ export class CanvasView {
   }
 
   /** Splat every glow for this frame in one additive overlay pass. In 3-D the
-   * blobs (and crisp dots) in front of a halo are passed as occluders, so the
-   * glow composits behind its own blob yet above deeper ones. */
-  private _renderGlow(tracks: Track[]): void {
+   * dots (and crisp dots) in front of a halo are passed as occluders, so the
+   * glow composits behind its own dot yet above deeper ones. Returns whether
+   * the glow layer has anything to blit. */
+  private _renderGlow(tracks: Track[]): boolean {
     const points = [
       ...this.collectSelectionGlowPoints(tracks),
       ...this.collectSearchGlowPoints(),
@@ -1152,24 +1271,21 @@ export class CanvasView {
     ];
     if (this.model.shows3d) {
       // Building the occluder list is proportional to every rendered splat;
-      // skip it when there is no glow to draw (the common frame).
-      if (!points.length) {
-        this.glow.render([]);
-        return;
-      }
+      // skip both it and the full-canvas blit when there is no glow to draw.
+      if (!points.length) return false;
       this.glow.render(points, this._glowOccluders());
-    } else {
-      this.glow.render(points);
+      return true;
     }
+    this.glow.render(points);
+    return false;
   }
 
   /**
-   * The 3-D glow's occluders: every splat the metaball layer merges (the outer
-   * map field plus the sphere scope's member field) plus the crisp
-   * hover/selected dots, each with the depth a halo must sit behind.
-   * Point-splat radii are already perspective-scaled, so the occlusion
-   * footprint matches the blob on screen; crisp dots get a perspective-scaled
-   * `DOT_R_SEL` disc.
+   * The 3-D glow's occluders: every point the layer draws (the outer map plus
+   * the sphere scope's member points) plus the crisp hover/selected dots, each
+   * with the depth a halo must sit behind. Point radii are already
+   * perspective-scaled, so the occlusion footprint matches the dot on screen;
+   * crisp dots get a perspective-scaled `DOT_R_SEL` disc.
    */
   private _glowOccluders(): GlowOccluder[] {
     const occ = this._occluders;
@@ -1328,8 +1444,23 @@ export class CanvasView {
     this._backgroundDots.length = 0;
     this._crispDots.length = 0;
     this._hitGrid.clear();
-    const w = this.$canvas.clientWidth;
-    const h = this.$canvas.clientHeight;
+    this._frameAnchor = null;
+    this._prepareHoverBloom();
+    const anchorPath = this.inspect
+      ? this.inspect.path
+      : this.hoveredPath;
+    const anchorIdx =
+      !this.inspect && !this.hoveredPath ? this.hoveredIdx : -1;
+    const now = typeof performance !== "undefined" ? performance.now() : 0;
+    const dt = this._motionLast > 0 ? (now - this._motionLast) / 1000 : 0;
+    this._motionLast = now;
+    this._motionSamples.length = 0;
+    this._motionTargetSpecs.length = 0;
+    this._motionTargetIds.length = 0;
+    this._specPoolUsed = 0;
+    let motionSampleCount = 0;
+    const w = this._frameW;
+    const h = this._frameH;
     let anyFiltered = false;
     // Sphere scope in 3-D: the disc is a frosted-glass backdrop for its members
     // only, so every non-member that projects inside it is wormholed radially
@@ -1344,7 +1475,9 @@ export class CanvasView {
     // Distance fog is a 3-D-only cue; the pan bias is one value for the frame.
     const fogBias = m.shows3d ? this._panBias() : 0;
     tracks.forEach((t, i) => {
-      if (!m.isVisible(t)) {
+      // `m.tracks` already applied the view-union/hidden filters; only the
+      // active view rules remain to check per frame.
+      if (!m.passesViewRules(t)) {
         anyFiltered = true;
         return;
       }
@@ -1361,6 +1494,20 @@ export class CanvasView {
         sy = pushed.sy;
         ghost = pushed.ghost;
       }
+      // Feed motion history before the offscreen cull: every visible track
+      // updates its previous projection so a dot entering the viewport has a
+      // fresh trail instead of a stale one. Samples are pooled across frames.
+      let sample = this._motionSamplePool[motionSampleCount];
+      if (!sample) {
+        sample = { id: "", x: 0, y: 0, radius: 0 };
+        this._motionSamplePool[motionSampleCount] = sample;
+      }
+      sample.id = t.path;
+      sample.x = sx;
+      sample.y = sy;
+      sample.radius = POINT_RADIUS * scale;
+      this._motionSamples.push(sample);
+      motionSampleCount += 1;
       // An off-screen dot cannot be seen or hit, so skip it entirely; while
       // zoomed in this is most of the library.
       if (
@@ -1380,7 +1527,17 @@ export class CanvasView {
         ? 0
         : fogAmount(depth, fogBias) * (selected ? SELECTION_FOG_SCALE : 1);
       const reachable = ghost < 0.5 && fog < FOG_BACKGROUND;
-      if (reachable) this.positions.push({ idx: i, sx, sy, depth });
+      let dotPos: DotPosition | null = null;
+      if (reachable) {
+        dotPos = { idx: i, sx, sy, depth };
+        this.positions.push(dotPos);
+        if (
+          i === anchorIdx ||
+          (anchorPath !== null && t.path === anchorPath)
+        ) {
+          this._frameAnchor = { path: t.path, sx, sy };
+        }
+      }
       // A background dot still carries its halo: the glow pass reads this list.
       else if (ghost < 0.5)
         this._backgroundDots.push({ idx: i, sx, sy, depth, fog });
@@ -1391,20 +1548,22 @@ export class CanvasView {
       if (reachable) {
         const key = `${Math.round(sx / HIT_CELL)},${Math.round(sy / HIT_CELL)}`;
         const cell = this._hitGrid.get(key);
-        if (cell) cell.push({ idx: i, sx, sy, depth });
-        else this._hitGrid.set(key, [{ idx: i, sx, sy, depth }]);
+        if (cell) cell.push(dotPos!);
+        else this._hitGrid.set(key, [dotPos!]);
       }
       const crisp = selected || this.hoveredIdx === i;
       if (crisp && reachable) {
         this._crispDots.push({ sx, sy, idx: i, depth, scale });
       } else {
-        // A ghosted or background-fogged crisp dot merges back into the field as
-        // a silhouette.
+        // A ghosted or background-fogged crisp dot falls back to the normal
+        // point pass as a dimmed silhouette.
         const spec = this._pointSpec(sx, sy, t, depth, scale, ghost, fog);
-        // A sphere scope's members render above its glass, so their splats go
-        // to the second field pass (`_renderBlobs`); the fogged background is
-        // its own blurred layer under everything sharp; everyone else merges
-        // with the outer map.
+        this._motionTargetSpecs.push(spec);
+        this._motionTargetIds.push(t.path);
+        // A sphere scope's members render above its glass, so their points go
+        // to the second pass (`_renderDiscs`); the fogged background is its own
+        // blurred layer under everything sharp; everyone else draws with the
+        // outer map.
         if (wormholeCircle && inScope) {
           this._scopeSpecs.push(spec);
         } else if (fog >= FOG_BACKGROUND) {
@@ -1414,6 +1573,18 @@ export class CanvasView {
         }
       }
     });
+    const motion = this._motion.update(
+      this._motionSamples,
+      dt,
+      !reducedMotionPreferred(),
+    );
+    for (let i = 0; i < this._motionTargetSpecs.length; i++) {
+      this._motionTargetSpecs[i].motion = motion.vectors.get(
+        this._motionTargetIds[i],
+      )?.linear;
+    }
+    if (motion.active) this._scheduleMotionSettle();
+    else this._cancelMotionSettle();
     if (anyFiltered) {
       const ctx = this.ctx;
       ctx.save();
@@ -1426,7 +1597,7 @@ export class CanvasView {
   }
 
   /**
-   * One splat for a track, with its colour, search/external fade, and (in 3-D)
+   * One point for a track, with its colour, search/external fade, and (in 3-D)
    * the depth shade: nearer points draw brighter, scaled by the camera blend so
    * the cue fades in with the 2-D↔3-D transition instead of popping at toggle
    * start. Size comes from the perspective `scale` (1 in 2-D), so a nearer
@@ -1451,30 +1622,42 @@ export class CanvasView {
       ? SELECTED_COLOR
       : this.trackColor(track);
     const shows3d = this.model.shows3d;
+    const external = !this.model.evalMode && this.model.isExternalTrack(track);
     const [r, g, b] = parseColor(colour);
     const shade = depthShade(depth, this.model.view3dBlend);
-    return {
-      x: sx,
-      y: sy,
-      radius: POINT_SPLAT_R * scale,
-      color: shows3d
-        ? [r * shade, g * shade, b * shade]
-        : [r, g, b],
-      alpha:
-        (faded
-          ? 0.15
-          : !this.model.evalMode && this.model.isExternalTrack(track)
-            ? 0.5
-            : 1) *
-        (1 - GHOST_FADE * ghost) *
-        (1 - FOG_FADE * fog),
-      // A grey dot contributes shape but almost no colour, so a blob it merges
-      // into keeps the hue of its coloured members instead of desaturating.
-      weight: colour === CONFIDENT_MISS_COLOR ? GREY_COLOUR_WEIGHT : 1,
-      // A ghost sinks to the back, so the front-depth pre-pass can never
-      // occlude the scope contents drawn behind it.
-      depth: depth * (1 - ghost) + DEPTH_FLOOR * ghost,
-    };
+    const poolIndex = this._specPoolUsed++;
+    let spec = this._specPool[poolIndex];
+    if (!spec) {
+      spec = {
+        x: 0,
+        y: 0,
+        radius: 0,
+        color: [0, 0, 0],
+        alpha: 0,
+      };
+      this._specPool[poolIndex] = spec;
+    }
+    spec.x = sx;
+    spec.y = sy;
+    spec.radius = DOT_R * scale;
+    spec.color[0] = shows3d ? r * shade : r;
+    spec.color[1] = shows3d ? g * shade : g;
+    spec.color[2] = shows3d ? b * shade : b;
+    spec.alpha =
+      (faded ? 0.15 : 1) *
+      (1 - GHOST_FADE * ghost) *
+      (1 - FOG_FADE * fog);
+    // Grey (unplaceable) dots draw beneath the coloured points in 2-D so
+    // they can never cover an informative hue.
+    spec.under = colour === CONFIDENT_MISS_COLOR;
+    // External tracks are painted opaquely into their own layer, composited
+    // behind the library at externalOpacity with shared 3-D depth awareness.
+    spec.external = external;
+    // A ghost sinks to the back, so the front-depth pre-pass can never
+    // occlude the scope contents drawn behind it.
+    spec.depth = depth * (1 - ghost) + DEPTH_FLOOR * ghost;
+    spec.motion = undefined;
+    return spec;
   }
 
   /**
@@ -1491,42 +1674,53 @@ export class CanvasView {
   }
 
   /**
-   * Render the metaball field and blit it; crisp dots come later.
+   * Render the point layer and blit it; crisp dots come later.
    *
    * The fogged background (the cloud's far cap, see `fogAmount`) goes first as its
-   * own depth-of-field layer: the field is rendered on its own, blitted *blurred*
-   * (`_blitFog`), and only then does the sharp field go over it — so near dots
-   * stay crisp while the far side reads as defocused. It needs no depth pre-pass:
-   * it sits entirely under the sharp layer.
+   * own depth-of-field layer: the points are rendered on their own, blitted
+   * *blurred* (`_blitFog`), and only then do the sharp points go over them — so
+   * near dots stay crisp while the far side reads as defocused. It needs no
+   * depth pre-pass: it sits entirely under the sharp layer.
    *
    * With a sphere scope in 3-D the disc is frosted glass: the outer (non-member)
-   * field is blitted first, a blurred + tinted circle covers it (`_drawGlass`),
-   * then the scope's member field goes over it — the glass softens what sits
-   * behind the disc (the outer blobs and the pushed-out non-members) while the
+   * points are blitted first, a blurred + tinted circle covers them (`_drawGlass`),
+   * then the scope's member points go over it — the glass softens what sits
+   * behind the disc (the outer points and the pushed-out non-members) while the
    * members stay sharp on top.
    */
-  private _renderBlobs(depthAware: boolean): void {
+  private _renderDiscs(depthAware: boolean): void {
     if (!this.points.supported) return;
-    const w = this.$canvas.clientWidth,
-      h = this.$canvas.clientHeight;
+    const w = this._frameW,
+      h = this._frameH;
     const ctx = this.ctx;
     // The cel light fades with the 2-D↔3-D blend exactly like the depth shade, so
     // the toggle never pops and 2-D keeps its flat colours.
     const shading = this._shading();
+    const externalOpacity = this.model.externalOpacity;
     if (this._fogSpecs.length) {
-      this.points.render(this._fogSpecs, false, shading);
+      this.points.render(this._fogSpecs, false, shading, externalOpacity);
       this._blitFog(w, h);
     }
     const circle = this.model.shows3d ? this.scopeScreenCircle() : null;
     if (circle) {
-      this.points.render(this._pointSpecs, depthAware, shading);
+      this.points.render(
+        this._pointSpecs,
+        depthAware,
+        shading,
+        externalOpacity,
+      );
       ctx.drawImage(this.points.canvas, 0, 0, w, h);
       this._drawGlass(circle, w, h);
-      this.points.render(this._scopeSpecs, depthAware, shading);
+      this.points.render(
+        this._scopeSpecs,
+        depthAware,
+        shading,
+        externalOpacity,
+      );
       ctx.drawImage(this.points.canvas, 0, 0, w, h);
       return;
     }
-    this.points.render(this._pointSpecs, depthAware, shading);
+    this.points.render(this._pointSpecs, depthAware, shading, externalOpacity);
     ctx.drawImage(this.points.canvas, 0, 0, w, h);
   }
 
@@ -1538,23 +1732,59 @@ export class CanvasView {
   }
 
   /**
-   * Blit the fogged field as the depth-of-field layer. The canvas `filter` gives a
-   * real image-space blur on the GPU; where it is unavailable (Safari, headless
-   * fakes) the layer is simply drawn — the alpha fade alone still sorts it behind
-   * the sharp field.
+   * Blit the fogged points as the depth-of-field layer. The canvas `filter`
+   * gives a real image-space blur on the GPU; where it is unavailable (Safari,
+   * headless fakes) the layer is simply drawn — the alpha fade alone still sorts
+   * it behind the sharp points.
    */
   private _blitFog(w: number, h: number): void {
     const ctx = this.ctx;
     const blurred = FOG_BLUR_PX > 0 && typeof ctx.filter === "string";
-    if (blurred) {
-      ctx.save();
-      // Device-pixel sized source drawn under the dpr transform (as `_drawGlass`).
-      ctx.filter = `blur(${FOG_BLUR_PX * (devicePixelRatio || 1)}px)`;
+    if (!blurred) {
       ctx.drawImage(this.points.canvas, 0, 0, w, h);
-      ctx.restore();
       return;
     }
-    ctx.drawImage(this.points.canvas, 0, 0, w, h);
+    // Blur only the fogged points' screen bounding box instead of the whole
+    // viewport (the far cap is often a small portion of the canvas).
+    const pad = FOG_BLUR_PX * 3;
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (const p of this._fogSpecs) {
+      const m = p.motion;
+      const reach =
+        p.radius +
+        (m ? Math.hypot(m[0], m[1]) + Math.abs(m[2]) : 0) +
+        pad;
+      minX = Math.min(minX, p.x - reach);
+      minY = Math.min(minY, p.y - reach);
+      maxX = Math.max(maxX, p.x + reach);
+      maxY = Math.max(maxY, p.y + reach);
+    }
+    const bx = Math.max(0, Math.floor(minX));
+    const by = Math.max(0, Math.floor(minY));
+    const bw = Math.min(w, Math.ceil(maxX)) - bx;
+    const bh = Math.min(h, Math.ceil(maxY)) - by;
+    if (!(bw > 0 && bh > 0)) return;
+    const source = this.points.canvas;
+    const sx = source.width > 0 ? source.width / w : 1;
+    const sy = source.height > 0 ? source.height / h : 1;
+    ctx.save();
+    // Device-pixel sized source drawn under the dpr transform (as `_drawGlass`).
+    ctx.filter = `blur(${FOG_BLUR_PX * (devicePixelRatio || 1)}px)`;
+    ctx.drawImage(
+      source,
+      bx * sx,
+      by * sy,
+      bw * sx,
+      bh * sy,
+      bx,
+      by,
+      bw,
+      bh,
+    );
+    ctx.restore();
   }
 
   /**
@@ -1563,8 +1793,8 @@ export class CanvasView {
    * off-axis look at the horizon, so the far side there should stay legible.
    */
   private _panBias(): number {
-    const w = this.$canvas.clientWidth;
-    const h = this.$canvas.clientHeight;
+    const w = this._frameW || this.$canvas.clientWidth;
+    const h = this._frameH || this.$canvas.clientHeight;
     if (w < 2 || h < 2) return 0;
     const [sx, sy] = this.w2s(0.5, 0.5);
     return clamp01(
@@ -1574,10 +1804,10 @@ export class CanvasView {
 
   /**
    * The sphere scope's frosted-glass disc: clip to the projected circle, blur
-   * the canvas bitmap under it (the outer blobs), then tint the disc
-   * with the map background. The blur softens what the disc covers, so the tint
-   * alone — at higher alpha — must do the hiding where the canvas `filter` is
-   * unavailable (Safari, and headless fakes). The scope's member splats render
+   * the canvas bitmap under it (the outer points), then tint the disc with the
+   * map background. The blur softens what the disc covers, so the tint alone —
+   * at higher alpha — must do the hiding where the canvas `filter` is
+   * unavailable (Safari, and headless fakes). The scope's member points render
    * after and stay sharp.
    *
    * The pane then gets its two curvature cues: a specular glint toward the cel
@@ -1602,11 +1832,28 @@ export class CanvasView {
       typeof ctx.filter === "string" &&
       !this.model.scopeResizing;
     if (blurred) {
-      // The canvas bitmap is device-pixel sized and drawn under the dpr
-      // transform, so a w×h dest copies it 1:1; the self-copy is what blurs.
-      ctx.filter = `blur(${this.glassBlur * (devicePixelRatio || 1)}px)`;
-      ctx.drawImage(this.$canvas, 0, 0, w, h);
-      ctx.filter = "none";
+      // Self-copy only the sphere's bounding box, scaled from the device-pixel
+      // canvas into CSS space; the copy under the clip is what blurs.
+      const scale = this.$canvas.width > 0 ? this.$canvas.width / w : 1;
+      const bx = Math.max(0, Math.floor(circle.cx - circle.r));
+      const by = Math.max(0, Math.floor(circle.cy - circle.r));
+      const bw = Math.min(w, Math.ceil(circle.cx + circle.r)) - bx;
+      const bh = Math.min(h, Math.ceil(circle.cy + circle.r)) - by;
+      if (bw > 0 && bh > 0) {
+        ctx.filter = `blur(${this.glassBlur * (devicePixelRatio || 1)}px)`;
+        ctx.drawImage(
+          this.$canvas,
+          bx * scale,
+          by * scale,
+          bw * scale,
+          bh * scale,
+          bx,
+          by,
+          bw,
+          bh,
+        );
+        ctx.filter = "none";
+      }
     }
     ctx.globalAlpha = blurred ? GLASS_TINT : GLASS_TINT_FLAT;
     ctx.fillStyle = this.mapBackground();
@@ -1637,24 +1884,24 @@ export class CanvasView {
   }
 
   /**
-   * Blit the merged field, then draw the crisp hover/selected dots
-   * on top — they are excluded from the field so a single track never dissolves
-   * into a blob. Falls through to nothing when the layer is unsupported, since
+   * Blit the points, then draw the crisp hover/selected dots on top — they are
+   * excluded from the point pass so a single track stays legible above the
+   * rest. Falls through to nothing when the layer is unsupported, since
    * `_drawScatter` already drew every dot.
    */
   private _renderPoints(tracks: Track[]): void {
-    this._renderBlobs(this.model.shows3d);
+    this._renderDiscs(this.model.shows3d);
     this._drawCrispDots(tracks);
   }
 
-  /** Blit the (hidden) glow canvas over the blobs — the 3-D composition step. */
+  /** Blit the (hidden) glow canvas over the points — the 3-D composition step. */
   private _blitGlow(): void {
-    const w = this.$canvas.clientWidth,
-      h = this.$canvas.clientHeight;
+    const w = this._frameW || this.$canvas.clientWidth;
+    const h = this._frameH || this.$canvas.clientHeight;
     this.ctx.drawImage(this.glow.canvas, 0, 0, w, h);
   }
 
-  /** The crisp hover/selected dots on top of the merged field. */
+  /** The crisp hover/selected dots on top of the point layer. */
   private _drawCrispDots(tracks: Track[]): void {
     if (!this.points.supported) return;
     for (const c of this._crispDots)
@@ -1718,7 +1965,37 @@ export class CanvasView {
       return this.model.trackMatchesHoverTarget(track, this.hoverTarget);
     const hovered = this.hoveredBloomTrack;
     if (hovered === null) return false;
+    if (this._inDrawFrame && this._frameBloomPaths !== null) {
+      return this._frameBloomPaths.has(track.path);
+    }
     return this.model.trackBloomsWith(track, hovered);
+  }
+
+  /** Build the hovered-bloom path set once per frame instead of per point. */
+  private _prepareHoverBloom(): void {
+    const hovered = this.hoveredBloomTrack;
+    if (this.hoverTarget !== null || hovered === null) {
+      this._frameBloomPaths = null;
+      this._bloomCacheKey = "";
+      return;
+    }
+    const key = [
+      hovered.path,
+      this.model.selectionBloom,
+      JSON.stringify(this.model.bloomRanges),
+      this.model.folderPredictionsLoaded ? 1 : 0,
+      this.model.clusterAssignments.size,
+      this.model.clusterRevision ?? "",
+    ].join("\u0000");
+    if (key === this._bloomCacheKey && this._frameBloomPaths !== null) return;
+    this._bloomCacheKey = key;
+    const paths = new Set<string>();
+    for (const t of this.model.tracks) {
+      if (t === hovered || this.model.trackBloomsWith(t, hovered)) {
+        paths.add(t.path);
+      }
+    }
+    this._frameBloomPaths = paths;
   }
 
   /** Halo colour: cluster swatch, folder colour, or the neutral accent for key/BPM. */
@@ -1846,7 +2123,7 @@ export class CanvasView {
       !sel &&
       !hov &&
       !this.searchResults.has(track.path);
-    ctx.globalAlpha = (faded ? 0.15 : external ? 0.5 : 1) * fade;
+    ctx.globalAlpha = (faded ? 0.15 : external ? this.model.externalOpacity : 1) * fade;
 
     ctx.beginPath();
     ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -2535,9 +2812,18 @@ export class CanvasView {
    * View options panel (and a gap) so the tabbers never run under it.
    */
   private _topTabsRightLimit(w: number): number {
-    let limit = w - TAB_EDGE_PAD;
+    const edgeLimit = Math.max(TAB_EDGE_PAD, w - TAB_EDGE_PAD);
+    if (this._viewOptionsReserve !== null) {
+      return Math.max(
+        TAB_EDGE_PAD,
+        Math.min(edgeLimit, w - this._viewOptionsReserve),
+      );
+    }
     const opts = document.getElementById("view-options");
-    if (!opts || opts.classList.contains("hidden")) return limit;
+    if (!opts || opts.classList.contains("hidden")) {
+      this._viewOptionsReserve = 0;
+      return edgeLimit;
+    }
     const rect = opts.getBoundingClientRect();
     const canvasRect = this.$canvas.getBoundingClientRect();
     const measured =
@@ -2546,8 +2832,8 @@ export class CanvasView {
         : 0;
     const reserve =
       (measured > 0 ? measured : VIEW_OPTIONS_FALLBACK_W) + VIEW_OPTIONS_GAP;
-    limit = Math.min(limit, w - reserve);
-    return Math.max(TAB_EDGE_PAD, limit);
+    this._viewOptionsReserve = reserve;
+    return Math.max(TAB_EDGE_PAD, Math.min(edgeLimit, w - reserve));
   }
 
   private _drawTopTabs(w: number): void {
@@ -2815,6 +3101,13 @@ export class CanvasView {
     const docked = pinned ? this._inspectDocked : this.hoveredPathDock;
     let track: Track | undefined;
     let anchor: { left: number; top: number } | null = null;
+    let canvasRect: DOMRect | null = null;
+    const anchorFor = (path: string): { left: number; top: number } | null => {
+      const a = this._frameAnchor;
+      if (!a || a.path !== path) return null;
+      if (!canvasRect) canvasRect = this.$canvas.getBoundingClientRect();
+      return { left: canvasRect.left + a.sx, top: canvasRect.top + a.sy };
+    };
 
     if (pinned) {
       track = this.model.trackByPath(this.inspect!.path);
@@ -2826,34 +3119,16 @@ export class CanvasView {
       if (!docked) {
         // Follow the track: a tweened viewport move must carry the card with it,
         // not leave it pinned to a stale screen position.
-        const idx = tracks.indexOf(track);
-        const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
-        if (pos) {
-          const r = this.$canvas.getBoundingClientRect();
-          anchor = { left: r.left + pos.sx, top: r.top + pos.sy };
-        } else {
-          anchor = this._pinPos;
-        }
+        anchor = anchorFor(track.path) ?? this._pinPos;
       }
     } else if (this.hoveredPath) {
       // A search hit / Properties row hovered: show the same card a canvas hover
       // would. Playlist rows render it as a nested dock panel instead of at the dot.
       track = this.model.trackByPath(this.hoveredPath);
-      if (!docked) {
-        const idx = track ? tracks.indexOf(track) : -1;
-        const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
-        if (track && pos) {
-          const r = this.$canvas.getBoundingClientRect();
-          anchor = { left: r.left + pos.sx, top: r.top + pos.sy };
-        }
-      }
+      if (!docked && track) anchor = anchorFor(track.path);
     } else if (this.hoveredIdx >= 0) {
       track = tracks[this.hoveredIdx];
-      const pos = this.positions.find((p) => p.idx === this.hoveredIdx);
-      if (track && pos) {
-        const r = this.$canvas.getBoundingClientRect();
-        anchor = { left: r.left + pos.sx, top: r.top + pos.sy };
-      }
+      if (track) anchor = anchorFor(track.path);
     }
 
     if (!track || (!docked && !anchor)) {
@@ -2869,9 +3144,13 @@ export class CanvasView {
     // cannot give. `card.inspect` is the path-guarded effective state.
     const showPanel = pinned && this.inspect?.tab === "describe";
     const describe = card.inspect?.describe ?? emptyDescribe("");
-    if (card.key !== this._tipKey) {
+    const cardChanged = card.key !== this._tipKey;
+    const dockedChanged = docked !== this._tipDocked;
+    if (cardChanged) {
       this._tipKey = card.key;
       this._seekKey = card.seekKey;
+      this._tipW = 0;
+      this._tipH = 0;
       renderTooltip(this.$tip, card);
       // The old target elements are gone; a stale hover would keep glowing. An
       // external row hover (search/Properties/playlist) owns its track glow.
@@ -2900,19 +3179,33 @@ export class CanvasView {
     const panelKey = showPanel ? describeKey(describe) : "";
     if (panelKey !== this._describeKey) {
       this._describeKey = panelKey;
+      this._coordsW = 0;
+      this._coordsH = 0;
       renderDescribePanel(this.$coords, describe, showPanel);
     }
     this.$tip.classList.toggle("docked", docked);
     this.$tip.classList.toggle("pinned", pinned);
     this.$tip.classList.remove("hidden");
+    // Measure once per content/dock change instead of forcing layout every frame.
+    if (
+      cardChanged ||
+      dockedChanged ||
+      this._tipW === 0 ||
+      this._tipH === 0
+    ) {
+      this._tipW = this.$tip.offsetWidth;
+      this._tipH = this.$tip.offsetHeight;
+      this._tipDocked = docked;
+    }
 
     let tx: number;
     let ty: number;
+    const tipW = this._tipW;
+    const tipH = this._tipH;
     if (docked) {
       // The dock lays the card out as the third nested panel; clear any stale
-      // fixed coordinates from an earlier dot-anchored card.
-      this.$tip.style.left = "";
-      this.$tip.style.top = "";
+      // transform from an earlier dot-anchored card.
+      this.$tip.style.transform = "";
       const rect = this.$tip.getBoundingClientRect();
       tx = rect.left;
       ty = rect.top;
@@ -2920,26 +3213,27 @@ export class CanvasView {
       // Keep the card inside the viewport, preferring the right of the anchor.
       const a = anchor!;
       tx = a.left + 14;
-      if (tx + this.$tip.offsetWidth > window.innerWidth)
-        tx = a.left - this.$tip.offsetWidth - 14;
+      if (tx + tipW > window.innerWidth) tx = a.left - tipW - 14;
       ty = a.top - 10;
-      tx = Math.max(4, Math.min(tx, window.innerWidth - this.$tip.offsetWidth - 4));
-      ty = Math.max(4, Math.min(ty, window.innerHeight - this.$tip.offsetHeight - 4));
-      this.$tip.style.left = tx + "px";
-      this.$tip.style.top = ty + "px";
+      tx = Math.max(4, Math.min(tx, window.innerWidth - tipW - 4));
+      ty = Math.max(4, Math.min(ty, window.innerHeight - tipH - 4));
+      // Transform-only positioning keeps the moving card on the compositor
+      // (no per-frame layout/paint of left/top while the canvas animates).
+      this.$tip.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
     }
 
     if (showPanel) {
-      let px = tx + this.$tip.offsetWidth + 8;
-      if (px + this.$coords.offsetWidth > window.innerWidth)
-        px = tx - this.$coords.offsetWidth - 8;
-      px = Math.max(4, Math.min(px, window.innerWidth - this.$coords.offsetWidth - 4));
-      const py = Math.max(
-        4,
-        Math.min(ty, window.innerHeight - this.$coords.offsetHeight - 4),
-      );
-      this.$coords.style.left = px + "px";
-      this.$coords.style.top = py + "px";
+      if (this._coordsW === 0 || this._coordsH === 0) {
+        this._coordsW = this.$coords.offsetWidth;
+        this._coordsH = this.$coords.offsetHeight;
+      }
+      const cw = this._coordsW;
+      const ch = this._coordsH;
+      let px = tx + tipW + 8;
+      if (px + cw > window.innerWidth) px = tx - cw - 8;
+      px = Math.max(4, Math.min(px, window.innerWidth - cw - 4));
+      const py = Math.max(4, Math.min(ty, window.innerHeight - ch - 4));
+      this.$coords.style.transform = `translate3d(${px}px, ${py}px, 0)`;
     }
   }
 

@@ -1,6 +1,6 @@
 // ─── Shared WebGL quad-layer scaffolding ─────────────────────
 //
-// `MetaballLayer` and `GlowLayer` both draw one screen-space quad per point in a
+// `PointLayer` and `GlowLayer` both draw one screen-space quad per point in a
 // single draw call, so they share the same WebGL2 context setup, quad geometry,
 // shader compile/link, DPR sync, and attribute binding. This module is that shared
 // half: each layer keeps only its shaders, blending, and pass structure, so the two

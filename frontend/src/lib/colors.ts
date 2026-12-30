@@ -10,10 +10,11 @@ import { clamp } from "./util";
 
 // ─── CSS colour parsing ─────────────────────────────────────
 //
-// The canvas palettes emit `hsl()`, but the WebGL glow layer needs linear RGB
-// channels. One parser here keeps every colour consumer on the same conversion.
+// Categorical palettes are authored in OKLCH (perceptual lightness/chroma/hue)
+// and emitted as sRGB hex so browser CSS, the server-rendered folder swatches
+// and the WebGL/Canvas parser all share one exact colour string.
 
-/** `hsl(h, s, l)` with `s`/`l` in 0..1 to linear RGB channels, each 0..1. */
+/** `hsl(h, s, l)` with `s`/`l` in 0..1 to sRGB channels, each 0..1. */
 export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   const a = s * Math.min(l, 1 - l);
   const f = (n: number) => {
@@ -23,9 +24,81 @@ export function hslToRgb(h: number, s: number, l: number): [number, number, numb
   return [f(0), f(8), f(4)];
 }
 
+// ─── OKLCH → sRGB ────────────────────────────────────────────
+//
+// Standard OKLab matrices (Björn Ottosson). Chroma is reduced along the
+// constant-L/H line when the requested OKLCH colour leaves the sRGB gamut, so
+// every palette entry stays squarely in-gamut and deterministic across the
+// TypeScript and Python implementations.
+
+function oklabToLinear(l: number, a: number, b: number): [number, number, number] {
+  const l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+  const lc = l_ ** 3;
+  const mc = m_ ** 3;
+  const sc = s_ ** 3;
+  return [
+    4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc,
+    -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc,
+    -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc,
+  ];
+}
+
+function oklchToLinear(l: number, c: number, h: number): [number, number, number] {
+  const rad = (h * Math.PI) / 180;
+  return oklabToLinear(l, c * Math.cos(rad), c * Math.sin(rad));
+}
+
+function inSrgbGamut(rgb: readonly [number, number, number]): boolean {
+  return (
+    rgb[0] >= 0 &&
+    rgb[0] <= 1 &&
+    rgb[1] >= 0 &&
+    rgb[1] <= 1 &&
+    rgb[2] >= 0 &&
+    rgb[2] <= 1
+  );
+}
+
+function encodeSrgb(v: number): number {
+  const x = Math.max(0, Math.min(1, v));
+  return x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055;
+}
+
+function hexByte(v: number): string {
+  return Math.floor(Math.max(0, Math.min(255, v * 255 + 0.5)))
+    .toString(16)
+    .padStart(2, "0");
+}
+
+/** Convert an OKLCH colour (L 0..1, chroma, hue degrees) to sRGB `#rrggbb`. */
+export function oklchToHex(l: number, c: number, h: number): string {
+  let linear = oklchToLinear(l, c, h);
+  if (!inSrgbGamut(linear)) {
+    let lo = 0;
+    let hi = c;
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2;
+      if (inSrgbGamut(oklchToLinear(l, mid, h))) lo = mid;
+      else hi = mid;
+    }
+    linear = oklchToLinear(l, lo, h);
+  }
+  return `#${hexByte(encodeSrgb(linear[0]))}${hexByte(
+    encodeSrgb(linear[1]),
+  )}${hexByte(encodeSrgb(linear[2]))}`;
+}
+
+const parseColorCache = new Map<string, [number, number, number]>();
+const PARSE_COLOR_CACHE_MAX = 4096;
+
 /** Parse the CSS colours the palette emits (`#rgb`, `#rrggbb`, `rgb()`, `hsl()`). */
 export function parseColor(css: string): [number, number, number] {
   const s = css.trim().toLowerCase();
+  const cached = parseColorCache.get(s);
+  if (cached) return cached;
+  let rgb: [number, number, number];
   if (s.startsWith("#")) {
     let hex = s.slice(1);
     if (hex.length === 3)
@@ -34,13 +107,16 @@ export function parseColor(css: string): [number, number, number] {
         .map((c) => c + c)
         .join("");
     const n = parseInt(hex, 16);
-    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+    rgb = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  } else {
+    const nums = (s.match(/-?\d*\.?\d+/g) ?? []).map(Number);
+    rgb = s.startsWith("hsl")
+      ? hslToRgb(nums[0] ?? 0, (nums[1] ?? 0) / 100, (nums[2] ?? 0) / 100)
+      : [(nums[0] ?? 0) / 255, (nums[1] ?? 0) / 255, (nums[2] ?? 0) / 255];
   }
-  const nums = (s.match(/-?\d*\.?\d+/g) ?? []).map(Number);
-  if (s.startsWith("hsl")) {
-    return hslToRgb(nums[0] ?? 0, (nums[1] ?? 0) / 100, (nums[2] ?? 0) / 100);
-  }
-  return [(nums[0] ?? 0) / 255, (nums[1] ?? 0) / 255, (nums[2] ?? 0) / 255];
+  if (parseColorCache.size >= PARSE_COLOR_CACHE_MAX) parseColorCache.clear();
+  parseColorCache.set(s, rgb);
+  return rgb;
 }
 
 // ─── Folder coloring ─────────────────────────────────────────
@@ -61,10 +137,13 @@ const HASH_MASK = 0x3ffff;
 
 /** Semantic folder anchors (folder path → ancestor path), set from the partial. */
 let dirAnchors: Record<string, string> = {};
+const dirColorCache = new Map<string, string>();
+const clusterColorCache = new Map<number, string>();
 
 /** Replace the semantic folder anchors; an empty map restores the structural rule. */
 export function setDirAnchors(anchors: Record<string, string> | null): void {
   dirAnchors = anchors ?? {};
+  dirColorCache.clear();
 }
 
 /** Original 31-rolling path hash; the mult/seed args salt the offset channels. */
@@ -80,31 +159,36 @@ function signedUnit(h: number): number {
   return (h % 2001) / 1000 - 1;
 }
 
-/** Round half up (matches Python's `math.floor(x + 0.5)`). */
-function roundHalfUp(x: number): number {
-  return Math.floor(x + 0.5);
-}
+/** Folder palette in OKLCH: slightly darker and richer than the old HSL look. */
+const FOLDER_L = 0.6;
+const FOLDER_C = 0.19;
+const FOLDER_DL = 0.08;
+const FOLDER_DC = 0.04;
 
 export function dirColor(folderPath: string): string {
-  if (!folderPath) return "hsl(350,60%,55%)";
+  if (!folderPath) return oklchToHex(0.56, 0.19, 20);
+  const cached = dirColorCache.get(folderPath);
+  if (cached) return cached;
   const segments = folderPath.split("/");
   const depth = segments.length - 1;
   const anchor =
     dirAnchors[folderPath] ??
     (depth <= 1 ? folderPath : `${segments[0]}/${segments[1]}`);
   const below = depth - (anchor.split("/").length - 1);
-  if (below <= 0) return `hsl(${hashPath(anchor, 31, 0) % 360},65%,60%)`;
-
   const hue = hashPath(anchor, 31, 0) % 360;
-  // One level below the anchor is the widest tint; each further level halves the
-  // deviation. The amplitude is deliberately wide (lightness ±30, saturation ±18 one
-  // level below the anchor) so sibling subgenres stay separable on the map.
-  const f = Math.pow(0.5, below - 1);
-  const dl = signedUnit(hashPath(folderPath, 7, 11)) * 30 * f;
-  const ds = signedUnit(hashPath(folderPath, 13, 23)) * 18 * f;
-  const light = roundHalfUp(60 + dl);
-  const sat = roundHalfUp(65 + ds);
-  return `hsl(${hue},${sat}%,${light}%)`;
+  let color: string;
+  if (below <= 0) {
+    color = oklchToHex(FOLDER_L, FOLDER_C, hue);
+  } else {
+    // A subtree shares the anchor's OKLCH hue; lightness and chroma deviate by
+    // a deterministic hash and halve per nesting level below the anchor.
+    const f = Math.pow(0.5, below - 1);
+    const dl = signedUnit(hashPath(folderPath, 7, 11)) * FOLDER_DL * f;
+    const dc = signedUnit(hashPath(folderPath, 13, 23)) * FOLDER_DC * f;
+    color = oklchToHex(FOLDER_L + dl, FOLDER_C + dc, hue);
+  }
+  dirColorCache.set(folderPath, color);
+  return color;
 }
 
 /**
@@ -127,11 +211,16 @@ export function dirTagColors(folderPath: string): string[] {
  * "unclustered" and renders grey.
  */
 export function clusterColor(id: number): string {
-  if (id < 0) return "hsl(0,0%,45%)";
+  if (id < 0) return oklchToHex(0.5, 0, 0);
+  const cached = clusterColorCache.get(id);
+  if (cached) return cached;
   const hue = (id * 137.508) % 360;
-  // Alternate lightness so even a wrap-around hue collision stays separable.
-  const light = id % 2 === 0 ? 62 : 52;
-  return `hsl(${hue.toFixed(1)},68%,${light}%)`;
+  // Golden-angle OKLCH hue spaces perceptually, constant chroma keeps
+  // saturation consistent across the wheel; alternating L separates close hues.
+  const light = id % 2 === 0 ? 0.64 : 0.56;
+  const color = oklchToHex(light, 0.19, hue);
+  clusterColorCache.set(id, color);
+  return color;
 }
 
 // ─── Feature-lens coloring ───────────────────────────────────
@@ -142,13 +231,13 @@ export function clusterColor(id: number): string {
 // polar source (the lens functions) is what makes "colour proximity = spatial
 // proximity" hold instead of drifting into a second, unrelated mapping.
 
-/** Polar colour: angle → hue, radius (normalised over `rLo`..`rHi`) → lightness. */
+/** Polar colour: angle → OKLCH hue, radius (normalised over `rLo`..`rHi`) → L/chroma. */
 function polarColor(angle: number, radius: number, rLo: number, rHi: number): string {
   const hue = ((((angle / (2 * Math.PI)) % 1) + 1) % 1) * 360;
   const t = rHi > rLo ? clamp((radius - rLo) / (rHi - rLo)) : 0;
-  // 36%..72% keeps both rings legible on the dark canvas while still reading
-  // as "near = dark, far = bright".
-  return `hsl(${hue.toFixed(1)},72%,${(36 + t * 36).toFixed(1)}%)`;
+  // Constant perceptual L/C ramps: near is darker and less chromatic, far is
+  // brighter/more saturated, while every hue reads with the same weight.
+  return oklchToHex(0.42 + t * 0.26, 0.15 + t * 0.04, hue);
 }
 
 /** Colour for a track's tempo: hue is its angle on the spiral, brightness its

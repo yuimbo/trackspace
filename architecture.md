@@ -121,8 +121,9 @@ The frontend uses **Vite + TypeScript**, **Alpine.js**, and **HTMX**.
 - **UI modules:** `frontend/src/components/` — one file per view (`canvas-view.ts`,
   `tag-panel-view.ts`, …). Shared DOM helpers (toast, loading overlay) live in
   `frontend/src/lib/toast.ts`; folder/cluster/tempo/key colours live in `frontend/src/lib/colors.ts`;
-  the max-blended glow overlay is `frontend/src/lib/glow-layer.ts`; the metaball
-  scatter pass is `frontend/src/lib/point-layer.ts`; the 3-D orbit camera is the pure
+  the max-blended glow overlay is `frontend/src/lib/glow-layer.ts`; the WebGL point
+  scatter pass is `frontend/src/lib/point-layer.ts` with its shutter tracker in
+  `frontend/src/lib/screen-motion.ts`; the 3-D orbit camera is the pure
   `frontend/src/lib/camera3d.ts` (see `ui_conventions.md` → *3-D view*).
 - **Alpine.js:** Declarative islands in `frontend/index.html` (e.g. shortcuts modal
   `x-data`, `x-cloak`). Heavier logic stays in TypeScript (controller, coordinators, canvas).

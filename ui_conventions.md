@@ -25,36 +25,45 @@ flicker. `EmbeddingCoordinator` owns that frame and the overlay; the tag-axis an
 (`animateAxisChange`) lives there too, precisely because it writes the same overlay. New
 position animations must be routed through the coordinator, not start their own rAF loop.
 
-### Scatter points (metaballs)
+### Scatter points
 
-The scatter itself is one WebGL metaball pass (`lib/point-layer.ts`), not N 2-D discs
-plus a per-cell count badge. Two passes over a transparent canvas:
-
-1. **Splat** — every point is a screen-space quad whose fragment shader deposits a radial
-   kernel (flat core, smooth falloff) additively into a half-float render target.
-2. **Composite** — a full-screen quad thresholds the summed field with a `smoothstep`, so an
-   isolated point reads as the old 4 px disc and a dense knot bulges into one merged blob.
+The scatter is one WebGL point pass (`lib/point-layer.ts`): every point is an individual
+anti-aliased screen-space disc (`POINT_RADIUS` = 4 px, perspective-scaled in 3-D),
+alpha-composited over a transparent canvas. No field target and no thresholding, so each
+track keeps its own crisp silhouette and colour; overlapping dots do not merge into one blob.
 
 `CanvasView` builds one `PointSpec` per visible track from the same screen positions the
-scatter would have drawn, then blits the layer's canvas under the overlays. When
-the layer is unsupported (no WebGL2 or no renderable half-float target) the scatter falls
-back to the plain 2-D `_dot` loop. The blob edge is anti-aliased with a screen-space
-derivative ramp (~1 px at any density), and a weak dark ring (~1.5 px, ~0.35 alpha) sits just
-outside it so blobs stay legible against the background and the glow. Colour is the kernel-weighted
-average, so a blob of one hue stays pure and a mixed blob blends proportionally; the summed weight
-is divided out, so a blob's interior stays at full saturation however many points stack. Point alpha
-dims a blob's colour (search fade, external tracks) without shrinking its shape, so faded points still
-merge. A grey point — a track the head cannot place, or an unanalysed one — is **down-prioritised**
-(`PointSpec.weight`, `GREY_COLOUR_WEIGHT`): it still adds shape, but almost none of its colour, so a
-blob it merges into keeps the hue of its information-bearing members instead of washing out to grey. The
-grey points are also splatted and composited **first**, the coloured points over them, so a grey dot never
-occludes a coloured one.
+scatter would have drawn, then blits the layer's canvas under the overlays. When the layer is
+unsupported (no WebGL2 or shader link failure) the scatter falls back to the plain 2-D
+`_dot` loop. Point alpha fades search misses, ghosts and fog without changing the disc size.
+External-root tracks are marked `PointSpec.external` and painted opaquely over one another into
+an isolated WebGL layer, which is composited **behind** the library points at
+`model.externalOpacity` (default 0.3, tunable in **View options → Rendering**). In 3-D the
+external and library points share the front-depth pre-pass, so depth ordering stays real; at
+ambiguous depth the external layer composites first and library points keep precedence over
+it. A grey point — a track the head cannot place, or an unanalysed one — is marked
+`PointSpec.under`: it draws beneath the coloured points, so a grey dot never covers an
+informative hue.
 
-**Hovered and selected points are excluded from the field** and drawn crisp on top
-(`_dot`), so a single track never dissolves into a blob. Hit testing stays CPU-side on
-`CanvasView.positions`; a click inside a merged blob falls back to `nearestInBlob`, which
-takes the nearest member of the cursor's 3×3 screen-grid neighbourhood (only when it holds
-at least two points, so a far lone dot is never grabbed).
+**Motion blur** (`lib/screen-motion.ts`) is an always-on analytic shutter: each draw diffs
+every visible track's projected centre and radius against its previous projection, scales the
+step to a fixed exposure (`MOTION_EXPOSURE_MS` = 12 ms, sweep capped at `MOTION_MAX_PX` = 128
+px), and passes `PointSpec.motion = [dx, dy, dr]`. The vertex shader widens the quad to cover
+the current and trailing discs; the fragment shader computes the exact fraction of the shutter
+interval the swept disc covers each pixel, so a fast sweep fades naturally and costs no tap
+loop. History resets on an idle frame gap (> 100 ms), a canvas resize, or
+`prefers-reduced-motion`. Any moving frame arms a 60 ms trailing settle redraw (pushed forward
+by each active frame and cancelled by a crisp one), so the last blurred frame cannot remain
+when panning stops or mouseup races a pending rAF. **View options → Rendering** tunes exposure
+(`0` = off), the trail cap, the 3-D perspective/shading sliders and external-track opacity live
+and persists them in the model; `?motionExposure=` / `?motionMax=` / `?persp=` still override
+the session. Fitted viewport tweens, position lerps and 3-D orbit motion keep their history so
+the shutter follows the move.
+
+**Hovered and selected points are excluded from the point pass** and drawn crisp on top
+(`_dot`). Hit testing stays CPU-side on `CanvasView.positions`; a click between the discs
+falls back to `nearestInBlob`, which takes the nearest member of the cursor's 3×3 screen-grid
+neighbourhood (only when it holds at least two points, so a far lone dot is never grabbed).
 
 ### 3-D view
 
@@ -68,12 +77,11 @@ collapse tween runs). Toggle: the `3D` tab beside the lens tabs, or the **3** ke
 the eval gallery, which switches the current group to its precomputed 3-D sibling).
 
 - **Camera.** `lib/camera3d.ts` rotates the unit cube about its centre and applies a slight
-  perspective (`model.view3d.persp`, default 0.6 = the ceiling, `0` = orthographic; persisted,
-  `?persp=` overrides it for one session). The View-options slider that tunes it live is parked
-  (commented out in `index.html`) now the tuned value ships. The rotated x/y go through the
-  existing `w2s`, so pan/zoom are unchanged; `depth` (0.05–1, 1 = nearest) and the perspective
-  `scale` (point radius) are the only new values. Every world→screen consumer of track positions
-  goes through `CanvasView._trackScreen`.
+  perspective (`model.view3d.persp`, default 0.6 = the ceiling, `0` = orthographic; persisted
+  and tunable live in **View options → Rendering**; `?persp=` overrides it for one session).
+  The rotated x/y go through the existing `w2s`, so pan/zoom are unchanged; `depth` (0.05–1,
+  1 = nearest) and the perspective `scale` (point radius) are the only new values. Every
+  world→screen consumer of track positions goes through `CanvasView._trackScreen`.
 - **Transition.** `model.view3dBlend` (0 = head-on orthographic, 1 = full 3-D, not persisted)
   scales yaw, pitch, perspective and the depth shading; `EmbeddingCoordinator._tweenBlend`
   animates it on its own rAF handle (it moves a camera parameter, not a dot, so it may run
@@ -93,37 +101,41 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   on-screen size and place while the camera orbits around it. Alt+Shift+drag and trackpad scroll pan;
   wheel zooms, and Ctrl/Cmd+scroll zooms too. In 2-D, Alt/middle-drag still pan. Orbit persists
   on mouse-up, not per move.
-- **Depth-aware metaballs.** `MetaballLayer.render(points, true, shade)` MAX-blends each pixel's
-  front depth, then splats only points within a thin slab behind it, so depth layers stay
-  separate blobs. Far points are also darkened (`depthShade`). Hit testing picks the front-most
-  candidate within the hit radius. Real size: a splat's radius is `POINT_SPLAT_R · scale` and
-  the crisp hover/selected disc scales the same way, so nearer dots draw larger in proportion
-  to their distance.
+- **Depth-aware points.** `PointLayer.render(points, true, shade)` MAX-blends each pixel's
+  nearest solid disc depth, then fades points behind that front surface within a thin slab, so
+  depth layers stay separate. Far points are also darkened (`depthShade`). Hit testing picks the
+  front-most candidate within the hit radius. Real size: a point's radius is
+  `POINT_RADIUS · scale` and the crisp hover/selected disc scales the same way, so nearer dots
+  draw larger in proportion to their distance. The depth/pre-pass runs only when the context can
+  render a half-float target; otherwise points still draw, with depth occlusion off.
 - **Distance fog + depth of field.** The far cap of the cloud is a sphere's opposite pole, not
   what the orbit view is looking at, so it fades into the background and stops taking hits:
   `fogAmount(depth, bias)` (`canvas-view.ts`) ramps 0 → 1 between `FOG_START` and `FOG_END`
-  (normalised depth 0.5 → 0.3, 1 = nearest) and the splat alpha drops by up to `FOG_FADE`. At
-  `FOG_BACKGROUND` and beyond a dot is *background*: its splats go to a separate field that is
+  (normalised depth 0.5 → 0.3, 1 = nearest) and the point alpha drops by up to `FOG_FADE`. At
+  `FOG_BACKGROUND` and beyond a dot is *background*: its points go to a separate pass that is
   blitted **blurred** (`_blitFog`, `ctx.filter` — the canvas-filter blur used by the scope glass)
-  under the sharp field before it, and it is never hovered, clicked or lassoed. A panned view
+  under the sharp points before it, and it is never hovered, clicked or lassoed. A panned view
   (`_panBias`) recedes the window by up to `FOG_PAN_BIAS`, so the horizon it panned to stays
   legible. Scope members are exempt — an opened lens never fogs — a selection takes only
   `SELECTION_FOG_SCALE` of the fog (so the active yellow stays crisp, hittable and unblurred),
   and the search-field glow fades with its dot.
-- **Cel sun shading.** The splat shader reads each kernel fragment as a matte sphere cap (normal
+- **Cel sun shading.** The point shader reads each disc fragment as a matte sphere cap (normal
   inferred from the fragment's offset from the dot centre, in the camera's +y-up frame) and
   cel-shades it with one orthogonal sun: a single hard terminator, everything on the sun side at
-  full brightness, only the crescent facing away dropped to a flat shadow tone. Because the
-  composite divides summed colour by summed weight, a merged blob keeps one continuous light; at
-  blend 0 the term is exactly 1, so 2-D colours are unchanged. Sun azimuth/elevation, terminator
-  position (`shadowEdge`) and shadow darkness (`shadowTone`) are uniforms fed from
-  `model.shading`; the shipped values are `DEFAULT_SHADING` in `lib/point-layer.ts` (sun 120°,
-  tilt 60°, shadow 60 %, tone 60 %). The View-options tuning sliders are parked — commented out in
-  `index.html` but still bound in `OptionsPanelBinder`, which no-ops without the elements.
+  full brightness, only the crescent facing away dropped to a flat shadow tone. During a motion
+  sweep the normal follows the closest point of the trail so the shading stays attached to the
+  dot; at blend 0 the light term is exactly 1, so 2-D colours are unchanged. Sun
+  azimuth/elevation, terminator position (`shadowEdge`) and shadow darkness (`shadowTone`) are
+  uniforms fed from `model.shading`; the shipped values are `DEFAULT_SHADING` in
+  `lib/point-layer.ts` (sun 120°, elevation 60°, shadow edge 0.60, tone 0.60). The shader
+  multiplies the lit/shadow mix by `u_shadowGain` (`shadingBrightnessGain`), which integrates
+  the visible disc and normalises its average brightness to the unlit 2-D dot (≈1.22 at the
+  shipped defaults, exactly 1 when the shadow tone is 1). **View options → Rendering** exposes
+  all four live and persists them (sanitised by `sanitizeShadingTune`).
 - **Depth-aware glow.** `GlowLayer.render(points, occluders)` depth-tests each halo against the
-  scatter points and crisp dots, so a halo is hidden by blobs at its depth or nearer and shows
+  scatter points and crisp dots, so a halo is hidden by dots at its depth or nearer and shows
   over deeper ones. In 3-D the glow canvas is hidden and blitted into the scatter canvas right
-  after the blobs (below the crisp dots); in 2-D it stays a DOM layer under the scatter. The halo
+  after the points (below the crisp dots); in 2-D it stays a DOM layer under the scatter. The halo
   is compact (`HOVER_GLOW_R` is 0.4× the old radius) and covers the background (fogged) group too,
   faded in step with each dot's fog. Every selected crisp dot carries a slight SDF halo in
   the selection colour (`SELECTION_GLOW_R` / `SELECTION_GLOW_ALPHA`) so the selection set stays
@@ -319,12 +331,14 @@ means the track sits directly at the root.
 *anchor* — mirrored server-side by `backend/services/dir_colors.py` for the Jinja
 folder-tree swatches.
 
-- The default anchor is structural: a root and its top-level folders keep the original
-  path-hash hue (one vivid colour per playlist), and a deeper folder inherits its
-  top-level ancestor's hue. Lightness/saturation deviate by a per-path hash and the
-  deviation halves per nesting level below the anchor (`0.5^(below-1)`), so a subtree
-  reads as one colour family that tightens as it deepens. Hue is exactly the
-  anchor's — only lightness/saturation vary.
+- Palette coordinates live in **OKLCH** (constant perceptual lightness/chroma per tier,
+  emitted as sRGB hex), so folder, cluster, tempo and key colours read with consistent
+  brightness and hue spacing. The default anchor is structural: a root and its top-level
+  folders keep the path-hash OKLCH hue (one vivid colour per playlist), and a deeper
+  folder inherits its top-level ancestor's hue. OKLCH lightness/chroma deviate by a
+  per-path hash and the deviation halves per nesting level below the anchor
+  (`0.5^(below-1)`), so a subtree reads as one colour family that tightens as it
+  deepens. Hue is exactly the anchor's — only lightness/chroma vary.
 - `backend/services/folder_anchors.py` overrides the anchor per folder with a semantic
   one: a folder is a *variation* of its parent when the two subtree centroids are at
   least `VARIATION_MIN_COSINE` similar in the map's weighted space, and a variation

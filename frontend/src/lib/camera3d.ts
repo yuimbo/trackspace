@@ -30,9 +30,8 @@ export const MAX_PITCH = Math.PI / 2 - 0.01;
 
 /**
  * Default perspective strength for the 3-D view (its ceiling): the tuned look.
- * The View-options slider that used to tune it is currently commented out in
- * ``index.html``; ``?persp=0.15`` still overrides it for one session (see
- * ``readPerspective``).
+ * Tunable live in View options → Rendering and persisted in ``view3d.persp``;
+ * ``?persp=0.15`` overrides it for one session (see ``readPerspective``).
  */
 export const DEFAULT_PERSPECTIVE = 0.6;
 /** Perspective is clamped to this ceiling so the near face cannot blow up. */
