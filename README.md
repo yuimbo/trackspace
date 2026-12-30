@@ -240,6 +240,9 @@ python -m backend.experiments.genre_space extract \
 
 # 2b. MERT — downloads/executes the pinned remote modeling code only with explicit flags
 #     (trust_remote_code). Weights ~2.53 GB, CC-BY-NC 4.0; never auto-downloaded.
+#     Both MERT loaders rebuild rotary frequencies from config before device dispatch
+#     (Transformers 5.x workaround for the pinned revision). MERT extracts probe blocks
+#     L1/L4/L14/L16/L19/L23; scoring still consumes only the genre blocks mert_l19/l23.
 python -m backend.experiments.genre_space extract \
   --manifest data/genre-space/smoke/cohort.json \
   --output data/genre-space/smoke/vectors \

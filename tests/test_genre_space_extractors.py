@@ -117,10 +117,18 @@ class FakeMertExtractor:
         return {"input_values": torch.zeros(n, t_max), "attention_mask": mask}
 
 
+class FakeRotary:
+    def __init__(self, config):
+        self.inv_freq = torch.tensor([1.0, 0.01])
+
+
 class FakeMertModel:
     def __init__(self, n_hidden=25):
         self.calls = []
         self.n_hidden = n_hidden
+        self.config = SimpleNamespace(hidden_size=4, num_attention_heads=1, rotary_embedding_base=10000)
+        self.embed_positions = FakeRotary(self.config)
+        self.embed_positions.inv_freq.zero_()
 
     def eval(self):
         return self
@@ -132,7 +140,12 @@ class FakeMertModel:
         n, t = input_values.shape
         self.calls.append({"attention_mask_given": attention_mask is not None, "output_hidden_states": output_hidden_states})
         mask = attention_mask if attention_mask is not None else torch.ones(n, t)
-        hidden = tuple((mask[..., None]).repeat(1, 1, ex.MERT_EMBED_DIM) for _ in range(self.n_hidden))
+        # Reduce time resolution to avoid allocating gigabytes of fake states.
+        mask = mask[:, ::960]
+        hidden = tuple(
+            (mask[..., None] * (i + 1)).expand(-1, -1, ex.MERT_EMBED_DIM)
+            for i in range(self.n_hidden)
+        )
         return SimpleNamespace(hidden_states=hidden, feature_attention_mask=mask)
 
 
@@ -374,10 +387,17 @@ def test_mert_extract_masked_mean(tmp_path, monkeypatch):
     assert npz["mert_l23"].shape == (1, ex.MERT_EMBED_DIM)
     assert npz["mert_l19_excerpts"].shape == (1, 3, ex.MERT_EMBED_DIM)
     assert npz["excerpt_counts"].tolist() == [2]
-    # hidden = 1.0 on valid frames, 0.0 on padded: masked mean is exactly 1.0
-    assert np.allclose(npz["mert_l19"][0], 1.0)
-    assert np.allclose(npz["mert_l23"][0], 1.0)
-    assert np.allclose(npz["mert_l19_excerpts"][0, 1], 1.0)
+    torch.testing.assert_close(model.embed_positions.inv_freq, torch.tensor([1.0, 0.01]))
+    assert meta["checkpoint"]["rotary"] == "rebuilt_from_config_v1"
+    # Auxiliary probes must not change the set of sources used for scoring.
+    from backend.experiments.genre_space.__main__ import _load_sources
+
+    sources, _ = _load_sources(str(tmp_path / "out"), make_manifest(tracks))
+    assert set(sources) == {"mert_l19", "mert_l23"}
+    assert len(model.calls) == 1
+    for block in (1, 4, 14, 16, 19, 23):
+        assert np.allclose(npz[f"mert_l{block}"][0], block)
+        assert np.allclose(npz[f"mert_l{block}_excerpts"][0, 1], block)
     assert np.allclose(npz["mert_l19_excerpts"][0, 2], 0.0)  # zero-padded slot
     assert model.calls[0]["attention_mask_given"] is True
     assert model.calls[0]["output_hidden_states"] is True

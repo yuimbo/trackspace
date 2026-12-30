@@ -532,23 +532,44 @@ the two lean variants are the fallbacks if the full set is not worth its extract
 The MAEST genre-only 65/35 `baseline` is the context for comparison, **not a ranked
 candidate**.
 
-**Findings.**
+**Corrected MERT run (December 2026).** The original run used MERT revision `0c0c8c6`
+with Transformers 5.3.0, whose loader can replace the non-persistent rotary
+`inv_freq` buffer with uninitialised memory; outputs stayed finite but were wrong.
+Both loaders now rebuild MERT's rotary module from config before the first device
+move and verify the frequencies; `MERT_VERSION` is now **4** (old v3 rows read as
+absent and are re-extracted). The genre extractor also captures probe blocks
+L1/L4/L14/L16/L19/L23 in the same forward. Real-weight checks:
+`_extract_l19` matched an independent full forward (`max |Δ| = 0`), the frozen
+extractor run matched production within `1.14e-5`, and `analyze_batch` matched the
+extractor within `6.9e-4` (cosine 1.0000001). Corrected vectors differ materially from
+the cached ones (mean cosine 0.965, median 0.966, 5th percentile 0.948, min 0.864).
+Re-scoring the same frozen 499-track cohort (`data/genre-space/rotary-v4/`, MERT
+artifacts preserved alongside; MAEST rows byte-identical) gives the numbers below;
+the October MERT-involving numbers are superseded. MAEST-only rows are unchanged.
 
-- **Broad retrieval** (macro P@10, heldout, post-PCA dev-fit): control 46.38 %,
-  structure 43.41 %, without-L7 46.73 %, without-MERT 47.51 %, genre_full 47.44 %.
-  **Micro P@5** (depth-2): 44.8 % / 43.1 % / 45.8 % / 46.6 % / 47.6 % (chance 25.2 %). No
-  single stable winner across k — rankings shift by P@k — but the layer-7/MERT blends sit
-  at the top.
-- **L7 and MERT each add no statistically clear advantage** (paired bootstrap, heldout,
-  post-PCA, k=10, 2000 draws): L7 +0.70 pp (95 % CI [−0.58, +1.89], 86 % positive); MERT
-  −0.07 pp (CI [−1.09, +0.96]). Point differences only; the CIs span zero.
+**Findings** (corrected MERT; broad macro P@10 / micro P@5, heldout, post-PCA dev-fit):
+
+- control 46.38 % / 44.80 %; structure 43.41 % / 43.13 %; without-L7 46.63 % / 45.94 %;
+  without-MERT 47.51 % / 46.55 %; `genre_full` **47.72 % / 46.82 %** (pre-fix: 47.44 % /
+  47.55 %; chance 25.2 %). No single stable winner across k — rankings shift by P@k —
+  but the layer-7/MERT blends remain at the top.
+- **L7 and MERT still add no statistically clear advantage** (paired bootstrap over
+  the 499 tracks, heldout, post-PCA, k=10, 2000 draws): L7 +1.09 pp broad (95 % CI
+  [−0.08, +2.26]) / +0.88 pp micro ([−0.69, +2.45]); MERT +0.22 pp broad
+  ([−0.61, +1.09]) / +0.27 pp micro ([−0.96, +1.54]). Correcting MERT moved
+  `genre_full` by +0.28 pp broad ([−0.34, +0.94]) / −0.73 pp micro ([−1.54, +0.00]).
+  Point differences only; the CIs span zero. Keep `genre_full`.
 - **Keep the logits.** User A/B (genre_full vs genre_without_logits, broad P@10) is
-  47.44 % vs 47.32 % — ~0.12 pp, negligible as a *local* metric — but visually the logits
-  keep diffuse genres connected (map continuity), and local purity does not capture the
+  ~47.4 % vs ~47.3 % — negligible as a *local* metric — but visually the logits keep
+  diffuse genres connected (map continuity), and local purity does not capture the
   global arrangement. That continuity is the reason to keep them.
-- **Human read:** `genre_full` is the most expressive map; the layer-7 toggle is visually
-  negligible; MERT19 produces fewer genre islands than MERT23; logits preserve diffuse
-  genre continuity.
+- **MERT layer probes** (single-source recipes, macro P@10 / micro P@5): L1 16.36 % /
+  34.61 %; L4 18.62 % / 36.59 %; L14 35.82 % / 42.33 %; L16 35.77 % / 42.27 %; L19
+  37.44 % / 43.11 %; L23 40.45 % / 38.22 %. L23 is best for broad genre, while L19 is
+  the best microgenre layer among the probes (pre-fix L19 alone: 33.66 % / 41.06 %).
+- **Human read (pre-fix maps):** `genre_full` is the most expressive map; the layer-7
+  toggle is visually negligible; MERT19 produced fewer genre islands than MERT23; logits
+  preserve diffuse genre continuity. Maps were not regenerated after the rotary fix.
 
 **Layer-7 cost** (why `genre_full` is expensive). Native layer-7 is 2304-D
 (cls + dist + patch-mean; one-based layer 7 → block 6) — **not** the Essentia
@@ -1554,16 +1575,19 @@ the claimed tracks in one `presence()` query and analyse identical fingerprints 
 per batch, writing the cache row once and reporting success for every path.
 The filesystem watcher coalesces new-file enqueues into one batch (`priority 0`, so
 fresh drops jump ahead of a long backfill) and its move/delete hooks invalidate the
-library signature and re-queue clustering. The MERT forward stops after its L19
-block is captured (a stop hook on the next layer aborts the remaining blocks), and
-MERT pools L19 on-device per homogeneous length subgroup: the masked mean is
+library signature and re-queue clustering. MERT's rotary frequencies are
+rebuilt from config at load and checked before device dispatch (Transformers 5.x can
+silently corrupt the pinned revision's buffer), and its forward stops before the
+block after L19 via a pre-hook (only L19 is consumed). MERT pools L19 on-device per
+homogeneous length subgroup: the masked mean is
 computed in torch inside `_extract_l19` and only the pooled `(B, 1024)` vector is
 copied to CPU under `inference_lock` (synthetic bench, B=12 × T=750 × D=1024, MPS:
 post-forward time 9.5 → 0.3 ms homogeneous and 16.8 → 0.4 ms heterogeneous per
 batch, 36.9 MB → 49 KB D2H per batch; CPU 7.1 → 0.4 ms; max abs diff vs the old
 numpy `mask_pool` ~1.4e-7, not bit-identical). Because the accumulation order
 changed, `MERT_VERSION` was bumped 1 → 2 (the existing `mert_l19` rows are
-re-extracted); v3 additionally stores `mert_l19` as float16 (~58 → 29 MB). CLAP's startup loader prefers the local cached snapshot and moves weights to the
+re-extracted); v3 additionally stores `mert_l19` as float16 (~58 → 29 MB), and v4
+rebuilds the rotary frequencies before inference (old v3 vectors read as absent). CLAP's startup loader prefers the local cached snapshot and moves weights to the
 accelerator under `inference_lock`. Startup skips the bootstrap cluster when a
 version purge is about to backfill the vectors (the drain hook clusters once), and
 skips it entirely when there are no MAEST rows.

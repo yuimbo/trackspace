@@ -8,6 +8,8 @@ forward (per-length-group ``_encode`` + full-batch assembly of ``hidden_states``
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
@@ -46,6 +48,43 @@ def test_gates_default_off():
     assert mert_mod.licence_acceptance() is False
     assert mert_mod._trust_remote_code is False
     assert mert_mod._allow_download is False
+
+
+@pytest.mark.parametrize("valid_config", [True, False])
+def test_load_rebuilds_and_checks_rotary_before_dispatch(monkeypatch, valid_config):
+    import transformers
+
+    class Rotary:
+        def __init__(self, config):
+            self.inv_freq = torch.tensor([1.0, 0.01 if valid_config else 0.5])
+
+    class Model:
+        config = SimpleNamespace(hidden_size=8, num_attention_heads=2, rotary_embedding_base=10000)
+
+        def __init__(self):
+            self.embed_positions = Rotary(self.config)
+            self.embed_positions.inv_freq.zero_()  # finite but wrong after loading
+            self.dispatched = False
+
+        def eval(self):
+            return self
+
+        def to(self, device):
+            torch.testing.assert_close(self.embed_positions.inv_freq, torch.tensor([1.0, 0.01]))
+            self.dispatched = True
+            return self
+
+    model = Model()
+    _reset(monkeypatch, accepted=True, trusted=True)
+    for name in ("_device", "_model", "_extractor"):
+        monkeypatch.setattr(mert_mod, name, getattr(mert_mod, name))
+    monkeypatch.setattr(transformers.AutoFeatureExtractor, "from_pretrained", lambda *a, **k: object())
+    monkeypatch.setattr(transformers.AutoModel, "from_pretrained", lambda *a, **k: model)
+    mert_mod.load_model()
+    assert model.dispatched is valid_config
+    assert mert_mod.is_model_ready() is valid_config
+    if not valid_config:
+        assert "rotary frequencies" in mert_mod.load_error()
 
 
 # ── off-by-one pin ────────────────────────────────────────────
@@ -111,34 +150,17 @@ class _FakeMert2Output:
         self.feature_attention_mask = feature_mask
 
 
-class _FakeHandle:
-    def __init__(self, block, fn):
-        self._block = block
-        self._fn = fn
-        self.removed = False
-
-    def remove(self):
-        self.removed = True
-        self._block._hooks.pop(self, None)
-
-
-class _FakeBlock:
-    """Hookable stand-in for a ConformerBlock: returns ``hidden + index``, fires hooks."""
+class _FakeBlock(torch.nn.Module):
+    """Use real torch hooks around a deterministic layer."""
 
     def __init__(self, index):
+        super().__init__()
         self.index = index
-        self._hooks = {}
-
-    def register_forward_hook(self, fn):
-        handle = _FakeHandle(self, fn)
-        self._hooks[handle] = fn
-        return handle
+        self.calls = 0
 
     def forward(self, hidden, positions=None):
-        out = hidden + self.index  # deterministic, layer-observable
-        for fn in list(self._hooks.values()):
-            fn(self, (hidden, positions), out)
-        return out
+        self.calls += 1
+        return hidden + self.index
 
 
 class _FakeConfig:
@@ -175,7 +197,7 @@ class _FakeMert2:
         hidden = (seed[:, None] + frame[None, :])[:, :, None].expand(g, feat, self.hidden).float()
         states = []
         for block in self.layers:
-            hidden = block.forward(hidden)
+            hidden = block(hidden)
             states.append(hidden)
         return hidden, states
 
@@ -213,11 +235,10 @@ class _DoubleFireBlock(_FakeBlock):
     """Fires each hook twice per forward, simulating a changed layout."""
 
     def forward(self, hidden, positions=None):
-        out = hidden + self.index
-        fns = list(self._hooks.values())
-        for _ in range(2):
-            for fn in fns:
-                fn(self, (hidden, positions), out)
+        # Simulate the encoder invoking the capture hook a second time.
+        out = super().forward(hidden, positions)
+        for fn in list(self._forward_hooks.values()):
+            fn(self, (hidden, positions), out)
         return out
 
 
@@ -256,7 +277,8 @@ def test_extract_l19_equals_hidden_states_18_homogeneous():
         out.feature_attention_mask.numpy()[0],
     )
     np.testing.assert_allclose(pooled.numpy()[0], expected)
-    assert not model.layers[mert_mod.MERT_L19_INDEX]._hooks  # hook cleaned up
+    assert not model.layers[mert_mod.MERT_L19_INDEX]._forward_hooks
+    assert not model.layers[mert_mod.MERT_L19_INDEX + 1]._forward_pre_hooks
     # Each block adds its index to the running hidden, so block 18 contributes
     # triangular(18) = 171: seed 2 + mean(frame 0..3)=1.5 + 171 = 174.5.
     np.testing.assert_allclose(pooled.numpy()[0], np.full(1024, 174.5))
@@ -277,7 +299,8 @@ def test_extract_l19_heterogeneous_batch_parity():
         out.feature_attention_mask.numpy(),
     )
     np.testing.assert_allclose(pooled.numpy(), expected)
-    assert not model.layers[mert_mod.MERT_L19_INDEX]._hooks  # hook cleaned up
+    assert not model.layers[mert_mod.MERT_L19_INDEX]._forward_hooks
+    assert not model.layers[mert_mod.MERT_L19_INDEX + 1]._forward_pre_hooks
     # Masked means over each track's valid frames only (block-18 contribution 171):
     #   track0 seed 2, F=4 -> 2 + mean(0..3)=1.5 + 171 = 174.5
     #   track1 seed 5, F=2 -> 5 + mean(0..1)=0.5 + 171 = 176.5
@@ -307,6 +330,10 @@ def test_extract_l19_does_not_request_output_hidden_states():
         pooled = mert_mod._extract_l19(model, input_values, attention_mask, batch_len=2)
     finally:
         _FakeMert2.__call__ = orig
+    assert model.layers[18].calls == 2  # two different lengths
+    assert all(block.calls == 0 for block in model.layers[19:])
+    assert not model.layers[19]._forward_pre_hooks
+    assert not model.layers[18]._forward_hooks
     assert seen["flags"] and all(f is False for f in seen["flags"])
     # Reference forward still yields the same pooled L19 from hidden_states[18].
     out = model(input_values, attention_mask, output_hidden_states=True)
@@ -337,8 +364,6 @@ class _NanL19Block(_FakeBlock):
     def forward(self, hidden, positions=None):
         out = (hidden + self.index).clone()
         out[..., 0] = float("nan")
-        for fn in list(self._hooks.values()):
-            fn(self, (hidden, positions), out)
         return out
 
 
@@ -379,4 +404,5 @@ def test_run_forward_l19_asserts_single_hook_fire():
     input_values[0, 0] = 1.0
     with pytest.raises(RuntimeError, match="fired 2 times"):
         mert_mod._extract_l19(model, input_values, None, batch_len=1)
-    assert not model.layers[mert_mod.MERT_L19_INDEX]._hooks  # hook cleaned up
+    assert not model.layers[mert_mod.MERT_L19_INDEX]._forward_hooks
+    assert not model.layers[mert_mod.MERT_L19_INDEX + 1]._forward_pre_hooks

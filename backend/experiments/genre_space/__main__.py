@@ -162,6 +162,12 @@ def _load_sources(artifacts_dir: str, manifest: dict) -> tuple[dict[str, dict], 
         meta_json = _read_model_json(artifacts_dir, model, dataset_id)
         layers = meta_json.get("layers")
         expected = set(KNOWN_SOURCES[model])
+        # Legacy artifacts have just the genre blocks. New extracts also
+        # carry probes for other lenses, outside the genre recipe grid.
+        if model == "mert" and isinstance(layers, dict) and set(layers) != expected:
+            from .extractors import MERT_BLOCKS
+
+            expected = {f"mert_l{n}" for n in MERT_BLOCKS}
         if not isinstance(layers, dict) or set(layers) != expected:
             raise ValueError(
                 f"{model}.json layers must be exactly {', '.join(sorted(expected))}, "
@@ -184,7 +190,7 @@ def _load_sources(artifacts_dir: str, manifest: dict) -> tuple[dict[str, dict], 
         if not set(fp) <= set(manifest_fp):
             raise ValueError(f"{model}.npz fingerprints reference tracks absent from the manifest")
         names = list(KNOWN_SOURCES[model])
-        missing = [n for n in names if n not in arrays]
+        missing = sorted(expected.difference(arrays))
         if missing:
             raise ValueError(f"{model}.npz is missing source array(s): {', '.join(missing)}")
         meta["models"][model] = {"present": True, "coverage": meta_json.get("coverage"),

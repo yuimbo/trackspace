@@ -22,8 +22,8 @@ passes per track (final + block 7). The mel front end stays on CPU and the
 transformer runs under the shared ``backend.embeddings.clap.inference_lock``;
 device work is synchronised before the inference timer stops.
 
-MERT (``m-a-p/MERT-v2-30s``, pinned 40-hex ``revision``): ``mert_l19`` /
-``mert_l23`` (N, 1024) = ``hidden_states[18]`` / ``[22]`` pooled with a masked
+MERT (``m-a-p/MERT-v2-30s``, pinned 40-hex ``revision``): one (N, 1024)
+array per selected block (one-based L1/4/14/16/19/23) pooled with a masked
 temporal mean over ``feature_attention_mask`` (feature extractor at 24 kHz,
 ``padding=True``, ``return_attention_mask=True``, ``do_normalize=False``).
 
@@ -69,8 +69,7 @@ MERT_REPO = "m-a-p/MERT-v2-30s"
 MERT_SR = 24000
 MERT_EMBED_DIM = 1024
 #: Model card: hidden_states[0] = block 1, so L19/L23 are indices 18/22.
-MERT_L19_INDEX = 18
-MERT_L23_INDEX = 22
+MERT_BLOCKS = (1, 4, 14, 16, 19, 23)
 
 MAX_TRACK_WINDOWS = 3  # NPZ excerpt schema is (N, 3, D); dataset caps manifests at 3
 MIN_DECODE_FRACTION = 0.95  # gross-truncation guard for frozen-window decode
@@ -82,8 +81,7 @@ _MAEST_KEYMAP = {
     "layer7": ("maest_layer7", "maest_layer7_excerpts"),
 }
 _MERT_KEYMAP = {
-    "mert_l19": ("mert_l19", "mert_l19_excerpts"),
-    "mert_l23": ("mert_l23", "mert_l23_excerpts"),
+    f"mert_l{n}": (f"mert_l{n}", f"mert_l{n}_excerpts") for n in MERT_BLOCKS
 }
 _WINDOW_POLICY = {
     "maest": "exact frozen manifest windows decoded at 16 kHz; each zero-padded to 30 s (model fixed input)",
@@ -242,14 +240,19 @@ def _load_mert(device: str, revision: str | None, allow_download: bool, trust_re
             "to fetch it, or pin a cached revision."
         )
     from transformers import AutoFeatureExtractor, AutoModel
+    from backend.embeddings.mert import restore_rotary_embedding
+    from backend.embeddings.clap import inference_lock
 
     kw = dict(revision=revision, trust_remote_code=trust_remote_code, local_files_only=not allow_download)
     extractor = AutoFeatureExtractor.from_pretrained(MERT_REPO, **kw)
     model = AutoModel.from_pretrained(MERT_REPO, **kw)
+    restore_rotary_embedding(model)
     model.eval()
-    model = model.to(device)
+    with inference_lock:
+        model = model.to(device)
     return model, extractor, {
         "repo": MERT_REPO,
+        "rotary": "rebuilt_from_config_v1",
         "revision": revision,
         "trusted_remote_code": True,
         "custom_code_acknowledged": True,
@@ -368,28 +371,29 @@ def _mert_track(model, extractor, device, path, windows):
             do_normalize=False,
             return_tensors="pt",
         )
-        input_values = feats["input_values"].to(device)
-        attention_mask = feats["attention_mask"].to(device) if feats.get("attention_mask") is not None else None
         with inference_lock:
+            input_values = feats["input_values"].to(device)
+            attention_mask = feats["attention_mask"].to(device) if feats.get("attention_mask") is not None else None
             with torch.inference_mode():
                 out = model(input_values=input_values, attention_mask=attention_mask, output_hidden_states=True)
-                if len(out.hidden_states) <= MERT_L23_INDEX:
+                if len(out.hidden_states) < max(MERT_BLOCKS):
                     raise ValueError(
-                        f"model returned {len(out.hidden_states)} hidden states; need more than {MERT_L23_INDEX}"
+                        f"model returned {len(out.hidden_states)} hidden states; need at least {max(MERT_BLOCKS)}"
                     )
                 mask = out.feature_attention_mask
                 if mask is None:
                     raise ValueError("model output missing feature_attention_mask")
                 # CPU copies under the accelerator lock; sync before the timer stops.
-                l19 = out.hidden_states[MERT_L19_INDEX].detach().to("cpu")
-                l23 = out.hidden_states[MERT_L23_INDEX].detach().to("cpu")
+                states = {
+                    f"mert_l{n}": out.hidden_states[n - 1].detach().to("cpu") for n in MERT_BLOCKS
+                }
                 mask = mask.detach().to("cpu")
             _sync_device(device)
     except Exception as e:
         return None, f"inference failed: {type(e).__name__}: {e}", decode_s, time.monotonic() - t1
     infer_s = time.monotonic() - t1
     result = {}
-    for label, hs in (("mert_l19", l19), ("mert_l23", l23)):
+    for label, hs in states.items():
         if hs.ndim != 3 or hs.shape[0] != len(audios) or hs.shape[-1] != MERT_EMBED_DIM:
             return None, f"invalid {label} shape {tuple(hs.shape)}", decode_s, infer_s
         result[label] = np.stack([mask_pool(hs[i], mask[i]) for i in range(len(audios))], axis=0).astype(np.float32)
@@ -532,8 +536,8 @@ def extract(
         keymap = _MERT_KEYMAP
         track_fn = lambda t: _mert_track(m, ext, dev, t["path"], t["windows"])  # noqa: E731
         layers = {
-            "mert_l19": "hidden_states[18] = block 19 (one-based; card: hidden_states[0] = block 1) -> 1024",
-            "mert_l23": "hidden_states[22] = block 23 (one-based) -> 1024",
+            f"mert_l{n}": f"hidden_states[{n - 1}] = block {n} (one-based) -> 1024"
+            for n in MERT_BLOCKS
         }
         notes = [
             "windows keep valid lengths; extractor pads right (padding=True, return_attention_mask=True, "

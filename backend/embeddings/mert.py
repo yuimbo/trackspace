@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -62,7 +63,8 @@ MERT_L19_BLOCK = MERT_L19_INDEX + 1  # 19
 #: copying the full (B,T,1024) L19 to CPU and pooling with numpy.
 #: v3: stored as float16 (decoded back to float32 on read) to halve the ~58 MB
 #: column. Parity: cosine ≥ 0.9999995, max abs error ≤ 0.008 on the real cache.
-MERT_VERSION = 3
+#: v4: rebuild rotary frequencies after loading (Transformers 5.x).
+MERT_VERSION = 4
 
 _model = None
 _extractor = None
@@ -108,6 +110,32 @@ def licence_acceptance() -> bool:
     return _accept_noncommercial
 
 
+def restore_rotary_embedding(model) -> None:
+    """Apply the MERT-v2 authors' workaround before the first device move.
+
+    Transformers 5 can replace the pinned non-persistent inv_freq buffer with
+    uninitialised memory. Even finite outputs can then be wrong. Rebuilding the
+    module also clears its cached sine/cosine tables. Keep the reviewed pin
+    usable offline and verify the frequencies independently against the config.
+    https://huggingface.co/m-a-p/MERT-v2-30s#quick-start
+    """
+    import torch
+
+    cfg = model.config
+    rotary = type(model.embed_positions)(cfg)
+    dim = cfg.hidden_size // cfg.num_attention_heads
+    expected = torch.tensor(
+        [cfg.rotary_embedding_base ** (-i / dim) for i in range(0, dim, 2)],
+        dtype=torch.float32,
+    )
+    freq = rotary.inv_freq
+    if freq.shape != expected.shape or freq.dtype != expected.dtype or not torch.allclose(
+        freq, expected, rtol=1e-6, atol=0
+    ):
+        raise RuntimeError("MERT rotary frequencies do not match the model config")
+    model.embed_positions = rotary
+
+
 def load_model() -> None:
     """Load MERT once, after the explicit licence/trust gates; never raises."""
     global _model, _extractor, _device, _loaded, _load_failed
@@ -148,6 +176,7 @@ def load_model() -> None:
             )
             extractor = AutoFeatureExtractor.from_pretrained(MERT_REPO, **kw)
             model = AutoModel.from_pretrained(MERT_REPO, **kw)
+            restore_rotary_embedding(model)
             model.eval()
             import torch
 
@@ -219,7 +248,7 @@ def _run_forward_l19(model, input_dev, attn_dev):
     is retained (no 24-state tuple). A homogeneous group encodes exactly once (the
     pinned ``_encode`` loops the layers once per ``forward``), so the hook must
     fire exactly once; any other count means the layer layout changed and we raise
-    loudly rather than silently pooling garbage. A second hook on the next layer
+    loudly rather than silently pooling garbage. A pre-hook on the next layer
     aborts the forward so the remaining blocks after L19 are never computed — only
     L19 is consumed. Both hooks are removed in a ``finally`` even if the forward
     raises.
@@ -242,31 +271,23 @@ def _run_forward_l19(model, input_dev, attn_dev):
             f"MERT has {len(model.layers)} layers; need more than {MERT_L19_INDEX} "
             f"(hidden_states[{MERT_L19_INDEX}])"
         )
-    layer = model.layers[MERT_L19_INDEX]
-    handle = layer.register_forward_hook(_hook)
-    stop_handle = None
-    if len(model.layers) > MERT_L19_INDEX + 1:
-        stop_layer = model.layers[MERT_L19_INDEX + 1]
 
-        def _stop_hook(_module, _args, _output):
-            raise _StopAfterL19()
+    def _stop_hook(_module, _args):
+        raise _StopAfterL19()
 
-        stop_handle = stop_layer.register_forward_hook(_stop_hook)
-    out = None
-    try:
-        with torch.inference_mode():
-            try:
-                out = model(
-                    input_values=input_dev,
-                    attention_mask=attn_dev,
-                    output_hidden_states=False,
-                )
-            except _StopAfterL19:
-                out = None
-    finally:
-        handle.remove()
-        if stop_handle is not None:
-            stop_handle.remove()
+    with ExitStack() as hooks, torch.inference_mode():
+        hooks.enter_context(model.layers[MERT_L19_INDEX].register_forward_hook(_hook))
+        if len(model.layers) > MERT_L19_INDEX + 1:
+            stop_layer = model.layers[MERT_L19_INDEX + 1]
+            hooks.enter_context(stop_layer.register_forward_pre_hook(_stop_hook))
+        try:
+            out = model(
+                input_values=input_dev,
+                attention_mask=attn_dev,
+                output_hidden_states=False,
+            )
+        except _StopAfterL19:
+            out = None
     if captured["calls"] != 1:
         raise RuntimeError(
             f"MERT L19 hook fired {captured['calls']} times for one homogeneous "
