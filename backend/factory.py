@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import logging
 import threading
 from collections.abc import Callable, MutableMapping
@@ -29,6 +30,55 @@ from backend.routes.static_audio import create_static_audio_blueprint
 from backend.services.request_validation import ApiValidationError
 
 log = logging.getLogger(__name__)
+
+
+_COMPRESSIBLE_MIMES = {
+    "application/json",
+    "application/javascript",
+    "text/javascript",
+    "text/html",
+    "text/css",
+    "text/plain",
+    "image/svg+xml",
+}
+_COMPRESS_MIN_BYTES = 512
+
+
+def _register_compression(app: Flask) -> None:
+    """Gzip text/JSON responses in one place (SSE and Range audio excluded).
+
+    A compact, dependency-free equivalent of flask-compress: library bootstrap,
+    projection payloads and static bundles shrink 5-8x without buffering SSE.
+    """
+
+    @app.after_request
+    def _compress(response):
+        if response.status_code < 200 or response.status_code in (204, 304):
+            return response
+        if request.method == "HEAD" or response.is_streamed:
+            return response
+        if response.mimetype not in _COMPRESSIBLE_MIMES:
+            return response
+        if "Content-Encoding" in response.headers:
+            return response
+        if "gzip" not in (request.headers.get("Accept-Encoding") or "").lower():
+            return response
+        if response.direct_passthrough:
+            # Static files from send_from_directory are direct-passthrough;
+            # read them so hashed assets also compress.
+            response.direct_passthrough = False
+        data = response.get_data()
+        if len(data) < _COMPRESS_MIN_BYTES:
+            return response
+        compressed = gzip.compress(data, compresslevel=6)
+        response.set_data(compressed)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Content-Length"] = str(len(compressed))
+        vary = response.headers.get("Vary")
+        response.headers["Vary"] = (
+            f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
+        )
+        return response
 
 
 def _register_error_handlers(app: Flask) -> None:
@@ -139,6 +189,7 @@ class TrackspaceBlueprintDeps:
 def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
     app = Flask(__name__, static_folder=None, template_folder=template_folder)
     _register_error_handlers(app)
+    _register_compression(app)
     app.register_blueprint(
         create_api_embeddings_blueprint(
             embeddings_mod=deps.embeddings_mod,

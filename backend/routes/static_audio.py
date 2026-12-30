@@ -24,7 +24,10 @@ def create_static_audio_blueprint(
 
     @bp.route("/assets/<path:filename>")
     def serve_assets(filename: str):
-        return send_from_directory(os.path.join(dist_dir, "assets"), filename)
+        response = send_from_directory(os.path.join(dist_dir, "assets"), filename)
+        # Vite emits content-hashed filenames; cache them immutably.
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
     @bp.route("/api/audio/<path:relpath>")
     def api_audio(relpath: str):
