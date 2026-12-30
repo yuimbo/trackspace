@@ -662,22 +662,33 @@ export function updateSeekbar(
   const box = host.querySelector<HTMLElement>(".tt-seek");
   const track = box?.querySelector<HTMLElement>(".tt-seek-track");
   if (!box || !track) return;
-  box.classList.toggle("tt-seek-inactive", !seek.playing);
-  for (const old of track.querySelectorAll(".tt-seek-marker, .tt-seek-label"))
-    old.remove();
-  const head = track.querySelector<HTMLElement>(".tt-seek-head");
-  for (const marker of seek.markers) {
-    const node = el("span", "tt-seek-marker");
-    node.dataset.section = marker.section;
-    node.style.left = `${marker.fraction * 100}%`;
-    if (marker.section === active) node.classList.add("active");
-    track.insertBefore(node, head);
-    if (marker.section === active) {
-      const label = el("span", "tt-seek-label", marker.text);
-      if (marker.fraction <= 0.5)
-        label.style.left = `${marker.fraction * 100}%`;
-      else label.style.right = `${(1 - marker.fraction) * 100}%`;
-      track.insertBefore(label, head);
+  if (box.classList.contains("tt-seek-inactive") === seek.playing) {
+    box.classList.toggle("tt-seek-inactive", !seek.playing);
+  }
+  const markerKey =
+    seek.markers
+      .map((m) => `${m.section}:${m.fraction}:${m.text}`)
+      .join("|") +
+    "|" +
+    (active ?? "");
+  if (track.dataset.markersKey !== markerKey) {
+    track.dataset.markersKey = markerKey;
+    for (const old of track.querySelectorAll(".tt-seek-marker, .tt-seek-label"))
+      old.remove();
+    const head = track.querySelector<HTMLElement>(".tt-seek-head");
+    for (const marker of seek.markers) {
+      const node = el("span", "tt-seek-marker");
+      node.dataset.section = marker.section;
+      node.style.left = `${marker.fraction * 100}%`;
+      if (marker.section === active) node.classList.add("active");
+      track.insertBefore(node, head);
+      if (marker.section === active) {
+        const label = el("span", "tt-seek-label", marker.text);
+        if (marker.fraction <= 0.5)
+          label.style.left = `${marker.fraction * 100}%`;
+        else label.style.right = `${(1 - marker.fraction) * 100}%`;
+        track.insertBefore(label, head);
+      }
     }
   }
   updateSeekProgress(host, seek.time, seek.duration);
@@ -690,12 +701,14 @@ export function updateSeekProgress(
   duration: number,
 ): void {
   const pct = progressPct(time, duration);
+  const width = `${pct}%`;
   const fill = host.querySelector<HTMLElement>(".tt-seek-fill");
-  if (fill) fill.style.width = `${pct}%`;
+  if (fill && fill.style.width !== width) fill.style.width = width;
   const head = host.querySelector<HTMLElement>(".tt-seek-head");
-  if (head) head.style.left = `${pct}%`;
+  if (head && head.style.left !== width) head.style.left = width;
+  const text = seekReadout(time, duration);
   const readout = host.querySelector<HTMLElement>(".tt-seek-time");
-  if (readout) readout.textContent = seekReadout(time, duration);
+  if (readout && readout.textContent !== text) readout.textContent = text;
 }
 
 /** Pinned card: a Navigate / Describe tab strip plus the active tab's body. */
@@ -802,7 +815,7 @@ export function renderDescribePanel(
   active: boolean,
 ): void {
   if (!active) {
-    host.classList.add("hidden");
+    if (!host.classList.contains("hidden")) host.classList.add("hidden");
     return;
   }
   const panel = el("div", "tt-desc-panel");
@@ -827,7 +840,7 @@ export function renderDescribePanel(
   panel.appendChild(terms);
   panel.appendChild(coords);
   host.replaceChildren(panel);
-  host.classList.remove("hidden");
+  if (host.classList.contains("hidden")) host.classList.remove("hidden");
 }
 
 /** One coordinate row: pos label, bipolar track with marker, neg label. */

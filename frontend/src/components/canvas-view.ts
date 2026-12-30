@@ -15,7 +15,12 @@ import {
   scopeContains,
   scopeHalfExtents,
 } from "../model";
-import { bloomFolderLevels, bloomRangeKey, bloomRangeLabel } from "../lib/bloom";
+import {
+  bloomFolderLevels,
+  bloomRangeKey,
+  bloomRangeLabel,
+  folderAncestor,
+} from "../lib/bloom";
 import { displayFolderPath } from "../lib/path-presenter";
 import {
   clusterColor,
@@ -149,6 +154,10 @@ const DOT_R_SEL = 6;
 /** A track the folder head cannot place confidently, under "Confident only". */
 export const CONFIDENT_MISS_COLOR = cssToken("--canvas-confident-miss");
 const HIT_RADIUS = 10;
+/** Hover hysteresis: keep the current dot unless a neighbour is clearly closer. */
+const HIT_STICKY_MARGIN = 6;
+/** Hover hysteresis in 3-D depth (normalized camera depth): only switch to a clearly front-most dot. */
+const HIT_STICKY_DEPTH = 0.05;
 /** Screen-grid cell for the blob-aware hit fallback; ~3×3 cells ≈ 72 px reach. */
 const HIT_CELL = 24;
 /** Extra screen pixels kept around the viewport before a dot is culled. */
@@ -448,6 +457,9 @@ export class CanvasView {
   /** Cached hover-bloom membership for the current hover/selection state. */
   private _frameBloomPaths: Set<string> | null = null;
   private _bloomCacheKey = "";
+  private _bloomTracksRef: Track[] | null = null;
+  private _bloomPredictionsRef: Map<string, string> | null = null;
+  private _bloomClustersRef: Map<string, number> | null = null;
   private _inDrawFrame = false;
   /** Cached tooltip/describe panel sizes; refreshed only when their content changes. */
   private _tipW = 0;
@@ -455,6 +467,10 @@ export class CanvasView {
   private _coordsW = 0;
   private _coordsH = 0;
   private _tipDocked = false;
+  private _tipHideTimer = 0;
+  private _tipSide: "left" | "right" | "" = "";
+  private _tipSidePath = "";
+  private _canvasRect: DOMRect | null = null;
   /** Cached width reserved by the View options panel for the top tabbers. */
   private _viewOptionsReserve: number | null = null;
   /**
@@ -640,6 +656,16 @@ export class CanvasView {
           this._viewOptionsReserve = null;
         }).observe(opts);
       }
+    }
+    // Late font swaps change the card's measured height/width; re-measure once.
+    if (typeof document !== "undefined" && document.fonts) {
+      document.fonts.addEventListener?.("loadingdone", () => {
+        this._tipW = 0;
+        this._tipH = 0;
+        this._coordsW = 0;
+        this._coordsH = 0;
+        this.scheduleDraw();
+      });
     }
   }
 
@@ -867,6 +893,7 @@ export class CanvasView {
       1,
       Math.round(this.$canvas.clientHeight * dpr),
     );
+    this._canvasRect = null;
     const changed = this.$canvas.width !== pw || this.$canvas.height !== ph;
     if (changed) {
       this.$canvas.width = pw;
@@ -919,16 +946,22 @@ export class CanvasView {
 
   /* ── Hit testing ────────────────────────────────────────── */
 
-  hitTest(sx: number, sy: number): number {
+  hitTest(sx: number, sy: number, preferIdx = -1): number {
     const is3d = this.model.shows3d;
     let best = -1,
       bestD2 = HIT_RADIUS * HIT_RADIUS,
       bestDepth = -Infinity;
+    let preferD2 = Infinity,
+      preferDepth = -Infinity;
     const test = (p: DotPosition): void => {
       const dx = p.sx - sx;
       const dy = p.sy - sy;
       const d2 = dx * dx + dy * dy;
       if (d2 >= HIT_RADIUS * HIT_RADIUS) return;
+      if (p.idx === preferIdx) {
+        preferD2 = d2;
+        preferDepth = p.depth;
+      }
       // In 3-D the front-most candidate wins and distance breaks ties; in 2-D
       // the nearest candidate wins, as always.
       const better = is3d
@@ -955,6 +988,19 @@ export class CanvasView {
     } else {
       // Fallback for the 2-D non-WebGL path, where there is no hit grid.
       for (const p of this.positions) test(p);
+    }
+    // Sticky hover: in dense clusters several tracks overlap inside the hit
+    // radius, and exact-nearest flips to a different track on every 1 px wiggle
+    // (rebuilding the card, glowing different folders, restarting audio). Keep
+    // the current track unless another candidate is clearly better.
+    if (preferIdx >= 0 && preferD2 < Infinity && best >= 0) {
+      if (is3d) {
+        if (preferDepth >= bestDepth - HIT_STICKY_DEPTH) return preferIdx;
+      } else {
+        const preferDist = Math.sqrt(preferD2);
+        const bestDist = Math.sqrt(bestD2);
+        if (preferDist - bestDist <= HIT_STICKY_MARGIN) return preferIdx;
+      }
     }
     // A dense dot neighbourhood is wider than a single dot's hit radius, so a
     // click between dots falls through to the nearest member of that cluster.
@@ -1049,6 +1095,8 @@ export class CanvasView {
       this._cancelMotionSettle();
       this._motion.reset();
       this._motionLast = 0;
+      this._hideTooltipElements();
+      this._frameAnchor = null;
       this.points.render([]);
       this.glow.render([]);
       this._syncHoverHighlight();
@@ -1508,6 +1556,14 @@ export class CanvasView {
       sample.radius = POINT_RADIUS * scale;
       this._motionSamples.push(sample);
       motionSampleCount += 1;
+      // Anchor the hover/pinned card before fog/depth reachability decisions:
+      // a dot fading into 3-D fog or a ghost must not make its card flash.
+      if (
+        i === anchorIdx ||
+        (anchorPath !== null && t.path === anchorPath)
+      ) {
+        this._frameAnchor = { path: t.path, sx, sy };
+      }
       // An off-screen dot cannot be seen or hit, so skip it entirely; while
       // zoomed in this is most of the library.
       if (
@@ -1531,12 +1587,6 @@ export class CanvasView {
       if (reachable) {
         dotPos = { idx: i, sx, sy, depth };
         this.positions.push(dotPos);
-        if (
-          i === anchorIdx ||
-          (anchorPath !== null && t.path === anchorPath)
-        ) {
-          this._frameAnchor = { path: t.path, sx, sy };
-        }
       }
       // A background dot still carries its halo: the glow pass reads this list.
       else if (ghost < 0.5)
@@ -1971,27 +2021,74 @@ export class CanvasView {
     return this.model.trackBloomsWith(track, hovered);
   }
 
-  /** Build the hovered-bloom path set once per frame instead of per point. */
+  /** Build the hovered-bloom path set once per class instead of per point. */
   private _prepareHoverBloom(): void {
     const hovered = this.hoveredBloomTrack;
+    const m = this.model;
     if (this.hoverTarget !== null || hovered === null) {
       this._frameBloomPaths = null;
       this._bloomCacheKey = "";
       return;
     }
-    const key = [
-      hovered.path,
-      this.model.selectionBloom,
-      JSON.stringify(this.model.bloomRanges),
-      this.model.folderPredictionsLoaded ? 1 : 0,
-      this.model.clusterAssignments.size,
-      this.model.clusterRevision ?? "",
-    ].join("\u0000");
-    if (key === this._bloomCacheKey && this._frameBloomPaths !== null) return;
+    // Key by the hovered track's bloom *class value*, not its path: moving
+    // between two tracks in the same folder/cluster/key class reuses the set
+    // instead of rescanning the whole library on every hover change.
+    const mode = m.selectionBloom;
+    let classKey = "";
+    switch (mode) {
+      case "folder": {
+        const levels = bloomFolderLevels(m.bloomRange());
+        classKey = `folder|${levels}|${folderAncestor(hovered.folder ?? "", levels)}`;
+        break;
+      }
+      case "head": {
+        const p = m.folderPredictions.get(hovered.path);
+        if (p === undefined) {
+          this._frameBloomPaths = new Set([hovered.path]);
+          this._bloomCacheKey = "";
+          return;
+        }
+        const levels = bloomFolderLevels(m.bloomRange());
+        classKey = `head|${levels}|${folderAncestor(p, levels)}`;
+        break;
+      }
+      case "cluster": {
+        const cid = m.clusterAssignments.get(hovered.path);
+        if (cid === undefined) {
+          this._frameBloomPaths = new Set([hovered.path]);
+          this._bloomCacheKey = "";
+          return;
+        }
+        classKey = `cluster|${cid}`;
+        break;
+      }
+      case "tempo":
+        classKey = `tempo|${m.bloomRange()}|${hovered.bpm ?? ""}`;
+        break;
+      case "key": {
+        const af = hovered.audio_features;
+        classKey = af ? `key|${m.bloomRange()}|${af.key}|${af.mode}` : "key|none";
+        break;
+      }
+    }
+    const key = `${classKey}|${JSON.stringify(m.bloomRanges)}|${m.colorMode}`;
+    const tracks = m.tracks;
+    if (
+      key === this._bloomCacheKey &&
+      this._frameBloomPaths !== null &&
+      this._bloomTracksRef === tracks &&
+      this._bloomPredictionsRef === m.folderPredictions &&
+      this._bloomClustersRef === m.clusterAssignments
+    ) {
+      return;
+    }
     this._bloomCacheKey = key;
+    this._bloomTracksRef = tracks;
+    this._bloomPredictionsRef = m.folderPredictions;
+    this._bloomClustersRef = m.clusterAssignments;
     const paths = new Set<string>();
-    for (const t of this.model.tracks) {
-      if (t === hovered || this.model.trackBloomsWith(t, hovered)) {
+    for (const t of tracks) {
+      if (t === hovered || m.trackBloomsWith(t, hovered)) {
         paths.add(t.path);
       }
     }
@@ -3101,12 +3198,11 @@ export class CanvasView {
     const docked = pinned ? this._inspectDocked : this.hoveredPathDock;
     let track: Track | undefined;
     let anchor: { left: number; top: number } | null = null;
-    let canvasRect: DOMRect | null = null;
     const anchorFor = (path: string): { left: number; top: number } | null => {
       const a = this._frameAnchor;
       if (!a || a.path !== path) return null;
-      if (!canvasRect) canvasRect = this.$canvas.getBoundingClientRect();
-      return { left: canvasRect.left + a.sx, top: canvasRect.top + a.sy };
+      const rect = this._canvasRect ?? (this._canvasRect = this.$canvas.getBoundingClientRect());
+      return { left: rect.left + a.sx, top: rect.top + a.sy };
     };
 
     if (pinned) {
@@ -3119,7 +3215,9 @@ export class CanvasView {
       if (!docked) {
         // Follow the track: a tweened viewport move must carry the card with it,
         // not leave it pinned to a stale screen position.
-        anchor = anchorFor(track.path) ?? this._pinPos;
+        const live = anchorFor(track.path);
+        if (live) this._pinPos = live;
+        anchor = live ?? this._pinPos;
       }
     } else if (this.hoveredPath) {
       // A search hit / Properties row hovered: show the same card a canvas hover
@@ -3132,11 +3230,39 @@ export class CanvasView {
     }
 
     if (!track || (!docked && !anchor)) {
-      this.$tip.classList.add("hidden");
-      this.$coords.classList.add("hidden");
-      this._describeKey = "";
+      // A newly hovered track whose projection has not landed yet must cancel
+      // any pending hide from the previous track before returning early.
+      if (track) this._cancelTooltipHide();
+      if (!this._inDrawFrame) {
+        // A hover/preview refresh can fire synchronously between frames, before
+        // the next _drawScatter has projected the newly hovered track. Hiding
+        // here would strobe the card out and back in on every hover change;
+        // leave it visible and let the queued draw recompute the real anchor.
+        this.scheduleDraw();
+        return;
+      }
+      // Crossing the gap between two dots should not tear the hover card out of
+      // the compositor for one frame; keep it briefly and cancel if a new dot
+      // arrives, otherwise hide after the grace period.
+      if (
+        !pinned &&
+        !docked &&
+        !this.$tip.classList.contains("hidden") &&
+        !this._tipHideTimer
+      ) {
+        this._tipHideTimer = window.setTimeout(() => {
+          this._tipHideTimer = 0;
+          if (!this.inspect && this.hoveredIdx < 0 && !this.hoveredPath) {
+            this._hideTooltipElements();
+          }
+        }, 90);
+        return;
+      }
+      if (this._tipHideTimer) return;
+      this._hideTooltipElements();
       return;
     }
+    this._cancelTooltipHide();
 
     const card = buildTooltip(track, this.model, this.inspect);
     // On the Describe tab the content folds out into a wide two-column panel
@@ -3153,8 +3279,15 @@ export class CanvasView {
       this._tipH = 0;
       renderTooltip(this.$tip, card);
       // The old target elements are gone; a stale hover would keep glowing. An
-      // external row hover (search/Properties/playlist) owns its track glow.
+      // external row hover (search/Properties/playlist) owns its track glow,
+      // and a rebuild under the pointer (pinned card) must not flicker the
+      // target off and back on via the replacement elements' mouseover.
+      const pointerOverCard =
+        (pinned || docked) &&
+        typeof this.$tip.matches === "function" &&
+        this.$tip.matches(":hover");
       if (
+        !pointerOverCard &&
         !(
           this.hoveredPath &&
           this.hoverTarget?.kind === "track" &&
@@ -3183,9 +3316,14 @@ export class CanvasView {
       this._coordsH = 0;
       renderDescribePanel(this.$coords, describe, showPanel);
     }
-    this.$tip.classList.toggle("docked", docked);
-    this.$tip.classList.toggle("pinned", pinned);
-    this.$tip.classList.remove("hidden");
+    const tipClass = this.$tip.classList;
+    if (tipClass.contains("docked") !== docked) {
+      tipClass.toggle("docked", docked);
+    }
+    if (tipClass.contains("pinned") !== pinned) {
+      tipClass.toggle("pinned", pinned);
+    }
+    if (tipClass.contains("hidden")) tipClass.remove("hidden");
     // Measure once per content/dock change instead of forcing layout every frame.
     if (
       cardChanged ||
@@ -3205,21 +3343,42 @@ export class CanvasView {
     if (docked) {
       // The dock lays the card out as the third nested panel; clear any stale
       // transform from an earlier dot-anchored card.
-      this.$tip.style.transform = "";
-      const rect = this.$tip.getBoundingClientRect();
-      tx = rect.left;
-      ty = rect.top;
+      if (this.$tip.style.transform !== "") this.$tip.style.transform = "";
+      tx = 0;
+      ty = 0;
+      if (showPanel) {
+        const rect = this.$tip.getBoundingClientRect();
+        tx = rect.left;
+        ty = rect.top;
+      }
     } else {
       // Keep the card inside the viewport, preferring the right of the anchor.
+      // Keep the chosen side while a track moves during an animation so it
+      // doesn't flip back and forth when it crosses the viewport edge.
       const a = anchor!;
-      tx = a.left + 14;
-      if (tx + tipW > window.innerWidth) tx = a.left - tipW - 14;
+      if (this._tipSidePath !== track.path) {
+        this._tipSidePath = track.path;
+        this._tipSide = "";
+      }
+      const rightFits = a.left + 14 + tipW <= window.innerWidth - 4;
+      const leftFits = a.left - 14 - tipW >= 4;
+      let side = this._tipSide;
+      if (!side) side = rightFits || !leftFits ? "right" : "left";
+      else if (side === "right" && !rightFits && leftFits) side = "left";
+      else if (side === "left" && !leftFits && rightFits) side = "right";
+      this._tipSide = side;
+      tx = side === "right" ? a.left + 14 : a.left - tipW - 14;
       ty = a.top - 10;
       tx = Math.max(4, Math.min(tx, window.innerWidth - tipW - 4));
       ty = Math.max(4, Math.min(ty, window.innerHeight - tipH - 4));
+      const dpr = devicePixelRatio || 1;
+      const snap = (v: number): number => Math.round(v * dpr) / dpr;
       // Transform-only positioning keeps the moving card on the compositor
       // (no per-frame layout/paint of left/top while the canvas animates).
-      this.$tip.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      const transform = `translate3d(${snap(tx)}px, ${snap(ty)}px, 0)`;
+      if (this.$tip.style.transform !== transform) {
+        this.$tip.style.transform = transform;
+      }
     }
 
     if (showPanel) {
@@ -3233,8 +3392,28 @@ export class CanvasView {
       if (px + cw > window.innerWidth) px = tx - cw - 8;
       px = Math.max(4, Math.min(px, window.innerWidth - cw - 4));
       const py = Math.max(4, Math.min(ty, window.innerHeight - ch - 4));
-      this.$coords.style.transform = `translate3d(${px}px, ${py}px, 0)`;
+      const coordsTransform = `translate3d(${px}px, ${py}px, 0)`;
+      if (this.$coords.style.transform !== coordsTransform) {
+        this.$coords.style.transform = coordsTransform;
+      }
     }
+  }
+
+  private _cancelTooltipHide(): void {
+    if (!this._tipHideTimer) return;
+    window.clearTimeout(this._tipHideTimer);
+    this._tipHideTimer = 0;
+  }
+
+  private _hideTooltipElements(): void {
+    this._cancelTooltipHide();
+    if (!this.$tip.classList.contains("hidden")) {
+      this.$tip.classList.add("hidden");
+    }
+    if (!this.$coords.classList.contains("hidden")) {
+      this.$coords.classList.add("hidden");
+    }
+    this._describeKey = "";
   }
 
   /**
@@ -3293,9 +3472,13 @@ export class CanvasView {
     this._previewRow = null;
     this._tipKey = "";
     this.hoverTarget = null;
-    this.$tip.classList.remove("pinned");
-    this.$tip.classList.remove("docked");
-    this.$coords.classList.add("hidden");
+    if (this.$tip.classList.contains("pinned")) {
+      this.$tip.classList.remove("pinned");
+    }
+    if (this.$tip.classList.contains("docked")) {
+      this.$tip.classList.remove("docked");
+    }
+    this._hideTooltipElements();
     this.scheduleDraw();
     return true;
   }
@@ -3311,7 +3494,7 @@ export class CanvasView {
   setInspect(patch: Partial<InspectState>): void {
     if (!this.inspect) return;
     this.inspect = { ...this.inspect, ...patch };
-    this._tipKey = "";
+    // Let the card-key gate decide whether the rendered DOM really changed.
     this.scheduleDraw();
   }
 
@@ -3531,9 +3714,6 @@ export class CanvasView {
     this.hoveredPathDock = false;
     this.hoveredBloomTrack = null;
     // The pinned inspect card outlives the pointer leaving the canvas.
-    if (!this.inspect) {
-      this.$tip.classList.add("hidden");
-      this.$coords.classList.add("hidden");
-    }
+    if (!this.inspect) this._hideTooltipElements();
   }
 }

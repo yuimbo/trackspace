@@ -196,6 +196,8 @@ export class CanvasInteractionController {
   private mouse: MouseState;
   /** True while the pointer is inside the viewport canvas (for hover resync). */
   private _pointerOverCanvas = false;
+  /** Short grace before clearing hover when the pointer crosses a gap between dots. */
+  private _hoverClearTimer = 0;
   /** True while **X** is held: a drag/scroll draws or resizes a scope. */
   private _scopeArmed = false;
   /** Whether the current X hold produced a drag/scroll (vs a bare tap to close). */
@@ -331,12 +333,12 @@ export class CanvasInteractionController {
         }
       }
       mouse.orbitPivot = pivot;
-      cv.$canvas.style.cursor = "grabbing";
+      this._setCursor("grabbing");
       return;
     }
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
       mouse.mode = "pan";
-      cv.$canvas.style.cursor = "grabbing";
+      this._setCursor("grabbing");
       return;
     }
     if (e.button !== 0) return;
@@ -426,7 +428,8 @@ export class CanvasInteractionController {
     }
 
     const tracks = m.tracks;
-    const hit = cv.hitTest(sx, sy);
+    // Match the sticky hover target the user sees, unless a pinned card owns hover.
+    const hit = cv.hitTest(sx, sy, cv.inspect ? -1 : cv.hoveredIdx);
     mouse.hitIdx = hit;
 
     // A plain click on empty background closes the pinned inspect card.
@@ -504,7 +507,7 @@ export class CanvasInteractionController {
     const mouse = this.mouse;
     this._fillDragSnapFromSelection();
     mouse.mode = "drag";
-    cv.$canvas.style.cursor = "move";
+    this._setCursor("move");
     const ghosts = new Map<
       string,
       { wx: number; wy: number; wz?: number; folder: string }
@@ -563,7 +566,7 @@ export class CanvasInteractionController {
             : handleType === "nw" || handleType === "se"
               ? "nwse-resize"
               : "nesw-resize";
-    cv.$canvas.style.cursor = cursor;
+    this._setCursor(cursor);
   }
 
   private _applyTxform(wx: number, wy: number): void {
@@ -627,6 +630,39 @@ export class CanvasInteractionController {
     this._updateCanvasHoverAt(this.mouse.lx, this.mouse.ly);
   }
 
+  /** Assign the canvas cursor only when it actually changes. */
+  private _setCursor(cursor: string): void {
+    const el = this.deps.canvas.$canvas;
+    if (el.style.cursor !== cursor) el.style.cursor = cursor;
+  }
+
+  /** Assign the canvas native title only when it actually changes. */
+  private _setCanvasTitle(title: string): void {
+    const el = this.deps.canvas.$canvas;
+    if (el.title !== title) el.title = title;
+  }
+
+  private _cancelHoverClear(): void {
+    if (!this._hoverClearTimer) return;
+    window.clearTimeout(this._hoverClearTimer);
+    this._hoverClearTimer = 0;
+  }
+
+  /** Keep hover alive briefly across a gap between dots; clear it if still empty. */
+  private _scheduleHoverClear(): void {
+    if (this._hoverClearTimer) return;
+    this._hoverClearTimer = window.setTimeout(() => {
+      this._hoverClearTimer = 0;
+      if (this.mouse.mode !== "idle") return;
+      const cv = this.deps.canvas;
+      if (cv.inspect || cv.hoveredIdx < 0) return;
+      cv.clearHover();
+      cv.scheduleDraw();
+      this.deps.onHoverPreview();
+      this.deps.onHoverFolderChanged();
+    }, 90);
+  }
+
   /** Update hovered dot + sibling glow from canvas pixel coordinates. */
   private _updateCanvasHoverAt(sx: number, sy: number): void {
     const m = this.deps.model;
@@ -640,9 +676,27 @@ export class CanvasInteractionController {
     // to another track. Keep the hover on the card's own track so hotkeys still
     // target it, and resume free hover on the next move after the card closes.
     if (cv.inspect) {
+      this._cancelHoverClear();
       cv.hoveredIdx = m.tracks.findIndex((t) => t.path === cv.inspect!.path);
       cv.hoveredBloomTrack =
         cv.hoveredIdx >= 0 ? m.tracks[cv.hoveredIdx] : null;
+      return;
+    }
+
+    // While positions or the 2-D↔3-D camera are animating, dots move out from
+    // under the pointer every frame. Retargeting hover against those moving
+    // positions makes the card/audio/folder highlights strobe; keep the
+    // currently hovered track (its card follows its projection) until the
+    // animation settles.
+    // Only projection lenses (and eval galleries) actually blend the camera;
+    // a non-projection lens may keep a stale view3dBlend value, which must not
+    // permanently freeze hover retargeting.
+    const blendTarget = m.is3d ? 1 : 0;
+    const blendAnimating =
+      (m.evalMode || m.lens().kind === "projection") &&
+      m.view3dBlend !== blendTarget;
+    if (cv.animPositions != null || blendAnimating) {
+      this._cancelHoverClear();
       return;
     }
 
@@ -650,7 +704,13 @@ export class CanvasInteractionController {
     const prevPath =
       prevIdx >= 0 ? (m.tracks[prevIdx]?.path ?? null) : null;
 
-    cv.hoveredIdx = cv.hitTest(sx, sy);
+    const nextIdx = cv.hitTest(sx, sy, cv.hoveredIdx);
+    if (nextIdx < 0) {
+      if (prevIdx >= 0) this._scheduleHoverClear();
+      return;
+    }
+    this._cancelHoverClear();
+    cv.hoveredIdx = nextIdx;
     const newPath =
       cv.hoveredIdx >= 0 ? (m.tracks[cv.hoveredIdx]?.path ?? null) : null;
 
@@ -785,18 +845,18 @@ export class CanvasInteractionController {
 
     const tabTitle = cv.tabTitleAt?.(sx, sy) ?? null;
     if (tabTitle) {
-      cv.$canvas.style.cursor = "pointer";
-      cv.$canvas.title = tabTitle;
+      this._setCursor("pointer");
+      this._setCanvasTitle(tabTitle);
       return;
     }
-    cv.$canvas.title = "";
+    this._setCanvasTitle("");
 
     const txh: TxHandle | { type: string; cursor: string } | null =
       m.selected.size > 0 ? cv.hitTestTransform(sx, sy) : null;
     if (txh) {
-      cv.$canvas.style.cursor = txh.cursor;
+      this._setCursor(txh.cursor);
     } else {
-      cv.$canvas.style.cursor = "";
+      this._setCursor("");
     }
   }
 
@@ -905,7 +965,7 @@ export class CanvasInteractionController {
       this.deps.flushTagWrites();
       mouse.mode = "idle";
       mouse.txSnap = null;
-      cv.$canvas.style.cursor = "";
+      this._setCursor("");
       cv.scheduleDraw();
       this.deps.status.update(m);
       this.deps.props.render();
@@ -991,7 +1051,7 @@ export class CanvasInteractionController {
   private _finalizeSelection(): void {
     this.mouse.mode = "idle";
     this.mouse.snap = null;
-    this.deps.canvas.$canvas.style.cursor = "";
+    this._setCursor("");
     this.deps.model.emit("change");
   }
 
@@ -1012,9 +1072,10 @@ export class CanvasInteractionController {
     cv.boxSel = null;
     cv.intersectMode = false;
     this._pointerOverCanvas = false;
+    this._cancelHoverClear();
     cv.clearHover();
-    cv.$canvas.style.cursor = "";
-    cv.$canvas.title = "";
+    this._setCursor("");
+    this._setCanvasTitle("");
     // The audition lasts while the pointer is over the track *or* the open card:
     // leaving the canvas into the card (or with a card pinned) keeps it playing.
     const toTip = cv.$tip.contains((e?.relatedTarget as Node | null) ?? null);
@@ -1178,7 +1239,7 @@ export class CanvasInteractionController {
     this.mouse.mode = "idle";
     this.mouse.snap = null;
     this.deps.canvas.dragGhosts = null;
-    this.deps.canvas.$canvas.style.cursor = "";
+    this._setCursor("");
     this.deps.canvas.scheduleDraw();
     this.deps.status.update(this.deps.model);
     this.deps.props.render();
@@ -1549,7 +1610,7 @@ export class CanvasInteractionController {
       mouse.mode = "idle";
       mouse.snap = null;
       cv.dragGhosts = null;
-      cv.$canvas.style.cursor = "";
+      this._setCursor("");
       cv.scheduleDraw();
       this.deps.status.update(m);
       this.deps.props.render();

@@ -425,7 +425,8 @@ export class Controller {
       highlightLevel: (track) => canvasView.hoverHighlightLevel(track),
     });
     canvasView.onHoverHighlightChange = () => {
-      this.playlist.syncColors();
+      // Hover never changes colours; only mirror the highlight state. Colours
+      // are repainted when the model/colour mode change rebuilds the playlist.
       this.playlist.syncHover();
     };
 
@@ -996,6 +997,7 @@ export class Controller {
     this.$audio.volume = previewGain(this.model.previewVolume);
     this.$audio.src = `/api/audio/${encodeURIComponent(track.path)}`;
     this.$audio.onloadedmetadata = () => {
+      if (this.previewPath !== track.path) return;
       const s = this.model.trackStructure.get(track.path);
       this.model.previewDuration = Number.isFinite(this.$audio.duration)
         ? this.$audio.duration
@@ -1020,6 +1022,7 @@ export class Controller {
     };
     // The seekbar fill follows playback; update only the card, never the map.
     this.$audio.ontimeupdate = () => {
+      if (this.previewPath !== track.path) return;
       this.model.previewTime = this.$audio.currentTime;
       this.canvas.refreshTooltip();
     };
@@ -1124,7 +1127,15 @@ export class Controller {
         this.$audio.currentTime = previewStartSeconds(s, this.$audio.duration);
       }
       // Chips appear as soon as the structure lands, without moving the mouse.
-      this.canvas.refreshTooltip();
+      // A stale fetch for a track that is no longer hovered/inspected must not
+      // rebuild the current card.
+      if (
+        this.previewPath === path ||
+        this.canvas.inspect?.path === path ||
+        this.canvas.hoveredPath === path
+      ) {
+        this.canvas.refreshTooltip();
+      }
     }).catch(() => {
       /* A missing row is the normal "not analysed yet" case; keep the fallback. */
     });

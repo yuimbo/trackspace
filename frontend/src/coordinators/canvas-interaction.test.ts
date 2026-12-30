@@ -445,6 +445,62 @@ describe("CanvasInteractionController gesture state", () => {
     }
   });
 
+  it("keeps hover briefly across a gap and clears it if the pointer stays empty", () => {
+    const { model, canvas, coord } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    canvas.hitTest.mockReturnValueOnce(0).mockReturnValue(-1);
+    vi.useFakeTimers();
+    try {
+      move(canvas, 10, 10);
+      expect(canvas.hoveredIdx).toBe(0);
+      move(canvas, 20, 20);
+      expect(canvas.hoveredIdx).toBe(0);
+      expect(vi.getTimerCount()).toBe(1);
+      // Returning to the dot cancels the pending clear.
+      canvas.hitTest.mockReturnValue(0);
+      move(canvas, 10, 10);
+      expect(vi.getTimerCount()).toBe(0);
+      // Leaving into empty space schedules the clear and it fires after 90ms.
+      canvas.hitTest.mockReturnValue(-1);
+      move(canvas, 30, 30);
+      vi.advanceTimersByTime(90);
+      expect(canvas.clearHover).toHaveBeenCalled();
+      expect(coord.isPointerBusy()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retargets hover on a non-projection lens even with a stale 3-D blend", () => {
+    const { model, canvas } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    expect(model.lens().kind).not.toBe("projection");
+    model.view3dBlend = 1; // e.g. after toggling 3-D on tags and switching lenses
+    canvas.hitTest.mockReturnValue(0);
+    move(canvas, 10, 10);
+    expect(canvas.hoveredIdx).toBe(0);
+  });
+
+  it("cancels a pending gap clear when a position animation starts", () => {
+    const { model, canvas } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    canvas.hitTest.mockReturnValueOnce(0).mockReturnValue(-1);
+    vi.useFakeTimers();
+    try {
+      move(canvas, 10, 10);
+      move(canvas, 20, 20);
+      expect(vi.getTimerCount()).toBe(1);
+      (canvas as unknown as { animPositions: Map<string, unknown> | null }).animPositions =
+        new Map();
+      move(canvas, 30, 30);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(90);
+      expect(canvas.clearHover).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opens a box scope on an X + drag with the default lens", () => {
     const { model, canvas, deps } = makeHarness();
     model.setAllTracks([makeTrack({ path: "a.mp3" })]);

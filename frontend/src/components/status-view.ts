@@ -13,6 +13,13 @@ export class StatusView {
   private _boundPosition: () => void;
   private _model!: Model;
   private _hoverAnchor: HTMLElement | null = null;
+  /** Stable status segments: updated in place so SSE ticks never replace DOM. */
+  private _base!: HTMLElement;
+  private _segs!: Record<
+    "library" | "predicting" | "queue" | "layout" | "colors",
+    { sep: HTMLElement; content: HTMLElement }
+  >;
+  private _panelHtml = "";
 
   constructor() {
     this.$el = document.getElementById("status-text")!;
@@ -25,6 +32,8 @@ export class StatusView {
 
     this._boundPosition = () => this._repositionPanel();
 
+    this._buildSegments();
+
     window.addEventListener("resize", this._boundPosition);
 
     this.$el.addEventListener("mouseover", (e) => {
@@ -35,15 +44,9 @@ export class StatusView {
       if (this._hoverAnchor === el) return;
       this._hoverAnchor = el;
       this._clearHideTimer();
-      const kind = el.dataset.detailKind as
-        | "library"
-        | "queue"
-        | undefined;
-      if (!kind) return;
-      let html: string;
-      if (kind === "library") html = this._libraryPanelHtml(this._model);
-      else html = this._queuePanelHtml(this._model);
-      this._showPanel(el, html, kind);
+      const kind = el.dataset.detailKind;
+      if (kind !== "library" && kind !== "queue" && kind !== "colors") return;
+      this._showPanel(el, this._panelHtmlFor(kind), kind);
     });
 
     this.$el.addEventListener("mouseout", (e) => {
@@ -63,16 +66,10 @@ export class StatusView {
       );
       if (!el || !this.$el.contains(el)) return;
       this._clearHideTimer();
-      const kind = el.dataset.detailKind as
-        | "library"
-        | "queue"
-        | undefined;
-      if (!kind) return;
+      const kind = el.dataset.detailKind;
+      if (kind !== "library" && kind !== "queue" && kind !== "colors") return;
       this._hoverAnchor = el;
-      let html: string;
-      if (kind === "library") html = this._libraryPanelHtml(this._model);
-      else html = this._queuePanelHtml(this._model);
-      this._showPanel(el, html, kind);
+      this._showPanel(el, this._panelHtmlFor(kind), kind);
     });
 
     this.$el.addEventListener("focusout", (e) => {
@@ -102,6 +99,68 @@ export class StatusView {
       },
       true,
     );
+  }
+
+  /** Build the status line once: every later update only edits text/visibility. */
+  private _buildSegments(): void {
+    this.$el.replaceChildren();
+    const make = (className: string): HTMLElement => {
+      const el = document.createElement("span");
+      if (className) el.className = className;
+      return el;
+    };
+    const sep = (): HTMLElement => make("status-sep");
+    const content = (
+      kind: "library" | "predicting" | "queue" | "layout" | "colors",
+    ): HTMLElement => {
+      const el = make("status-content");
+      if (kind === "library" || kind === "queue" || kind === "colors") {
+        el.className = "status-hoverable";
+        el.dataset.detailKind = kind;
+        el.tabIndex = 0;
+        el.setAttribute("aria-describedby", "status-detail-panel");
+      }
+      return el;
+    };
+
+    this._base = make("status-base");
+    this.$el.appendChild(this._base);
+    const kinds = ["library", "predicting", "queue", "layout", "colors"] as const;
+    this._segs = {} as StatusView["_segs"];
+    for (const kind of kinds) {
+      const s = sep();
+      const c = content(kind);
+      s.classList.add("hidden");
+      c.classList.add("hidden");
+      this.$el.appendChild(s);
+      this.$el.appendChild(c);
+      this._segs[kind] = { sep: s, content: c };
+    }
+  }
+
+  private _setSegment(
+    kind: "library" | "predicting" | "queue" | "layout" | "colors",
+    text: string | null,
+  ): HTMLElement {
+    const seg = this._segs[kind];
+    const show = text !== null;
+    if (seg.content.classList.contains("hidden") === show) {
+      seg.content.classList.toggle("hidden", !show);
+      seg.sep.classList.toggle("hidden", !show);
+      seg.sep.textContent = show ? "  ·  " : "";
+    }
+    if (show && seg.content.textContent !== text) {
+      seg.content.textContent = text;
+    } else if (!show && seg.content.textContent !== "") {
+      seg.content.textContent = "";
+    }
+    return seg.content;
+  }
+
+  private _panelHtmlFor(kind: "library" | "queue" | "colors"): string {
+    if (kind === "library") return this._libraryPanelHtml(this._model);
+    if (kind === "colors") return this._colorsPanelHtml(this._model);
+    return this._queuePanelHtml(this._model);
   }
 
   private _clearHideTimer(): void {
@@ -134,12 +193,46 @@ export class StatusView {
     this._clearHideTimer();
     const id = anchor.id || `status-hover-${kind}`;
     if (!anchor.id) anchor.id = id;
+    const wasHidden = this._panel.hidden;
+    const anchorChanged =
+      this._panel.dataset.anchorId !== id ||
+      this._panel.dataset.openKind !== kind;
     this._panel.dataset.anchorId = id;
     this._panel.dataset.openKind = kind;
-    this._panel.innerHTML = html;
+    const htmlChanged = this._panelHtml !== html;
+    if (htmlChanged) {
+      this._panelHtml = html;
+      this._panel.innerHTML = html;
+    }
     this._panel.hidden = false;
     window.addEventListener("scroll", this._boundPosition, true);
-    requestAnimationFrame(() => this._repositionPanel());
+    if (wasHidden || anchorChanged || htmlChanged) {
+      requestAnimationFrame(() => this._repositionPanel());
+    }
+  }
+
+  /** Update an open detail panel in place without rebuilding the status line. */
+  private _refreshOpenPanel(): void {
+    if (this._panel.hidden) return;
+    const kind = this._panel.dataset.openKind;
+    if (kind !== "library" && kind !== "queue" && kind !== "colors") return;
+    const anchor = this._segs[kind]?.content ?? null;
+    if (!anchor || anchor.classList.contains("hidden")) {
+      this._clearHideTimer();
+      this._hoverAnchor = null;
+      this._panel.hidden = true;
+      delete this._panel.dataset.openKind;
+      window.removeEventListener("scroll", this._boundPosition, true);
+      return;
+    }
+    // Touch only the panel body: updating while the pointer has already left
+    // must not cancel the pending hide timer or re-show a closing panel.
+    const html = this._panelHtmlFor(kind);
+    if (html !== this._panelHtml) {
+      this._panelHtml = html;
+      this._panel.innerHTML = html;
+      requestAnimationFrame(() => this._repositionPanel());
+    }
   }
 
   private _libraryPanelHtml(model: Model): string {
@@ -222,64 +315,34 @@ ${maestError}
   update(model: Model): void {
     this._model = model;
 
-    const reopenKind = this._panel.hidden ? "" : this._panel.dataset.openKind;
+    const baseText = model.selected.size
+      ? `${model.selected.size} selected  ·  ${model.tracks.length} tracks`
+      : `${model.tracks.length} tracks`;
+    if (this._base.textContent !== baseText) this._base.textContent = baseText;
 
-    this.$el.replaceChildren();
+    const lp = model.libraryLoadProgress;
+    this._setSegment(
+      "library",
+      lp ? `loading ${lp.done}/${lp.total}` : null,
+    );
 
-    const addSep = () => {
-      const sep = document.createElement("span");
-      sep.className = "status-sep";
-      sep.textContent = "  ·  ";
-      this.$el.appendChild(sep);
-    };
-
-    const base = document.createElement("span");
-    base.className = "status-base";
-    if (model.selected.size) {
-      base.textContent = `${model.selected.size} selected  ·  ${model.tracks.length} tracks`;
-    } else {
-      base.textContent = `${model.tracks.length} tracks`;
-    }
-    this.$el.appendChild(base);
-
-    if (model.libraryLoadProgress) {
-      addSep();
-      const a = document.createElement("span");
-      a.className = "status-hoverable";
-      a.dataset.detailKind = "library";
-      a.tabIndex = 0;
-      a.setAttribute("aria-describedby", "status-detail-panel");
-      const lp = model.libraryLoadProgress;
-      a.textContent = `loading ${lp.done}/${lp.total}`;
-      this.$el.appendChild(a);
-    }
-
-    // The head's predictions walk the whole library; say so while it runs.
-    if (model.folderPredictionsLoading) {
-      addSep();
-      const s = document.createElement("span");
-      s.textContent = "Predicting folders…";
-      this.$el.appendChild(s);
-    }
+    this._setSegment(
+      "predicting",
+      model.folderPredictionsLoading ? "Predicting folders…" : null,
+    );
 
     const prog = pipelineProgress(model.queueStatus);
-    if (prog) {
-      addSep();
-      const a = document.createElement("span");
-      a.className = "status-hoverable";
-      a.dataset.detailKind = "queue";
-      a.tabIndex = 0;
-      a.setAttribute("aria-describedby", "status-detail-panel");
-      a.textContent = prog.indeterminate
-        ? `${prog.label} ${prog.detail}`
-        : `${prog.label} ${prog.detail} · ${Math.round(prog.fraction * 100)}%`;
-      this.$el.appendChild(a);
-    }
+    this._setSegment(
+      "queue",
+      prog
+        ? prog.indeterminate
+          ? `${prog.label} ${prog.detail}`
+          : `${prog.label} ${prog.detail} · ${Math.round(prog.fraction * 100)}%`
+        : null,
+    );
 
-    // A layout request is not a queued job, so its phase is not in `queueStatus`;
-    // show it while the projection is in flight so "Computing layout" is not silent.
+    let layoutText: string | null = null;
     if (model.projectionPending) {
-      addSep();
       const p = model.layoutProgress;
       const phase = p ? phaseLabel(p.phase) : "computing";
       const counts = p && p.total > 1 ? ` ${p.done} / ${p.total}` : "";
@@ -287,45 +350,20 @@ ${maestError}
         model.projectionStartedAt != null
           ? ` · ${Math.max(0, Math.round((Date.now() - model.projectionStartedAt) / 1000))}s`
           : "";
-      const span = document.createElement("span");
-      span.textContent = `Layout (${model.lens().label}): ${phase}${counts}${elapsed}`;
-      this.$el.appendChild(span);
+      layoutText = `Layout (${model.lens().label}): ${phase}${counts}${elapsed}`;
     }
+    this._setSegment("layout", layoutText);
 
-    // The folder colour anchors build is a background computation, not a queued
-    // job; show it while it runs so it is not silent.
-    if (model.colorsProgress) {
-      addSep();
-      const c = model.colorsProgress;
-      const a = document.createElement("span");
-      a.className = "status-hoverable";
-      a.dataset.detailKind = "colors";
-      a.tabIndex = 0;
-      a.setAttribute("aria-describedby", "status-detail-panel");
-      const counts = c.total > 0 ? ` ${c.done}/${c.total}` : "";
-      a.textContent = `colours: ${phaseLabel(c.phase)}${counts}`;
-      this.$el.appendChild(a);
-    }
+    const c = model.colorsProgress;
+    this._setSegment(
+      "colors",
+      c
+        ? `colours: ${phaseLabel(c.phase)}${
+            c.total > 0 ? ` ${c.done}/${c.total}` : ""
+          }`
+        : null,
+    );
 
-    if (reopenKind === "library" && model.libraryLoadProgress) {
-      const el = this.$el.querySelector(
-        '[data-detail-kind="library"]',
-      ) as HTMLElement | null;
-      if (el)
-        this._showPanel(el, this._libraryPanelHtml(model), "library");
-    } else if (reopenKind === "queue" && prog) {
-      const el = this.$el.querySelector(
-        '[data-detail-kind="queue"]',
-      ) as HTMLElement | null;
-      if (el) this._showPanel(el, this._queuePanelHtml(model), "queue");
-    } else if (reopenKind === "colors" && model.colorsProgress) {
-      const el = this.$el.querySelector(
-        '[data-detail-kind="colors"]',
-      ) as HTMLElement | null;
-      if (el) this._showPanel(el, this._colorsPanelHtml(model), "colors");
-    } else if (reopenKind) {
-      this._panel.hidden = true;
-      delete this._panel.dataset.openKind;
-    }
+    this._refreshOpenPanel();
   }
 }

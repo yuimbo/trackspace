@@ -2659,6 +2659,46 @@ describe("CanvasView hovered-row info card", () => {
     expect(cv.$tip.classList.contains("hidden")).toBe(true);
   });
 
+  it("does not hide the card when a between-frames refresh has no anchor yet", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3", title: "One" }),
+      makeTrack({ path: "b.mp3", title: "Two" }),
+    ]);
+    m.lensId = "clap";
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.4, y: 0.5 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
+    ]);
+    const cv = new CanvasView(m);
+    cv.hoveredIdx = 0;
+    cv.draw();
+    expect(cv.$tip.classList.contains("hidden")).toBe(false);
+    expect(cv.$tip.textContent).toContain("One");
+
+    // Hover moved to b.mp3 but the scheduled draw has not run; refreshTooltip
+    // fires synchronously from hover-preview start. Keep the card mounted.
+    cv.hoveredIdx = 1;
+    cv.refreshTooltip();
+    expect(cv.$tip.classList.contains("hidden")).toBe(false);
+
+    cv.draw();
+    expect(cv.$tip.textContent).toContain("Two");
+  });
+
+  it("keeps the card up briefly across a gap between dots", () => {
+    const cv = makeCanvas();
+    cv.hoveredIdx = 0;
+    cv.draw();
+    expect(cv.$tip.classList.contains("hidden")).toBe(false);
+    cv.hoveredIdx = -1;
+    cv.draw();
+    // Grace period: still mounted; clearHover hides immediately on leave.
+    expect(cv.$tip.classList.contains("hidden")).toBe(false);
+    cv.clearHover();
+    expect(cv.$tip.classList.contains("hidden")).toBe(true);
+  });
+
   it("routes an inspect-card tab click to onInspectAction", () => {
     const cv = makeCanvas();
     cv.inspect = {
@@ -3218,6 +3258,28 @@ describe("CanvasView 3-D hit testing", () => {
       { idx: 1, sx: 104, sy: 100, depth: 1 },
     ];
     expect(cv.hitTest(100, 100)).toBe(0);
+  });
+
+  it("keeps the preferred dot stable while the pointer stays inside its radius", () => {
+    const cv = make3dCanvas();
+    cv.model.view3d.on = false;
+    cv.positions = [
+      { idx: 0, sx: 100, sy: 100, depth: 1 },
+      { idx: 1, sx: 104, sy: 100, depth: 1 },
+    ];
+    // Without preference the nearer dot 1 wins; with hover on dot 0 the
+    // overlapping dot 0 stays selected across a sub-radius wiggle.
+    expect(cv.hitTest(104, 100)).toBe(1);
+    expect(cv.hitTest(104, 100, 0)).toBe(0);
+    // Moving well away from dot 0 retargets (and out of range misses).
+    const far = make3dCanvas();
+    far.model.view3d.on = false;
+    far.positions = [
+      { idx: 0, sx: 100, sy: 100, depth: 1 },
+      { idx: 1, sx: 120, sy: 100, depth: 1 },
+    ];
+    expect(far.hitTest(118, 100, 0)).toBe(1);
+    expect(cv.hitTest(115, 100, 0)).toBe(-1);
   });
 
   it("keeps the front-most rule during the collapse tween", () => {

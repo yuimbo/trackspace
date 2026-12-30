@@ -317,10 +317,14 @@ export class GlowLayer {
     if (!this.supported) return;
     const { cssW, cssH, pw, ph } = deviceSize(this.reference);
     const style = this.canvas.style;
-    style.left = this.reference.offsetLeft + "px";
-    style.top = this.reference.offsetTop + "px";
-    style.width = cssW + "px";
-    style.height = cssH + "px";
+    const left = this.reference.offsetLeft + "px";
+    const top = this.reference.offsetTop + "px";
+    const width = cssW + "px";
+    const height = cssH + "px";
+    if (style.left !== left) style.left = left;
+    if (style.top !== top) style.top = top;
+    if (style.width !== width) style.width = width;
+    if (style.height !== height) style.height = height;
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
       this.canvas.width = pw;
       this.canvas.height = ph;

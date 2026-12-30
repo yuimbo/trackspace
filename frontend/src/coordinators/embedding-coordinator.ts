@@ -440,6 +440,9 @@ export class EmbeddingCoordinator {
   /** Cancel the in-flight position animation, if any (shared overlay invariant). */
   cancelAnimation(): void {
     cancelAnimationFrame(this._animFrame);
+    // The position overlay is owned by the shared frame; cancelling the frame
+    // without clearing it would leave the map frozen on interpolated positions.
+    this.deps.canvas.animPositions = null;
   }
 
   /**
@@ -456,6 +459,7 @@ export class EmbeddingCoordinator {
     const m = this.deps.model;
     const cv = this.deps.canvas;
     cancelAnimationFrame(this._animFrame);
+    cv.animPositions = null;
     const from = { ox: m.vp.ox, oy: m.vp.oy, zoom: m.vp.zoom };
     const t0 = performance.now();
     const step = () => {

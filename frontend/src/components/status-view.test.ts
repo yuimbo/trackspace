@@ -120,6 +120,22 @@ describe("StatusView analysis progress", () => {
     expect(statusText()).not.toContain("Clustering");
   });
 
+  it("updates status segments in place without replacing status-bar nodes", () => {
+    const view = new StatusView();
+    const model = new Model();
+    model.libraryLoadProgress = { done: 1, total: 10 };
+    view.update(model);
+    const root = document.getElementById("status-text")!;
+    const nodes = [...root.children];
+    expect(statusText()).toContain("loading 1/10");
+
+    model.libraryLoadProgress = { done: 2, total: 10 };
+    view.update(model);
+    expect([...root.children]).toEqual(nodes);
+    expect(statusText()).toContain("loading 2/10");
+    expect(statusText()).not.toContain("loading 1/10");
+  });
+
   it("shows a note while the head's predictions are being fetched", () => {
     const view = new StatusView();
     const model = new Model();

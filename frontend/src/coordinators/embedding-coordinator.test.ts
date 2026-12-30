@@ -2454,12 +2454,22 @@ describe("EmbeddingCoordinator position animations", () => {
   });
 
   it("cancels the in-flight frame on cancelAnimation", () => {
-    const { coord } = makeHarness();
+    const { coord, canvas } = makeHarness();
     coord.animateAxisChange("axisX", "mood");
     const frameId = [...raf.pending.keys()][0];
     coord.cancelAnimation();
     expect(raf.cancelled).toContain(frameId);
     expect(raf.pending.size).toBe(0);
+    expect(canvas.animPositions).toBeNull();
+  });
+
+  it("clears the position overlay when a viewport tween interrupts it", () => {
+    const { coord, canvas } = makeHarness();
+    coord.animateAxisChange("axisX", "mood");
+    expect(canvas.animPositions).not.toBeNull();
+    coord.tweenViewport({ ox: 0.5, oy: 0.5, zoom: 1.2 });
+    // The position frame was cancelled; its overlay must not stay frozen.
+    expect(canvas.animPositions).toBeNull();
   });
 });
 

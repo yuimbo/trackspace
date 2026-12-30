@@ -492,6 +492,27 @@ describe("FolderTreeCoordinator highlights", () => {
     expect(childrenOf("House").style.display).toBe("block");
   });
 
+  it("glows a hovered track's folders without auto-opening or closing them", () => {
+    const { model, coord, canvas } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    childrenOf("House").style.display = "none";
+    childrenOf("Techno").style.display = "none";
+    canvas.hoveredIdx = 0;
+    coord.updateHighlights();
+    expect(childrenOf("House").style.display).toBe("none");
+    expect(row("House").classList.contains("folder-sel")).toBe(true);
+
+    canvas.hoveredIdx = 1;
+    coord.updateHighlights();
+    expect(childrenOf("House").style.display).toBe("none");
+    expect(childrenOf("Techno").style.display).toBe("none");
+    expect(row("Techno").classList.contains("folder-sel")).toBe(true);
+    expect(row("House").classList.contains("folder-sel")).toBe(false);
+  });
+
   it("marks a fully excluded folder", () => {
     const { model, coord } = makeHarness();
     model.setAllTracks([

@@ -38,6 +38,8 @@ export class PlaylistCoordinator {
   private _hoverPath: string | null = null;
   /** Full playback paused only because another track is hover-auditioned. */
   private _suspendedForPreview = false;
+  /** Last hovered playlist row scrolled into view (avoid repeat layout reads). */
+  private _scrolledHoverPath: string | null = null;
 
   /** Row hover drives the map highlight and the docked hover card. */
   onHoverTrack: ((path: string) => void) | null = null;
@@ -118,6 +120,7 @@ export class PlaylistCoordinator {
     }
 
     const scrollTop = this.deps.list.scrollTop;
+    this._scrolledHoverPath = null;
     this.deps.list.innerHTML = "";
     for (const track of tracks) {
       const row = document.createElement("button");
@@ -158,30 +161,57 @@ export class PlaylistCoordinator {
   /** Mirror the map's hover highlight onto the matching playlist rows. */
   syncHover(): void {
     const m = this.deps.model;
+    const pointerInPanel =
+      this.deps.panel.matches(":hover") ||
+      (this.deps.card?.matches(":hover") ?? false);
+    let targetRow: HTMLElement | null = null;
     for (const row of this.deps.list.querySelectorAll<HTMLElement>(
       "[data-playlist-path]",
     )) {
       const path = row.dataset.playlistPath;
       const track = path ? m.trackByPath(path) : undefined;
       const level = track ? this.deps.highlightLevel(track) : null;
-      row.classList.toggle("hover-match", level !== null);
-      row.classList.toggle("hover-target", level === "full");
-      if (level === "full") this._scrollRowIntoView(row);
+      const match = level !== null;
+      const target = level === "full";
+      if (row.classList.contains("hover-match") !== match) {
+        row.classList.toggle("hover-match", match);
+      }
+      if (row.classList.contains("hover-target") !== target) {
+        row.classList.toggle("hover-target", target);
+      }
+      if (target) targetRow = row;
+    }
+    // Scrolling the list under a hovering pointer retriggers row mouseenter
+    // and causes hover feedback flicker; only follow map/sidebar hovers and
+    // only when the target row actually changes, so repeated frames over one
+    // dot do not force layout with getBoundingClientRect twice per frame.
+    const targetPath = targetRow?.dataset.playlistPath ?? null;
+    if (!targetRow || pointerInPanel) {
+      this._scrolledHoverPath = null;
+      return;
+    }
+    if (targetPath !== this._scrolledHoverPath) {
+      if (this._scrollRowIntoView(targetRow)) {
+        this._scrolledHoverPath = targetPath;
+      }
     }
   }
 
-  /** Scroll the playlist so *row* is fully visible when a hover selects it. */
-  private _scrollRowIntoView(row: HTMLElement): void {
+  /** Scroll the playlist so *row* is fully visible; true when it moved. */
+  private _scrollRowIntoView(row: HTMLElement): boolean {
     const list = this.deps.list;
     const lr = list.getBoundingClientRect();
     const rr = row.getBoundingClientRect();
-    if (rr.top >= lr.top && rr.bottom <= lr.bottom) return;
+    if (rr.top >= lr.top && rr.bottom <= lr.bottom) return false;
     const margin = 4;
     const delta =
       rr.top < lr.top
         ? rr.top - lr.top - margin
         : rr.bottom - lr.bottom + margin;
-    list.scrollTop = Math.max(0, list.scrollTop + delta);
+    const next = Math.max(0, list.scrollTop + delta);
+    if (next === list.scrollTop) return false;
+    list.scrollTop = next;
+    return true;
   }
 
   /** Repaint row colours after the active colour mode changes. */
@@ -198,9 +228,13 @@ export class PlaylistCoordinator {
 
   private _paintRow(row: HTMLElement, track: Track): void {
     const color = this.deps.trackColor(track);
-    row.style.setProperty("--playlist-track-color", color);
+    if (row.style.getPropertyValue("--playlist-track-color") !== color) {
+      row.style.setProperty("--playlist-track-color", color);
+    }
     const swatch = row.querySelector<HTMLElement>(".playlist-row-swatch");
-    if (swatch) swatch.style.background = color;
+    if (swatch && swatch.style.background !== color) {
+      swatch.style.background = color;
+    }
   }
 
   /** Pause full playback while another track is hover-auditioned, unless that

@@ -258,8 +258,7 @@ input[type="range"] {
 #sidebar {
   width: 240px;
   min-width: 168px;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur-soft));
+  background: var(--surface-panel);
   border-right: 1px solid var(--line);
   border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
   box-shadow: var(--shadow-sidebar);
@@ -490,8 +489,7 @@ input[type="range"] {
   gap: 1px;
   min-width: 176px;
   padding: 5px;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: var(--shadow-panel);
@@ -558,8 +556,7 @@ input[type="range"] {
 #right-panel {
   width: 284px;
   min-width: 220px;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur-soft));
+  background: var(--surface-panel);
   border-left: 1px solid var(--line);
   border-radius: var(--radius-lg) 0 0 var(--radius-lg);
   box-shadow: var(--shadow-inspector);
@@ -596,8 +593,7 @@ input[type="range"] {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: color-mix(in oklch, var(--surface-panel) 92%, transparent);
-  backdrop-filter: blur(var(--glass-blur-soft));
+  background: var(--surface-panel);
   padding: 3px 0 5px;
   margin-bottom: 2px;
   border-bottom: 1px solid var(--line-soft);
@@ -962,8 +958,7 @@ input[type="range"] {
   color: var(--text-primary);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   box-shadow: var(--shadow-popover);
 }
 .view-modifier .vm-label {
@@ -1169,8 +1164,7 @@ input[type="range"] {
   color: var(--text-primary);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   box-shadow: var(--shadow-panel);
   font-size: 11px;
 }
@@ -1563,8 +1557,7 @@ kbd {
   border: 1px solid var(--line);
   border-left: none;
   border-radius: 0;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   box-shadow: var(--shadow-popover);
 }
 .selected-folders-title {
@@ -1585,8 +1578,7 @@ kbd {
   border: 1px solid var(--line);
   border-left: 1px solid var(--line-soft);
   border-radius: 0 var(--radius) var(--radius) 0;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   box-shadow: var(--shadow-popover);
 }
 .playlist-head {
@@ -1799,16 +1791,17 @@ kbd {
 }
 
 #statusbar {
+  /* Fixed single-line footer: changing progress text must never change the
+     footer height and jump/clip the layout while analysis updates stream in. */
   min-height: 28px;
-  height: auto;
+  height: 28px;
   padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
   color: var(--text-muted);
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur-soft));
+  background: var(--surface-panel);
   border-top: 1px solid var(--line);
   flex-shrink: 0;
   position: relative;
@@ -1817,7 +1810,9 @@ kbd {
 #status-text {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
   gap: 0;
   min-width: 0;
   flex: 1 1 auto;
@@ -1885,8 +1880,7 @@ kbd {
   font-size: 11px;
   line-height: 1.45;
   color: var(--text-primary);
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: var(--shadow-panel);
@@ -2179,13 +2173,12 @@ kbd {
   min-width: 128px;
   padding: 7px 10px 8px;
   border-radius: var(--radius);
-  background: var(--surface-glass-strong);
+  background: var(--surface-panel);
   border: 1px solid var(--line);
   color: var(--text-primary);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-  backdrop-filter: blur(var(--glass-blur));
   box-shadow: var(--shadow-panel);
 }
 .volume-hud-label,
@@ -2581,8 +2574,7 @@ kbd {
   padding: 7px 14px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   box-shadow: var(--shadow-popover);
   font-size: 12px;
   color: var(--text-primary);
@@ -2843,8 +2835,7 @@ kbd {
   width: max-content;
   max-width: min(720px, calc(100vw - 16px));
   padding: 8px 11px 10px;
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   border: 1px solid var(--accent-border-soft);
   border-radius: var(--radius);
   box-shadow: var(--shadow-popover);
@@ -3419,8 +3410,7 @@ body.eval-mode #selected-folders-overlay {
   padding: 11px 13px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-panel);
   box-shadow: var(--shadow-panel);
   font-size: 11px;
   color: var(--text-primary);

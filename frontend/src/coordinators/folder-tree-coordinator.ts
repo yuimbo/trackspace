@@ -163,6 +163,7 @@ export class FolderTreeCoordinator {
 
   /** The row whose action popout is open, if any. */
   private _actionsRow: HTMLElement | null = null;
+  private _actionsKey = "";
   private _actionsEl!: HTMLElement;
   private _actionsHide = clearOnNewTimer();
 
@@ -254,9 +255,24 @@ export class FolderTreeCoordinator {
       e.stopPropagation();
       this._hideActions();
     });
-    // The toolbar is pinned to a row's viewport position; scrolling or resizing
-    // would strand it, so hide rather than try to track the row.
-    window.addEventListener("scroll", () => this._hideActions(), true);
+    // The toolbar is pinned to a row's viewport position; scrolling that row's
+    // tree (or the page) would strand it, so hide then. Unrelated scrollers
+    // (e.g. playlist auto-follow while hovering the map) must not hide it.
+    window.addEventListener(
+      "scroll",
+      (e) => {
+        if (!this._actionsRow) return;
+        const target = e.target;
+        if (
+          target === document ||
+          target === window ||
+          (target instanceof Node && target.contains(this._actionsRow))
+        ) {
+          this._hideActions();
+        }
+      },
+      true,
+    );
     window.addEventListener("resize", () => this._hideActions());
   }
 
@@ -271,8 +287,25 @@ export class FolderTreeCoordinator {
   }
 
   private _renderFolderActions(row: HTMLElement): void {
+    const defs = this._folderActionDefs(row);
+    const key = JSON.stringify(
+      defs.map((d) => [
+        d.action,
+        d.label,
+        d.glyph,
+        d.hotkey ?? "",
+        d.disabled ? 1 : 0,
+        d.danger ? 1 : 0,
+        d.separatorBefore ? 1 : 0,
+        d.path ?? "",
+      ]),
+    );
+    if (key === this._actionsKey && this._actionsEl.childElementCount > 0) {
+      return;
+    }
+    this._actionsKey = key;
     this._actionsEl.innerHTML = "";
-    for (const def of this._folderActionDefs(row)) {
+    for (const def of defs) {
       if (def.separatorBefore) {
         const sep = document.createElement("div");
         sep.className = "folder-action-sep";
@@ -1102,40 +1135,31 @@ export class FolderTreeCoordinator {
     }
   }
 
-  /** Returns the set of data-folder-path values (including ancestors) that
-   *  contain at least one selected or hovered track. Root is represented
-   *  as ".". */
+  private _addFolderAndAncestors(target: Set<string>, folder: string): void {
+    target.add(".");
+    if (!folder) return;
+    const parts = folder.split("/");
+    for (let i = 1; i <= parts.length; i++) {
+      target.add(parts.slice(0, i).join("/"));
+    }
+  }
+
+  /** Returns the data-folder-path values (including ancestors) of selected
+   *  tracks. Root is represented as ".". */
   private _getFoldersWithSelection(): Set<string> {
     const m = this.deps.model;
-    const cv = this.deps.canvas;
     const folders = new Set<string>();
-
-    const addFolderAndAncestors = (folder: string) => {
-      folders.add(".");
-      if (folder) {
-        const parts = folder.split("/");
-        for (let i = 1; i <= parts.length; i++) {
-          folders.add(parts.slice(0, i).join("/"));
-        }
-      }
-    };
-
     for (const path of m.selected) {
       const t = m.trackByPath(path);
-      if (t) addFolderAndAncestors(t.folder ?? "");
+      if (t) this._addFolderAndAncestors(folders, t.folder ?? "");
     }
-
-    if (cv.hoveredIdx >= 0) {
-      const t = m.tracks[cv.hoveredIdx];
-      if (t) addFolderAndAncestors(t.folder ?? "");
-    }
-
     return folders;
   }
 
   /** Apply glow class and auto-open / auto-close folder rows based on the
-   *  current selection.  Called after every "change" event and after HTMX
-   *  tree swaps. */
+   *  current selection and hovered track. Hover only glows already-visible
+   *  rows; it never opens/closes folders (which would flash the whole tree as
+   *  the pointer crosses tracks in different folders). */
   updateHighlights(): void {
     const m = this.deps.model;
     const $tree = this.$folderTree;
@@ -1146,6 +1170,13 @@ export class FolderTreeCoordinator {
         : null;
     const hoveredLeafPath =
       hoveredTrack != null ? (hoveredTrack.folder || ".") : null;
+    const highlighted = new Set(foldersWithSel);
+    if (hoveredTrack) {
+      this._addFolderAndAncestors(highlighted, hoveredTrack.folder ?? "");
+    }
+    const setClass = (el: HTMLElement, name: string, on: boolean): void => {
+      if (el.classList.contains(name) !== on) el.classList.toggle(name, on);
+    };
 
     // Update glow class on every folder row in tree and selected-folders overlay.
     for (const row of document.querySelectorAll<HTMLElement>(
@@ -1155,13 +1186,15 @@ export class FolderTreeCoordinator {
       const path = row.dataset.folderPath;
       if (!path) continue;
       const inOverlay = !!row.closest("#selected-folders-overlay");
-      row.classList.toggle("folder-sel", !inOverlay && foldersWithSel.has(path));
-      row.classList.toggle(
+      setClass(row, "folder-sel", !inOverlay && highlighted.has(path));
+      setClass(
+        row,
         "folder-hover-track",
         inOverlay && hoveredLeafPath != null && path === hoveredLeafPath,
       );
       const norm = path === "." ? "" : path;
-      row.classList.toggle(
+      setClass(
+        row,
         "folder-fully-excluded",
         m.hasExclusions && !m.hasVisibleTracksUnderTreePrefix(norm),
       );
