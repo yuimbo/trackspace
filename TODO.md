@@ -487,14 +487,28 @@ are single-sourced in `audio_pipeline.md` → *Genre-space evaluation conclusion
 2026)*. Code: `backend/experiments/genre_space/`. The scale-500 run and listening pass are
 done. The detailed, sliced plans for the work below live in `embedding-next-steps.md`:
 
-- [ ] **WS 1 follow-up — real-MERT-live parity, timing and peak RSS.** WS 1 is now the
-  default production recipe (see `embedding-next-steps.md` → *WS 1* → *Rollout status*), but
-  **real MERT inference has not been run**: the L19 path is verified only against a
-  deterministic fake mirroring the pinned `modeling_mert2.py`. Run the production MERT
-  worker with real weights (`--allow-download`), verify L19 parity against the pin, and
+- [ ] **Verify MERT rotary frequencies before interpreting the genre benchmark.**
+  The first cohort used revision `0c0c8c6` with Transformers 5.3.0. That combination
+  can produce finite but incorrect embeddings. Review the [upstream fixes](https://huggingface.co/m-a-p/MERT-v2-30s/commits/main/modeling_mert2.py)
+  (`10fb6d4`, `82696f4`) and test a fixed pin in both loaders
+  (`backend/embeddings/mert.py:48,149`, `backend/experiments/genre_space/extractors.py:248`).
+  Check frequencies against the config and L19 against a known-good reference
+  across fresh loads. Compare with cached rows and re-score the frozen cohort in
+  isolation. If adopting corrected extraction, bump `MERT_VERSION` and rebuild only
+  MERT and its dependents. Preserve the previous results for comparison.
+- [ ] **WS 1 follow-up — real-MERT-live parity, timing and peak RSS.** Cached
+  vectors alone cannot establish parity with the corrected reference. Run the
+  production worker with real weights, verify L19 parity against the fixed pin, and
   capture single-pass L7 wall-clock/GPU-time removal (~99 ms/3-excerpt) plus peak RSS /
   MPS memory for `maest_layer7` and `mert_l19`. Do not mark these measurements done until
   they are actually taken.
+- [ ] **WS 3 — Compare music search on short and detailed prompts separately.**
+  Extend the offline comparison in `embedding-next-steps.md:361` with
+  [AllMusicCaps](https://huggingface.co/mtg-upf/allmusiccaps_all_layers) for
+  descriptive queries and [FIGMA](https://huggingface.co/nishitanand/FIGMA)
+  for compound attributes. Keep the CLAP and MuQ-MuLan baselines, match the
+  audio windows, and measure blind top-five relevance, preview accuracy and MPS
+  cost. Caption benchmarks alone cannot predict results for short library tags.
 - [ ] **WS 4 — Larger real microgenre validation, if viable.** The 33 eligible depth-2
   parents gave tiny per-parent query counts (often nq=1), so confidence is low; a bigger
   real cohort would firm it up. `genre_full` is recorded and selected, not proven at scale —
@@ -549,6 +563,11 @@ Baselines and measured conclusions live in `audio_pipeline.md` → *Per-stage th
       `backend/jobs/worker.py`, `backend/trackspace_state.py`, `backend/app.py`.
 
 ### Acceleration
+
+- [ ] **Stop the MERT forward immediately after L19.** The stop hook in
+      `backend/embeddings/mert.py:248–254` runs after block 20. Test a pre-hook
+      on block 20, assert that its forward never runs in `tests/test_mert.py:290`,
+      and compare pooled L19 parity and warm throughput on MPS.
 
 - [ ] **Fix missing `hop_length` in `librosa.feature.tempo()` calls.** In
       `backend/embeddings/librosa_audio_features.py` (`extract_audio_features_and_warning`
