@@ -360,10 +360,11 @@ backstop.
 
 # WS 3 — MuQ-MuLan audio+text evaluation vs CLAP (needs semantic UI)
 
-> **Outcome (Dec 2026):** completed offline. Protocol, results, limits and the
-> semantic-steering prototype are recorded in `backend/experiments/search_eval/README.md`.
-> AllMusicCaps led the field; fusion was not supported. The original plan below is kept
-> as the hand-off brief.
+> **Outcome (Dec 2026):** completed offline. Results, limits and the semantic-steering
+> prototype are browsable with inline audio via
+> `python -m backend.experiments.search_eval.demo` (payload built by
+> `backend.experiments.search_eval.build_demo`). AllMusicCaps led the field; fusion was
+> not supported. The original plan below is kept as the hand-off brief.
 
 ## Goal
 Evaluate **MuQ-MuLan** (an audio+text model) as a possible replacement for CLAP for

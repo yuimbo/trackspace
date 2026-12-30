@@ -547,20 +547,22 @@ done. The detailed, sliced plans for the work below live in `embedding-next-step
   `mert_l*` columns (and re-measure the full MERT pass on real batches). Do not mark
   these measurements done until actually taken.
 - [ ] **WS 3 follow-up — AllMusicCaps listening audit and adoption gate.**
-  Offline comparison is complete and recorded in
-  `backend/experiments/search_eval/README.md`: AllMusicCaps leads CLAP, FIGMA and
+  Offline comparison is complete and browsable with inline audio via
+  `python -m backend.experiments.search_eval.demo`: AllMusicCaps leads CLAP, FIGMA and
   MuQ-MuLan on short, descriptive and compound queries; equal-weight fusion did not
-  help. Before any production change, audition top-five results and preview sections
-  (folder/proxy metrics cannot judge mood/texture/space/voice or preview accuracy),
-  review the CC BY-NC-SA 4.0 license, and plan versioned semantic caching.
+  help. Before any production change, use the demo to audition top-five results and
+  preview sections (folder/proxy metrics cannot judge mood/texture/space/voice or
+  preview accuracy), review the CC BY-NC-SA 4.0 license, and plan versioned semantic
+  caching.
 - [ ] **WS 6 — Semantic steering follow-up.** Offline AllMusicCaps additive slider
   (`unit(q + alpha * axis_direction)`) is prototyped in
-  `backend/experiments/search_eval/steering.py`: alpha 0.25–0.5 keeps genre NDCG near
-  baseline while nudging brightness/tempo, but the bass proxy failed and the published
-  MuQ SAE cross-check collapsed preservation. Next: audition the seven axes (especially
-  bass and mood/texture/space/voice), then design the UI slider (alpha 0–1, default
-  ~0.5) only if listening passes. Files:
-  `backend/experiments/search_eval/steering.py`, `backend/experiments/search_eval/README.md`.
+  `backend/experiments/search_eval/steering.py` and browsable in the same demo: alpha
+  0.25–0.5 keeps genre NDCG near baseline while nudging brightness/tempo, but the bass
+  proxy failed and the published MuQ SAE cross-check collapsed preservation. Next:
+  audition the seven axes (especially bass and mood/texture/space/voice), then design
+  the UI slider (alpha 0–1, default ~0.5) only if listening passes. Files:
+  `backend/experiments/search_eval/steering.py`, `backend/experiments/search_eval/demo.py`,
+  `backend/experiments/search_eval/demo.html`.
 - [ ] **WS 4 — Larger real microgenre validation, if viable.** The 33 eligible depth-2
   parents gave tiny per-parent query counts (often nq=1), so confidence is low; a bigger
   real cohort would firm it up. `genre_full` is recorded and selected, not proven at scale —

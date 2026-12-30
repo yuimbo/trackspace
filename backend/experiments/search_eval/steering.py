@@ -167,8 +167,8 @@ def evaluate(folder, model="allmusic", alphas=DEFAULT_ALPHAS, seed_stride=5):
                         for scores in ev_axes
                     ]))
                 s_runs.append(seed_metrics)
-            out["query"][axis][str(alpha)] = _record_mode(q_runs, list(q_runs[0]))
-            out["seed"][axis][str(alpha)] = _record_mode(s_runs, list(s_runs[0]))
+            out["query"][axis][f"{alpha:g}"] = _record_mode(q_runs, list(q_runs[0]))
+            out["seed"][axis][f"{alpha:g}"] = _record_mode(s_runs, list(s_runs[0]))
     return out
 
 

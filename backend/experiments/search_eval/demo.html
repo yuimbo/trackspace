@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trackspace — Music search evaluation</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0e13;
+    --panel: #131821;
+    --panel-2: #18202b;
+    --border: rgba(255,255,255,.1);
+    --border-strong: rgba(255,255,255,.18);
+    --text: #e8edf4;
+    --muted: #a8b4c5;
+    --faint: #7d8a9e;
+    --accent: #5ee0b5;
+    --accent-2: #9d8cff;
+    --warn: #f8c56b;
+    --good: #69e08f;
+    --radius: 14px;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(1100px 500px at 12% -10%, #172233 0%, var(--bg) 58%); color: var(--text); line-height: 1.45; }
+  button, select, input { font: inherit; }
+  button { cursor: pointer; }
+  .wrap { max-width: 1480px; margin: 0 auto; padding: 28px 26px 60px; }
+  header.hero { display: flex; gap: 24px; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; margin-bottom: 22px; }
+  .eyebrow { color: var(--accent); font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  h1 { font-size: clamp(28px, 4vw, 46px); line-height: 1.05; margin: 8px 0 10px; letter-spacing: -.035em; }
+  .sub { color: var(--muted); max-width: 760px; margin: 0; font-size: 15px; }
+  .stats { display: flex; gap: 10px; flex-wrap: wrap; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; min-width: 96px; }
+  .stat b { display: block; font-size: 20px; letter-spacing: -.02em; }
+  .stat span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+  nav.tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 22px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+  .tab-btn { border: 1px solid var(--border); background: transparent; color: var(--muted); padding: 9px 15px; border-radius: 999px; font-weight: 650; font-size: 14px; }
+  .tab-btn:hover { color: var(--text); border-color: var(--border-strong); }
+  .tab-btn.active { color: #06271d; background: var(--accent); border-color: var(--accent); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .card { background: linear-gradient(180deg, rgba(255,255,255,.025), transparent), var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; }
+  h2 { margin: 0 0 12px; font-size: 19px; letter-spacing: -.02em; }
+  h3 { margin: 0 0 8px; font-size: 15px; }
+  p { margin: 0 0 10px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .stack { display: grid; gap: 16px; }
+  .callout { border-left: 3px solid var(--accent); padding: 14px 16px; border-radius: 10px; background: rgba(94,224,181,.08); margin: 12px 0 0; }
+  .callout.warn { border-color: var(--warn); background: rgba(248,197,107,.08); }
+  .callout.plain { border-color: var(--border-strong); background: rgba(255,255,255,.025); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.leaderboard { table-layout: fixed; }
+  table.leaderboard th:first-child, table.leaderboard td:first-child { width: 30%; }
+  table.leaderboard th:not(:first-child), table.leaderboard td:not(:first-child) { border-left: 1px solid rgba(255,255,255,.06); padding-left: 14px; }
+  th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; padding: 9px 10px; border-bottom: 1px solid var(--border-strong); white-space: nowrap; }
+  td { padding: 11px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .metric-main { font-weight: 750; color: var(--text); }
+  .metric-extra { color: #b2bdcc; font-size: 12px; }
+  .nowrap { white-space: nowrap; }
+  .model-name { display: flex; align-items: center; gap: 7px; font-weight: 700; white-space: nowrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--model-color, var(--accent)); flex: none; }
+  .license { color: var(--faint); font-size: 12px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; font-size: 11px; color: var(--muted); }
+  .pill.good { color: var(--good); border-color: rgba(105,224,143,.3); background: rgba(105,224,143,.08); }
+  .controls { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 16px; }
+  .control { display: grid; gap: 6px; min-width: 150px; }
+  .control > span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; }
+  select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 9px; padding: 8px 10px; max-width: 360px; }
+  .segmented { display: flex; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 3px; }
+  .segmented button { border: 0; background: transparent; color: var(--muted); padding: 7px 11px; border-radius: 7px; font-weight: 650; font-size: 13px; }
+  .segmented button.active { background: var(--accent); color: #06271d; }
+  .query-box { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .query-text { font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+  .query-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .model-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  .model-col { background: var(--panel); border: 1px solid var(--border); border-top: 3px solid var(--model-color, var(--accent)); border-radius: 12px; padding: 13px; min-width: 0; }
+  .model-head { padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+  .model-title { font-weight: 750; font-size: 15px; display: flex; align-items: center; gap: 7px; }
+  .model-metrics { color: var(--muted); font-size: 11px; margin-top: 5px; font-variant-numeric: tabular-nums; }
+  .hits { display: grid; gap: 10px; }
+  .hit { background: rgba(255,255,255,.022); border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 9px; min-height: 122px; }
+  .hit.relevant { border-color: rgba(105,224,143,.25); }
+  .hit-rank { color: var(--faint); font-weight: 800; font-size: 13px; padding-top: 1px; font-variant-numeric: tabular-nums; }
+  .hit-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .hit-title { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35; min-height: 2.7em; }
+  .score { flex: none; font-size: 12px; font-weight: 750; color: var(--text); background: rgba(255,255,255,.065); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; font-variant-numeric: tabular-nums; }
+  .hit-meta { color: var(--muted); font-size: 11px; margin: 3px 0 7px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.7em; line-height: 1.35; }
+  .hit-meta .match { color: var(--good); font-weight: 650; }
+  .hit audio { width: 100%; height: 30px; display: block; }
+  .steering-controls { display: grid; grid-template-columns: minmax(180px,1.2fr) minmax(160px,1fr) minmax(220px,1.5fr); gap: 16px; align-items: end; }
+  .slider-wrap { display: grid; gap: 6px; }
+  .slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .slider-head output { color: var(--accent); font-weight: 750; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .slider-ends { display: flex; justify-content: space-between; color: var(--faint); font-size: 11px; }
+  .steer-preview { display: grid; gap: 14px; margin-top: 16px; }
+  .steer-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .steer-hits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .steer-hits .hit { min-height: 104px; }
+  .steer-note { margin: 0; }
+  .sm { background: rgba(255,255,255,.025); border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px; }
+  .sm b { display: block; font-size: 19px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .sm span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  details { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); padding: 13px 16px; }
+  summary { cursor: pointer; font-weight: 700; font-size: 14px; }
+  details > *:not(summary) { margin-top: 12px; }
+  .loading { color: var(--muted); padding: 40px 0; text-align: center; }
+  .hidden { display: none !important; }
+  @media (max-width: 1180px) { .model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 760px) {
+    .wrap { padding: 20px 14px 44px; }
+    .grid-2, .grid-3, .steering-controls, .steer-metrics, .steer-hits { grid-template-columns: 1fr; }
+    .model-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">Offline evaluation · December 2026</div>
+      <h1>Music search &amp; steering</h1>
+      <p class="sub">Compare four text-to-music encoders on the same 10 s excerpts, then listen to the top-five results inline. Read the scores, play the matched section, and judge the relevance yourself.</p>
+    </div>
+    <div class="stats" id="hero-stats"></div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="overview" role="tab">Overview</button>
+    <button class="tab-btn" data-tab="search" role="tab">Listen &amp; compare</button>
+    <button class="tab-btn" data-tab="steering" role="tab">Semantic steering</button>
+  </nav>
+
+  <main>
+    <section class="tab-panel active" id="tab-overview">
+      <div id="overview-view" class="loading">Loading results…</div>
+    </section>
+
+    <section class="tab-panel" id="tab-search">
+      <div id="search-view" class="loading">Loading queries…</div>
+    </section>
+
+    <section class="tab-panel" id="tab-steering">
+      <div id="steering-view" class="loading">Loading steering results…</div>
+    </section>
+  </main>
+</div>
+
+<script>
+const state = {
+  tab: 'overview',
+  searchKind: 'short',
+  searchLabel: 'Ambient',
+  searchVariant: 0,
+  steerBase: 0,
+  steerAxis: 'brightness',
+  steerAlphaIndex: 6,
+  tableAlpha: '0.5',
+};
+let DATA = null;
+let MODEL_MAP = {};
+const stopTimers = new Map();
+let activeAudio = null;
+
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+const pct = (v) => (100 * Number(v)).toFixed(1);
+const num = (v, digits = 2) => (v === null || v === undefined) ? '—' : Number(v).toFixed(digits);
+const signed = (v, digits = 2) => (v === null || v === undefined) ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(digits);
+const signedPts = (v, digits = 1) => signed(Number(v) * 100, digits);
+const fmtTime = (seconds) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return '—';
+  const s = Math.floor(seconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const modelMeta = (id) => MODEL_MAP[id] || { id, name: id, color: '#94a3b8', license: '', full: id };
+const summary = (id, group = 'all') => DATA.summary[id][group];
+
+function stopAllAudio() {
+  if (activeAudio) activeAudio.pause();
+  activeAudio = null;
+  for (const timer of stopTimers.values()) clearTimeout(timer);
+  stopTimers.clear();
+}
+
+function scheduleStop(audio) {
+  const old = stopTimers.get(audio);
+  if (old) clearTimeout(old);
+  stopTimers.set(audio, setTimeout(() => {
+    if (activeAudio === audio) audio.pause();
+  }, 10000));
+}
+
+function bindAudio(root = document) {
+  root.querySelectorAll('audio[data-section]').forEach((audio) => {
+    if (audio.dataset.bound === '1') return;
+    audio.dataset.bound = '1';
+    audio.preload = 'metadata';
+    audio.addEventListener('play', () => {
+      if (activeAudio && activeAudio !== audio) activeAudio.pause();
+      activeAudio = audio;
+      const seek = () => {
+        const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+        const section = Number(audio.dataset.section) || 0;
+        if (duration > 0.5) {
+          audio.currentTime = Math.min(section * duration, Math.max(0, duration - 0.5));
+        }
+        scheduleStop(audio);
+      };
+      if (audio.readyState >= 1) seek();
+      else audio.addEventListener('loadedmetadata', seek, { once: true });
+    });
+    audio.addEventListener('pause', () => {
+      const timer = stopTimers.get(audio);
+      if (timer) clearTimeout(timer);
+      stopTimers.delete(audio);
+    });
+    audio.addEventListener('ended', () => {
+      const timer = stopTimers.get(audio);
+      if (timer) clearTimeout(timer);
+      stopTimers.delete(audio);
+    });
+  });
+}
+
+function hitHtml(hit) {
+  const track = DATA.tracks[hit.fp] || { title: hit.fp, label: '', duration: 0, bpm: 0 };
+  const start = track.duration ? track.duration * hit.section : 0;
+  const end = Math.min(track.duration || start + 10, start + 10);
+  const excerpt = track.duration
+    ? `excerpt ${fmtTime(start)}–${fmtTime(end)}`
+    : 'best-matching excerpt';
+  const match = hit.grade === 2 ? 'genre + attribute' : hit.grade === 1 ? 'genre match' : '';
+  return `
+    <div class="hit ${hit.grade > 0 ? 'relevant' : ''}">
+      <div class="hit-rank">${hit.rank}</div>
+      <div>
+        <div class="hit-head">
+          <div class="hit-title" title="${esc(track.title)}">${esc(track.title)}</div>
+          <span class="score" title="cosine similarity">${Number(hit.score).toFixed(3)}</span>
+        </div>
+        <div class="hit-meta">
+          ${esc(track.label)}${match ? ` · <span class="match">${match}</span>` : ''}
+          · ${excerpt}${track.bpm ? ` · <span class="nowrap">${Math.round(track.bpm)} BPM</span>` : ''}
+        </div>
+        <audio controls preload="metadata" data-section="${hit.section}" src="/audio/${encodeURIComponent(hit.fp)}"></audio>
+      </div>
+    </div>`;
+}
+
+function renderOverview() {
+  const rows = [...DATA.meta.model_order].sort(
+    (a, b) => DATA.summary[b].all[0] - DATA.summary[a].all[0]
+  );
+  const comparisons = DATA.comparisons;
+  const clapDelta = comparisons.allmusic_vs_clap.all;
+  const fusionDelta = comparisons.allmusic_figma_fusion_vs_allmusic;
+  const allm = DATA.summary.allmusic.all;
+  const fusionAll = DATA.summary['allmusic+figma'].all;
+  const allmFigma = DATA.summary.figma.all;
+  const allmMuqDesc = comparisons.allmusic_vs_muq.descriptive;
+  const leaderboard = rows.map((id) => {
+    const meta = modelMeta(id);
+    const cells = ['short', 'descriptive', 'compound', 'all'].map((group) => {
+      const v = DATA.summary[id][group];
+      return `<td class="num" title="NDCG@10 / P@5 / Recall@10">${fmtMetricCell(v)}</td>`;
+    }).join('');
+    return `<tr>
+      <td><div class="model-name"><span class="dot" style="--model-color:${meta.color}; background:${meta.color}"></span>${esc(meta.name)}</div>
+        <div class="license">${esc(meta.full)} · ${esc(meta.license)}</div></td>
+      ${cells}
+    </tr>`;
+  }).join('');
+
+  const fusionRows = DATA.meta.fusions.map((id) => {
+    const groups = ['short', 'descriptive', 'compound', 'all'].map((group) =>
+      `<td class="num">${pct(DATA.summary[id][group][0])}</td>`).join('');
+    return `<tr><td>${esc(id.replaceAll('+', ' + ').replace('allfour', 'all four'))}</td>${groups}</tr>`;
+  }).join('');
+
+  const costRows = rows.map((id) => {
+    const meta = modelMeta(id);
+    const c = DATA.meta.cost[id];
+    return `<tr>
+      <td><div class="model-name"><span class="dot" style="background:${meta.color}"></span>${esc(meta.name)}</div></td>
+      <td class="num">${c.load_seconds} s</td>
+      <td class="num">${c.text_median_ms} ms</td>
+      <td class="num">${c.audio_seconds === null ? 'cached (≈0.14 s/track)' : `${c.audio_seconds} s`}</td>
+      <td class="num">${c.peak_rss_gb} GB</td>
+    </tr>`;
+  }).join('');
+
+  const descCi = comparisons.allmusic_vs_muq.descriptive.ci[0];
+  const descDelta = comparisons.allmusic_vs_muq.descriptive.delta[0] * 100;
+  const fusionDesc = fusionDelta.descriptive;
+
+  document.getElementById('overview-view').className = '';
+  document.getElementById('overview-view').innerHTML = `
+    <div class="stack">
+      <section class="card">
+        <h2>Leaderboard <span class="muted small" style="font-weight:400">· NDCG@10 / P@5 / Recall@10 (%) · higher is better</span></h2>
+        <div class="table-wrap"><table class="leaderboard">
+          <thead><tr><th>Model</th><th>Short tags</th><th>Descriptive</th><th>Compound</th><th>All queries</th></tr></thead>
+          <tbody>${leaderboard}</tbody>
+        </table></div>
+        <div class="callout">
+          <strong>Winner: AllMusicCaps.</strong> It leads every slice: ${pct(allm[0])}% NDCG@10 overall
+          vs CLAP ${pct(DATA.summary.clap.all[0])}% (${signedPts(clapDelta.delta[0])} points; 95% CI
+          ${signedPts(clapDelta.ci[0][0])} to ${signedPts(clapDelta.ci[0][1])}). It also beats FIGMA by
+          ${signedPts(comparisons.allmusic_vs_figma.all.delta[0])} points. On descriptive prompts,
+          AllMusicCaps vs runner-up MuQ-MuLan is +${descDelta.toFixed(1)} points, but that slice's
+          CI crosses zero (${descCi[0] * 100 >= 0 ? '+' : ''}${(descCi[0] * 100).toFixed(1)} to ${(descCi[1] * 100).toFixed(1)}).
+        </div>
+      </section>
+
+      <div class="grid-2">
+        <section class="card">
+          <h2>Fusion verdict: not supported</h2>
+          <p class="muted small">Equal-weight z-scored score fusion. AllMusicCaps alone beats every tested blend; adding FIGMA or CLAP pulls it down.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Blend</th><th>Short NDCG</th><th>Desc. NDCG</th><th>Compound NDCG</th><th>All NDCG</th></tr></thead>
+            <tbody>${fusionRows}</tbody>
+          </table></div>
+          <div class="callout warn">
+            <strong>AllMusicCaps + FIGMA:</strong> ${pct(fusionAll[0])}% NDCG@10 overall vs ${pct(allm[0])}% for
+            AllMusicCaps alone. Descriptive change ${signedPts(fusionDesc.delta[0])} points
+            (95% CI ${signedPts(fusionDesc.ci[0][0])} to ${signedPts(fusionDesc.ci[0][1])}).
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Cost on Apple Silicon (MPS)</h2>
+          <p class="muted small">499 tracks = 1,497 ten-second excerpts. Text median is one prompt per call.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Model</th><th>Load</th><th>Text median</th><th>Audio run</th><th>Peak RSS</th></tr></thead>
+            <tbody>${costRows}</tbody>
+          </table></div>
+          <p class="small muted" style="margin-top:12px">AllMusicCaps is both the strongest and the cheapest of the three new candidates. FIGMA and MuQ-MuLan cost several times more memory and time for worse retrieval here.</p>
+        </section>
+      </div>
+
+      <div class="grid-2">
+        <section class="card">
+          <h2>How the comparison works</h2>
+          <ul class="small muted" style="margin:0; padding-left:18px">
+            <li><strong>499 tracks</strong> across 21 genre folders, three aligned 10 s excerpts per track; one incomplete track excluded for every model.</li>
+            <li><strong>168 scored queries:</strong> 21 short tags, 21 descriptive genre prompts, and 126 compound prompts pairing a tag with brightness, bass or tempo direction.</li>
+            <li>Best matching excerpt per track; cosine similarity. Genre queries use folder labels. Compound queries use measured acoustic proxies (spectral brightness, sub-120 Hz energy, cached tempo).</li>
+            <li>95% CIs bootstrap the 21 genre folders as clusters (2,000 paired draws).</li>
+          </ul>
+        </section>
+        <section class="card">
+          <h2>Limits &amp; license gate</h2>
+          <ul class="small muted" style="margin:0; padding-left:18px">
+            <li><strong>No human listening labels.</strong> Folder labels and acoustic proxies are evidence, not a listening test. Use this page to audition top-five results and judge them yourself.</li>
+            <li><strong>No objective labels</strong> for mood, texture, space or voice; preview accuracy was not judged.</li>
+            <li><strong>Non-commercial weights:</strong> AllMusicCaps CC BY-NC-SA 4.0, FIGMA and MuQ-MuLan CC BY-NC 4.0. This is an offline prototype; CLAP stays in production until a license/product decision.</li>
+            <li>The cohort is electronic-music-heavy and folder-curated; re-test on another collection before generalising.</li>
+          </ul>
+          <p class="small muted" style="margin:12px 0 0">Pinned revisions: ${DATA.meta.models.map((m) => `<strong class="nowrap">${esc(m.name)}</strong> ${esc(String(m.revision).slice(0, 12))}`).join(' · ')}.</p>
+        </section>
+      </div>
+    </div>`;
+  bindAudio(document.getElementById('overview-view'));
+}
+
+function fmtMetricCell(values) {
+  return `<span class="metric-main">${pct(values[0])}</span><span class="metric-extra"> / ${pct(values[1])} / ${pct(values[2])}</span>`;
+}
+
+function renderSearch() {
+  stopAllAudio();
+  const host = document.getElementById('search-view');
+  const kinds = [
+    ['short', 'Short tags'], ['descriptive', 'Descriptive'], ['compound', 'Compound']
+  ];
+  const labels = [...new Set(DATA.search.queries.map((q) => q.label))];
+  if (!labels.includes(state.searchLabel)) state.searchLabel = labels[0];
+  const variants = DATA.search.queries.filter(
+    (q) => q.kind === state.searchKind && q.label === state.searchLabel
+  );
+  if (state.searchVariant >= variants.length) state.searchVariant = 0;
+  const query = variants[state.searchVariant] || variants[0];
+
+  host.className = '';
+  host.innerHTML = `
+    <div class="card controls">
+      <div class="control" style="min-width:auto">
+        <span>Query type</span>
+        <div class="segmented" id="search-kinds">
+          ${kinds.map(([id, label]) => `<button data-kind="${id}" class="${state.searchKind === id ? 'active' : ''}">${label}</button>`).join('')}
+        </div>
+      </div>
+      <label class="control"><span>Genre folder</span>
+        <select id="search-genre">${labels.map((l) => `<option ${l === state.searchLabel ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      </label>
+      <label class="control" style="min-width:260px"><span>${variants.length > 1 ? 'Prompt' : 'Query'}</span>
+        <select id="search-variant">${variants.map((q, i) => `<option value="${i}" ${i === state.searchVariant ? 'selected' : ''}>${esc(q.text)}</option>`).join('')}</select>
+      </label>
+    </div>
+    ${query ? `
+      <div class="query-box">
+        <div><div class="query-text">“${esc(query.text)}”</div>
+          <div class="query-sub">${DATA.meta.groups[query.kind]}${query.axis ? ` · ${esc(query.axis)}` : ''} · target folder “${esc(query.label)}” · top five per encoder · click play to hear the matched 10 s excerpt</div></div>
+        <span class="pill">${DATA.meta.model_order.length} encoders · ${variants.length} prompt${variants.length === 1 ? '' : 's'} for this folder</span>
+      </div>
+      <div class="model-grid">
+        ${DATA.search.models.map((id) => {
+          const meta = modelMeta(id);
+          const metrics = query.metrics[id];
+          return `<article class="model-col" style="--model-color:${meta.color}">
+            <div class="model-head">
+              <div class="model-title"><span class="dot" style="background:${meta.color}"></span>${esc(meta.name)}</div>
+              <div class="model-metrics">NDCG@10 ${pct(metrics[0])} · P@5 ${pct(metrics[1])} · R@10 ${pct(metrics[2])}</div>
+            </div>
+            <div class="hits">${query.hits[id].map((hit) => hitHtml(hit)).join('')}</div>
+          </article>`;
+        }).join('')}
+      </div>` : ''}`;
+  document.getElementById('search-kinds').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-kind]');
+    if (!button) return;
+    state.searchKind = button.dataset.kind;
+    state.searchVariant = 0;
+    renderSearch();
+  });
+  document.getElementById('search-genre').addEventListener('change', (event) => {
+    state.searchLabel = event.target.value;
+    state.searchVariant = 0;
+    renderSearch();
+  });
+  document.getElementById('search-variant').addEventListener('change', (event) => {
+    state.searchVariant = Number(event.target.value);
+    renderSearch();
+  });
+  bindAudio(host);
+}
+
+function steeringAlpha() {
+  return DATA.meta.steering.alphas[state.steerAlphaIndex];
+}
+
+function renderSteeringControls() {
+  const host = document.getElementById('steering-view');
+  const axes = DATA.meta.steering.axes;
+  const bases = DATA.steering.examples.bases;
+  if (!axes.some((a) => a.id === state.steerAxis)) state.steerAxis = axes[0].id;
+  if (state.steerBase >= bases.length) state.steerBase = 0;
+  if (state.steerAlphaIndex >= DATA.meta.steering.alphas.length) state.steerAlphaIndex = 6;
+  const tableAlphas = Object.keys(DATA.steering.table.query[axes[0].id]);
+  if (!tableAlphas.includes(state.tableAlpha)) state.tableAlpha = tableAlphas[0];
+  const alpha = steeringAlpha();
+  host.className = '';
+  host.innerHTML = `
+    <div class="stack">
+      <section class="card">
+        <h2>Concept steering over AllMusicCaps <span class="muted small" style="font-weight:400">· q′ = unit(q + α · axis direction)</span></h2>
+        <p class="small muted">Pick a base tag, an axis and a slider position. Positive alpha amplifies the positive prompt; negative suppresses it. Every result below is ranked from the resulting embedding, and each hit plays its matched 10 s excerpt.</p>
+        <div class="steering-controls">
+          <label class="control"><span>Base query</span>
+            <select id="steer-base">${bases.map((b, i) => `<option value="${i}" ${i === state.steerBase ? 'selected' : ''}>${esc(b.genre)} — “${esc(b.text)}”</option>`).join('')}</select>
+          </label>
+          <label class="control"><span>Semantic axis</span>
+            <select id="steer-axis">${axes.map((a) => `<option value="${a.id}" ${a.id === state.steerAxis ? 'selected' : ''}>${esc(a.label)}${a.proxy ? ' · objective proxy' : ' · semantic'}</option>`).join('')}</select>
+          </label>
+          <div class="slider-wrap">
+            <div class="slider-head"><span class="muted small" style="text-transform:uppercase;letter-spacing:.07em;font-weight:700">Strength</span><output id="steer-alpha-label">α = ${alpha > 0 ? '+' : ''}${alpha}</output></div>
+            <input type="range" id="steer-alpha" min="0" max="${DATA.meta.steering.alphas.length - 1}" step="1" value="${state.steerAlphaIndex}">
+            <div class="slider-ends"><span>suppress</span><span>neutral</span><span>amplify</span></div>
+          </div>
+        </div>
+        <div id="steering-preview"></div>
+      </section>
+      <section class="card">
+        <h2>Aggregate steering response</h2>
+        <p class="small muted">All 42 base prompts (21 tags + 21 descriptions), averaged over amplify and suppress after sign-correcting target movement. Proxy = top-10 shift in z-scored acoustic proxy (only brightness, bass, tempo); cross = average concept-direction shift in the other three encoders; NDCG/overlap measure preservation. Baseline: query NDCG@10 ${num(DATA.steering.baseline['query_genre_ndcg@10'], 3)}, seed purity@10 ${num(DATA.steering.baseline['seed_genre_purity@10'], 3)}.</p>
+        <div class="controls" style="margin:0 0 10px">
+          <label class="control" style="min-width:130px"><span>Strength |α|</span>
+            <select id="steer-table-alpha">${tableAlphas.map((a) => `<option value="${a}" ${a === state.tableAlpha ? 'selected' : ''}>${a}</option>`).join('')}</select>
+          </label>
+        </div>
+        <div id="steering-table"></div>
+      </section>
+      <section class="card">
+        <h2>Published sparse-autoencoder cross-check</h2>
+        <div class="callout warn" style="margin-top:0">
+          <strong>Not a drop-in slider on this cohort.</strong> The official Sparse Steerable Retrieval SAE
+          (MuQ-MuLan, L0-10, fista, K=10, default Music4All prior) was tested on the same MuQ-MuLan vectors.
+          Query genre NDCG@10 fell from 0.189 to 0.11–0.14 (top-10 overlap 0.10–0.13), and seed genre purity
+          fell from 0.393 to 0.06–0.08 (overlap 0.02–0.03). One config on a weaker baseline is not a verdict
+          on the method; it means the additive AllMusicCaps prototype above is the better starting point here.
+        </div>
+      </section>
+    </div>`;
+  document.getElementById('steer-base').addEventListener('change', (event) => {
+    state.steerBase = Number(event.target.value);
+    renderSteeringPreview();
+  });
+  document.getElementById('steer-axis').addEventListener('change', (event) => {
+    state.steerAxis = event.target.value;
+    renderSteeringPreview();
+  });
+  document.getElementById('steer-alpha').addEventListener('input', (event) => {
+    state.steerAlphaIndex = Number(event.target.value);
+    document.getElementById('steer-alpha-label').textContent = `α = ${steeringAlpha() > 0 ? '+' : ''}${steeringAlpha()}`;
+    renderSteeringPreview();
+  });
+  document.getElementById('steer-table-alpha').addEventListener('change', (event) => {
+    state.tableAlpha = event.target.value;
+    renderSteeringTable();
+  });
+  renderSteeringPreview();
+  renderSteeringTable();
+}
+
+function renderSteeringPreview() {
+  stopAllAudio();
+  const host = document.getElementById('steering-preview');
+  const axis = DATA.meta.steering.axes.find((a) => a.id === state.steerAxis);
+  const base = DATA.steering.examples.bases[state.steerBase];
+  const alpha = steeringAlpha();
+  const key = `${state.steerBase}|${axis.id}|${alpha}`;
+  const hits = DATA.steering.examples.rankings[key] || [];
+  const tableAlpha = String(Math.abs(alpha));
+  const row = (DATA.steering.table.query[axis.id] || {})[tableAlpha];
+  const m = row ? row.mean : null;
+  const directionText = alpha === 0 ? 'no edit (baseline ranking)'
+    : `${alpha > 0 ? 'amplify' : 'suppress'} “${alpha > 0 ? axis.pos : axis.neg}”`;
+  let metricHtml = '';
+  if (alpha === 0) {
+    metricHtml = `<div class="sm"><b>${num(DATA.steering.baseline['query_genre_ndcg@10'], 3)}</b><span>baseline genre NDCG@10</span></div>
+      <div class="sm"><b>${num(DATA.steering.baseline['seed_genre_purity@10'], 3)}</b><span>baseline seed purity@10</span></div>
+      <div class="sm"><b>1.00</b><span>top-10 overlap</span></div>
+      <div class="sm"><b>0.00</b><span>proxy / cross shift</span></div>`;
+  } else if (m) {
+    metricHtml = `<div class="sm"><b>${signed(m.target_proxy_shift, 2)}</b><span>acoustic proxy shift</span></div>
+      <div class="sm"><b>${signed(m.cross_model_shift, 2)}</b><span>cross-model concept shift</span></div>
+      <div class="sm"><b>${num(m.genre_ndcg10, 3)}</b><span>genre NDCG@10</span></div>
+      <div class="sm"><b>${num(m.top10_overlap, 3)}</b><span>top-10 overlap</span></div>`;
+  }
+  host.innerHTML = `
+    <div class="steer-preview">
+      <div class="query-box" style="margin-bottom:0; background:rgba(255,255,255,.02)">
+        <div><div class="query-text">“${esc(base.text)}”</div>
+          <div class="query-sub">${esc(axis.label)} · ${esc(directionText)} · edit α = ${alpha > 0 ? '+' : ''}${alpha}</div></div>
+      </div>
+      <div class="steer-metrics">${metricHtml || '<div class="sm"><b>—</b><span>no aggregate row for this alpha; table covers |α| 0.25, 0.5, 1, 2</span></div>'}</div>
+      <p class="small muted steer-note">
+        Shift metrics are signed top-10 changes in standard deviations (positive = requested direction); NDCG and overlap are absolute preservation measures (higher is better).
+        ${alpha === 0 ? 'This is the untouched AllMusicCaps ranking for the selected tag.' : `Aggregate values are at |α| = ${tableAlpha}, sign-averaged over amplify and suppress across 42 base prompts.`}
+        ${axis.proxy ? '' : 'This axis has no objective acoustic proxy; the cross-model shift is supporting evidence only.'}
+        ${axis.id === 'bass' ? ' Bass does not move the measured sub-120 Hz proxy — listen carefully before trusting this slider.' : ''}
+        ${axis.id === 'space' ? ' Space shows the smallest cross-model change; treat it as the weakest axis.' : ''}
+      </p>
+      <div class="hits steer-hits">${hits.map((hit) => hitHtml(hit)).join('')}</div>
+    </div>`;
+  bindAudio(host);
+}
+
+function renderSteeringTable() {
+  const host = document.getElementById('steering-table');
+  const alpha = state.tableAlpha;
+  const rows = DATA.meta.steering.axes.map((axis) => {
+    const q = DATA.steering.table.query[axis.id][alpha].mean;
+    const s = DATA.steering.table.seed[axis.id][alpha].mean;
+    return `<tr>
+      <td><strong>${esc(axis.label)}</strong>${axis.proxy ? ' <span class="license">proxy</span>' : ''}</td>
+      <td class="num">${signed(q.target_proxy_shift, 2)}</td>
+      <td class="num">${signed(q.cross_model_shift, 2)}</td>
+      <td class="num">${num(q.genre_ndcg10, 3)}</td>
+      <td class="num">${num(q.top10_overlap, 3)}</td>
+      <td class="num">${signed(s.target_proxy_shift, 2)}</td>
+      <td class="num">${signed(s.cross_model_shift, 2)}</td>
+      <td class="num">${num(s.genre_purity10, 3)}</td>
+      <td class="num">${num(s.top10_overlap, 3)}</td>
+    </tr>`;
+  }).join('');
+  host.innerHTML = `<div class="table-wrap"><table>
+    <thead>
+      <tr><th rowspan="2">Axis</th><th colspan="4">Query steering (42 prompts)</th><th colspan="4">Seed-track steering (100 tracks)</th></tr>
+      <tr><th>Proxy shift</th><th>Cross shift</th><th>NDCG@10</th><th>Overlap</th><th>Proxy shift</th><th>Cross shift</th><th>Purity</th><th>Overlap</th></tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table></div>`;
+}
+
+function setTab(tab) {
+  stopAllAudio();
+  state.tab = tab;
+  document.querySelectorAll('.tab-btn').forEach((button) => {
+    button.classList.toggle('active', button.dataset.tab === tab);
+  });
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `tab-${tab}`);
+  });
+}
+
+async function init() {
+  try {
+    const response = await fetch('/api/demo');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    DATA = await response.json();
+    MODEL_MAP = Object.fromEntries(DATA.meta.models.map((m) => [m.id, m]));
+    document.getElementById('hero-stats').innerHTML = `
+      <div class="stat"><b>${DATA.meta.cohort_tracks}</b><span>tracks</span></div>
+      <div class="stat"><b>${DATA.meta.scored_query_count}</b><span>scored queries</span></div>
+      <div class="stat"><b>${DATA.meta.model_order.length}</b><span>encoders</span></div>
+      <div class="stat"><b>3 × 10 s</b><span>excerpts / track</span></div>`;
+    renderOverview();
+    renderSteeringControls();
+    document.querySelectorAll('.tab-btn').forEach((button) => {
+      button.addEventListener('click', () => {
+        setTab(button.dataset.tab);
+        if (button.dataset.tab === 'search') renderSearch();
+      });
+    });
+  } catch (error) {
+    document.querySelector('main').innerHTML = `<div class="card"><h2>Could not load demo data</h2><p class="muted">${esc(error.message)}</p><p class="small muted">Build the payload with <code>python -m backend.experiments.search_eval.build_demo &lt;aligned-folder&gt;</code>.</p></div>`;
+  }
+}
+init();
+</script>
+</body>
+</html>

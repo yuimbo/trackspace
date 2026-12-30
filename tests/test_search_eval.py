@@ -113,3 +113,46 @@ def test_steering_evaluation_end_to_end(tmp_path):
     assert row["mean"]["cross_model_shift"] is None
     assert np.isfinite(row["mean"]["target_proxy_shift"])
     assert set(result["seed"]["voice"]["0.5"]["mean"]) >= {"genre_purity10", "top10_overlap"}
+
+
+def test_demo_server_strips_paths_and_streams_audio(tmp_path):
+    from backend.experiments.search_eval.demo import create_app
+    audio = tmp_path / "track.mp3"
+    audio.write_bytes(b"ID3" + b"\x00" * 32)
+    data = dict(
+        meta=dict(model_order=[]),
+        tracks={"abc": dict(path=str(audio), title="Track", label="Ambient")},
+    )
+    data_path = tmp_path / "demo.json"
+    data_path.write_text(json.dumps(data))
+    app = create_app(data_path)
+    client = app.test_client()
+    page = client.get("/")
+    assert page.status_code == 200 and b"Music search" in page.data
+    payload = client.get("/api/demo").get_json()
+    assert payload["tracks"]["abc"]["title"] == "Track"
+    assert "path" not in payload["tracks"]["abc"]
+    response = client.get("/audio/abc")
+    assert response.status_code == 200
+    assert response.mimetype == "audio/mpeg"
+    assert response.data == audio.read_bytes()
+    assert client.get("/audio/missing").status_code == 404
+    assert client.get("/healthz").get_json() == {"ok": True}
+
+
+def test_demo_top_hits_have_sections_and_grades():
+    from backend.experiments.search_eval.build_demo import _top_hits
+    records = [
+        dict(fp="a", label="Ambient", positions=[0.2, 0.5, 0.8]),
+        dict(fp="b", label="Techno", positions=[0.2, 0.5, 0.8]),
+        dict(fp="c", label="Ambient", positions=[0.2, 0.5, 0.8]),
+    ]
+    audio = np.zeros((3, 3, 2), dtype=np.float32)
+    audio[0, 0] = [1, 0]
+    audio[1, 1] = [0, 1]
+    audio[2, 2] = [1, 0]
+    hits = _top_hits(np.array([1., 0.]), audio, records, "Ambient", k=2)
+    assert [h["fp"] for h in hits] == ["a", "c"]
+    assert [h["rank"] for h in hits] == [1, 2]
+    assert hits[0]["grade"] == 1 and hits[0]["section"] == 0.2
+    assert hits[1]["section"] == 0.8
