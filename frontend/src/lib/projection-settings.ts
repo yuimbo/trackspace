@@ -60,6 +60,10 @@ export interface ProjectionSettings {
     rule: string;
     resolved: number | null;
     note: string;
+    override?: number | null;
+    default?: number;
+    min?: number;
+    max?: number;
   };
   audio_features: ProjectionSettingsAudioFeatures;
 }

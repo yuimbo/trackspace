@@ -1216,6 +1216,10 @@ input[type="range"] {
 #render-effects-fold .view-options-heading:first-of-type {
   margin-top: 2px;
 }
+#perplexity-fold input[type="range"] {
+  width: 120px;
+  margin: 0;
+}
 .view-option label {
   display: flex;
   align-items: center;

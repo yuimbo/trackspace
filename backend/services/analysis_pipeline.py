@@ -34,7 +34,11 @@ from backend.embeddings import clustering as clustering_mod
 from backend.embeddings import structure as structure_mod
 from backend.embeddings import supervised as supervised_mod
 from backend.embeddings.clustering import ClusterResult, ProgressFn
-from backend.embeddings.projection_config import SUPERVISED_INPUT_WEIGHTS, recipe_for
+from backend.embeddings.projection_config import (
+    DEFAULT_PROJECTION_METHOD,
+    SUPERVISED_INPUT_WEIGHTS,
+    recipe_for,
+)
 from backend.jobs import (
     Job,
     JobQueue,
@@ -2325,6 +2329,8 @@ def _layout_view_key(lens_id: str, view: dict[str, Any] | None) -> str:
     recipe = recipe_for("genre_full" if lens_id == "genre_full" else None)
     n_iter = view.get("tsne_n_iter")
     early = view.get("tsne_early_exaggeration_iter")
+    perplexity = view.get("perplexity")
+    method = str(view.get("method") or DEFAULT_PROJECTION_METHOD)
     parts: list[str] = []
     if dims != 2:
         parts.append(f"d{dims}")
@@ -2338,6 +2344,10 @@ def _layout_view_key(lens_id: str, view: dict[str, Any] | None) -> str:
         parts.append(f"n{int(n_iter)}")
     if early is not None and int(early) != recipe.tsne_early_exaggeration_iter:
         parts.append(f"e{int(early)}")
+    if perplexity is not None:
+        parts.append(f"p{float(perplexity):g}")
+    if method != DEFAULT_PROJECTION_METHOD:
+        parts.append(f"m{method}")
     return lens_id if not parts else lens_id + "|" + "|".join(parts)
 
 

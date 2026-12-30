@@ -126,6 +126,7 @@ def layout_revision_for_projection(
         if s not in required and float(effective_weights.get(s, 0.0)) != 0.0
     )
     coverage_digest = optional_coverage_digest(infos, maps, eligible, optional)
+    method = getattr(proj, "method", "hierarchical")
     return compute_layout_revision(
         eligible_paths=eligible,
         cache_versions=tuple(cache_versions),
@@ -134,8 +135,12 @@ def layout_revision_for_projection(
         gauge_scope=gauge_scope,
         dims=getattr(proj, "dims", 2),
         recipe_id=recipe_id if recipe_id != "default" else None,
+        layout_method=(
+            method if method not in (None, "hierarchical") else None
+        ),
         tsne_n_iter=tsne_n_enc,
         tsne_early_exaggeration_iter=tsne_early_enc,
+        perplexity=getattr(proj, "perplexity", None),
         optional_coverage_digest=coverage_digest,
         extra_salt=revision_salt,
     )

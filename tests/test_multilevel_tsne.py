@@ -117,7 +117,7 @@ def test_production_fraction_preset_shape_and_range():
     assert OPENTSNE_PERPLEXITY_START_FRACTION == fr[0]
     assert (OPENTSNE_N_ITER, OPENTSNE_EARLY_EXAGGERATION_ITER) == (250, 150)
     assert OPENTSNE_FINAL_EXAGGERATION == pytest.approx(1.25)
-    assert PROJECTION_RECIPE_VERSION == 15
+    assert PROJECTION_RECIPE_VERSION == 16
     assert (FROZEN_FOLDER_BASIS_MODE, FROZEN_FOLDER_BOOST,
             FROZEN_FOLDER_DEPTH_BOOST) == ("centroids", 2.4, 3.0)
     for rid in ("default", "genre_full"):

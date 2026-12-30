@@ -41,8 +41,8 @@ the gallery serves only allowlisted names (`base`, `budget`, `scale`, `early`,
 `mixes`, `ablation`, `hierarchy`, `hierarchy-budget`, `hierarchy-depth`,
 `hierarchy-tuning`, `hierarchy-distribution`, `hierarchy-heuristic`,
 `hierarchy-fractions`, `hierarchy-density`, `hierarchy-gamma`,
-`hierarchy-combination`, `genre`, `genre-directed`, `genre-logits-ab`,
-`folder-separation`, `folder-cheap`):
+`hierarchy-combination`, `hierarchy-tree`, `genre`, `genre-directed`,
+`genre-logits-ab`, `folder-separation`, `folder-cheap`):
 
 | Set | Recipes | Tests |
 |-----|---------|-------|
@@ -62,6 +62,7 @@ the gallery serves only allowlisted names (`base`, `budget`, `scale`, `early`,
 | `hierarchy-density` | tsne_geo8_combined (reference) + `tsne_density2/4/8/16` + `tsne_continuous16` | how deep a fixed 541-normal fraction chain can go (2→16 levels) plus a 1-iteration-per-stage stress |
 | `hierarchy-gamma` | `tsne_density4` (flat-30 control) + `tsne_gamma0/05/1/2/4` | per-level perplexity schedule (gamma exponent) over the density4 geometry |
 | `hierarchy-combination` | `tsne_continuous16` (2-D reference) + `tsne_continuous16_wide` + `tsne_continuous16_wide_gamma4` and the three explicit `_3d` siblings | continuous 16-stage winner vs a wider 1/256→1/16 span vs the same span with a gamma-4 (1/256-anchored) schedule; paired 2-D/3-D groups |
+| `hierarchy-tree` | `tsne_early100` (matched-budget reference) + `hierarchy_tree_jitter` + `hierarchy_tree_guided` | recursive k-means cluster-tree prototype: top-down parent/child expansion with jitter vs affinity guidance, then a 100/100 full-data smoothing pass |
 | `genre`, `genre-directed`, `genre-logits-ab` | genre-space maps (`backend.experiments.genre_space maps --gallery-output …`) | genre representations over the offline cohort (schema-1, virtual paths); see README → *Offline genre benchmark* |
 | `folder-separation` | `folder_on` / `folder_off`, each paired with an explicit `_3d` sibling (`backend.benchmark_production_projection --gallery-output …`) | historical production `genre_full` 2-D/3-D map with semantic folder weighting on vs off, frozen at full basis / folder boost 6 / depth 3, before the centroid-only 2.4 production adoption |
 | `folder-cheap` | six groups (`folder_off`, `centroids`, `approx`, `off_exag15`, `off_exag2`, `centroids_exag15`), each paired with an explicit `_3d` sibling | cheap folder-basis comparison: unweighted baseline vs centroid-only and randomized-SVD bases, plus late-exaggeration 1.5/2 variants; all scored against the same unweighted PCA reference |
@@ -71,7 +72,8 @@ Each set's **first recipe is its alignment reference** (the CLI derives that fro
 → `tsne_budget100`; `hierarchy`/`hierarchy-budget`/`hierarchy-depth` → `tsne_early100`;
 `hierarchy-tuning` → `tsne_chain50_250_1000`; `hierarchy-distribution`/`-heuristic` →
 `tsne_chain50_250_1000_final50`; `hierarchy-fractions`/`-density` → `tsne_geo8_combined`;
-`hierarchy-gamma` → `tsne_density4`; `hierarchy-combination` → `tsne_continuous16`.
+`hierarchy-gamma` → `tsne_density4`; `hierarchy-combination` → `tsne_continuous16`;
+`hierarchy-tree` → `tsne_early100`.
 Recipe parameters (weights, perplexities, budgets) live in
 `backend/embeddings/layout_evaluation.py`; judge the maps by ear and ratings, not by
 which looks more spread out.
@@ -102,6 +104,7 @@ python -m backend.precompute_layout_evaluation --set hierarchy-fractions
 python -m backend.precompute_layout_evaluation --set hierarchy-density
 python -m backend.precompute_layout_evaluation --set hierarchy-gamma
 python -m backend.precompute_layout_evaluation --set hierarchy-combination
+python -m backend.precompute_layout_evaluation --set hierarchy-tree
 
 # Common options
 python -m backend.precompute_layout_evaluation --set base --data-dir data \
@@ -673,9 +676,10 @@ skipped.
 
 ### Production projection benchmark (`backend/benchmark_production_projection.py`)
 
-Bounded benchmark of the actual production path at any library size: canonical
+Bounded benchmark of the **flat t-SNE opt-in path** at any library size: canonical
 recipe → composite gather + folder-semantic weighting → production PCA50 →
-production multilevel `_fit_tsne`. It records weighted/unweighted prepare,
+multilevel `_fit_tsne`. (The hierarchy is benchmarked separately by
+`backend/benchmark_hierarchical_layout.py` above.) It records weighted/unweighted prepare,
 `basis_estimate` (a difference estimate, not an isolated timer), PCA, per-stage
 fit timings, resolved engines, threadpool settings and fidelity. It writes no
 MP3 tags, production layouts, or in-flight fits; cache constructors may create
@@ -717,6 +721,88 @@ and PCA. Recall samples 512 rows and Spearman uses 8,192 pairs (seed 42).
 
 Use `centroids` for production inputs: the benchmark's `native` and `bh`
 cases use the full folder basis. The crossover is hardware-dependent.
+
+### Hierarchical cluster-tree prototype
+
+This is distinct from the `hierarchy*` eval sets above: those are nested *random
+landmark* chains, while `backend/embeddings/hierarchical_layout.py` builds a real
+recursive k-means tree in PCA50, lays out the coarsest cluster centroids, expands
+each child level around its parent with bounded seeded jitter (or a clipped
+cross-parent affinity pull), refines each level with a short openTSNE pass, then
+finishes with a short full-data openTSNE smoothing pass. **It is now the
+production default** (`method=hierarchical`); the flat multilevel chain stays
+available as `method=tsne` through the API / Advanced → Layout switch and through
+the `hierarchy-tree` comparison set + benchmark below. The production hierarchy
+uses jitter expansion and the existing incremental-transform/cache path; the
+perplexity slider overrides the final-fit perplexity (2–100) in both modes.
+
+**Discovery.** Trackspace's projection input is one point per track (no frames or
+segments), a composite of weighted source blocks: default `4615` columns (or
+`1941` with the `genre_full` lens), PCA50 for every t-SNE eval recipe, with folder
+centroid weighting applied to the CLAP span. Similarity/NN evaluation uses
+neighborhood recall on the PCA input (native retrieval is not a separate ANN index
+here), and broad-distance Spearman is the global proxy. The interactive library
+has ~7.2k tracks and the all-roots production cohort ~15.7k; preparation (composite
+gather + centroid basis) is ~0.5 s warm and PCA is ~0.05 s, so the expensive leg
+is the t-SNE fit. The existing checks use 7151 eligible rows in the seeded
+`--limit 7153` cohort; the full catalog run below uses all eligible rows. The
+discovery is embedded here rather than a separate report because the harness
+already reuses `prepare_projection_input`, `projection_backends` and
+`layout_fidelity`.
+
+```bash
+# Full benchmark + side-by-side query-neighborhood HTML report
+.venv/bin/python -m backend.benchmark_hierarchical_layout \
+  --limit 7153 --repeats 1 \
+  --output data/layout-evaluation/hierarchy-tree-benchmark.json \
+  --html-output data/layout-evaluation/hierarchy-tree-report.html
+
+# The same recipes are available to the existing eval gallery CLI
+python -m backend.precompute_layout_evaluation --set hierarchy-tree
+```
+
+**7,151-track cohort results** (default recipe, centroid basis, seed 42, one
+measured round after warmup; fit seconds include tree build + coarse/level fits +
+final smoothing; recall sample 512, Spearman 8,192 pairs; boundary metrics use the
+level-0 k-means partition fixed across variants, cross-coverage 0.631, cross share
+0.241):
+
+| Variant | Fit s | recall@10 | recall@30 | recall@100 | broad Spearman | cross-boundary recall@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `flat_current` (production multilevel) | 4.147 | .5068 | .4823 | .4705 | .8194 | .3556 |
+| `flat_plain` (matched 100/100) | 1.631 | .4967 | .4775 | .4789 | .8038 | .3572 |
+| `landmark` (single level, kNN interp) | 2.046 | .4963 | .4817 | .4814 | .8056 | .3541 |
+| `hierarchy_jitter` | 2.369 | .4965 | .4834 | .4810 | .8078 | .3691 |
+| `hierarchy_guided` | 2.463 | .4957 | .4849 | .4816 | .8089 | .3470 |
+
+**Full eligible catalog** (same recipe/basis/seed/one-round protocol; 15,715
+tracks, boundary cross-coverage 0.555, cross share 0.206):
+
+| Variant | Fit s | recall@10 | recall@30 | recall@100 | broad Spearman | cross-boundary recall@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `flat_current` (production multilevel) | 6.901 | .4891 | .4624 | .4530 | .8081 | .3566 |
+| `flat_plain` (matched 100/100) | 2.753 | .4633 | .4570 | .4512 | .7915 | .3452 |
+| `landmark` (single level, kNN interp) | 3.473 | .4604 | .4589 | .4493 | .7951 | .3398 |
+| `hierarchy_jitter` | 4.727 | .4613 | .4591 | .4566 | .7889 | .3405 |
+| `hierarchy_guided` | 5.992 | .4607 | .4598 | .4543 | .7908 | .3528 |
+
+**Reading.** On the 7,151 cohort the tree hierarchy is ~41% faster than the
+current flat multilevel fit at similar overall local recall; it slightly beats
+the matched-budget plain and landmark references on recall@30/@100 and broad
+Spearman, and jitter gives the best cross-boundary recall. On the full catalog the
+speedup shrinks (~32% for jitter, ~13% for guided) and `flat_current` stays
+clearly ahead on recall@10 and broad Spearman; recall@30/@100 are close.
+Affinity guidance is not a consistent win: it helps cross-boundary recall on the
+full catalog but trails jitter on the 7,151 cohort and costs ~1.3 s extra. Keep
+jitter if the hierarchy is adopted; keep guidance as an experimental switch.
+The hierarchy is now the production default with flat t-SNE behind the opt-in
+switch; the remaining explorer work is viewport-driven detail/local refinement,
+not choosing between these two offline maps.
+The 7,151 report is
+`data/layout-evaluation/hierarchy-tree-report.html`; the full report is
+`data/layout-evaluation/hierarchy-tree-report-full.html`. Both render the same
+seeded queries side by side with native and map neighbors; they are a local
+visual review aid, not a substitute for listening or replay tests.
 
 The server serves the same directory it stores eval artifacts in:
 `<data-dir>/layout-evaluation` (default `data/layout-evaluation`). Keep the

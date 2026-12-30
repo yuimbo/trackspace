@@ -128,8 +128,11 @@ const HTML = `
       </div>
       <div id="genre-weights-fold" class="view-option hidden"></div>
       <div id="influences-fold" class="view-option hidden"></div>
+      <div id="layout-mode-fold" class="view-option hidden"></div>
+      <div id="perplexity-fold" class="view-option hidden"></div>
       <div id="tsne-iteration-fold" class="view-option hidden"></div>
     </details>
+    <div id="render-effects-fold" class="view-option"></div>
   </div>
 `;
 
@@ -380,6 +383,8 @@ describe("EmbeddingCoordinator projection fetch", () => {
     );
     expect(String(first![0])).toContain("tsne_n_iter=250");
     expect(String(first![0])).toContain("tsne_early_exaggeration_iter=150");
+    expect(String(first![0])).toContain("method=hierarchical");
+    expect(String(first![0])).not.toContain("perplexity=");
 
     coord.setTsneIteration(500, 250);
     await flush();
@@ -389,6 +394,75 @@ describe("EmbeddingCoordinator projection fetch", () => {
     const url = String(calls[calls.length - 1][0]);
     expect(url).toContain("tsne_n_iter=500");
     expect(url).toContain("tsne_early_exaggeration_iter=250");
+  });
+
+  it("switches between hierarchical and flat layouts and sends perplexity override", async () => {
+    const { model, coord, fetchSpy } = makeHarness(projectionRoute);
+    model.viewMode = "embeddings";
+    model.lensId = "combined";
+    await coord.ensureAndProject();
+    const projectionCalls = () =>
+      fetchSpy.mock.calls
+        .map(([u]) => String(u))
+        .filter((u) => u.startsWith("/api/embeddings/projection?"));
+    expect(projectionCalls().at(-1)).toContain("method=hierarchical");
+
+    coord.setLayoutMode("tsne");
+    await flush();
+    expect(model.layoutModeFor()).toBe("tsne");
+    expect(projectionCalls().at(-1)).toContain("method=tsne");
+
+    coord.setPerplexity(35);
+    await flush();
+    expect(model.perplexityFor()).toBe(35);
+    expect(projectionCalls().at(-1)).toContain("perplexity=35");
+
+    coord.setPerplexity(20);
+    await flush();
+    expect(model.perplexityFor()).toBeNull();
+    expect(projectionCalls().at(-1)).not.toContain("perplexity=");
+  });
+
+  it("binds layout mode and perplexity slider controls", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<select id="layout-mode-select">
+         <option value="hierarchical">Hierarchical</option>
+         <option value="tsne">t-SNE</option>
+       </select>
+       <input id="perplexity-slider" type="range" min="2" max="100" step="1" />
+       <span id="perplexity-value"></span>`,
+    );
+    const { model, coord } = makeHarness(projectionRoute);
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    model.viewMode = "embeddings";
+    coord.bindTsneIterationControl();
+
+    const $layout = document.getElementById(
+      "layout-mode-select",
+    ) as HTMLSelectElement;
+    const $slider = document.getElementById(
+      "perplexity-slider",
+    ) as HTMLInputElement;
+    const $value = document.getElementById("perplexity-value")!;
+    expect($layout.value).toBe("hierarchical");
+    expect($slider.value).toBe("20");
+    expect($value.textContent).toBe("20");
+
+    $layout.value = "tsne";
+    $layout.dispatchEvent(new Event("change"));
+    expect(model.layoutModeFor()).toBe("tsne");
+
+    $slider.value = "40";
+    $slider.dispatchEvent(new Event("input"));
+    expect($value.textContent).toBe("40");
+    $slider.dispatchEvent(new Event("change"));
+    expect(model.perplexityFor()).toBe(40);
+
+    $slider.value = "20";
+    $slider.dispatchEvent(new Event("change"));
+    expect(model.perplexityFor()).toBeNull();
+    expect($slider.value).toBe("20");
   });
 
   it("setTsneIteration mutates the model and refetches the layout", async () => {
@@ -524,18 +598,27 @@ describe("EmbeddingCoordinator projection fetch", () => {
     model.lensId = "tags";
     coord.syncLensChrome();
     const $tsneFold = document.getElementById("tsne-iteration-fold")!;
+    const $layoutFold = document.getElementById("layout-mode-fold")!;
+    const $perplexityFold = document.getElementById("perplexity-fold")!;
     const $influences = document.getElementById("influences-fold")!;
     const $opts = document.getElementById("view-options")!;
     const $advanced = document.getElementById("view-advanced")!;
+    const $render = document.getElementById("render-effects-fold")!;
     expect($tsneFold.classList.contains("hidden")).toBe(true);
+    expect($layoutFold.classList.contains("hidden")).toBe(true);
+    expect($perplexityFold.classList.contains("hidden")).toBe(true);
     expect($influences.classList.contains("hidden")).toBe(true);
     expect($advanced.classList.contains("hidden")).toBe(true);
-    expect($opts.classList.contains("hidden")).toBe(true);
+    // The client-side Rendering section is always available, so the panel stays.
+    expect($render.classList.contains("hidden")).toBe(false);
+    expect($opts.classList.contains("hidden")).toBe(false);
 
     model.lensId = "combined";
     coord.bindTsneIterationControl();
     coord.syncLensChrome();
     expect($tsneFold.classList.contains("hidden")).toBe(false);
+    expect($layoutFold.classList.contains("hidden")).toBe(false);
+    expect($perplexityFold.classList.contains("hidden")).toBe(false);
     expect($influences.classList.contains("hidden")).toBe(false);
     expect($advanced.classList.contains("hidden")).toBe(false);
 
@@ -566,7 +649,8 @@ describe("EmbeddingCoordinator projection fetch", () => {
     model.lensId = "tags";
     coord.syncLensChrome();
     expect($advanced.classList.contains("hidden")).toBe(true);
-    expect($opts.classList.contains("hidden")).toBe(true);
+    // The Rendering section keeps the panel available even with no advanced folds.
+    expect($opts.classList.contains("hidden")).toBe(false);
 
     // A visible non-advanced fold keeps the panel open but Advanced stays hidden.
     model.colorMode = "head";

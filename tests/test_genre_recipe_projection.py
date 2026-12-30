@@ -170,6 +170,23 @@ def test_genre_recipe_keeps_maest_pair_required_and_others_optional():
 # ── openTSNE budget propagation ─────────────────────────────
 
 
+def test_layout_method_and_perplexity_fork_revisions_and_cache_suffixes():
+    default_proj = parse_projection_params(_Req({}))
+    tsne_proj = parse_projection_params(_Req({"method": "tsne"}))
+    perplexity_proj = parse_projection_params(_Req({"perplexity": "35"}))
+    assert default_proj.method == "hierarchical"
+    assert tsne_proj.method == "tsne"
+    assert perplexity_proj.perplexity == pytest.approx(35.0)
+    assert _revision(tsne_proj) != _revision(default_proj)
+    assert _revision(perplexity_proj) != _revision(default_proj)
+    recipe = recipe_for(None)
+    assert tsne_iteration_suffix(250, 150, recipe) == ""
+    assert tsne_iteration_suffix(250, 150, recipe, 35.0) == "p35"
+    assert tsne_iteration_suffix(250, 150, recipe, 35.0) != (
+        tsne_iteration_suffix(250, 150, recipe, 40.0)
+    )
+
+
 def test_tsne_budget_deviation_changes_the_layout_revision():
     default_proj = parse_projection_params(_Req({}))
     same_proj = parse_projection_params(_Req({}))

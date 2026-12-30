@@ -86,6 +86,23 @@
     </div>
     <details id="view-advanced" class="ds-disclosure ds-disclosure-compact">
       <summary>Advanced</summary>
+      <!-- Map layout mode: hierarchical cluster tree (default) or flat t-SNE. -->
+      <div id="layout-mode-fold" class="view-option hidden">
+        <label title="Map layout algorithm: hierarchical cluster tree (default) or flat t-SNE">
+          Layout
+          <select id="layout-mode-select">
+            <option value="hierarchical">Hierarchical (default)</option>
+            <option value="tsne">t-SNE (flat)</option>
+          </select>
+        </label>
+      </div>
+      <!-- Final-fit perplexity override as a slider. Shown only for a projection lens. -->
+      <div id="perplexity-fold" class="view-option hidden">
+        <label title="Final-fit perplexity: how many neighbours shape each local neighbourhood">
+          Perplexity <span id="perplexity-value">20</span>
+          <input id="perplexity-slider" type="range" min="2" max="100" step="1" value="20" />
+        </label>
+      </div>
       <!-- t-SNE iteration budget: presets + explicit numeric fields. Shown only for
            a projection lens (a map fit). -->
       <div id="tsne-iteration-fold" class="view-option hidden">

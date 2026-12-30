@@ -702,6 +702,27 @@ Open questions from the projection work. Settled experiments (the early-phase an
 neighbourhood sweeps) are not re-listed; measured conclusions live in
 `audio_pipeline.md` → *Projection methods*.
 
+- [ ] **Hierarchical explorer — viewport-driven detail and local refinement.**
+      The k-means tree layout (`embeddings/hierarchical_layout.py`) is now the
+      production default (flat `method=tsne` is the opt-in switch). Next
+      milestone: render-only level-of-detail from the same tree, then optional
+      anchored/local refinement with fixed external context and deterministic
+      global reconciliation; measure replay drift, search-to-item and boundary
+      recall before enabling local computation.
+- [ ] **Production-projection benchmark default.** `backend/benchmark_production_projection.py`
+      still measures the flat `_fit_tsne` opt-in after the hierarchical default
+      switch; add a layout-mode/case switch (or route its default through
+      `_fit_hierarchical`) so its "production" label matches the app default.
+- [ ] **Hierarchy benchmark multi-seed + full-catalog repeats.** Run
+      `backend/benchmark_hierarchical_layout.py` over seeds 42/43/47 and repeats,
+      including `genre_full`, worst cross-boundary queries and retained affinity
+      mass; current artifacts are one seed at 7,151 and the full catalog.
+      Affinity guidance matched or slightly trailed jitter on the real cohort;
+      keep guidance as an experiment until it wins a paired multi-seed gate.
+- [ ] **Weighted t-SNE surrogate for coarse cluster levels.** The prototype uses
+      equal-mass openTSNE fits on cluster centroids and only a quadratic
+      affinity pull for expansion; evaluate a mass-weighted objective validated
+      against finite differences before adding more hierarchy levels.
 - [ ] **Centroid fidelity regression check.** Add a forced Barnes-Hut centroid
       control alongside `centroids` in `backend/benchmark_production_projection.py:301`
       and compare multiple cohorts before setting recall tolerances. Recipe 15

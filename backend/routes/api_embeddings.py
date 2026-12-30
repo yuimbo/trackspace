@@ -13,6 +13,7 @@ from flask import Blueprint, jsonify, request
 from backend.embeddings import landmark_projection as landmark_mod
 from backend.embeddings import supervised as supervised_mod
 from backend.embeddings.layout import track_set_key as _track_set_token
+from backend.embeddings.projection_config import PROJECTION_MAP_METHODS
 from backend.jobs import (
     KIND_CLAP,
     KIND_FEATURES,
@@ -679,7 +680,7 @@ def create_api_embeddings_blueprint(
             on_view_projected is not None
             and not with_jacobian
             and paths_filter is None
-            and proj.method == "tsne"
+            and proj.method in PROJECTION_MAP_METHODS
             and rel == ""
             and recursive
             and len(fit_positions) >= 2
@@ -690,10 +691,12 @@ def create_api_embeddings_blueprint(
                         "dims": proj.dims,
                         "fit_scope": raw_fit_scope,
                         "include_external": include_external,
+                        "method": proj.method,
                         "tsne_n_iter": proj.tsne_n_iter,
                         "tsne_early_exaggeration_iter": (
                             proj.tsne_early_exaggeration_iter
                         ),
+                        "perplexity": proj.perplexity,
                     }
                 )
             except Exception:
@@ -756,6 +759,7 @@ def create_api_embeddings_blueprint(
                 recipe_id=getattr(proj, "recipe_id", None),
                 tsne_n_iter=getattr(proj, "tsne_n_iter", None),
                 tsne_early_exaggeration_iter=getattr(proj, "tsne_early_exaggeration_iter", None),
+                perplexity=getattr(proj, "perplexity", None),
                 gauge_scope=gauge_scope_for(library_root_ids()),
             )
         else:

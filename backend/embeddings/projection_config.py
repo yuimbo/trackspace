@@ -23,7 +23,18 @@ import numpy as np
 from .librosa_audio_features import AUDIO_FEATURE_DIM
 
 # Bump in layout_revision.compute_layout_revision payload when this recipe changes.
-PROJECTION_RECIPE_VERSION = 15
+PROJECTION_RECIPE_VERSION = 16
+
+#: Map-layout methods accepted by the projection request. ``hierarchical`` is the
+#: default production map; ``tsne`` keeps the flat multilevel chain available as
+#: an opt-in switch. ``pca`` remains the transient preview method.
+DEFAULT_PROJECTION_METHOD = "hierarchical"
+PROJECTION_MAP_METHODS: tuple[str, ...] = ("hierarchical", "tsne")
+
+#: User-facing final-perplexity override bounds (OpenTSNE's production rule is
+#: still the default when omitted).
+PERPLEXITY_OVERRIDE_MIN = 2.0
+PERPLEXITY_OVERRIDE_MAX = 100.0
 
 #: Switch 2-D fits to FFT above the small-map range where grid setup dominates.
 OPENTSNE_FFT_MIN_ROWS = 5_000
@@ -230,7 +241,10 @@ def recipe_for(recipe_id: str | None) -> ProjectionRecipe:
 
 
 def tsne_iteration_suffix(
-    tsne_n_iter: int, tsne_early_exaggeration_iter: int, recipe: ProjectionRecipe
+    tsne_n_iter: int,
+    tsne_early_exaggeration_iter: int,
+    recipe: ProjectionRecipe,
+    perplexity: float | None = None,
 ) -> str:
     """Encode a deviation from *recipe*'s openTSNE budget for cache keys.
 
@@ -254,6 +268,8 @@ def tsne_iteration_suffix(
         parts.append(f"n{int(tsne_n_iter)}")
     if absolute or tsne_early_exaggeration_iter != recipe.tsne_early_exaggeration_iter:
         parts.append(f"e{int(tsne_early_exaggeration_iter)}")
+    if perplexity is not None:
+        parts.append(f"p{float(perplexity):g}")
     return "|".join(parts)
 
 

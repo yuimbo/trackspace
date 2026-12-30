@@ -1101,6 +1101,35 @@ describe("Model 3-D orbit view", () => {
   });
 });
 
+describe("Model layout mode and perplexity", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("defaults to hierarchical with no perplexity override and persists changes", () => {
+    const m = new Model();
+    expect(m.layoutModeFor()).toBe("hierarchical");
+    expect(m.perplexityFor()).toBeNull();
+    m.setLayoutModeForActiveView("tsne");
+    m.setPerplexityForActiveView(35);
+    m.saveLS();
+    const m2 = new Model();
+    m2.loadLS();
+    expect(m2.layoutModeFor()).toBe("tsne");
+    expect(m2.perplexityFor()).toBe(35);
+    // The default 20 clears the override rather than recording it explicitly.
+    m2.setPerplexityForActiveView(Model.DEFAULT_PERPLEXITY);
+    expect(m2.perplexityFor()).toBeNull();
+    // Invalid persisted values fall back to the defaults.
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({ layoutMode: "bogus", perplexity: 999 }),
+    );
+    const m3 = new Model();
+    m3.loadLS();
+    expect(m3.layoutModeFor()).toBe("hierarchical");
+    expect(m3.perplexityFor()).toBeNull();
+  });
+});
+
 describe("Model per-dimensionality t-SNE iteration budget", () => {
   beforeEach(() => localStorage.clear());
 

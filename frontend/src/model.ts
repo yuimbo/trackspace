@@ -699,6 +699,14 @@ export class Model extends EventBus {
    */
   tsneIteration: Record<string, { nIter: number | null; early: number | null }> = {};
 
+  /** Map layout mode. ``hierarchical`` (the k-means cluster-tree layout) is the
+   *  production default; ``tsne`` keeps the flat multilevel chain as an opt-in. */
+  layoutMode: "hierarchical" | "tsne" = "hierarchical";
+
+  /** Explicit final-fit perplexity override; ``null`` uses the server recipe
+   *  rule (20 for the main map, 8 for scope refinement). */
+  perplexity: number | null = null;
+
   get lensId(): string {
     return this._lensId;
   }
@@ -800,6 +808,32 @@ export class Model extends EventBus {
 
   /** Default openTSNE budget (the Balanced profile), shared by 2-D and 3-D. */
   static readonly DEFAULT_TSNE_ITERATION = { nIter: 250, early: 150 } as const;
+  static readonly DEFAULT_LAYOUT_MODE = "hierarchical" as const;
+  static readonly DEFAULT_PERPLEXITY = 20;
+  static readonly PERPLEXITY_MIN = 2;
+  static readonly PERPLEXITY_MAX = 100;
+
+  /** Active map layout mode. */
+  layoutModeFor(): "hierarchical" | "tsne" {
+    return this.layoutMode;
+  }
+
+  setLayoutModeForActiveView(mode: "hierarchical" | "tsne"): void {
+    this.layoutMode = mode === "tsne" ? "tsne" : "hierarchical";
+  }
+
+  /** Explicit final perplexity, or null when the server rule is in effect. */
+  perplexityFor(): number | null {
+    return this.perplexity;
+  }
+
+  setPerplexityForActiveView(value: number | null): void {
+    if (value === null || value === Model.DEFAULT_PERPLEXITY) {
+      this.perplexity = null;
+    } else {
+      this.perplexity = value;
+    }
+  }
 
   /** The active dimensionality's openTSNE budget, defaulting to Balanced
    *  250/150. Shared by every embedding-map lens of that dimensionality. The
@@ -2055,6 +2089,8 @@ export class Model extends EventBus {
         externalOpacity: this.externalOpacity,
         shading: this.shading,
         tsneIteration: this.tsneIteration,
+        layoutMode: this.layoutMode,
+        perplexity: this.perplexity,
       }),
     );
     localStorage.setItem(LS_KEY + "_tags", JSON.stringify(this._knownTags));
@@ -2198,6 +2234,19 @@ export class Model extends EventBus {
         this.shading = sanitizeShadingTune(
           (d as { shading?: unknown }).shading,
         );
+        const lm = (d as { layoutMode?: unknown }).layoutMode;
+        this.layoutMode = lm === "tsne" ? "tsne" : "hierarchical";
+        const rawPerplexity = (d as { perplexity?: unknown }).perplexity;
+        const perplexity = Number(rawPerplexity);
+        this.perplexity =
+          rawPerplexity !== null &&
+          rawPerplexity !== undefined &&
+          Number.isFinite(perplexity) &&
+          perplexity >= Model.PERPLEXITY_MIN &&
+          perplexity <= Model.PERPLEXITY_MAX &&
+          perplexity !== Model.DEFAULT_PERPLEXITY
+            ? perplexity
+            : null;
         const ti = (d as { tsneIteration?: unknown }).tsneIteration;
         if (ti && typeof ti === "object") {
           // Legacy global override — a single ``{nIter, early}`` that used to apply

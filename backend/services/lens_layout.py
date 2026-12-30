@@ -15,6 +15,7 @@ from backend.services.projection_priority import (
     prefetch_projection,
     user_projection,
 )
+from backend.embeddings.projection_config import PROJECTION_MAP_METHODS
 from backend.services.projection_request import effective_source_weights
 
 
@@ -106,7 +107,7 @@ def compute_lens_projection(
         **revision_kwargs,
     )
     # An already-warmed lens must not wait behind a background fit for another.
-    if proj.method == "tsne":
+    if proj.method in PROJECTION_MAP_METHODS:
         from backend.embeddings.layout import revision_layout_cached
 
         hit = revision_layout_cached(
@@ -150,6 +151,7 @@ def compute_lens_projection(
             recipe_id=getattr(proj, "recipe_id", None),
             tsne_n_iter=getattr(proj, "tsne_n_iter", None),
             tsne_early_exaggeration_iter=getattr(proj, "tsne_early_exaggeration_iter", None),
+            perplexity=getattr(proj, "perplexity", None),
             on_progress=on_progress,
             **extra,
         )

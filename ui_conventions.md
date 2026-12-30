@@ -385,8 +385,9 @@ technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
   *Hover preview and tooltip*); and the contextual display toggles live in the
   top-right **View options** panel (`#view-options`) on the canvas edge. There is no
   View tab. The panel appears whenever at least one of its `.view-option` rows is
-  relevant; tuning controls (source weights, genre weights, **All influences**, openTSNE
-  iteration budget) sit inside its collapsed **Advanced** disclosure.
+  relevant; tuning controls (source weights, genre weights, **All influences**,
+  layout mode, perplexity slider, openTSNE iteration budget) sit inside its
+  collapsed **Advanced** disclosure.
 - **The imprint controls are not here either.** They live in the **head modal** (see below);
   the head's info and training (plus the discoverable **Sort folder…** button that opens the
   head modal) live in the Analysis tab's **Folder head** section.

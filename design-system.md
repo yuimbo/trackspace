@@ -21,7 +21,7 @@ groups, reveals, and responds**.
    or answers the same question sits in one place:
    - Selection editing → Tracks tab (batch edit visible, features/tags folded).
    - Analysis status → Analysis tab (coverage + problems + Analyse selection).
-   - Clusters / folder head / weights / iteration budgets → collapsed Advanced.
+   - Clusters / folder head / weights / layout mode / perplexity / iteration budgets → collapsed Advanced.
    - View display toggles → top-right View options; tuning knobs → its Advanced fold.
 4. **Plain language over internal names.** User-facing labels describe the
    outcome ("Selection", "Audio analysis", "Sort folder…", "Clusters"). Internal

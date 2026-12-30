@@ -424,7 +424,7 @@ class _Req:
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(None, "tsne"), ("", "tsne"), ("tsne", "tsne"), ("pca", "pca"), ("umap", "tsne"), ("PCA", "pca")],
+    [(None, "hierarchical"), ("", "hierarchical"), ("hierarchical", "hierarchical"), ("tsne", "tsne"), ("pca", "pca"), ("umap", "hierarchical"), ("PCA", "pca")],
 )
 def test_projection_method_accepted(raw, expected):
     args = {} if raw is None else {"method": raw}

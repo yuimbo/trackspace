@@ -21,7 +21,7 @@
 // Deps are minimal structural interfaces (not the concrete views) so the
 // coordinator is unit-testable without the DOM-heavy component classes.
 
-import { type Billboard, type MapPos, type Model, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents } from "../model";
+import { Model, type Billboard, type MapPos, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents } from "../model";
 import { type Lens, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, lensWaitSources, lensWeights } from "../lib/lenses";
 import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
@@ -640,6 +640,32 @@ export class EmbeddingCoordinator {
     void this.refreshProjection();
   }
 
+  /** Switch the map layout mode and refetch when it changes. */
+  setLayoutMode(mode: "hierarchical" | "tsne"): void {
+    const m = this.deps.model;
+    if (m.layoutModeFor() === mode) return;
+    m.setLayoutModeForActiveView(mode);
+    m.saveLS();
+    if (this._evalInert) return;
+    this.invalidateLayoutCache();
+    void this.refreshProjection();
+  }
+
+  /** Set or clear the explicit final-perplexity override and refetch. */
+  setPerplexity(perplexity: number | null): void {
+    const m = this.deps.model;
+    const target =
+      perplexity === null || perplexity === Model.DEFAULT_PERPLEXITY
+        ? null
+        : perplexity;
+    if (m.perplexityFor() === target) return;
+    m.setPerplexityForActiveView(target);
+    m.saveLS();
+    if (this._evalInert) return;
+    this.invalidateLayoutCache();
+    void this.refreshProjection();
+  }
+
   /** Named presets for the openTSNE iteration control.
    *
    *  Balanced (250/150) is the default production profile and matches the
@@ -668,37 +694,73 @@ export class EmbeddingCoordinator {
     const $early = document.getElementById(
       "tsne-early-iter",
     ) as HTMLInputElement | null;
-    if (!$preset || !$nIter || !$early) return;
+    const $layout = document.getElementById(
+      "layout-mode-select",
+    ) as HTMLSelectElement | null;
+    const $perplexity = document.getElementById(
+      "perplexity-slider",
+    ) as HTMLInputElement | null;
+    const $perplexityValue = document.getElementById("perplexity-value");
+    if (!$preset && !$nIter && !$early && !$layout && !$perplexity) return;
 
     let lastBudgetKey = "";
     const readModel = (force = false) => {
-      const ti = this.deps.model.tsneIterationFor();
+      const m = this.deps.model;
+      const ti = m.tsneIterationFor();
+      const layout = m.layoutModeFor();
+      const perplexity =
+        m.perplexityFor() ?? Model.DEFAULT_PERPLEXITY;
       // Writing the fields is a *resync*, not a repaint: it must not run on an
       // unchanged tick, or a half-typed budget is replaced under the cursor. Only
-      // a changed stored budget / active dimensionality rewrites them.
-      const key = `${ti.nIter}:${ti.early}`;
+      // a changed stored value / active dimensionality rewrites them.
+      const key = `${layout}:${ti.nIter}:${ti.early}:${perplexity}`;
       if (!force && key === lastBudgetKey) return;
       lastBudgetKey = key;
-      $nIter.value = ti.nIter == null ? "" : String(ti.nIter);
-      $early.value = ti.early == null ? "" : String(ti.early);
-      const presetId = Object.entries(EmbeddingCoordinator.TSNE_PRESETS).find(
-        ([, v]) => v.nIter === ti.nIter && v.early === ti.early,
-      )?.[0];
-      // An explicit budget that matches no named preset reads as Custom, not as
-      // Default: the stored override must be visible after a reopen/reload.
-      $preset.value = presetId ?? "custom";
+      if ($layout) $layout.value = layout;
+      if ($perplexity) $perplexity.value = String(perplexity);
+      if ($perplexityValue) $perplexityValue.textContent = String(perplexity);
+      if ($nIter) $nIter.value = ti.nIter == null ? "" : String(ti.nIter);
+      if ($early) $early.value = ti.early == null ? "" : String(ti.early);
+      if ($preset) {
+        const presetId = Object.entries(EmbeddingCoordinator.TSNE_PRESETS).find(
+          ([, v]) => v.nIter === ti.nIter && v.early === ti.early,
+        )?.[0];
+        // An explicit budget that matches no named preset reads as Custom, not as
+        // Default: the stored override must be visible after a reopen/reload.
+        $preset.value = presetId ?? "custom";
+      }
     };
     this._resyncTsneControl = readModel;
     readModel();
 
-    $preset.addEventListener("change", () => {
+    $layout?.addEventListener("change", () => {
+      this.setLayoutMode($layout.value === "tsne" ? "tsne" : "hierarchical");
+      readModel(true);
+    });
+    $perplexity?.addEventListener("input", () => {
+      if ($perplexityValue) $perplexityValue.textContent = $perplexity.value;
+    });
+    $perplexity?.addEventListener("change", () => {
+      const value = _parseBoundedOverride(
+        $perplexity.value.trim(),
+        Model.PERPLEXITY_MIN,
+        Model.PERPLEXITY_MAX,
+      );
+      if (value === undefined || value === null) {
+        readModel(true);
+        return;
+      }
+      this.setPerplexity(value);
+      readModel(true);
+    });
+    $preset?.addEventListener("change", () => {
       // ``custom`` is display-only; membership decides whether this is a preset.
       if (!($preset.value in EmbeddingCoordinator.TSNE_PRESETS)) return;
       const p = EmbeddingCoordinator.TSNE_PRESETS[$preset.value];
       this.setTsneIteration(p.nIter, p.early);
       readModel(true);
     });
-    $nIter.addEventListener("change", () => {
+    $nIter?.addEventListener("change", () => {
       const nIter = _parseBoundedOverride($nIter.value.trim(), 50, 2000);
       if (nIter === undefined) {
         // Invalid (out of range, decimal, non-numeric): show the actual stored
@@ -709,7 +771,7 @@ export class EmbeddingCoordinator {
       this.setTsneIteration(nIter, this.deps.model.tsneIterationFor().early);
       readModel(true);
     });
-    $early.addEventListener("change", () => {
+    $early?.addEventListener("change", () => {
       const early = _parseBoundedOverride($early.value.trim(), 0, 1000);
       if (early === undefined) {
         readModel(true);
@@ -1248,8 +1310,8 @@ export class EmbeddingCoordinator {
     lensOverride?: Lens,
     dimsOverride?: 2 | 3,
   ): string {
-    const method = methodOverride ?? "tsne";
     const m = this.deps.model;
+    const method = methodOverride ?? m.layoutModeFor();
     const lens = lensOverride ?? m.lens();
     const base = `folder=&recursive=1&method=${method}`;
     // External roots' positions ride along with every chart so toggling their
@@ -1288,6 +1350,9 @@ export class EmbeddingCoordinator {
       ti.nIter != null ? `&tsne_n_iter=${ti.nIter}` : "";
     const te =
       ti.early != null ? `&tsne_early_exaggeration_iter=${ti.early}` : "";
+    const perplexity = m.perplexityFor();
+    const tq =
+      perplexity != null ? `&perplexity=${perplexity}` : "";
     // 3-D is a client-side toggle with a server z axis, so it gets its own
     // query key: 2-D and 3-D layouts cache separately. A scope lens layout is
     // always 2-D — a sphere's contents are a flat map, and the 2-D key is the
@@ -1295,7 +1360,7 @@ export class EmbeddingCoordinator {
     // dimensionality; everything else follows the view.
     const dim = dimsOverride ?? (m.is3d ? 3 : 2);
     const dims = dim === 3 ? "&dims=3" : "";
-    return `${base}${src}${wq}${ts}${te}${recipe}${ext}${fit}${dims}`;
+    return `${base}${src}${wq}${ts}${te}${tq}${recipe}${ext}${fit}${dims}`;
   }
 
   /** Fetch PCA positions during ongoing generation, animating the transition.
@@ -1768,7 +1833,13 @@ export class EmbeddingCoordinator {
     // Every projection lens exposes all influences, including the fixed ones.
     const influences = document.getElementById("influences-fold");
     if (influences) influences.classList.toggle("hidden", lens.kind !== "projection");
-    // The iteration budget only affects a projection fit.
+    // Layout mode, perplexity and the iteration budget only affect a projection fit.
+    const layout = document.getElementById("layout-mode-fold");
+    if (layout) layout.classList.toggle("hidden", lens.kind !== "projection");
+    const perplexity = document.getElementById("perplexity-fold");
+    if (perplexity) {
+      perplexity.classList.toggle("hidden", lens.kind !== "projection");
+    }
     const tsne = document.getElementById("tsne-iteration-fold");
     if (tsne) tsne.classList.toggle("hidden", lens.kind !== "projection");
     // The confident gate only exists while predicted-folder colouring is active.

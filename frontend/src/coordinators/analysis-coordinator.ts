@@ -957,6 +957,12 @@ export class AnalysisCoordinator {
     group("Final perplexity", [
       ["Rule", settings.final_perplexity.rule],
       [
+        "Override",
+        settings.final_perplexity.override == null
+          ? "none (default)"
+          : String(settings.final_perplexity.override),
+      ],
+      [
         "Resolved",
         settings.final_perplexity.resolved == null
           ? "runtime count"

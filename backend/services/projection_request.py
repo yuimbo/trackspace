@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, replace
 from typing import Any
 
 from backend.embeddings.projection_config import (
     AVAILABLE_SOURCES,
+    DEFAULT_PROJECTION_METHOD,
     DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER,
     DEFAULT_RECIPE_TSNE_N_ITER,
     FROZEN_FEATURE_MASK,
@@ -23,6 +25,8 @@ from backend.embeddings.projection_config import (
     OPENTSNE_FINAL_EXAGGERATION,
     OPENTSNE_MULTILEVEL_FRACTIONS,
     OPENTSNE_PERPLEXITY_GAMMA,
+    PERPLEXITY_OVERRIDE_MAX,
+    PERPLEXITY_OVERRIDE_MIN,
     PROJECTION_RECIPE_IDS,
     TSNE_EARLY_EXAGGERATION_ITER_HI,
     TSNE_EARLY_EXAGGERATION_ITER_LO,
@@ -35,8 +39,9 @@ from backend.embeddings.projection_config import (
 from backend.services.request_validation import ApiValidationError, one_of, weight_map
 from backend.tuning import FROZEN_FEATURES_BLEND
 
-#: Accepted projection methods. ``umap`` is the legacy alias for ``tsne``.
-_METHODS: tuple[str, ...] = ("tsne", "pca", "umap")
+#: Accepted projection methods. ``umap`` is the legacy alias for the default map
+#: method; ``hierarchical`` is the default, ``tsne`` is the flat opt-in switch.
+_METHODS: tuple[str, ...] = ("hierarchical", "tsne", "pca", "umap")
 
 #: Query param carrying client source weights: ``w=maest_logits:0.45,maest:0.25,…``.
 _WEIGHTS_PARAM = "w"
@@ -52,6 +57,9 @@ _TSNE_N_ITER_PARAM = "tsne_n_iter"
 
 #: Query param overriding the openTSNE early-exaggeration iteration count.
 _TSNE_EARLY_PARAM = "tsne_early_exaggeration_iter"
+
+#: Query param overriding the final-fit perplexity.
+_PERPLEXITY_PARAM = "perplexity"
 
 
 @dataclass(frozen=True)
@@ -85,6 +93,8 @@ class ProjectionParams:
     #: and the fit-cache key, so two iteration budgets never share a fitted embedding.
     tsne_n_iter: int = DEFAULT_RECIPE_TSNE_N_ITER
     tsne_early_exaggeration_iter: int = DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER
+    #: Explicit final-fit perplexity override; ``None`` uses the production rule.
+    perplexity: float | None = None
 
 
 def embedding_projection_query_fingerprint(req: Any) -> str:
@@ -166,6 +176,7 @@ def projection_params_for_lens(
     recipe_id: str | None = None,
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
+    perplexity: float | None = None,
     default_n_iter: int = DEFAULT_RECIPE_TSNE_N_ITER,
     default_early: int = DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER,
 ) -> ProjectionParams:
@@ -183,7 +194,7 @@ def projection_params_for_lens(
         raise ApiValidationError(str(e)) from None
 
     return ProjectionParams(
-        method="tsne",
+        method=DEFAULT_PROJECTION_METHOD,
         tag_names=[],
         explicit_folders=[],
         scale_folders=FROZEN_SCALE_FOLDERS,
@@ -201,6 +212,7 @@ def projection_params_for_lens(
             if tsne_early_exaggeration_iter is not None
             else default_early
         ),
+        perplexity=perplexity,
     )
 
 
@@ -210,6 +222,7 @@ def projection_params_for_recipe(
     genre_full_enabled: bool = False,
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
+    perplexity: float | None = None,
     source_weights: dict[str, float] | None = None,
     for_status: bool = False,
 ) -> ProjectionParams:
@@ -248,6 +261,7 @@ def projection_params_for_recipe(
         recipe_id=rid,
         tsne_n_iter=tsne_n_iter,
         tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
+        perplexity=perplexity,
         default_n_iter=recipe.tsne_n_iter,
         default_early=recipe.tsne_early_exaggeration_iter,
     )
@@ -369,7 +383,14 @@ def projection_settings_payload(
                 f"max({MAIN_TSNE_PERPLEXITY_FLOOR:g}, (n - 1) / 3))"
             ),
             "resolved": None,
-            "note": "depends on the runtime track count; settings never scans",
+            "override": params.perplexity,
+            "default": float(MAIN_TSNE_PERPLEXITY_CAP),
+            "min": float(PERPLEXITY_OVERRIDE_MIN),
+            "max": float(PERPLEXITY_OVERRIDE_MAX),
+            "note": (
+                "explicit override" if params.perplexity is not None
+                else "depends on the runtime track count; settings never scans"
+            ),
         },
         "audio_features": {
             "blend": FROZEN_FEATURES_BLEND,
@@ -406,10 +427,12 @@ def parse_projection_params(
     del default_when_no_method
     raw_method = (req.args.get("method") or "").strip().lower()
     if not raw_method:
-        method = "tsne"
+        method = DEFAULT_PROJECTION_METHOD
     else:
         one_of(raw_method, _METHODS, field="method")
-        method = "tsne" if raw_method == "umap" else raw_method
+        method = (
+            DEFAULT_PROJECTION_METHOD if raw_method == "umap" else raw_method
+        )
 
     raw_dims = (req.args.get("dims") or "2").strip()
     one_of(raw_dims, ("2", "3"), field="dims")
@@ -434,6 +457,7 @@ def parse_projection_params(
         field=_TSNE_EARLY_PARAM,
         lo=TSNE_EARLY_EXAGGERATION_ITER_LO, hi=TSNE_EARLY_EXAGGERATION_ITER_HI,
     )
+    perplexity = _opt_perplexity(req.args.get(_PERPLEXITY_PARAM))
 
     if recipe_id and recipe_id != "default":
         # ``for_status`` (the ``/api/embeddings/status`` capability bootstrap)
@@ -462,6 +486,7 @@ def parse_projection_params(
             genre_full_enabled=genre_full_enabled,
             tsne_n_iter=tsne_n_iter,
             tsne_early_exaggeration_iter=tsne_early,
+            perplexity=perplexity,
             source_weights=source_weights,
             for_status=for_status,
         )
@@ -486,11 +511,28 @@ def parse_projection_params(
             source_weights,
             tsne_n_iter=tsne_n_iter,
             tsne_early_exaggeration_iter=tsne_early,
+            perplexity=perplexity,
         )
 
     if dims != 2:
         params = replace(params, dims=dims)
     return params if method == params.method else replace(params, method=method)
+
+
+def _opt_perplexity(raw: str | None) -> float | None:
+    """Parse optional final perplexity; absent/blank returns ``None``."""
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        raise ApiValidationError("field 'perplexity' must be a number") from None
+    if not math.isfinite(value) or value < PERPLEXITY_OVERRIDE_MIN or value > PERPLEXITY_OVERRIDE_MAX:
+        raise ApiValidationError(
+            f"field 'perplexity' must be between "
+            f"{PERPLEXITY_OVERRIDE_MIN:g} and {PERPLEXITY_OVERRIDE_MAX:g}"
+        )
+    return float(value)
 
 
 def _opt_tsne_int(raw: str | None, *, field: str, lo: int, hi: int) -> int | None:

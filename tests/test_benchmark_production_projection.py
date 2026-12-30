@@ -826,7 +826,7 @@ def test_gallery_writes_paired_2d_3d_on_off(tmp_path):
         "control": "folder_off",
     }
     assert manifest["production"]["recipe"] == "genre_full"
-    assert manifest["production"]["recipe_version"] == b.PROJECTION_RECIPE_VERSION == 15
+    assert manifest["production"]["recipe_version"] == b.PROJECTION_RECIPE_VERSION == 16
     assert manifest["production"]["tsne_n_iter"] == 250
     assert manifest["seed"] == 42
     assert manifest["fit_seed"] == b.FIT_SEED == 42

@@ -794,27 +794,52 @@ context-based local-focus subset layouts distinct from earlier subset cache
 entries; the revision-keyed layout cache still avoids refitting an identical
 subset request.
 
-**Production fit: multilevel sample init.** For 2–5 tracks the projection uses
-PCA directly, padding missing axes with zeros. Larger 2-D fits use Barnes-Hut
-below 5,000 rows per level and FFT from 5,000 (`OPENTSNE_FFT_MIN_ROWS`).
-The openTSNE-only budget in
+**Production fit: hierarchical cluster-tree default.** For 2–5 tracks the
+projection uses PCA directly, padding missing axes with zeros. Larger fits use
+the recursive k-means hierarchy in `embeddings/hierarchical_layout.py`: coarsest
+cluster centroids are laid out, child levels expand around parents with bounded
+seeded jitter (production uses jitter, not the experimental affinity guidance) and
+short openTSNE passes, then a short full-data pass smooths the seams. `_fit_hierarchical`
+finishes with an openTSNE `TSNEEmbedding`, so the existing fit cache and
+`.transform` incremental placement are unchanged. Scope refinement keeps the
+single PCA→t-SNE `local_focus` path. The flat multilevel chain remains available
+as the opt-in `method=tsne` (Advanced → Layout → t-SNE) and is retained below for
+comparison and fallback.
+
+**Optional final perplexity.** `perplexity` (2–100, Advanced → Perplexity slider)
+overrides the final-fit perplexity in both layout modes; omitted/`null` keeps the
+production rule (`min(20, max(5, (n−1)/3))` main, `min(8, max(3, (n−1)/3))` scope).
+It is part of the layout revision and fit-cache suffix, so changing the slider
+refits rather than serving a cached layout. The production recipe version is 16.
+
+**Flat t-SNE opt-in.** Larger 2-D fits use Barnes-Hut below 5,000 rows per level
+and FFT from 5,000 (`OPENTSNE_FFT_MIN_ROWS`). The openTSNE-only budget in
 `projection_config` is `OPENTSNE_N_ITER=250` / `OPENTSNE_EARLY_EXAGGERATION_ITER=150`
-(the Balanced profile), but those are only the *final* full-data fit. `_fit_tsne`
-runs the shared chain in `embeddings/multilevel_tsne.py`: 16 geometrically spaced
-fraction levels from 1/256 to 1/16 of the runtime track count, a fixed **16 normal
+(the Balanced profile), used as the final full-data fit. `_fit_tsne` runs the
+shared chain in `embeddings/multilevel_tsne.py`: 16 geometrically spaced fraction
+levels from 1/256 to 1/16 of the runtime track count, a fixed **16 normal
 iterations across the coarse chain** (one or more per surviving level, early
 exaggeration 100 on the coarsest only), coarse perplexity `30 + 50·(1−t)^4`
 anchored at 1/256, each level expanded from the previous level's coordinates, then
-the full-data fit at 250/150 using the production perplexity rule (`min(20, max(5, (n−1)/3))`, i.e. 20 for
-n ≥ 61 and lower on tiny libraries; scope refinement uses 8/3) and late exaggeration
-`OPENTSNE_FINAL_EXAGGERATION=1.25` on the final fit only. The chain is
+the full-data fit at 250/150 using the production perplexity rule and late
+exaggeration `OPENTSNE_FINAL_EXAGGERATION=1.25` on the final fit only. The chain is
 dimension-agnostic (the same schedule in 3-D, pinned to Barnes-Hut) and
-size-adaptive (fractions resolve against the actual `n`). The
-fallback cuML / mlx-vis / sklearn backends keep their own iteration defaults and are
-untouched. Historical timing measurements under the earlier flat budgets, on this
-machine (7,153 tracks, warm OS cache, single runs): **~3.5 s** at 100/100 (6.0 s at
+size-adaptive (fractions resolve against the actual `n`). The fallback cuML /
+mlx-vis / sklearn backends keep their own iteration defaults and are untouched.
+Historical timing measurements under the earlier flat budgets, on this machine
+(7,153 tracks, warm OS cache, single runs): **~3.5 s** at 100/100 (6.0 s at
 100/250, 12.4 s at 500/250). Those were measured before the multilevel chain
 replaced them, so they are not the current production cost.
+
+**Hierarchical benchmark and switch.** The same hierarchy is exposed in the eval
+gallery (`hierarchy-tree` set) and in `backend/benchmark_hierarchical_layout.py`.
+On the 7,151-track centroid cohort it ran in ~2.4 s vs ~4.1 s for the flat
+multilevel chain with similar recall and slightly lower broad Spearman; on the
+full 15,715-track catalog it ran in ~4.7 s vs ~6.9 s with lower local recall. It
+is now the production default; the flat `method=tsne` switch remains for
+comparison/rollback. See `layout-evaluation.md` → *Hierarchical cluster-tree
+prototype* for both tables, query-neighborhood reports and the remaining
+progressive-viewport trade-offs.
 
 **Full-scope production benchmark (genre_full, all roots).**
 `backend/benchmark_production_projection.py` measured the **15,571-track**

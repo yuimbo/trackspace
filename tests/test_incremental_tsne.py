@@ -448,6 +448,82 @@ def test_budget_override_refits_instead_of_reusing():
     assert pb.tsne_fit_stats()["reuse"] == 1
 
 
+def test_fit_tsne_receives_perplexity_override(monkeypatch):
+    import openTSNE
+
+    calls: list[dict] = []
+
+    class _RecordingTSNE:
+        def __init__(self, **kwargs):
+            calls.append(dict(kwargs))
+
+        def fit(self, x, initialization=None):
+            dims = calls[-1]["n_components"]
+            return np.zeros((len(x), dims), dtype=np.float32)
+
+    monkeypatch.setattr(openTSNE, "TSNE", _RecordingTSNE)
+    pb._fit_tsne(_matrix(120), perplexity=35.0)
+    assert calls[-1]["perplexity"] == pytest.approx(35.0)
+
+
+def test_fit_hierarchical_forwards_perplexity_and_returns_embedding(monkeypatch):
+    from backend.embeddings import hierarchical_layout as hl
+
+    class _MarkerEmbedding:
+        pass
+
+    seen: dict = {}
+    marker = _MarkerEmbedding()
+
+    def _fake(reduced, **kwargs):
+        seen.update(kwargs)
+        return hl.HierarchyLayoutResult(
+            coords=np.zeros((len(reduced), kwargs["dims"]), dtype=np.float32),
+            timings={"tsne_final": 0.1, "total": 0.1},
+            tree=None,
+            embedding=marker,
+        )
+
+    monkeypatch.setattr(hl, "layout_hierarchical", _fake)
+    emb, coords = pb._fit_hierarchical(
+        _matrix(60),
+        tsne_n_iter=250,
+        tsne_early_exaggeration_iter=150,
+        perplexity=35.0,
+    )
+    assert emb is marker
+    assert coords.shape == (60, 2)
+    assert seen["guidance"] is False
+    assert seen["final_perplexity"] == pytest.approx(35.0)
+    assert seen["final_iters"] == (250, 150)
+
+
+def test_hierarchical_layout_mode_is_incremental():
+    mat = _matrix(60)
+    out = pb._project_tsne(
+        mat,
+        paths=_paths(60),
+        config_key="cfg-hier",
+        layout_mode="hierarchical",
+        tsne_n_iter=5,
+        tsne_early_exaggeration_iter=1,
+    )
+    assert out.shape == (60, 2)
+    assert pb.tsne_fit_stats()["fit"] == 1
+    added = _matrix(3, seed=99)
+    extended = pb._project_tsne(
+        np.vstack([mat, added]),
+        paths=_paths(63),
+        config_key="cfg-hier",
+        layout_mode="hierarchical",
+        tsne_n_iter=5,
+        tsne_early_exaggeration_iter=1,
+    )
+    assert extended.shape == (63, 2)
+    assert pb.tsne_fit_stats()["fit"] == 1
+    assert pb.tsne_fit_stats()["transform"] == 1
+
+
 def test_disk_fit_not_written_for_jacobian_fits():
     """The Jacobian's throwaway fits must not touch the persisted blob."""
     store = _FakeFitStore()

@@ -58,8 +58,10 @@ def compute_layout_revision(
     gauge_2d_version: int = GAUGE_VERSION2,
     gauge_3d_version: int = GAUGE_3D_VERSION,
     recipe_id: str | None = None,
+    layout_method: str | None = None,
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
+    perplexity: float | None = None,
     optional_coverage_digest: str | None = None,
     extra_salt: str | None = None,
 ) -> str:
@@ -106,10 +108,14 @@ def compute_layout_revision(
     }
     if recipe_id:
         payload["recipe"] = str(recipe_id)
+    if layout_method:
+        payload["layout_method"] = str(layout_method)
     if tsne_n_iter is not None:
         payload["tsne_n_iter"] = int(tsne_n_iter)
     if tsne_early_exaggeration_iter is not None:
         payload["tsne_early_exaggeration_iter"] = int(tsne_early_exaggeration_iter)
+    if perplexity is not None:
+        payload["perplexity"] = f"{float(perplexity):.6g}"
     if optional_coverage_digest is not None:
         payload["optional_coverage"] = str(optional_coverage_digest)
     if extra_salt is not None:

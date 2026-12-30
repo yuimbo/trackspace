@@ -57,9 +57,11 @@ from backend.jobs import (
     KIND_SUPERVISED,
 )
 from backend.embeddings.projection_config import (
+    DEFAULT_PROJECTION_METHOD,
     GENRE_FULL_LENS,
     PROJECTION_LENS_IDS,
     PROJECTION_LENSES,
+    PROJECTION_MAP_METHODS,
 )
 from backend.services.analysis_pipeline import (
     AnalysisDeps,
@@ -687,6 +689,10 @@ def build_app(
         include_external = bool(opts.get("include_external"))
         n_iter = opts.get("tsne_n_iter")
         early = opts.get("tsne_early_exaggeration_iter")
+        perplexity = opts.get("perplexity")
+        method = opts.get("method")
+        if method not in PROJECTION_MAP_METHODS:
+            method = DEFAULT_PROJECTION_METHOD
 
         if lens_id == GENRE_FULL_LENS.id:
             if not genre_full_enabled:
@@ -696,6 +702,7 @@ def build_app(
                 genre_full_enabled=True,
                 tsne_n_iter=n_iter,
                 tsne_early_exaggeration_iter=early,
+                perplexity=perplexity,
             )
         else:
             lens = next((l for l in PROJECTION_LENSES if l.id == lens_id), None)
@@ -706,9 +713,14 @@ def build_app(
                 lens.weights,
                 tsne_n_iter=n_iter,
                 tsne_early_exaggeration_iter=early,
+                perplexity=perplexity,
             )
+        updates: dict[str, Any] = {}
         if dims != 2:
-            proj = replace(proj, dims=dims)
+            updates["dims"] = dims
+        if proj.method != method:
+            updates["method"] = method
+        proj = replace(proj, **updates)
 
         infos = _prefetch_infos(include_external)
         library_ids = set(_library_root_ids())

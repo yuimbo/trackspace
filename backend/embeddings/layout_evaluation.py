@@ -70,7 +70,7 @@ class Recipe:
     id: str
     label: str
     pca_dim: int
-    method: str  # "pca" | "tsne" | "umap" | "umap_tsne" | "tsne_umap_init" | "tsne_sample_init" | "tsne_multilevel_init"
+    method: str  # "pca" | "tsne" | "umap" | "umap_tsne" | "tsne_umap_init" | "tsne_sample_init" | "tsne_multilevel_init" | "hierarchical"
     tsne_n_iter: int = 500
     tsne_early_exaggeration_iter: int = 250
     #: Perplexity for the t-SNE methods. ``None`` keeps the production scalar
@@ -136,6 +136,15 @@ class Recipe:
     #: Requires a non-``None`` :attr:`tsne_perplexity_gamma`. Omitted from the
     #: identity when ``None``.
     tsne_perplexity_start_fraction: float | None = None
+    #: k-means tree prototype (method ``"hierarchical"``): expansion guidance,
+    #: hierarchy geometry and coarse/level iteration budgets. Omitted from the
+    #: identity when ``None`` so old recipes keep their exact revisions.
+    hierarchy_guidance: bool | None = None
+    hierarchy_top_k: int | None = None
+    hierarchy_branching: int | None = None
+    hierarchy_leaf_size: int | None = None
+    hierarchy_coarse_iters: tuple[int, int] | None = None
+    hierarchy_level_iters: tuple[int, int] | None = None
     #: Output dimensionality. ``None`` = 2 (every pre-existing recipe), so the
     #: optional field never changes an old identity. Only the explicitly
     #: registered 3-D siblings set ``3``; only the multilevel t-SNE method
@@ -1041,6 +1050,40 @@ COMBINATION_3D_RECIPES: tuple[Recipe, ...] = tuple(
     _three_d(recipe) for recipe in COMBINATION_RECIPES
 )
 
+#: Cluster-tree hierarchy prototypes. Unlike the ``hierarchy*`` sets above
+#: (nested random landmark chains), these build a recursive k-means tree and
+#: expand it top-down. The plain 100/100 map is the matched-budget reference.
+HIERARCHY_TREE_RECIPES: tuple[Recipe, ...] = (
+    Recipe(
+        "hierarchy_tree_jitter",
+        "PCA50 → k-means tree (jitter, final 100/100)",
+        pca_dim=50,
+        method="hierarchical",
+        tsne_n_iter=100,
+        tsne_early_exaggeration_iter=100,
+        hierarchy_guidance=False,
+        hierarchy_top_k=32,
+        hierarchy_branching=4,
+        hierarchy_leaf_size=24,
+        hierarchy_coarse_iters=(100, 100),
+        hierarchy_level_iters=(30, 0),
+    ),
+    Recipe(
+        "hierarchy_tree_guided",
+        "PCA50 → k-means tree (affinity-guided, final 100/100)",
+        pca_dim=50,
+        method="hierarchical",
+        tsne_n_iter=100,
+        tsne_early_exaggeration_iter=100,
+        hierarchy_guidance=True,
+        hierarchy_top_k=32,
+        hierarchy_branching=4,
+        hierarchy_leaf_size=24,
+        hierarchy_coarse_iters=(100, 100),
+        hierarchy_level_iters=(30, 0),
+    ),
+)
+
 
 @dataclass(frozen=True)
 class GallerySet:
@@ -1112,6 +1155,10 @@ GALLERY_SETS: dict[str, GallerySet] = {
     "hierarchy-combination": GallerySet(
         "hierarchy-combination",
         (*COMBINATION_RECIPES, *COMBINATION_3D_RECIPES),
+    ),
+    "hierarchy-tree": GallerySet(
+        "hierarchy-tree",
+        (TSNE_EARLY100, *HIERARCHY_TREE_RECIPES),
     ),
     # Externally generated sets: served here, but their artifacts come from the
     # genre-space ``maps --gallery-output`` and production-projection benchmark
@@ -1700,6 +1747,61 @@ def fit_recipe(mat: np.ndarray, recipe: Recipe, *, seed: int, n_jobs: int):
         )
         timings["tsne"] = time.perf_counter() - t0
         timings.update(stage_t)
+    elif recipe.method == "hierarchical":
+        from .hierarchical_layout import (
+            DEFAULT_BRANCHING,
+            DEFAULT_COARSE_ITERS,
+            DEFAULT_LEAF_SIZE,
+            DEFAULT_LEVEL_ITERS,
+            DEFAULT_TOP_K,
+            layout_hierarchical,
+        )
+
+        t0 = time.perf_counter()
+        result = layout_hierarchical(
+            reduced,
+            guidance=(
+                True
+                if recipe.hierarchy_guidance is None
+                else bool(recipe.hierarchy_guidance)
+            ),
+            top_k=(
+                DEFAULT_TOP_K
+                if recipe.hierarchy_top_k is None
+                else int(recipe.hierarchy_top_k)
+            ),
+            branching=(
+                DEFAULT_BRANCHING
+                if recipe.hierarchy_branching is None
+                else int(recipe.hierarchy_branching)
+            ),
+            leaf_size=(
+                DEFAULT_LEAF_SIZE
+                if recipe.hierarchy_leaf_size is None
+                else int(recipe.hierarchy_leaf_size)
+            ),
+            coarse_iters=(
+                DEFAULT_COARSE_ITERS
+                if recipe.hierarchy_coarse_iters is None
+                else recipe.hierarchy_coarse_iters
+            ),
+            level_iters=(
+                DEFAULT_LEVEL_ITERS
+                if recipe.hierarchy_level_iters is None
+                else recipe.hierarchy_level_iters
+            ),
+            final_iters=(
+                int(recipe.tsne_n_iter),
+                int(recipe.tsne_early_exaggeration_iter),
+            ),
+            seed=seed,
+            n_jobs=n_jobs,
+        )
+        coords = result.coords
+        timings["tsne"] = time.perf_counter() - t0
+        timings.update(
+            {k: float(v) for k, v in result.timings.items() if k != "total"}
+        )
     elif recipe.method == "umap":
         t0 = time.perf_counter()
         coords = fit_umap(

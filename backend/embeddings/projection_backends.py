@@ -42,6 +42,8 @@ from .projection_config import (
     OPENTSNE_N_ITER,
     OPENTSNE_PERPLEXITY_GAMMA,
     OPENTSNE_PERPLEXITY_START_FRACTION,
+    PERPLEXITY_OVERRIDE_MAX,
+    PERPLEXITY_OVERRIDE_MIN,
     PROJECTION_RECIPE_VERSION,
     SCOPE_TSNE_PERPLEXITY_CAP,
     SCOPE_TSNE_PERPLEXITY_FLOOR,
@@ -231,23 +233,45 @@ def _perplexity_bounds(local_focus: bool) -> tuple[float, float]:
     return MAIN_TSNE_PERPLEXITY_CAP, MAIN_TSNE_PERPLEXITY_FLOOR
 
 
+def _resolve_perplexity(
+    n: int, *, local_focus: bool = False, override: float | None = None
+) -> float:
+    cap, floor = _perplexity_bounds(local_focus)
+    value = (
+        _tsne_perplexity(n, cap=cap, floor=floor)
+        if override is None
+        else float(override)
+    )
+    return min(value, max(1.0, (float(n) - 1.0) / 3.0 - 1e-6))
+
+
 def _project_tsne_fallback(
-    mat: np.ndarray, dims: int = 2, *, local_focus: bool = False
+    mat: np.ndarray,
+    dims: int = 2,
+    *,
+    local_focus: bool = False,
+    perplexity: float | None = None,
 ) -> np.ndarray:
     # 3-D is openTSNE/sklearn only: cuML and mlx-vis are 2-D-only (and the mlx-vis
     # 3-D path is unverified), so go straight to the sklearn Barnes-Hut fallback.
     if dims == 3:
-        return _sklearn_tsne(mat, n_components=3, local_focus=local_focus)
+        return _sklearn_tsne(
+            mat,
+            n_components=3,
+            local_focus=local_focus,
+            perplexity=perplexity,
+        )
     global _cuml_projection_enabled, _mlx_vis_projection_enabled
     if _use_cuml_projection():
         try:
             from cuml.manifold import TSNE
 
-            cap, floor = _perplexity_bounds(local_focus)
-            perplexity = min(cap, max(floor, (len(mat) - 1) / 3.0))
+            p = _resolve_perplexity(
+                len(mat), local_focus=local_focus, override=perplexity
+            )
             reducer = TSNE(
                 n_components=2,
-                perplexity=float(perplexity),
+                perplexity=float(p),
                 init="pca",
                 random_state=42,
                 method="fft",
@@ -269,11 +293,12 @@ def _project_tsne_fallback(
                 from mlx_vis._tsne.tsne import TSNE
 
                 n = len(mat)
-                pcap, pfloor = _perplexity_bounds(local_focus)
-                perplexity = min(pcap, max(pfloor, (n - 1) / 3.0))
+                p = _resolve_perplexity(
+                    n, local_focus=local_focus, override=perplexity
+                )
                 reducer = TSNE(
                     n_components=2,
-                    perplexity=float(perplexity),
+                    perplexity=float(p),
                     random_state=42,
                     pca_dim=pca_dim,
                     normalize=False,
@@ -288,11 +313,17 @@ def _project_tsne_fallback(
             except Exception as e:
                 log.warning("mlx-vis t-SNE failed; using scikit-learn: %s", e)
                 _mlx_vis_projection_enabled = False
-    return _sklearn_tsne(mat, n_components=2, local_focus=local_focus)
+    return _sklearn_tsne(
+        mat, n_components=2, local_focus=local_focus, perplexity=perplexity
+    )
 
 
 def _sklearn_tsne(
-    mat: np.ndarray, n_components: int, *, local_focus: bool = False
+    mat: np.ndarray,
+    n_components: int,
+    *,
+    local_focus: bool = False,
+    perplexity: float | None = None,
 ) -> np.ndarray:
     """scikit-learn t-SNE after the same PCA pre-reduction as the openTSNE path.
 
@@ -304,11 +335,12 @@ def _sklearn_tsne(
     from sklearn.manifold import TSNE  # lazy — heavy import
     pca_dim = _sklearn_tsne_pca_dim(int(np.asarray(mat).shape[1]))
     reduced = mat if pca_dim is None else _pca_reduce(mat, pca_dim)[0]
-    cap, floor = _perplexity_bounds(local_focus)
-    perplexity = min(cap, max(floor, (len(reduced) - 1) / 3.0))
+    p = _resolve_perplexity(
+        len(reduced), local_focus=local_focus, override=perplexity
+    )
     kwargs: dict = {
         "n_components": n_components,
-        "perplexity": perplexity,
+        "perplexity": p,
         "learning_rate": "auto",
         "init": "pca",
         "random_state": 42,
@@ -477,6 +509,7 @@ def _fit_tsne(
     final_exaggeration: float | None = None,
     on_timings: Callable[[dict[str, float]], None] | None = None,
     local_focus: bool = False,
+    perplexity: float | None = None,
 ) -> tuple[object, np.ndarray]:
     """Multilevel sample-init openTSNE fit; returns the final embedding object.
 
@@ -508,8 +541,6 @@ def _fit_tsne(
         # openTSNE's FFT approximation is 2-D only.
         raise ValueError("3-D t-SNE is Barnes-Hut only")
 
-    perplexity_cap, perplexity_floor = _perplexity_bounds(local_focus)
-
     schedule = resolve_fraction_schedule(
         OPENTSNE_MULTILEVEL_FRACTIONS,
         len(reduced),
@@ -523,20 +554,19 @@ def _fit_tsne(
         subset: np.ndarray,
         n_iter: int,
         early: int,
-        perplexity: float | None,
+        level_perplexity: float | None,
         init: np.ndarray | None,
         *,
         late_exaggeration: float | None = None,
     ) -> object:
+        resolved_perplexity = _resolve_perplexity(
+            len(subset),
+            local_focus=local_focus,
+            override=level_perplexity,
+        )
         kwargs: dict = {
             "n_components": dims,
-            "perplexity": (
-                _tsne_perplexity(
-                    len(subset), cap=perplexity_cap, floor=perplexity_floor
-                )
-                if perplexity is None
-                else float(perplexity)
-            ),
+            "perplexity": resolved_perplexity,
             "random_state": 42,
             "n_jobs": int(n_jobs),
             "verbose": False,
@@ -592,7 +622,7 @@ def _fit_tsne(
             full,
             tsne_n_iter,
             tsne_early_exaggeration_iter,
-            None,
+            perplexity,
             init,
             late_exaggeration=final_exaggeration,
         )
@@ -625,8 +655,79 @@ def _fit_tsne(
     return final, np.asarray(coords, dtype=np.float32)
 
 
+def _fit_hierarchical(
+    reduced: np.ndarray,
+    dims: int = 2,
+    *,
+    tsne_n_iter: int = OPENTSNE_N_ITER,
+    tsne_early_exaggeration_iter: int = OPENTSNE_EARLY_EXAGGERATION_ITER,
+    n_jobs: int = -1,
+    final_exaggeration: float | None = None,
+    on_timings: Callable[[dict[str, float]], None] | None = None,
+    local_focus: bool = False,
+    perplexity: float | None = None,
+) -> tuple[object, np.ndarray]:
+    """Production hierarchical k-means layout (jitter expansion).
+
+    Scope refinement keeps the existing single PCA→t-SNE path; the main map uses
+    the recursive cluster tree and finishes with the same full-data openTSNE
+    embedding type as ``_fit_tsne`` so incremental ``.transform`` placement and
+    fit caching work unchanged.
+    """
+    if local_focus:
+        return _fit_tsne(
+            reduced,
+            dims=dims,
+            tsne_n_iter=tsne_n_iter,
+            tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
+            n_jobs=n_jobs,
+            final_exaggeration=final_exaggeration,
+            on_timings=on_timings,
+            local_focus=True,
+            perplexity=perplexity,
+        )
+    from .hierarchical_layout import layout_hierarchical
+
+    if final_exaggeration is None:
+        final_exaggeration = OPENTSNE_FINAL_EXAGGERATION
+    t0 = time.perf_counter()
+    result = layout_hierarchical(
+        reduced,
+        dims=dims,
+        guidance=False,
+        final_iters=(int(tsne_n_iter), int(tsne_early_exaggeration_iter)),
+        final_exaggeration=final_exaggeration,
+        final_perplexity=perplexity,
+        seed=42,
+        n_jobs=n_jobs,
+    )
+    elapsed = time.perf_counter() - t0
+    if result.embedding is None:
+        # Final incarnation disabled (e.g. an explicit zero budget): fall back
+        # to the existing full-data embedding so incremental placement still works.
+        return _fit_tsne(
+            reduced,
+            dims=dims,
+            tsne_n_iter=tsne_n_iter,
+            tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
+            n_jobs=n_jobs,
+            final_exaggeration=final_exaggeration,
+            on_timings=on_timings,
+            local_focus=False,
+            perplexity=perplexity,
+        )
+    if on_timings is not None:
+        payload = dict(result.timings)
+        payload["fit"] = elapsed
+        on_timings(payload)
+    return result.embedding, np.asarray(result.coords, dtype=np.float32)
+
+
 def _fit_cache_key(
-    config_key: str, dims: int = 2, tsne_key_suffix: str = ""
+    config_key: str,
+    dims: int = 2,
+    tsne_key_suffix: str = "",
+    layout_mode: str = "tsne",
 ) -> str:
     """Namespace the fit cache so a recipe change cannot reuse a stale fit.
 
@@ -641,6 +742,8 @@ def _fit_cache_key(
     key = f"{config_key}|opentsne_recipe={PROJECTION_RECIPE_VERSION}"
     if tsne_key_suffix:
         key += f"|budget={tsne_key_suffix}"
+    if layout_mode != "tsne":
+        key += f"|layout={layout_mode}"
     return key if dims == 2 else f"{key}|dims=3"
 
 
@@ -673,6 +776,8 @@ def _project_tsne_incremental(
     tsne_early_exaggeration_iter: int = OPENTSNE_EARLY_EXAGGERATION_ITER,
     tsne_key_suffix: str = "",
     local_focus: bool = False,
+    layout_mode: str = "tsne",
+    perplexity: float | None = None,
 ) -> np.ndarray:
     """Fit once per vector config, then transform only newly added tracks.
 
@@ -684,7 +789,7 @@ def _project_tsne_incremental(
     openTSNE budget and ``tsne_key_suffix`` namespaces the fit key so two budgets
     never share a fitted embedding.
     """
-    fit_key = _fit_cache_key(config_key, dims, tsne_key_suffix)
+    fit_key = _fit_cache_key(config_key, dims, tsne_key_suffix, layout_mode)
     fit = _fit_cache_get(fit_key)
     if fit is None and cache_fit:
         fit = _load_persisted_fit(feature_cache, fit_key)
@@ -714,13 +819,24 @@ def _project_tsne_incremental(
             return coords
 
     reduced, pca = _pca_reduce(mat, _opentsne_pca_dim(mat.shape[1]))
-    embedding, coords = _fit_tsne(
-        reduced,
-        dims=dims,
-        tsne_n_iter=tsne_n_iter,
-        tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
-        local_focus=local_focus,
-    )
+    if layout_mode == "hierarchical":
+        embedding, coords = _fit_hierarchical(
+            reduced,
+            dims=dims,
+            tsne_n_iter=tsne_n_iter,
+            tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
+            local_focus=local_focus,
+            perplexity=perplexity,
+        )
+    else:
+        embedding, coords = _fit_tsne(
+            reduced,
+            dims=dims,
+            tsne_n_iter=tsne_n_iter,
+            tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
+            local_focus=local_focus,
+            perplexity=perplexity,
+        )
     if cache_fit:
         fit = _TsneFit(list(paths), coords, pca, embedding)
         _fit_cache_put(fit_key, fit)
@@ -741,6 +857,8 @@ def _project_tsne(
     tsne_early_exaggeration_iter: int = OPENTSNE_EARLY_EXAGGERATION_ITER,
     tsne_key_suffix: str = "",
     local_focus: bool = False,
+    layout_mode: str = "tsne",
+    perplexity: float | None = None,
 ) -> np.ndarray:
     # Tiny sets cannot support a useful neighbourhood. Keep the preview's
     # alignment cache independent of these one-off projections.
@@ -761,7 +879,14 @@ def _project_tsne(
                     tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
                     tsne_key_suffix=tsne_key_suffix,
                     local_focus=local_focus,
+                    layout_mode=layout_mode,
+                    perplexity=perplexity,
                 )
             except Exception as e:
                 log.warning("openTSNE failed; using fitted-backend chain: %s", e)
-    return _project_tsne_fallback(mat, dims=dims, local_focus=local_focus)
+    return _project_tsne_fallback(
+        mat,
+        dims=dims,
+        local_focus=local_focus,
+        perplexity=perplexity,
+    )

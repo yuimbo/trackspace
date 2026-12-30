@@ -14,6 +14,7 @@ backend/
   factory.py              create_app() + blueprint registration
   trackspace_state.py     TrackspaceState: caches, roots, queue, workers, clusters
   precompute_layout_evaluation.py  CLI: offline eval maps (read-only over caches)
+  benchmark_hierarchical_layout.py  hierarchical-vs-flat/landmark benchmark + HTML report
   routes/                 one blueprint per surface (embeddings, jobs, library, folders, tags, search, similar, describe, structure, supervised, imprint, layout_evaluation, static_audio)
   tags.py                 ID3 tag read/write via mutagen
   cache.py                TrackCache (path+mtime → metadata, LRU + SQLite)
@@ -36,6 +37,7 @@ backend/
     supervised.py         folder-supervised 128-D projection head (weak supervision)
     layout_evaluation.py  precomputed eval maps + manifest (read-only over caches)
     multilevel_tsne.py    reusable multilevel t-SNE core: expansion, level loop, fraction schedule
+    hierarchical_layout.py recursive k-means cluster-tree layout (production default)
     rhythm_features.py    14-D rhythm/DSP descriptors
     clap.py               CLAP audio + text encoder
     clap_describe.py      zero-shot phrase bank + contrastive semantic coordinates
@@ -94,7 +96,7 @@ data/                     SQLite caches (gitignored, created at runtime)
 | Projection backends | `backend/embeddings/projection_backends.py` | 527 | PCA + cuML/mlx-vis/sklearn t-SNE |
 | Feature cache | `backend/embeddings/feature_cache.py` | 883 | One generic `_SOURCES` registry + fan-out journal + origin memory |
 | Clustering | `backend/embeddings/clustering.py` | 578 | |
-| Layout fidelity (bench) | `backend/embeddings/layout_fidelity.py` | 61 | Neighbourhood recall; imported only by tests, not production |
+| Layout fidelity (bench) | `backend/embeddings/layout_fidelity.py` | 61+ | Neighbourhood + boundary recall; imported only by benchmarks/tests, not production |
 | Layout evaluation | `backend/embeddings/layout_evaluation.py` | — | Eval recipes + fitting + manifest/artifact IO (read-only) |
 | Frontend orchestration | `frontend/src/controller.ts` | 1231 | Wiring, data loading, tag-write queue, preview, keyboard |
 | Analysis coordinator | `frontend/src/coordinators/analysis-coordinator.ts` | 1108 | Queue SSE + cluster panel + source weights |
@@ -361,22 +363,25 @@ fan-out's pre-move relative folder survives the move journal being pruned.
   projection query (cached, sequence-guarded, eval-inert) and `AnalysisCoordinator`
   renders the fixed/absent influences and processing readouts in the View options
   panel.
-- **The production projection is one multilevel sample-init t-SNE chain for every
-  lens.** `embeddings/projection_backends._fit_tsne` delegates to
-  `embeddings/multilevel_tsne.py`; the fraction span, coarse budget, gamma
-  schedule, final-fit budget, late exaggeration and production perplexity rule are
-  single-sourced in `audio_pipeline.md` → *Projection methods*. The schedule
-  depends only on `n` and the output dimensionality, so 2-D and 3-D (and the
-  `default` and `genre_full` recipes) share it; the recipe selects the
-  sources/weights, not the optimiser. Production folder weighting is the
-  centroid-only semantic basis (`audio_pipeline.md` → *Semantic weighting*), and
-  data-driven folder directions apply without CLAP when the recipe has no CLAP
-  column and no tags. Non-`features` source blocks pass through the frozen
-  reference-calibrated transform in `embeddings/source_normalization.py` (mean
-  direction + dispersion scale cached in `feature_cache` metadata) so slider
-  weights are comparable across sources without per-request drift. The fit is
-  cached and persisted under `PROJECTION_RECIPE_VERSION` (14), so a cold fit is
-  paid once and later library additions are placed with `TSNEEmbedding.transform`.
+- **The production projection defaults to the hierarchical cluster-tree layout
+  for every lens.** `embeddings/projection_backends._fit_hierarchical` delegates to
+  `embeddings/hierarchical_layout.py` and keeps the final openTSNE embedding for
+  incremental placement; `method=tsne` selects the flat multilevel chain in
+  `embeddings/multilevel_tsne.py` as an opt-in switch. Both modes take the same
+  iteration budget and optional final-perplexity override; the trade-off and
+  production perplexity rule are single-sourced in `audio_pipeline.md` →
+  *Projection methods*. The schedule depends only on `n` and the output
+  dimensionality, so 2-D and 3-D (and the `default` and `genre_full` recipes)
+  share it; the recipe selects the sources/weights, not the optimiser. Production
+  folder weighting is the centroid-only semantic basis (`audio_pipeline.md` →
+  *Semantic weighting*), and data-driven folder directions apply without CLAP
+  when the recipe has no CLAP column and no tags. Non-`features` source blocks
+  pass through the frozen reference-calibrated transform in
+  `embeddings/source_normalization.py` (mean direction + dispersion scale cached
+  in `feature_cache` metadata) so slider weights are comparable across sources
+  without per-request drift. The fit is cached and persisted under
+  `PROJECTION_RECIPE_VERSION` (16), so a cold fit is paid once and later library
+  additions are placed with `TSNEEmbedding.transform`.
 - **The projection request selects a canonical recipe and an openTSNE budget.**
   `POST /api/embeddings/projection` with `{"paths": [...]}` fits a fresh 2-D
   PCA→t-SNE on exactly that subset (scope refinement): it filters the library infos to

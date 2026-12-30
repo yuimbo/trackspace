@@ -44,9 +44,11 @@ from .projection_backends import (
     reset_projection_backend_cache,
 )
 from .projection_config import (
+    DEFAULT_PROJECTION_METHOD,
     FROZEN_FOLDER_BASIS_MODE,
     FROZEN_FOLDER_BOOST,
     FROZEN_FOLDER_DEPTH_BOOST,
+    PROJECTION_MAP_METHODS,
     recipe_for,
     tsne_iteration_suffix,
 )
@@ -1173,7 +1175,7 @@ def compute_projection(
     track_infos: list[dict],
     feature_cache,
     version: int = EMBEDDING_VERSION,
-    method: str = "tsne",
+    method: str = DEFAULT_PROJECTION_METHOD,
     context_tags: list[str] | None = None,
     context_folders: list[str] | None = None,
     scale_folders: bool = False,
@@ -1192,12 +1194,20 @@ def compute_projection(
     recipe_id: str | None = None,
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
+    perplexity: float | None = None,
     gauge_scope: str | None = None,
     fit_key_suffix: str | None = None,
     semantic_context_infos: list[dict] | None = None,
     local_focus: bool = False,
 ) -> list[dict] | tuple[list[dict], dict[str, np.ndarray]]:
-    if layout_revision and method == "tsne":
+    if method != "pca" and method not in PROJECTION_MAP_METHODS:
+        log.debug(
+            "unknown projection method %r; using %s",
+            method,
+            DEFAULT_PROJECTION_METHOD,
+        )
+        method = DEFAULT_PROJECTION_METHOD
+    if layout_revision and method in PROJECTION_MAP_METHODS:
         hit = revision_layout_cached(
             layout_revision,
             feature_cache,
@@ -1205,7 +1215,7 @@ def compute_projection(
             dims=dims,
         )
         if hit is not None and not with_jacobian:
-            log.debug("projection: revision cache hit (tsne)")
+            log.debug("projection: revision cache hit (%s)", method)
             return hit
 
     weights0 = dict(source_weights or {})
@@ -1220,7 +1230,9 @@ def compute_projection(
         if tsne_early_exaggeration_iter is not None
         else _recipe.tsne_early_exaggeration_iter
     )
-    tsne_suffix = tsne_iteration_suffix(eff_n_iter, eff_early, _recipe)
+    tsne_suffix = tsne_iteration_suffix(
+        eff_n_iter, eff_early, _recipe, perplexity
+    )
 
     # The 3-D gauge pins the head-on (x,y) of a 3-D layout to this lens's own
     # 2-D layout (see `lens_gauge`); build the reference arrays once, not per
@@ -1293,11 +1305,9 @@ def compute_projection(
         if method == "pca":
             coords = _project_pca(inp.mat_proj, inp.paths, dims=dims)
         else:
-            if method != "tsne":
-                log.debug("unknown projection method %r; using t-SNE", method)
             # The fit cache keys on the vector config (not the track set), so an
-            # openTSNE embedding fitted for the same sources/mask/weighting is
-            # reused and only newly added tracks are transformed into it.
+            # embedding fitted for the same sources/mask/weighting is reused and
+            # only newly added tracks are transformed into it.
             coords = _project_tsne(
                 inp.mat_proj,
                 paths=inp.paths,
@@ -1309,6 +1319,8 @@ def compute_projection(
                 tsne_early_exaggeration_iter=eff_early,
                 tsne_key_suffix=tsne_suffix,
                 local_focus=local_focus,
+                layout_mode=method,
+                perplexity=perplexity,
             )
 
         # Normalise per axis *before* gauging a 2-D layout so the orientation fit
@@ -1367,7 +1379,7 @@ def compute_projection(
         on_progress("layout", 0, 0)
     result, _normed, _spans = _project_at(weights0)
 
-    if layout_revision and method == "tsne":
+    if layout_revision and method in PROJECTION_MAP_METHODS:
         _tier_cache_put(
             _revision_layout_cache, layout_revision, result, _REVISION_LAYOUT_CACHE_MAX,
         )

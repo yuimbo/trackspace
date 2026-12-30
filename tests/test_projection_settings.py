@@ -116,6 +116,32 @@ def test_genre_settings_show_zero_non_genre_weights_and_folder_basis():
     ]
 
 
+def test_default_method_is_hierarchical_and_perplexity_override_is_described():
+    payload = _client().get("/api/embeddings/projection-settings").get_json()
+    assert payload["method"] == "hierarchical"
+    fp = payload["final_perplexity"]
+    assert fp["override"] is None
+    assert fp["default"] == 20.0
+    assert (fp["min"], fp["max"]) == (2.0, 100.0)
+
+    switched = _client().get(
+        "/api/embeddings/projection-settings?method=tsne&perplexity=35"
+    ).get_json()
+    assert switched["method"] == "tsne"
+    assert switched["final_perplexity"]["override"] == 35.0
+    assert switched["final_perplexity"]["note"] == "explicit override"
+
+    for query in (
+        "?perplexity=1",
+        "?perplexity=101",
+        "?perplexity=nan",
+        "?perplexity=abc",
+    ):
+        assert _client().get(
+            "/api/embeddings/projection-settings" + query
+        ).status_code == 400
+
+
 def test_default_budget_and_weight_override_are_effective_without_track_reads():
     payload = _client().get(
         "/api/embeddings/projection-settings"

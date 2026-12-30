@@ -87,6 +87,8 @@ class _FakeEmbeddings:
             "fit_key_suffix": _k.get("fit_key_suffix"),
             "local_focus": bool(_k.get("local_focus")),
             "with_jacobian": bool(_k.get("with_jacobian")),
+            "method": _k.get("method"),
+            "perplexity": _k.get("perplexity"),
         })
         if self.fail_on_dims2 and dims == 2:
             raise RuntimeError("reference projection failed")
@@ -453,6 +455,22 @@ def test_projection_fit_scope_rejects_unknown_value(client):
     assert r.get_json()["error"]
 
 
+def test_projection_defaults_to_hierarchical_and_switches_to_tsne_with_perplexity(
+    client, fake_embeddings
+):
+    assert client.get("/api/embeddings/projection").status_code == 200
+    assert fake_embeddings.calls[-1]["method"] == "hierarchical"
+    assert fake_embeddings.calls[-1]["perplexity"] is None
+    r = client.get("/api/embeddings/projection?method=tsne&perplexity=35")
+    assert r.status_code == 200
+    assert fake_embeddings.calls[-1]["method"] == "tsne"
+    assert fake_embeddings.calls[-1]["perplexity"] == pytest.approx(35.0)
+    for query in ("?perplexity=1", "?perplexity=101", "?method=bogus"):
+        assert client.get(
+            "/api/embeddings/projection" + query
+        ).status_code == 400
+
+
 def test_projection_post_subset_refines_isolated_fit(
     client, fake_embeddings
 ):
@@ -597,6 +615,8 @@ def test_full_projection_request_triggers_other_view_prefetch(
     assert seen and seen[-1]["dims"] == 2
     assert seen[-1]["fit_scope"] == "library"
     assert seen[-1]["include_external"] is False
+    assert seen[-1]["method"] == "hierarchical"
+    assert seen[-1]["perplexity"] is None
     # PCA previews are transient and must not kick off a full prefetch sweep.
     before = len(seen)
     r = client.get("/api/embeddings/projection?folder=&recursive=1&method=pca")
