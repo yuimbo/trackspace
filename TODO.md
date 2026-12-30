@@ -124,6 +124,29 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
 - [ ] **Per-source lens readiness hint.** A lens whose source is disabled on the
   server (e.g. `--no-clap`) shows an empty map rather than an explanatory note.
   Files: `frontend/src/coordinators/embedding-coordinator.ts` (`ensureAndProject`).
+- [ ] **Mood lens loading/error state.** `/api/lenses/mood` returns 503 while CLAP is
+  loading or disabled; `_applyDeterministic` currently treats that as an empty map
+  and marks embeddings ready until the user revisits the lens. Keep the lens on a
+  visible wait/error state, poll model readiness or retry, and do not settle a
+  failed fixed-position fetch as ready. Files:
+  `frontend/src/coordinators/embedding-coordinator.ts` (`_fixedMap` /
+  `_applyDeterministic`), `backend/routes/api_embeddings.py` (`api_mood`).
+- [ ] **Layer-specific MERT musical sources.** The corrected-layer experiment
+  (`musical-lenses.md`, `backend/experiments/musical_lenses.py`) shows L4 is
+  distinctly better for Harmony (22.5 vs 2.3 for L19), L23/L14 are marginally
+  better for Mood, L1 is best for the spectral Timbre proxy, and L19 is already
+  near-best for Rhythm. Production stores only `mert_l19`; if an additional layer
+  is added, store/version it (e.g. L4 for Harmony/Timbre), map it through
+  `MUSICAL_PROJECTIONS`, and validate with listening tests before changing a
+  default. Files: `backend/embeddings/mert.py`,
+  `backend/embeddings/feature_cache.py`, `backend/embeddings/projection_config.py`,
+  `audio_pipeline.md`.
+- [ ] **Mood axes after a semantic-model swap.** `mood.py` reuses the calibrated
+  CLAP `AXES` means/stds and is non-orthogonal (axis correlation ~0.66 on the
+  corrected cohort). If the semantic source changes (or a better mood calibration
+  is desired), recalibrate the contrasts and version the mood lens; do not mix
+  coordinates calibrated on two models. Files: `backend/embeddings/mood.py`,
+  `backend/embeddings/clap_describe.py`.
 - [ ] **Prefetch scope — view-driven warming done; presets remain on demand.** A full
   projection request now warms every other built-in lens for the same view options
   (2-D/3-D, fit scope, external flag, iteration budget), see
@@ -318,13 +341,14 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
 - [ ] **Structure preview follow-up.** `_fetchStructure` (`controller.ts`) fetches one
       path per hover — a batched request for the visible tracks would cut the
       round-trips.
-- [ ] **Shared lens registry.** `frontend/src/lib/lenses.ts` (`BUILTIN_LENSES`) and
-      `backend/embeddings/projection_config.py` (`PROJECTION_LENSES`) mirror the
-      projection lens ids and source sets, and `tests/test_layout_prefetch.py` pins
-      the ids by hand with a "keep in sync" comment. The cluster weights and the
-      feature geometry are now shared JSON (`frontend/src/lib/cluster-weights.json`,
-      `feature-geometry.json`); do the same for the lens registry, or have the
-      backend test parse `lenses.ts`. Files: `backend/embeddings/projection_config.py`,
+- [ ] **Shared lens registry.** Musical lens sources are now backend-owned
+      (`MUSICAL_PROJECTIONS` in `backend/embeddings/projection_config.py`), but the
+      frontend `BUILTIN_LENSES` list/order and the legacy combined/MAEST/Folder-head
+      specs are still mirrored, and `tests/test_layout_prefetch.py` pins ids by hand
+      with a "keep in sync" comment. The cluster weights and the feature geometry are
+      shared JSON (`frontend/src/lib/cluster-weights.json`, `feature-geometry.json`);
+      do the same for the remaining registry, or have the backend test parse
+      `lenses.ts`. Files: `backend/embeddings/projection_config.py`,
       `frontend/src/lib/lenses.ts`, `tests/test_layout_prefetch.py`.
 - [ ] **CSS base classes.** `trackspace.css` repeats a glass popover shell (~6
       surfaces), a modal backdrop/card (~5), a progress bar (~7), a slider knob (2),

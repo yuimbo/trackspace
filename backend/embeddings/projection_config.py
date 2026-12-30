@@ -297,14 +297,20 @@ class ProjectionLens:
     weights: dict[str, float] | None
 
 
+# Stable musical names map to the same specs used by prefetch. Keep durable
+# job ids separate so already queued jobs and legacy source requests still work.
+MUSICAL_PROJECTIONS = {
+    "timbre": ProjectionLens("clap", ("clap",), single_lens_weights(("clap",))),
+    "rhythm": ProjectionLens("rhythm", ("rhythm",), single_lens_weights(("rhythm",))),
+}
+
 #: Projection lenses the layout-prefetch job warms, in E-cycle order.
 #: Must stay in step with ``frontend/src/lib/lenses.ts`` — the id, sources and
 #: weights are what decide whether a prefetched layout is the one the client asks for.
 PROJECTION_LENSES: tuple[ProjectionLens, ...] = (
     ProjectionLens("combined", FROZEN_SOURCES, None),
     ProjectionLens("maest", ("maest_logits", "maest"), single_lens_weights(("maest_logits", "maest"))),
-    ProjectionLens("clap", ("clap",), single_lens_weights(("clap",))),
-    ProjectionLens("rhythm", ("rhythm",), single_lens_weights(("rhythm",))),
+    *MUSICAL_PROJECTIONS.values(),
     ProjectionLens("supervised", ("supervised",), single_lens_weights(("supervised",))),
 )
 

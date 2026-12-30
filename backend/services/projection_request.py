@@ -20,6 +20,7 @@ from backend.embeddings.projection_config import (
     GENRE_FULL_SOURCES,
     MAIN_TSNE_PERPLEXITY_CAP,
     MAIN_TSNE_PERPLEXITY_FLOOR,
+    MUSICAL_PROJECTIONS,
     OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
     OPENTSNE_COARSE_ITERATION_BUDGET,
     OPENTSNE_FINAL_EXAGGERATION,
@@ -459,7 +460,17 @@ def parse_projection_params(
     )
     perplexity = _opt_perplexity(req.args.get(_PERPLEXITY_PARAM))
 
-    if recipe_id and recipe_id != "default":
+    musical = (req.args.get("lens") or "").strip().lower()
+    if musical:
+        one_of(musical, tuple(MUSICAL_PROJECTIONS), field="lens")
+        if recipe_id or req.args.get(_SOURCES_PARAM) or req.args.get(_WEIGHTS_PARAM):
+            raise ApiValidationError("lens cannot be combined with recipe, sources or w")
+        lens = MUSICAL_PROJECTIONS[musical]
+        params = projection_params_for_lens(
+            lens.sources, lens.weights, tsne_n_iter=tsne_n_iter,
+            tsne_early_exaggeration_iter=tsne_early, perplexity=perplexity,
+        )
+    elif recipe_id and recipe_id != "default":
         # ``for_status`` (the ``/api/embeddings/status`` capability bootstrap)
         # tolerates a disabled genre_full so the client can still learn
         # ``genre_full_enabled`` (its absence in the payload) and reconcile away

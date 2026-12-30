@@ -1133,7 +1133,7 @@ describe("CanvasView sphere scope", () => {
     const scopeCall = spy.mock.calls.find((call) => {
       const tabs = call[0] as readonly { id: string }[];
       return (
-        tabs.some((t) => t.id === "camelot") &&
+        tabs.some((t) => t.id === "harmony") &&
         !tabs.some((t) => t.id === "tags")
       );
     });
@@ -2575,7 +2575,7 @@ describe("CanvasView loading indicators", () => {
     m.layoutProgress = { phase: "layout", done: 0, total: 0 };
     cv.draw();
     expect(texts.some((t) => t.includes("MAEST embeddings"))).toBe(true);
-    expect(texts.some((t) => t.includes("Loading CLAP timbre"))).toBe(true);
+    expect(texts.some((t) => t.includes("Loading Timbre"))).toBe(true);
   });
 
   it("draws a rotating throbber while the layout is in flight", () => {

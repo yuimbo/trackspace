@@ -22,7 +22,7 @@
 // coordinator is unit-testable without the DOM-heavy component classes.
 
 import { Model, type Billboard, type MapPos, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents } from "../model";
-import { type Lens, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, lensWaitSources, lensWeights } from "../lib/lenses";
+import { type Lens, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, musicalLensId, lensWaitSources, lensWeights } from "../lib/lenses";
 import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
 import { api, postJSON } from "../lib/api";
@@ -303,6 +303,7 @@ export class EmbeddingCoordinator {
   private _toggleTarget: 0 | 1 | null = null;
   /** Monotonic request id; a slow projection must not overwrite a newer one. */
   private _projectionSeq = latestSeq();
+  private _fixedMaps = new Map<string, Promise<Map<string, MapPos>>>();
   /** Monotonic request id for scope recomputes (lens switch / resize). */
   private _scopeSeq = latestSeq();
   /** Id of the active `scope` modifier chip, or null when no scope is open. */
@@ -499,6 +500,7 @@ export class EmbeddingCoordinator {
    */
   invalidateLayoutCache(): void {
     this._layoutCache.clear();
+    this._fixedMaps.clear();
     this.invalidateWeightJacobian();
   }
 
@@ -1033,7 +1035,7 @@ export class EmbeddingCoordinator {
     const lens = m.lens();
     if (lens.kind === "tags") return;
     if (lens.kind === "deterministic") {
-      this._applyDeterministic(lens);
+      await this._applyDeterministic(lens);
       return;
     }
     try {
@@ -1045,9 +1047,11 @@ export class EmbeddingCoordinator {
         embedding_version?: number;
         layout_revision?: string;
         genre_full_enabled?: boolean;
+        required_sources?: string[];
         sources?: CoverageSource[];
       }>(`/api/embeddings/status?${this._projectionQueryString()}`);
 
+      if (m.lens() !== lens) return;
       // Learn the server's genre_full gate from status so the genre_full lens
       // (and its coverage rows) only surface when the server enabled it. A
       // status request with ``recipe=genre_full`` is tolerated by the backend on
@@ -1083,7 +1087,7 @@ export class EmbeddingCoordinator {
       // Only a lens that needs MAEST waits on the MAEST model: a CLAP/rhythm
       // lens must still render on a server where MAEST is loading or disabled —
       // blocking on it left the canvas stuck on "loading models…" forever.
-      const waitSources = lensWaitSources(lens);
+      const waitSources = status.required_sources ?? lensWaitSources(lens);
       const needsMaest = waitSources.some(
         (s) => s === "maest" || s === "maest_logits",
       );
@@ -1184,10 +1188,39 @@ export class EmbeddingCoordinator {
     return out;
   }
 
-  /** Deterministic lens: positions are a pure function of cached features. */
-  private _applyDeterministic(lens: Lens): void {
+  /** A full map and any scopes share one fixed coordinate system per library. */
+  private _fixedMap(url: string): Promise<Map<string, MapPos>> {
+    const cached = this._fixedMaps.get(url);
+    if (cached) return cached;
+    const pending = api<{ positions: ProjectionPos[] }>(url)
+      .then(({ positions }) => toPositionMap(positions))
+      .catch(() => {
+        if (this._fixedMaps.get(url) === pending) this._fixedMaps.delete(url);
+        return new Map<string, MapPos>(); // api has surfaced the error
+      });
+    this._fixedMaps.set(url, pending);
+    return pending;
+  }
+
+  private async _applyDeterministic(lens: Lens): Promise<void> {
     const m = this.deps.model;
-    const positions = new Map<string, { x: number; y: number }>();
+    const seq = this._projectionSeq.next();
+    this._projectionFetchPending = false;
+    if (lens.positionsUrl) {
+      m.projectionPending = true;
+      m.pendingProjectionQuery = lens.positionsUrl;
+      m.projectionStartedAt = Date.now();
+      this.deps.canvas.scheduleDraw();
+    } else {
+      // This lens needs no fetch; make sure a previous lens's pending pill
+      // cannot stay stuck after its sequence was superseded.
+      this._settleProjection(seq);
+    }
+    const positions = lens.positionsUrl
+      ? await this._fixedMap(lens.positionsUrl)
+      : new Map<string, MapPos>();
+    if (!this._projectionSeq.isCurrent(seq) || m.lens() !== lens) return;
+    this._settleProjection(seq);
     if (lens.compute) {
       for (const t of m.allTracks) {
         const p = lens.compute(t);
@@ -1274,7 +1307,7 @@ export class EmbeddingCoordinator {
       if (
         data.done >= 2 &&
         (this._embedBatchCount >= interval || data.done === data.total) &&
-        m.viewMode === "embeddings" &&
+        m.lens().kind === "projection" &&
         m.embeddingPositions.size === 0 &&
         !this._projectionFetchPending
       ) {
@@ -1291,8 +1324,10 @@ export class EmbeddingCoordinator {
       toast("Embeddings ready", "ok");
       this.deps.status.update(m);
       this.deps.canvas.scheduleDraw();
-      if (m.viewMode === "embeddings") {
+      if (m.lens().kind === "projection") {
         void this._fetchProjection();
+      } else if (m.lens().kind === "deterministic") {
+        void this._applyDeterministic(m.lens());
       }
     });
 
@@ -1334,12 +1369,12 @@ export class EmbeddingCoordinator {
       lens.id === GENRE_FULL_LENS.id ? "&recipe=genre_full" : "";
     // A per-source lens projects only its own blocks; the combined lens omits the
     // param so its default query key stays stable.
-    const src =
+    const src = lens.musical ? `&lens=${lens.id}` :
       !recipe && lens.sources ? `&sources=${lens.sources.join(",")}` : "";
     // Only append weights when they differ from the defaults: the default query
     // key must stay stable so existing cached layouts remain valid.
     const w = lensWeights(lens, m.clusterWeights);
-    const wq = recipe
+    const wq = lens.musical ? "" : recipe
       ? !_genreWeightsAreDefault(m.genreWeights)
         ? `&w=${_encodeGenreWeights(m.genreWeights)}`
         : ""
@@ -1763,6 +1798,7 @@ export class EmbeddingCoordinator {
   async switchToLens(target: string): Promise<void> {
     const m = this.deps.model;
     if (this._evalInert) return;
+    target = musicalLensId(target);
     if (m.lensId === target) return;
     // A scope re-lays out its tracks over the *outer* lens; switching that lens
     // would leave the scope's positions describing a space that is no longer shown.
@@ -1792,9 +1828,11 @@ export class EmbeddingCoordinator {
     this.syncLensChrome();
 
     if (lens.kind === "tags") {
+      this._projectionFetchPending = false;
+      this._settleProjection(this._projectionSeq.next());
       this._animateToTags();
     } else if (lens.kind === "deterministic") {
-      this._applyDeterministic(lens);
+      await this._applyDeterministic(lens);
     } else if (m.embeddingPositions.size === 0) {
       // First entry into map space: fetch the layout (may trigger analysis).
       await this.ensureAndProject();
@@ -1822,7 +1860,7 @@ export class EmbeddingCoordinator {
     // Source weights only re-weight the combined lens; a per-source lens fixes
     // them, so hide the editable editor where it would do nothing. The read-only
     // influences list below still shows every source and why it is fixed.
-    const editableCombined = lens.kind === "projection" && !lens.sources;
+    const editableCombined = lens.kind === "projection" && !lens.musical && !lens.sources;
     const fold = document.getElementById("cluster-weights-fold");
     if (fold) fold.classList.toggle("hidden", !editableCombined);
     // The genre map weight preview lives in view-options, shown only for the
@@ -1905,6 +1943,7 @@ export class EmbeddingCoordinator {
     } else {
       this._scopeSelectionRestore = null;
     }
+    lensId = musicalLensId(lensId);
     const active = this._expandScopeForOpen({ ...scope, lensId });
     const lens = getLens(lensId);
     const seq = this._scopeSeq.next();
@@ -1993,6 +2032,7 @@ export class EmbeddingCoordinator {
     if (this._evalInert) return;
     const m = this.deps.model;
     const scope = m.scope;
+    lensId = musicalLensId(lensId);
     if (!scope || scope.lensId === lensId) return;
     this._clearScopeTimers();
     this._scopeRawCache = null;
@@ -2331,7 +2371,9 @@ export class EmbeddingCoordinator {
           }
         }
       } else {
-        const all = await this._fetchLensPositions(lens);
+        const all = lens.positionsUrl
+          ? await this._fixedMap(lens.positionsUrl)
+          : await this._fetchLensPositions(lens);
         for (const t of inScope) {
           const p = all.get(t.path);
           if (p) raw.set(t.path, p);

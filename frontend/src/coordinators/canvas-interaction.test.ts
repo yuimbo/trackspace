@@ -729,7 +729,7 @@ describe("CanvasInteractionController gesture state", () => {
     document.dispatchEvent(
       new KeyboardEvent("keyup", { code: "KeyX", bubbles: true }),
     );
-    expect(deps.setScopeLens).toHaveBeenCalledWith("clap");
+    expect(deps.setScopeLens).toHaveBeenCalledWith("timbre");
   });
 
   it("cycles the scope lens backward on Shift+X near the scope", () => {

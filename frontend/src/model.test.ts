@@ -288,12 +288,16 @@ describe("Model lens", () => {
     expect(m.lensId).toBe("tags");
   });
 
-  it("preserves saved camelot and the distinct clap/rhythm lenses", () => {
-    for (const id of ["camelot", "clap", "rhythm"]) {
-      localStorage.setItem("trackspace", JSON.stringify({ lensId: id }));
+  it("migrates saved musical lenses, presets and scopes together", () => {
+    for (const [id, current] of Object.entries({ camelot: "harmony", clap: "timbre", rhythm: "rhythm", mood: "mood" })) {
+      localStorage.setItem("trackspace", JSON.stringify({
+        lensId: id, scopeLensId: id, lensPresets: [{ id: "p", name: "Saved", baseLens: id }],
+      }));
       const m = new Model();
       m.loadLS();
-      expect(m.lensId).toBe(id);
+      expect(m.lensId).toBe(current);
+      expect(m.scopeLensId).toBe(current);
+      expect(m.lensPresets[0].baseLens).toBe(current);
     }
   });
 
@@ -330,7 +334,7 @@ describe("Model lens", () => {
     m2.loadLS();
     expect(m2.lensId).toBe(p.id);
     expect(m2.lensPresets.map((x) => x.name)).toEqual(["My view"]);
-    expect(m2.lensPresets[0].baseLens).toBe("clap");
+    expect(m2.lensPresets[0].baseLens).toBe("timbre");
   });
 
   it("persists the colour mode and migrates the legacy cluster flag", () => {

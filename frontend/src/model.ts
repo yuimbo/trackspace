@@ -5,6 +5,7 @@ import {
   defaultMapLensId,
   getLens,
   legacyToGenreLensId,
+  musicalLensId,
   nextLensId,
   prevLensId,
   stepColorMode,
@@ -712,7 +713,7 @@ export class Model extends EventBus {
   }
 
   set lensId(id: string) {
-    this._lensId = id;
+    this._lensId = musicalLensId(id);
   }
 
   /**
@@ -941,7 +942,7 @@ export class Model extends EventBus {
    */
   scopeResizing = false;
   /** Lens a newly drawn scope starts on; persisted so the last choice sticks. */
-  scopeLensId = "camelot";
+  scopeLensId = "harmony";
   libraryLoadProgress: {
     done: number;
     total: number;
@@ -2305,7 +2306,7 @@ export class Model extends EventBus {
               const v = entry(val);
               if (!v) continue;
               const dim = legacy[2] === "3" ? 3 : 2;
-              byDim[dim].push({ lens: legacy[1], ...v });
+              byDim[dim].push({ lens: musicalLensId(legacy[1]), ...v });
             }
             const activeDim = this.view3d.on ? 3 : 2;
             const activeLens = this.activeBaseLensId();

@@ -1133,7 +1133,7 @@ export class CanvasView {
     }
   }
 
-  /** Lens background guide (Camelot rings + key labels, or the tempo spiral). */
+  /** Lens background guide (Camelot rings, Mood axes, or the tempo spiral). */
   private _drawLensGuide(): void {
     const m = this.model;
     const lens = m.lens();
@@ -1166,6 +1166,23 @@ export class CanvasView {
         ctx.stroke();
         ctx.fillText(p.label, sx, sy);
       }
+    } else if (lens.guide === "mood") {
+      const [cx, cy] = this.w2s(0.5, 0.5);
+      const [left, top] = this.w2s(0, 1);
+      const [right, bottom] = this.w2s(1, 0);
+      ctx.beginPath();
+      ctx.moveTo(left, cy);
+      ctx.lineTo(right, cy);
+      ctx.moveTo(cx, top);
+      ctx.lineTo(cx, bottom);
+      ctx.stroke();
+      ctx.fillStyle = tokenAlpha("--canvas-guide-label", 0.85);
+      ctx.fillText("Energetic", cx, top - 10);
+      ctx.fillText("Loungy", cx, bottom + 10);
+      ctx.textAlign = "left";
+      ctx.fillText("Melancholic", left, cy - 10);
+      ctx.textAlign = "right";
+      ctx.fillText("Euphoric", right, cy - 10);
     } else {
       const pts = spiralGuide();
       ctx.beginPath();

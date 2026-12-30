@@ -19,6 +19,7 @@ you are touching.
 | `embedding-next-steps.md` | The implementation plans for embedding/analysis work (selected `genre_full` adoption, optimization, MuQ evaluation, validation) |
 | `trackspace-projection-methods.md` | Research notes on parametric/kernel projection candidates; background, not normative |
 | `layout-evaluation.md` | Offline layout-evaluation recipe catalogue, CLI, gallery and benchmark protocols |
+| `musical-lenses.md` | Musical lens abstraction (Timbre/Rhythm/Mood/Harmony), source mapping and MERT layer evaluation |
 | `TODO.md` | Actionable tasks, deferred work, product roadmap |
 | `README.md` | Setup and running |
 

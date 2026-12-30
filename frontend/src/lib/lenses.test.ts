@@ -68,7 +68,7 @@ describe("lens registry", () => {
   it("Shift+E cycles backward and wraps", () => {
     expect(prevLensId("tags")).toBe("tempo");
     expect(prevLensId("combined")).toBe("tags");
-    expect(prevLensId("tempo")).toBe("camelot");
+    expect(prevLensId("tempo")).toBe("harmony");
   });
 
   it("cycles from a preset's base lens", () => {
@@ -79,8 +79,8 @@ describe("lens registry", () => {
   it("scope lenses exclude the tag lens", () => {
     const ids = scopeLenses().map((l) => l.id);
     expect(ids).not.toContain("tags");
-    expect(ids).toContain("camelot");
-    expect(ids).toContain("clap");
+    expect(ids).toContain("harmony");
+    expect(ids).toContain("timbre");
   });
 
   it("falls back to tags for an unknown id", () => {
@@ -88,7 +88,7 @@ describe("lens registry", () => {
   });
 
   it("per-source lenses zero the other blocks", () => {
-    const lens = getLens("clap");
+    const lens = getLens("supervised");
     const w = lensWeights(lens, {
       maest_logits: 0.45,
       maest: 0.25,
@@ -97,7 +97,7 @@ describe("lens registry", () => {
       supervised: 0.15,
       features: 0,
     });
-    expect(w.clap).toBe(1);
+    expect(w.supervised).toBe(1);
     expect(w.maest_logits).toBe(0);
     expect(w.rhythm).toBe(0);
   });
@@ -109,8 +109,10 @@ describe("lens registry", () => {
 
   it("waits on the right analysis stages per lens", () => {
     expect(lensWaitSources(getLens("tags"))).toEqual([]);
-    expect(lensWaitSources(getLens("clap"))).toEqual(["clap"]);
-    expect(lensWaitSources(getLens("rhythm"))).toEqual(["rhythm"]);
+    expect(getLens("clap")).toBe(getLens("timbre"));
+    expect(getLens("camelot")).toBe(getLens("harmony"));
+    expect(getLens("mood").guide).toBe("mood");
+    expect(getLens("rhythm").musical).toBe(true);
     expect(lensWaitSources(getLens("supervised"))).toEqual(["supervised"]);
     expect(lensWaitSources(getLens("camelot"))).toEqual(["features"]);
     // Multi-source lenses require only the MAEST pair; optional blocks zero-fill.
@@ -131,9 +133,10 @@ describe("lens registry", () => {
     expect(availableLenses(false).map((l) => l.id)).toEqual([
       "tags",
       "combined",
-      "clap",
+      "timbre",
       "rhythm",
-      "camelot",
+      "mood",
+      "harmony",
       "tempo",
     ]);
   });
@@ -141,11 +144,11 @@ describe("lens registry", () => {
   it("genre_full replaces the redundant map tabs when enabled, and the cycle reaches it", () => {
     // Combined / MAEST / Folder-head are gone; the genre map takes the map slot.
     const ids = availableLenses(true).map((l) => l.id);
-    expect(ids).toEqual(["tags", "genre_full", "clap", "rhythm", "camelot", "tempo"]);
+    expect(ids).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "harmony", "tempo"]);
     // E from the last feature lens wraps into the genre map; back out on Shift+E.
     expect(nextLensId("tempo", undefined, availableLenses(true))).toBe("tags");
     expect(prevLensId("genre_full", undefined, availableLenses(true))).toBe("tags");
-    expect(nextLensId("genre_full", undefined, availableLenses(true))).toBe("clap");
+    expect(nextLensId("genre_full", undefined, availableLenses(true))).toBe("timbre");
     // Cycle unchanged (no genre map) when the lens is unavailable.
     expect(nextLensId("tempo", undefined, availableLenses(false))).toBe("tags");
   });
@@ -154,11 +157,11 @@ describe("lens registry", () => {
     // With genre enabled, a legacy map id that is no longer on the cycle (a saved
     // preset base, or a transient active id) steps from the genre map it maps to.
     const available = availableLenses(true);
-    expect(nextLensId("maest", undefined, available)).toBe("clap");
-    expect(nextLensId("supervised", undefined, available)).toBe("clap");
-    expect(nextLensId("combined", undefined, available)).toBe("clap");
+    expect(nextLensId("maest", undefined, available)).toBe("timbre");
+    expect(nextLensId("supervised", undefined, available)).toBe("timbre");
+    expect(nextLensId("combined", undefined, available)).toBe("timbre");
     // A preset's legacy base lens resolves the same way.
-    expect(nextLensId("preset:1", "combined", available)).toBe("clap");
+    expect(nextLensId("preset:1", "combined", available)).toBe("timbre");
   });
 
   it("genre_full resolves to its own lens with the four genre analysis sources", () => {
@@ -201,7 +204,7 @@ describe("lens registry", () => {
     expect(scopeLenses(true).map((l) => l.id)).toContain("genre_full");
     expect(scopeLenses(true).map((l) => l.id)).not.toContain("tags");
     expect(scopeLenses(false).map((l) => l.id)).toContain("combined");
-    expect(scopeLenses(true).map((l) => l.id)).toContain("camelot");
+    expect(scopeLenses(true).map((l) => l.id)).toContain("harmony");
   });
 });
 

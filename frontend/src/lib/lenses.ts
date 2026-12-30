@@ -9,7 +9,7 @@
 //   lens projects every frozen source; a per-source lens projects one block (or the
 //   MAEST pair) so each embedding space can be inspected on its own.
 // - **deterministic** — a pure function of the cached audio features, computed
-//   client-side with no server round-trip (Camelot wheel, tempo spiral).
+//   locally (Harmony, Tempo) or by a batched server read (Mood).
 //
 // Presets (a base lens plus tweaked display options) live on the model, not here;
 // this module is the built-in registry and the deterministic geometry.
@@ -87,12 +87,16 @@ export interface Lens {
   id: string;
   label: string;
   kind: LensKind;
-  /** Projection lenses: source blocks. Undefined = every frozen source. */
+  /** Backend owns the sources and weights of a named musical projection. */
+  musical?: boolean;
+  /** Explicit blocks for legacy projections and Genre. */
   sources?: readonly string[];
   /** Deterministic lenses: [0,1]² position, or null when the track lacks features. */
   compute?: (t: Track) => { x: number; y: number } | null;
   /** Canvas guide drawn under the dots. */
-  guide?: "camelot" | "spiral";
+  guide?: "camelot" | "spiral" | "mood";
+  /** Fixed coordinates from cached audio features on the server. */
+  positionsUrl?: string;
 }
 
 /** Deterministic hash → [0, 1), so same-key tracks spread stably across runs. */
@@ -203,9 +207,10 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   { id: "combined", label: "Combined map", kind: "projection" },
   { id: "maest", label: "MAEST genre", kind: "projection", sources: ["maest_logits", "maest"] },
   { id: "supervised", label: "Folder head", kind: "projection", sources: ["supervised"] },
-  { id: "clap", label: "CLAP timbre", kind: "projection", sources: ["clap"] },
-  { id: "rhythm", label: "Rhythm", kind: "projection", sources: ["rhythm"] },
-  { id: "camelot", label: "Camelot wheel", kind: "deterministic", compute: camelotPosition, guide: "camelot" },
+  { id: "timbre", label: "Timbre", kind: "projection", musical: true },
+  { id: "rhythm", label: "Rhythm", kind: "projection", musical: true },
+  { id: "mood", label: "Mood", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
+  { id: "harmony", label: "Harmony", kind: "deterministic", compute: camelotPosition, guide: "camelot" },
   { id: "tempo", label: "Tempo spiral", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral" },
 ];
 
@@ -261,6 +266,13 @@ export const GENRE_FULL_WEIGHTS: Record<string, number> = {
 /** Lenses made redundant by the genre map: hidden from the E-cycle / tabber. */
 const GENRE_HIDDEN_IDS = new Set(["maest", "supervised"]);
 
+/** Old view and preset IDs keep working independently of genre availability. */
+export function musicalLensId(id: string): string {
+  if (id === "clap") return "timbre";
+  if (id === "camelot") return "harmony";
+  return id;
+}
+
 /** Map a legacy lens id to its genre replacement, or pass it through.
  *
  *  ``combined`` (the old combined map) and the single-source MAEST / Folder-head
@@ -272,7 +284,7 @@ export function legacyToGenreLensId(id: string): string {
   if (id === "combined" || id === "maest" || id === "supervised") {
     return GENRE_FULL_LENS.id;
   }
-  return id;
+  return musicalLensId(id);
 }
 
 /** The effective lens set for the current server.
@@ -298,6 +310,7 @@ export function defaultMapLensId(genreFullEnabled: boolean): string {
 }
 
 export function getLens(id: string): Lens {
+  id = musicalLensId(id);
   return (
     BUILTIN_LENSES.find((l) => l.id === id) ??
     (id === GENRE_FULL_LENS.id ? GENRE_FULL_LENS : undefined) ??
@@ -336,7 +349,7 @@ function stepLensId(
   available: readonly Lens[],
   baseLens?: string,
 ): string {
-  let from = baseLens ?? id;
+  let from = musicalLensId(baseLens ?? id);
   // A legacy map id that the genre map replaced resolves to the genre map when it
   // is present, so E from a saved legacy lens (a preset base) lands on a valid map
   // target rather than wrapping to tags.
@@ -362,7 +375,7 @@ const MAEST_REQUIRED: readonly string[] = ["maest_logits", "maest"];
  * slowest optional stage (MERT/layer-7) finishes.
  */
 export function lensWaitSources(lens: Lens): readonly string[] {
-  if (lens.kind === "tags") return [];
+  if (lens.kind === "tags" || lens.positionsUrl || lens.musical) return [];
   if (lens.kind === "deterministic") return ["features"];
   const sources = lens.sources;
   if (!sources) return MAEST_REQUIRED;

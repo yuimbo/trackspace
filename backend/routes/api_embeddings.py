@@ -12,6 +12,8 @@ from flask import Blueprint, jsonify, request
 
 from backend.embeddings import landmark_projection as landmark_mod
 from backend.embeddings import supervised as supervised_mod
+from backend.embeddings.clap_describe import AxisDirections
+from backend.embeddings.mood import MOOD_AXES, mood_positions
 from backend.embeddings.layout import track_set_key as _track_set_token
 from backend.embeddings.projection_config import PROJECTION_MAP_METHODS
 from backend.jobs import (
@@ -296,6 +298,21 @@ def create_api_embeddings_blueprint(
                 out.setdefault(source, set()).update(fps)
         return out
 
+    mood_axes = AxisDirections(MOOD_AXES)
+
+    @bp.get("/api/lenses/mood")
+    def api_mood():
+        """Fixed axes, no fitting or audio inference. External visibility stays local."""
+        if not embeddings_mod.is_model_ready():
+            return jsonify(ok=False, error="Mood needs the semantic model to be ready"), 503
+        directions = mood_axes.directions(embeddings_mod.generate_text_embeddings)
+        if directions is None:
+            return jsonify(ok=False, error="Mood directions unavailable"), 503
+        infos = _cached_infos("", True)
+        fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
+        vectors = feature_cache.get_all("clap", fps, version=embedding_version)
+        return jsonify(ok=True, positions=mood_positions(infos, vectors, directions))
+
     @bp.route("/api/embeddings/status")
     def api_embeddings_status():
         if request.args.get("models_only") == "1":
@@ -350,15 +367,17 @@ def create_api_embeddings_blueprint(
             proj = parse_projection_params_fn(
                 request, default_when_no_method=False, for_status=True
             )
+            coverage = coverage_payload(
+                infos,
+                maps,
+                versions,
+                failed_by_source=_failed_fingerprints(infos),
+                genre_full_enabled=genre_full_enabled,
+                mert_enabled=mert_enabled,
+            )
+            coverage["required_sources"] = list(proj.required_sources)
             return (
-                coverage_payload(
-                    infos,
-                    maps,
-                    versions,
-                    failed_by_source=_failed_fingerprints(infos),
-                    genre_full_enabled=genre_full_enabled,
-                    mert_enabled=mert_enabled,
-                ),
+                coverage,
                 layout_revision_for_projection(
                     _scope_infos(infos, proj.dims),
                     maps,

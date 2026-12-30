@@ -724,7 +724,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).includes("sources=clap")) {
+        if (String(input).includes("lens=timbre")) {
           return new Promise<Response>((resolve) => {
             releaseClap = () =>
               resolve(
@@ -1652,16 +1652,17 @@ describe("EmbeddingCoordinator lens switching", () => {
     // Genre disabled: the cycle is tags → combined (fallback map) → the feature
     // lenses; the single-source MAEST / Folder-head probes are gone.
     const seen = [model.lensId];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
     expect(seen).toEqual([
       "tags",
       "combined",
-      "clap",
+      "timbre",
       "rhythm",
-      "camelot",
+      "mood",
+      "harmony",
       "tempo",
       "tags",
     ]);
@@ -1677,21 +1678,51 @@ describe("EmbeddingCoordinator lens switching", () => {
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     model.genreFullEnabled = true;
     const seen = [model.lensId];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
-    expect(seen).toEqual(["tags", "genre_full", "clap", "rhythm", "camelot", "tempo", "tags"]);
+    expect(seen).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "harmony", "tempo", "tags"]);
   });
 
-  it("adds the source param for a per-source lens", async () => {
+  it("queries a stable musical lens independently of source weights", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     await coord.switchToLens("clap");
     const call = fetchSpy.mock.calls.find(([u]) =>
       String(u).startsWith("/api/embeddings/projection"),
     );
-    expect(String(call![0])).toContain("sources=clap");
+    expect(String(call![0])).toContain("lens=timbre");
+    expect(String(call![0])).not.toMatch(/(sources|w)=/);
+  });
+
+  it("shares fixed Mood positions across visits until invalidation", async () => {
+    const { model, coord, fetchSpy } = makeHarness(() => ({
+      positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }],
+    }));
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    await coord.switchToLens("mood");
+    expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.3, y: 0.6 });
+    await coord.switchToLens("harmony");
+    await coord.switchToLens("mood");
+    expect(fetchCalls(fetchSpy, "/api/lenses/mood")).toBe(1);
+    coord.invalidateLayoutCache();
+    await coord.ensureAndProject();
+    expect(fetchCalls(fetchSpy, "/api/lenses/mood")).toBe(2);
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(0);
+  });
+
+  it("discards a late Mood response after switching to Harmony", async () => {
+    const { model, coord } = makeHarness();
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { finish = resolve; }));
+    const first = coord.switchToLens("mood");
+    await coord.switchToLens("harmony");
+    finish(jsonResponse({ positions: [{ path: "late.mp3", x: 0.2, y: 0.8 }] }));
+    await first;
+    expect(model.embeddingPositions.has("late.mp3")).toBe(false);
+    expect(model.projectionPending).toBe(false);
   });
 
   it("places deterministic lenses with no server fetch", async () => {
@@ -1766,7 +1797,7 @@ describe("EmbeddingCoordinator scopes", () => {
     const { model, coord } = makeHarness();
     threeTracks(model);
     await coord.openScope({ shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" }, "camelot");
-    expect(model.scope?.lensId).toBe("camelot");
+    expect(model.scope?.lensId).toBe("harmony");
     expect(model.scopePositions.has("near.mp3")).toBe(true);
     expect(model.scopePositions.has("far.mp3")).toBe(true);
     expect(model.scopePositions.has("outside.mp3")).toBe(false);
@@ -1854,7 +1885,7 @@ describe("EmbeddingCoordinator scopes", () => {
     await coord.openScope({ shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" }, "camelot");
     expect(viewMods.stack).toHaveLength(1);
     expect(viewMods.stack[0].kind).toBe("scope");
-    expect(viewMods.stack[0].label).toBe("Camelot wheel");
+    expect(viewMods.stack[0].label).toBe("Harmony");
   });
 
   it("dismisses the scope chip on close", async () => {
@@ -1922,7 +1953,7 @@ describe("EmbeddingCoordinator scopes", () => {
     expect(JSON.parse(String(init.body))).toEqual({
       paths: ["far.mp3", "near.mp3"],
     });
-    expect(String(call[0])).toContain("sources=clap");
+    expect(String(call[0])).toContain("lens=timbre");
     expect(String(call[0])).not.toContain("dims=3");
     expect(model.scopePositions.has("near.mp3")).toBe(true);
     expect(model.scopePositions.has("far.mp3")).toBe(true);
@@ -1983,7 +2014,7 @@ describe("EmbeddingCoordinator scopes", () => {
       return Promise.resolve(jsonResponse({}));
     });
     const switching = coord.setScopeLens("clap");
-    expect(model.scope?.lensId).toBe("clap");
+    expect(model.scope?.lensId).toBe("timbre");
     expect(model.scopeRefining).toBe(true);
     expect(model.scopePositions).toEqual(previous);
     resolveProj(
@@ -2266,7 +2297,7 @@ describe("EmbeddingCoordinator scopes", () => {
       "clap",
     );
     const call = fetchSpy.mock.calls.find(([u]) =>
-      String(u).includes("sources=clap"),
+      String(u).includes("lens=timbre"),
     );
     expect(String(call![0])).not.toContain("dims=3");
   });
@@ -2344,7 +2375,7 @@ describe("EmbeddingCoordinator scopes", () => {
     expect(model.scope?.shape).toBe("sphere");
     expect(model.scope?.r).toBeCloseTo(0.1 * SCOPE_OPEN_SCALE, 6);
     expect(model.scope?.cz).toBe(0.5);
-    expect(model.scope?.lensId).toBe("camelot");
+    expect(model.scope?.lensId).toBe("harmony");
     // The chip survives the toggle: same id, still the scope modifier.
     expect(viewMods.stack).toHaveLength(1);
     expect(viewMods.stack[0].id).toBe(chipId);
@@ -2354,7 +2385,7 @@ describe("EmbeddingCoordinator scopes", () => {
     expect(model.scope?.shape).toBe("circle");
     expect(model.scope?.r).toBeCloseTo(0.1 * SCOPE_OPEN_SCALE, 6);
     expect(model.scope?.cz).toBeUndefined();
-    expect(model.scope?.lensId).toBe("camelot");
+    expect(model.scope?.lensId).toBe("harmony");
     expect(viewMods.stack).toHaveLength(1);
     expect(viewMods.stack[0].id).toBe(chipId);
   });
