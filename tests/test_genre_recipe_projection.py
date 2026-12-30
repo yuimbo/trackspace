@@ -152,7 +152,9 @@ def test_genre_full_weights_are_exact_and_other_sources_zero():
     assert recipe.weights["maest_logits"] == pytest.approx(0.40)
     assert recipe.weights["maest"] == pytest.approx(0.20)
     assert recipe.weights["maest_layer7"] == pytest.approx(0.25)
-    assert recipe.weights["mert_l19"] == pytest.approx(0.15)
+    assert recipe.weights["mert_l19"] == pytest.approx(0.075)
+    assert recipe.weights["mert_l23"] == pytest.approx(0.075)
+    assert recipe.weights["mert_l19"] + recipe.weights["mert_l23"] == pytest.approx(0.15)
     # A pure genre lens: non-genre sources are explicitly zero (no budget blending).
     for src in ("rhythm", "clap", "supervised", "features"):
         assert recipe.weights[src] == 0.0
@@ -165,6 +167,7 @@ def test_genre_recipe_keeps_maest_pair_required_and_others_optional():
     assert required == ("maest_logits", "maest")
     assert "maest_layer7" not in required
     assert "mert_l19" not in required
+    assert "mert_l23" not in required
 
 
 # ── openTSNE budget propagation ─────────────────────────────

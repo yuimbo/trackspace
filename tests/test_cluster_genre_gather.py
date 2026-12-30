@@ -34,7 +34,7 @@ _DEFAULT_SOURCES = (
     "clap",
     "supervised",
 )
-_GENRE_BLOCKS = ("maest_layer7", "mert_l19")
+_GENRE_BLOCKS = ("maest_layer7", "mert_l19", "mert_l23")
 
 _FPS = ["fa", "fb", "fc"]
 _PATHS = ["a.mp3", "b.mp3", "c.mp3"]
@@ -114,6 +114,7 @@ def test_genre_full_gather_adds_optional_blocks() -> None:
     assert set(blocks) == set(_ALL_SOURCES)
     assert blocks["maest_layer7"].shape[1] == 8
     assert blocks["mert_l19"].shape[1] == 8
+    assert blocks["mert_l23"].shape[1] == 8
 
 
 def test_genre_full_gather_gates_mert_by_enablement() -> None:
@@ -126,7 +127,9 @@ def test_genre_full_gather_gates_mert_by_enablement() -> None:
     )
     assert "maest_layer7" in blocks
     assert "mert_l19" not in blocks
+    assert "mert_l23" not in blocks
     assert "mert_l19" not in cache.requested
+    assert "mert_l23" not in cache.requested
 
 
 def test_default_gather_ignores_genre_blocks_when_not_requested() -> None:
@@ -153,6 +156,7 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
         }
         rows["maest_layer7"] = {fp: np.zeros(8, np.float32) for fp in _FPS}
         rows["mert_l19"] = {fp: np.zeros(8, np.float32) for fp in _FPS}
+        rows["mert_l23"] = {fp: np.zeros(8, np.float32) for fp in _FPS}
         return _PATHS, rows, rows["maest_logits"]
 
     def _fake_cluster_tracks(paths, blocks, *, weights=None, style_logits=None,
@@ -176,7 +180,7 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
     assert captured["cache_versions"] == (
         1, 1, 1, 0, 1, 1, 1,
     )  # maest, rhythm, features, supervised, clap, layer7, mert
-    assert captured["blocks"] >= {"maest_layer7", "mert_l19"}
+    assert captured["blocks"] >= {"maest_layer7", "mert_l19", "mert_l23"}
 
 
 def test_run_clustering_default_weights_skip_genre_gather(monkeypatch) -> None:
@@ -220,6 +224,7 @@ def test_supervised_input_restricts_to_frozen_sources() -> None:
         # Genre blocks present in the dict — they must be ignored.
         "maest_layer7": rng.normal(size=(4, 16)).astype(np.float32),
         "mert_l19": rng.normal(size=(4, 8)).astype(np.float32),
+        "mert_l23": rng.normal(size=(4, 8)).astype(np.float32),
     }
     mat, used = build_input_matrix(blocks, SUPERVISED_INPUT_WEIGHTS)
     assert not (set(_GENRE_BLOCKS) & set(used))
@@ -231,5 +236,5 @@ def test_genre_full_weights_are_canonical_and_zero_others() -> None:
     assert CLUSTER_GENRE_FULL_WEIGHTS == GENRE_FULL_RECIPE_WEIGHTS
     for src in ("rhythm", "clap", "supervised", "features"):
         assert CLUSTER_GENRE_FULL_WEIGHTS[src] == 0.0
-    for src in ("maest_logits", "maest", "maest_layer7", "mert_l19"):
+    for src in ("maest_logits", "maest", "maest_layer7", "mert_l19", "mert_l23"):
         assert CLUSTER_GENRE_FULL_WEIGHTS[src] > 0.0

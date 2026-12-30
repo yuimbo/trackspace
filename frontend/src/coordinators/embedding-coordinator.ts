@@ -107,7 +107,7 @@ function _genreWeightsAreDefault(w: Record<string, number>): boolean {
   return true;
 }
 
-/** Genre recipe ``w=`` override, in the canonical 7-key order. */
+/** Genre recipe ``w=`` override, in the canonical 8-key order. */
 function _encodeGenreWeights(w: Record<string, number>): string {
   return GENRE_FULL_SOURCES.map((k) => `${k}:${formatSourceWeight(w[k] ?? 0)}`).join(
     ",",

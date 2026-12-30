@@ -215,24 +215,23 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   { id: "harmony", label: "Harmony", kind: "projection", musical: true },
   { id: "camelot", label: "Camelot wheel", kind: "deterministic", compute: camelotPosition, guide: "camelot" },
   { id: "tagging", label: "Tagging", kind: "projection", musical: true },
-  { id: "genre_l23", label: "Genre L23", kind: "projection", musical: true },
   { id: "tempo", label: "Tempo spiral", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral" },
 ];
 
 /**
- * The opt-in ``genre_full`` lens (logits .40 / maest .20 / layer-7 .25 / MERT .15).
- * Its ``sources`` are the four *genre analysis* blocks the map consumes — the
- * tunable non-genre contributors (rhythm/clap/supervised) are a separate list
- * (``GENRE_FULL_SOURCES``) used for the weight preview and the recipe ``w=``
- * override. Placement only requires the MAEST pair (mirrors the backend's
- * ``required_sources_for``); layer-7/MERT are optional zero-fill blocks that can
- * arrive after the map is already shown.
+ * The unified ``genre_full`` lens (logits .40 / maest .20 / layer-7 .25 /
+ * MERT L19 .075 + L23 .075). Its ``sources`` are the genre analysis blocks the
+ * map consumes — the tunable non-genre contributors (rhythm/clap/supervised) are
+ * a separate list (``GENRE_FULL_SOURCES``) used for the weight preview and the
+ * recipe ``w=`` override. Placement only requires the MAEST pair (mirrors the
+ * backend's ``required_sources_for``); layer-7/MERT are optional zero-fill blocks
+ * that can arrive after the map is already shown.
  */
 export const GENRE_FULL_LENS: Lens = {
   id: "genre_full",
   label: "Genre",
   kind: "projection",
-  sources: ["maest_logits", "maest", "maest_layer7", "mert_l19"],
+  sources: ["maest_logits", "maest", "maest_layer7", "mert_l19", "mert_l23"],
 };
 
 /**
@@ -246,6 +245,7 @@ export const GENRE_FULL_SOURCES: readonly string[] = [
   "maest",
   "maest_layer7",
   "mert_l19",
+  "mert_l23",
   "rhythm",
   "clap",
   "supervised",
@@ -254,7 +254,7 @@ export const GENRE_FULL_SOURCES: readonly string[] = [
 /**
  * The canonical genre_full default weights (mirrors
  * ``backend/embeddings/projection_config.py`` ``GENRE_FULL_RECIPE_WEIGHTS``): the
- * four genre blocks, the tunable rhythm/clap/supervised at 0, ``features`` absent.
+ * genre blocks, the tunable rhythm/clap/supervised at 0, ``features`` absent.
  * The query omits ``w=`` when the applied vector equals these defaults, so the
  * default recipe key stays stable.
  */
@@ -262,7 +262,8 @@ export const GENRE_FULL_WEIGHTS: Record<string, number> = {
   maest_logits: 0.4,
   maest: 0.2,
   maest_layer7: 0.25,
-  mert_l19: 0.15,
+  mert_l19: 0.075,
+  mert_l23: 0.075,
   rhythm: 0,
   clap: 0,
   supervised: 0,
@@ -274,6 +275,7 @@ const GENRE_HIDDEN_IDS = new Set(["maest", "supervised"]);
 /** Old view and preset IDs keep working independently of genre availability. */
 export function musicalLensId(id: string): string {
   if (id === "clap") return "timbre";
+  if (id === "genre_l23") return "genre_full";
   return id;
 }
 

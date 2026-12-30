@@ -1067,8 +1067,8 @@ def gather_source_blocks(
     with zero rows where missing so every block keeps the same row order as
     *paths*; a zero row is neutral after per-block standardisation.
 
-    With *include_genre_full* the opt-in ``genre_full`` blocks (``maest_layer7``,
-    ``mert_l19``) are additionally gathered, each gated by its own enabled flag
+    With *include_genre_full* the genre blocks (``maest_layer7``, ``mert_l19``,
+    ``mert_l23``) are additionally gathered, each gated by its own enabled flag
     (``layer7_enabled`` / ``mert_enabled``). The default recipe never requests
     them, so a plain gather stays byte-identical to before. They are extra blocks
     in the returned dict; downstream code ignores any it has no weight for (the
@@ -1094,6 +1094,7 @@ def gather_source_blocks(
             sources.append(("maest_layer7", "maest_layer7", deps.maest_layer7_version))
         if deps.mert_enabled:
             sources.append(("mert_l19", "mert_l19", deps.mert_version))
+            sources.append(("mert_l23", "mert_l23", deps.mert_version))
 
     maps: dict[str, dict[str, np.ndarray]] = {}
     for i, (name, source, version) in enumerate(sources):
@@ -1140,7 +1141,7 @@ def gather_source_blocks(
 
 #: Sources that only the opt-in ``genre_full`` recipe consumes. Their presence in a
 #: weight map is the signal that a clustering run needs the genre_full gather.
-_GENRE_FULL_BLOCKS: tuple[str, ...] = ("maest_layer7", "mert_l19")
+_GENRE_FULL_BLOCKS: tuple[str, ...] = ("maest_layer7", "mert_l19", "mert_l23")
 
 
 def _needs_genre_full(weights: dict[str, float] | None) -> bool:

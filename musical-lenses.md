@@ -17,13 +17,14 @@ versions, not the tab id, saved scopes or preset migration.
 | **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4` (Key) | t-SNE fit over the MERT L4 similarity space |
 | **Camelot wheel** (`camelot`) | fixed | cached `features` key/mode | client-side Camelot wheel (`camelot_xy`) |
 | **Tagging** (`tagging`) | projection | `MUSICAL_PROJECTIONS["tagging"]` → `mert_l22` (Tagging) | t-SNE fit over the MERT L22 similarity space |
-| **Genre L23** (`genre_l23`) | projection | `MUSICAL_PROJECTIONS["genre_l23"]` → `mert_l23` (GTZAN genre) | t-SNE fit over the MERT L23 similarity space |
 | **Tempo spiral** (`tempo`) | fixed | cached `features` tempo | client-side spiral |
 
-The `genre_full` Genre map still consumes **MERT L19** (MTG-Jamendo genre) with
-MAEST logits/embedding/layer-7 and the tunable rhythm/CLAP/supervised blocks.
+The unified **Genre** map (`genre_full`) combines the genre blocks: MAEST
+logits/embedding/layer-7, **MERT L19 + L23** (the .15 MERT budget split .075/.075),
+and the tunable rhythm/CLAP/supervised blocks. The old single-layer Genre L23 lens
+migrates to Genre.
 
-Projection requests use `?lens=timbre|rhythm|mood|harmony|tagging|genre_l23`; the
+Projection requests use `?lens=timbre|rhythm|mood|harmony|tagging`; the
 backend rejects combining `lens` with `recipe`, `sources` or `w`. The prefetch job
 keeps its durable ids (`clap` for Timbre, `rhythm`, plus the named ids) and warms
 the same `ProjectionLens` specs; legacy `sources=clap`/`sources=rhythm` requests
@@ -76,8 +77,8 @@ shared `mert_version` (bumped **5 → 6**). One MERT job writes all 24 atomicall
 through `FeatureCache.put_many`; a track counts as cached only when every layer is
 present, so a missing or failed layer re-queues the job. Startup purge/backfill and
 portable embedding bundles include every layer. Projection maps the guide layers:
-L14→Timbre, L21→Rhythm, L16→Mood, L4→Harmony, L22→Tagging, L23→Genre L23, while
-Genre keeps L19. The coverage panel still shows one `MERT` row for the shared MERT
+L14→Timbre, L21→Rhythm, L16→Mood, L4→Harmony, L22→Tagging; L19 and L23 both join
+the unified Genre map. The coverage panel still shows one `MERT` row for the shared MERT
 stage; every mapped MERT source maps to that row while waiting for analysis.
 
 **Space.** 1024 dimensions × float16 = **2 KiB per layer per track**:

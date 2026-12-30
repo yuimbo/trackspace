@@ -1031,7 +1031,7 @@ export class AnalysisCoordinator {
   }
 
   /* ── Genre map weights (view-options draft/apply) ──────────
-   * The genre recipe's seven tunable sources preview through the Jacobian while
+   * The genre recipe's eight tunable sources preview through the Jacobian while
    * dragging; only Apply commits the vector (persist + cluster rebuild + exact
    * refit). A draft is never written to disk and never triggers a request on its
    * own — it is a live preview anchored at the applied baseline. */

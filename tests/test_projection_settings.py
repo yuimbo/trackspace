@@ -94,7 +94,8 @@ def test_genre_settings_show_zero_non_genre_weights_and_folder_basis():
     assert _source(payload, "maest_logits")["weight"] == pytest.approx(0.40)
     assert _source(payload, "maest")["weight"] == pytest.approx(0.20)
     assert _source(payload, "maest_layer7")["weight"] == pytest.approx(0.25)
-    assert _source(payload, "mert_l19")["weight"] == pytest.approx(0.15)
+    assert _source(payload, "mert_l19")["weight"] == pytest.approx(0.075)
+    assert _source(payload, "mert_l23")["weight"] == pytest.approx(0.075)
     assert _source(payload, "rhythm")["weight"] == 0.0
     assert _source(payload, "clap")["weight"] == 0.0
     assert _source(payload, "supervised")["weight"] == 0.0
@@ -110,6 +111,7 @@ def test_genre_settings_show_zero_non_genre_weights_and_folder_basis():
         "maest",
         "maest_layer7",
         "mert_l19",
+        "mert_l23",
         "rhythm",
         "clap",
         "supervised",
@@ -156,7 +158,7 @@ def test_default_budget_and_weight_override_are_effective_without_track_reads():
     assert _source(payload, "maest_logits")["weight"] == pytest.approx(0.45)
 
 
-def test_genre_weights_reject_features_but_accept_seven_legal_keys():
+def test_genre_weights_reject_features_but_accept_eight_legal_keys():
     legal = _client().get(
         "/api/embeddings/projection-settings"
         "?recipe=genre_full&w=rhythm:0.3,maest:0.3"
@@ -165,7 +167,7 @@ def test_genre_weights_reject_features_but_accept_seven_legal_keys():
     payload = legal.get_json()
     assert _source(payload, "rhythm")["weight"] == pytest.approx(0.3)
     assert _source(payload, "maest")["weight"] == pytest.approx(0.3)
-    assert len(payload["weights_editable_keys"]) == 7
+    assert len(payload["weights_editable_keys"]) == 8
     assert "features" not in payload["weights_editable_keys"]
 
     rejected = _client().get(
@@ -277,7 +279,8 @@ def test_disabled_optional_model_blocks_are_annotated_truthfully():
     assert _source(partial, "maest_layer7")["available"] is True
     assert _source(partial, "mert_l19")["available"] is False
     # The recipe's configured weight is still reported; availability is separate.
-    assert _source(partial, "mert_l19")["weight"] == pytest.approx(0.15)
+    assert _source(partial, "mert_l19")["weight"] == pytest.approx(0.075)
+    assert _source(partial, "mert_l23")["weight"] == pytest.approx(0.075)
 
 
 def test_disabled_genre_recipe_is_described_not_rejected():

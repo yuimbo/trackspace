@@ -55,8 +55,8 @@ python -m backend.app --host 0.0.0.0 # expose on LAN
 ```
 
 **Genre is the default (the Genre map).** The app opens on the **Genre** lens — the
-`genre_full` projection: a canonical 7-source recipe (logits .40 / maest .20 /
-layer-7 .25 / MERT-L19 .15; the other three at zero) fitted by the production
+`genre_full` projection: a canonical 8-source recipe (logits .40 / maest .20 /
+layer-7 .25 / MERT-L19 .075 + L23 .075; the other three at zero) fitted by the production
 multilevel t-SNE chain (see `audio_pipeline.md` → *Projection methods*) with a
 Balanced 250/150 final-fit budget (the gallery 500/250 is an explicit override, not
 the default).

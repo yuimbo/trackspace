@@ -315,7 +315,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect(url).not.toContain("w=");
   });
 
-  it("genre_full sends the 7-key w override only when weights deviate from the defaults", async () => {
+  it("genre_full sends the 8-key w override only when weights deviate from the defaults", async () => {
     const { model, coord, fetchSpy } = makeHarness((url) => {
       if (url.startsWith("/api/embeddings/status")) {
         return { ...STATUS_OK, genre_full_enabled: true };
@@ -331,9 +331,9 @@ describe("EmbeddingCoordinator projection fetch", () => {
     );
     const url = String(call![0]);
     expect(url).toContain("recipe=genre_full");
-    // Canonical 7-key order, features excluded.
+    // Canonical 8-key order, features excluded.
     expect(url).toContain(
-      "w=maest_logits:0.4,maest:0.2,maest_layer7:0.25,mert_l19:0.15,rhythm:0.3,clap:0,supervised:0",
+      "w=maest_logits:0.4,maest:0.2,maest_layer7:0.25,mert_l19:0.075,mert_l23:0.075,rhythm:0.3,clap:0,supervised:0",
     );
   });
 
@@ -1652,7 +1652,7 @@ describe("EmbeddingCoordinator lens switching", () => {
     // Genre disabled: the cycle is tags → combined (fallback map) → the feature
     // lenses; the single-source MAEST / Folder-head probes are gone.
     const seen = [model.lensId];
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 10; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
@@ -1666,7 +1666,6 @@ describe("EmbeddingCoordinator lens switching", () => {
       "harmony",
       "camelot",
       "tagging",
-      "genre_l23",
       "tempo",
       "tags",
     ]);
@@ -1682,11 +1681,11 @@ describe("EmbeddingCoordinator lens switching", () => {
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     model.genreFullEnabled = true;
     const seen = [model.lensId];
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 10; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
-    expect(seen).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "genre_l23", "tempo", "tags"]);
+    expect(seen).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "tempo", "tags"]);
   });
 
   it("queries a stable musical lens independently of source weights", async () => {

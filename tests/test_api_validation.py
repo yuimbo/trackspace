@@ -648,7 +648,7 @@ def test_genre_full_recipe_enabled_sets_sources_weights_and_budget():
 def test_genre_full_recipe_rejects_sources_but_allows_weight_override():
     """``sources=`` stays forbidden with a canonical recipe, but ``w=`` is allowed.
 
-    ``recipe=genre_full + w`` is the tunable genre weight preview: only the seven
+    ``recipe=genre_full + w`` is the tunable genre weight preview: only the eight
     canonical recipe keys are valid overrides, completed from the genre defaults.
     """
     from backend.embeddings.projection_config import GENRE_FULL_RECIPE_WEIGHTS
@@ -685,7 +685,8 @@ def test_genre_full_weight_override_rejects_all_zero():
     with pytest.raises(ApiValidationError, match="positive weight"):
         parse_projection_params(
             _Req({"recipe": "genre_full", "w": "rhythm:0,clap:0,supervised:0,"
-                                            "maest_logits:0,maest:0,maest_layer7:0,mert_l19:0"}),
+                                            "maest_logits:0,maest:0,maest_layer7:0,"
+                                            "mert_l19:0,mert_l23:0"}),
             genre_full_enabled=True,
         )
 
@@ -969,7 +970,8 @@ def test_rebuild_genre_full_weight_override_rejects_all_zero(rebuild_client_genr
         json={
             "recipe": "genre_full",
             "weights": {
-                "maest_logits": 0, "maest": 0, "maest_layer7": 0, "mert_l19": 0,
+                "maest_logits": 0, "maest": 0, "maest_layer7": 0,
+                "mert_l19": 0, "mert_l23": 0,
                 "rhythm": 0, "clap": 0, "supervised": 0,
             },
         },

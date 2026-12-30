@@ -1245,7 +1245,7 @@ describe("AnalysisCoordinator panel bindings", () => {
     )!;
     expect(mert.disabled).toBe(true);
     // The canonical weight is kept — never silently rewritten to zero.
-    expect(mert.valueAsNumber).toBeCloseTo(0.15);
+    expect(mert.valueAsNumber).toBeCloseTo(0.075);
     expect(document.querySelector<HTMLElement>(".cluster-weight-unavailable")).toBeTruthy();
     // A source with cached vectors stays enabled.
     const maest = document.querySelector<HTMLInputElement>(
@@ -1427,7 +1427,8 @@ describe("AnalysisCoordinator source weights", () => {
               maest_logits: 0.4,
               maest: 0.2,
               maest_layer7: 0.25,
-              mert_l19: 0.15,
+              mert_l19: 0.075,
+              mert_l23: 0.075,
               rhythm: 0,
               clap: 0,
               supervised: 0,

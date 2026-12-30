@@ -241,7 +241,7 @@ export const CLUSTER_WEIGHT_DESCRIPTIONS: Record<string, string> = {
   mert_l22:
     "MERT layer-22 (1024-D) — audio-tagging embedding; backs the Tagging similarity map",
   mert_l23:
-    "MERT layer-23 (1024-D) — late genre embedding; backs the Genre L23 similarity map",
+    "MERT layer-23 (1024-D) — late genre embedding; combined with L19 in the unified Genre map",
   mert_l4:
     "MERT layer-4 (1024-D) — early harmonic/timbral embedding; backs the Harmony similarity map",
 };
@@ -1024,7 +1024,7 @@ export class Model extends EventBus {
   clusterWeights: Record<string, number> = { ...DEFAULT_CLUSTER_WEIGHTS };
 
   /* ── Genre map weights ──────────────────────────────────────
-   * The genre_full recipe's tunable 7-key vector (logits / maest / layer-7 /
+   * The genre_full recipe's tunable 8-key vector (logits / maest / layer-7 /
    * MERT / rhythm / clap / supervised). ``genreWeights`` is the *applied*,
    * persisted vector the map is currently fit at; ``genreDraft`` holds a live
    * slider draft that has only been *previewed* via the Jacobian and not yet

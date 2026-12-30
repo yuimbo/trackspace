@@ -63,7 +63,6 @@ def test_lens_ids_cover_the_projection_lenses():
         "mood",
         "harmony",
         "tagging",
-        "genre_l23",
         "supervised",
     )
 
@@ -110,7 +109,7 @@ def test_layout_handler_emits_phase_progress():
 
 
 def test_enqueue_layouts_is_per_lens_and_deduped(queue):
-    assert enqueue_layouts(queue, PROJECTION_LENS_IDS) == 9
+    assert enqueue_layouts(queue, PROJECTION_LENS_IDS) == 8
     # A second drain collapses onto the same dedupe keys.
     assert enqueue_layouts(queue, PROJECTION_LENS_IDS) == 0
     pending = queue.claim(KIND_LAYOUT, limit=10)

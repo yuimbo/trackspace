@@ -63,7 +63,7 @@ DEFAULT_WEIGHTS: dict[str, float] = {
 CLUSTER_RECIPE_IDS: tuple[str, ...] = PROJECTION_RECIPE_IDS
 
 #: Weights the ``genre_full`` clustering recipe applies: the pure-genre canonical
-#: vector from ``projection_config`` (MAEST pair + layer-7 + MERT-L19, every other
+#: vector from ``projection_config`` (MAEST pair + layer-7 + MERT-L19/L23, every other
 #: source explicitly zero). Aliased (not copied) to that single source of truth; no
 #: caller mutates it.
 CLUSTER_GENRE_FULL_WEIGHTS: dict[str, float] = GENRE_FULL_RECIPE_WEIGHTS

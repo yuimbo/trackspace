@@ -19,7 +19,6 @@ from backend.services.request_validation import ApiValidationError
         ("mood", "mood"),
         ("harmony", "harmony"),
         ("tagging", "tagging"),
-        ("genre_l23", "genre_l23"),
     ],
 )
 def test_named_lens_uses_warmed_projection(name, job):

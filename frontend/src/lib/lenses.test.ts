@@ -68,7 +68,7 @@ describe("lens registry", () => {
   it("Shift+E cycles backward and wraps", () => {
     expect(prevLensId("tags")).toBe("tempo");
     expect(prevLensId("combined")).toBe("tags");
-    expect(prevLensId("tempo")).toBe("genre_l23");
+    expect(prevLensId("tempo")).toBe("tagging");
   });
 
   it("cycles from a preset's base lens", () => {
@@ -145,7 +145,6 @@ describe("lens registry", () => {
       "harmony",
       "camelot",
       "tagging",
-      "genre_l23",
       "tempo",
     ]);
   });
@@ -153,7 +152,7 @@ describe("lens registry", () => {
   it("genre_full replaces the redundant map tabs when enabled, and the cycle reaches it", () => {
     // Combined / MAEST / Folder-head are gone; the genre map takes the map slot.
     const ids = availableLenses(true).map((l) => l.id);
-    expect(ids).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "genre_l23", "tempo"]);
+    expect(ids).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "tempo"]);
     // E from the last feature lens wraps into the genre map; back out on Shift+E.
     expect(nextLensId("tempo", undefined, availableLenses(true))).toBe("tags");
     expect(prevLensId("genre_full", undefined, availableLenses(true))).toBe("tags");
@@ -173,27 +172,29 @@ describe("lens registry", () => {
     expect(nextLensId("preset:1", "combined", available)).toBe("timbre");
   });
 
-  it("genre_full resolves to its own lens with the four genre analysis sources", () => {
+  it("genre_full resolves to its own lens with the unified genre analysis sources", () => {
     expect(getLens("genre_full")).toBe(GENRE_FULL_LENS);
-    // All four are consumed, but only the MAEST pair gates readiness; layer-7 and
-    // MERT are optional zero-fill blocks (see lensWaitSources).
+    // Both MERT genre layers are consumed, but only the MAEST pair gates readiness;
+    // layer-7/MERT are optional zero-fill blocks (see lensWaitSources).
     expect(GENRE_FULL_LENS.sources).toEqual([
       "maest_logits",
       "maest",
       "maest_layer7",
       "mert_l19",
+      "mert_l23",
     ]);
     expect(lensWaitSources(GENRE_FULL_LENS)).toEqual(["maest_logits", "maest"]);
   });
 
-  it("exposes the seven tunable genre sources and the canonical defaults", () => {
-    // The weight UI and the recipe ``w=`` override iterate the 7-key list; the
-    // analysis ``sources`` above stay the four blocks the map actually requires.
+  it("exposes the eight tunable genre sources and the canonical defaults", () => {
+    // The weight UI and the recipe ``w=`` override iterate the 8-key list; the
+    // analysis ``sources`` above stay the genre blocks the map actually requires.
     expect(GENRE_FULL_SOURCES).toEqual([
       "maest_logits",
       "maest",
       "maest_layer7",
       "mert_l19",
+      "mert_l23",
       "rhythm",
       "clap",
       "supervised",
@@ -202,7 +203,8 @@ describe("lens registry", () => {
       maest_logits: 0.4,
       maest: 0.2,
       maest_layer7: 0.25,
-      mert_l19: 0.15,
+      mert_l19: 0.075,
+      mert_l23: 0.075,
       rhythm: 0,
       clap: 0,
       supervised: 0,

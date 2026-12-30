@@ -94,8 +94,8 @@ OPENTSNE_PERPLEXITY_START_FRACTION = OPENTSNE_MULTILEVEL_FRACTIONS[0]
 #
 # ``default`` is the frozen app behaviour (frozen sources + weights, openTSNE
 # 250/150 multilevel final fit). ``genre_full`` is the pure-genre lens (logits
-# .40 / maest .20 / layer-7 .25 / MERT-L19 .15, the tunable rhythm/clap/supervised
-# at 0, all other sources zero) with the same 250/150 budget. Genre is the default,
+# .40 / maest .20 / layer-7 .25 / MERT-L19 .075 + L23 .075, the tunable
+# rhythm/clap/supervised at 0, all other sources zero) with the same 250/150 budget. Genre is the default,
 # so the recipe is always served; ``--no-genre-full`` disables the layer-7/MERT
 # analysis blocks on the server side (the recipe id itself is not gated). The
 # gallery 500/250 profile is an explicit client override, not the recipe default.
@@ -131,19 +131,21 @@ GENRE_FULL_SOURCES: tuple[str, ...] = (
     "maest",
     "maest_layer7",
     "mert_l19",
+    "mert_l23",
     "rhythm",
     "clap",
     "supervised",
 )
 
-#: Exact ``genre_full`` weights (mirrors ``backend/experiments/genre_space/scoring.py``).
-#: A pure genre lens: the non-genre sources are explicitly zero so no budget blending
-#: is invented. The MAEST pair is required; layer-7 and MERT are optional zero-fill.
+#: ``genre_full`` weights. The MERT genre budget (.15) is split evenly between
+#: L19 (MTG-Jamendo genre) and L23 (GTZAN genre); non-genre sources stay zero.
+#: The MAEST pair is required; layer-7 and both MERT blocks are optional zero-fill.
 GENRE_FULL_RECIPE_WEIGHTS: dict[str, float] = {
     "maest_logits": 0.40,
     "maest": 0.20,
     "maest_layer7": 0.25,
-    "mert_l19": 0.15,
+    "mert_l19": 0.075,
+    "mert_l23": 0.075,
     "rhythm": 0.00,
     "clap": 0.00,
     "supervised": 0.00,
@@ -328,9 +330,6 @@ MUSICAL_PROJECTIONS = {
     ),
     "tagging": ProjectionLens(
         "tagging", ("mert_l22",), single_lens_weights(("mert_l22",))
-    ),
-    "genre_l23": ProjectionLens(
-        "genre_l23", ("mert_l23",), single_lens_weights(("mert_l23",))
     ),
 }
 

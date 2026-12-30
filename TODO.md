@@ -134,8 +134,9 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
 - [ ] **Validate the layer-guide lens mappings and train probe heads.** Production
   stores all 24 MERT hidden layers (`mert_l1` … `mert_l24`, `MERT_VERSION=6`) and
   maps the guide layers to single-layer t-SNE lenses: L14→Timbre, L21→Rhythm,
-  L16→Mood, L4→Harmony, L22→Tagging, L23→Genre L23; Genre keeps L19 and the old
-  Mood axes/Camelot wheel remain separate deterministic lenses. These are raw-layer
+  L16→Mood, L4→Harmony, L22→Tagging; the unified Genre map combines L19+L23
+  (.075/.075 split of the MERT budget). The old Mood axes/Camelot wheel remain
+  separate deterministic lenses. These are raw-layer
   similarity maps, not the guide's trained probes (Emotion/Chords all-layer MLPs,
   Tagging/Genre/Instrument supervised heads, LRs). Validate with listening tests
   before trusting defaults; the earlier proxy experiment still favored DSP for
@@ -512,6 +513,22 @@ none require re-running an encoder over the library.
 - [ ] **Persist cluster results.** `ClusterStore` is in-memory; a restart now
   self-heals one re-cluster at startup (`app.main`), which recomputes in seconds at
   current library size. Persist only if that startup cost stops being negligible.
+- [ ] **Explore better aggregation of multi-segment embeddings.** Per-source pooled
+  vectors are currently an **unnormalized arithmetic mean** over the up-to-3
+  excerpts: MERT temporal-means valid frames per layer then `np.stack(...).mean(axis=0)`
+  in `analyze_batch_layers` (missing excerpts dropped), CLAP averages its 10 s
+  segment vectors (per-segment vectors still cached in `clap_segments` and used by
+  `/api/search`), MAEST pools its blocks the same way. Averaging can distort: it is
+  a centroid rather than a set of sections (a distinctive drop/breakdown diluted by
+  generic excerpts), unnormalized mean weights excerpts by magnitude rather than
+  direction, a centroid of vectors on a curved/anisotropic manifold can sit
+  off-manifold, and within-excerpt temporal mean dilutes short events. Reasonable
+  cheap default for whole-track similarity and matches the offline extractor, but
+  lossy and never ablated. Cheapest next step: cache per-excerpt MERT layer vectors
+  (the offline artifact already does) and compare mean vs spherical/normalized mean
+  vs max/best-excerpt similarity before bumping any source version. Files:
+  `backend/embeddings/mert.py`, `backend/embeddings/clap.py`,
+  `backend/embeddings/maest.py`.
 
 ## Offline genre benchmark (heldout microgenre evaluation)
 

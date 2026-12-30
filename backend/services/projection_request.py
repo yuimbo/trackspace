@@ -295,7 +295,7 @@ def effective_source_weights(params: ProjectionParams) -> dict[str, float]:
 def _editable_weight_keys(params: ProjectionParams) -> tuple[str, ...]:
     """Source keys ``w=`` may tune for *params*, using the request's own rules.
 
-    A canonical genre recipe accepts exactly its seven tunable sources
+    A canonical genre recipe accepts exactly its eight tunable sources
     (``features`` is deliberately excluded). The combined/default lens accepts
     the complete frozen weight vector (including ``features``). An explicit
     per-source lens is fixed by ``sources=``; its weights are not editable.

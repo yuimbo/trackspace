@@ -403,7 +403,11 @@ def _source_versions_token(
     # A composite that consumes the opt-in genre_full blocks must also key on their
     # cache generations, or a MERT/layer-7 version bump would not invalidate it. The
     # default lens never includes them, so its token is byte-identical to before.
-    if sources and ("maest_layer7" in sources or "mert_l19" in sources):
+    if sources and (
+        "maest_layer7" in sources
+        or "mert_l19" in sources
+        or "mert_l23" in sources
+    ):
         token += f"L{MAEST_LAYER7_VERSION}E{MERT_VERSION}"
     elif sources and any(s.startswith("mert_") for s in sources):
         token += f"E{MERT_VERSION}"
