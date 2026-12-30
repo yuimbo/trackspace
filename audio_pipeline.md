@@ -134,7 +134,7 @@ is absent from `FROZEN_SOURCES` and from the source-weight sliders.
 | Audio features | `FEATURES_VERSION` (`embeddings/librosa_audio_features.py`) | `features`, `features_version` | float32 |
 | MAEST | `MAEST_VERSION` (`embeddings/maest.py`) | `maest_embedding` + `maest_logits` + `maest_excerpts`, `maest_version` | float32 |
 | MAEST layer-7 | `MAEST_LAYER7_VERSION` (`embeddings/maest.py`) | `maest_layer7`, `maest_layer7_version` | float16 |
-| MERT L19 | `MERT_VERSION` (`embeddings/mert.py`) | `mert_l19`, `mert_version` | float16 |
+| MERT probe layers | `MERT_VERSION` (`embeddings/mert.py`) | `mert_l1` + `mert_l4` + `mert_l14` + `mert_l16` + `mert_l19` + `mert_l23`, `mert_version` | float16 |
 | Rhythm | `RHYTHM_VERSION` (`embeddings/rhythm_features.py`) | `rhythm`, `rhythm_version` | float32 |
 | Supervised | training-run id (see *Weak supervision*) | `supervised_embedding`, `supervised_version` | float32 |
 | Structure | `STRUCTURE_VERSION` (`embeddings/structure.py`) | `structure`, `structure_version` | float32 |
@@ -143,8 +143,9 @@ Bumping one source's version invalidates only that source's cached data.
 MAEST's embedding and logits share one version column because a single model
 pass produces both — `put_maest()` writes them in one statement.
 
-**Float16 blob storage (measured).** `_SourceSpec.storage_dtype` stores the four
-largest vector columns as float16 and decodes them back to writable float32 on
+**Float16 blob storage (measured).** `_SourceSpec.storage_dtype` stores the large
+vector columns (CLAP, layer-7 and all MERT probe layers) as float16 and decodes them
+back to writable float32 on
 every read (`get` / `get_all`); the public API, LRU and all callers stay float32.
 On the real 15,195-row cache: `maest_layer7` 137.1 → 68.5 MB, `clap_segments`
 91.2 → 45.6 MB, `mert_l19` 58.4 → 29.2 MB, `clap_embedding` 30.5 → 15.2 MB —
@@ -536,9 +537,11 @@ candidate**.
 with Transformers 5.3.0, whose loader can replace the non-persistent rotary
 `inv_freq` buffer with uninitialised memory; outputs stayed finite but were wrong.
 Both loaders now rebuild MERT's rotary module from config before the first device
-move and verify the frequencies; `MERT_VERSION` is now **4** (old v3 rows read as
-absent and are re-extracted). The genre extractor also captures probe blocks
-L1/L4/L14/L16/L19/L23 in the same forward. Real-weight checks:
+move and verify the frequencies; `MERT_VERSION` was bumped to **4** for the
+corrected run, then **5** to capture and store all six probe layers
+(`mert_l1/l4/l14/l16/l19/l23`) in production from one forward (old v3/v4 rows read
+as absent and are re-extracted; the six float16 columns cost ~178 MiB at 15,195
+rows). Real-weight checks:
 `_extract_l19` matched an independent full forward (`max |Δ| = 0`), the frozen
 extractor run matched production within `1.14e-5`, and `analyze_batch` matched the
 extractor within `6.9e-4` (cosine 1.0000001). Corrected vectors differ materially from
@@ -1577,17 +1580,19 @@ The filesystem watcher coalesces new-file enqueues into one batch (`priority 0`,
 fresh drops jump ahead of a long backfill) and its move/delete hooks invalidate the
 library signature and re-queue clustering. MERT's rotary frequencies are
 rebuilt from config at load and checked before device dispatch (Transformers 5.x can
-silently corrupt the pinned revision's buffer), and its forward stops before the
-block after L19 via a pre-hook (only L19 is consumed). MERT pools L19 on-device per
-homogeneous length subgroup: the masked mean is
-computed in torch inside `_extract_l19` and only the pooled `(B, 1024)` vector is
-copied to CPU under `inference_lock` (synthetic bench, B=12 × T=750 × D=1024, MPS:
-post-forward time 9.5 → 0.3 ms homogeneous and 16.8 → 0.4 ms heterogeneous per
-batch, 36.9 MB → 49 KB D2H per batch; CPU 7.1 → 0.4 ms; max abs diff vs the old
-numpy `mask_pool` ~1.4e-7, not bit-identical). Because the accumulation order
-changed, `MERT_VERSION` was bumped 1 → 2 (the existing `mert_l19` rows are
-re-extracted); v3 additionally stores `mert_l19` as float16 (~58 → 29 MB), and v4
-rebuilds the rotary frequencies before inference (old v3 vectors read as absent). CLAP's startup loader prefers the local cached snapshot and moves weights to the
+silently corrupt the pinned revision's buffer). Production captures L1/L4/L14/L16/
+L19/L23 with scoped hooks (`output_hidden_states=False`) and stops before block 24;
+L1/L4/L14/L16 are on the existing path, while L23 adds four blocks (~21% more block
+passes). MERT pools each probe layer on-device per homogeneous length subgroup: the
+masked mean is computed in torch inside `_extract_layers` and only the pooled
+`(B, 1024)` vectors are copied to CPU under `inference_lock` (v2 L19-only synthetic
+bench, B=12 × T=750 × D=1024, MPS: post-forward time 9.5 → 0.3 ms homogeneous and
+16.8 → 0.4 ms heterogeneous per batch, 36.9 MB → 49 KB D2H per batch; CPU 7.1 → 0.4
+ms; max abs diff vs the old numpy `mask_pool` ~1.4e-7, not bit-identical). Because
+the accumulation order changed, `MERT_VERSION` was bumped 1 → 2; v3 stores MERT
+columns as float16 (~58 → 29 MB per column), v4 rebuilds the rotary frequencies
+before inference, and v5 stores all six probe layers under the shared
+`mert_version` (six columns ≈ 12 KiB/track). CLAP's startup loader prefers the local cached snapshot and moves weights to the
 accelerator under `inference_lock`. Startup skips the bootstrap cluster when a
 version purge is about to backfill the vectors (the drain hook clusters once), and
 skips it entirely when there are no MAEST rows.

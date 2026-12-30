@@ -171,6 +171,7 @@ def test_source_versions_covers_every_versioned_cache_source():
     which crashed ``main()`` with a ``KeyError`` on the first start after the bump.
     """
     from backend.app import SOURCE_VERSIONS
+    from backend.embeddings.mert_layers import MERT_LAYER_SOURCES
 
     assert set(SOURCE_VERSIONS) == {
         "clap",
@@ -179,7 +180,7 @@ def test_source_versions_covers_every_versioned_cache_source():
         "features",
         "maest",
         "maest_layer7",
-        "mert_l19",
+        *MERT_LAYER_SOURCES,
         "rhythm",
         "structure",
     }

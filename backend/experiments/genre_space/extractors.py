@@ -54,6 +54,8 @@ from urllib.parse import urlparse
 
 import numpy as np
 
+from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS as MERT_BLOCKS
+
 MAEST_ARCH = "discogs-maest-30s-pw-129e-519l"
 #: ``configs.default_cfgs`` key in the installed maest_infer (underscore form).
 MAEST_CFG_KEY = "discogs_maest_30s_pw_129e_519l"
@@ -68,8 +70,6 @@ MAEST_LAYER7_DIM = 768 * 3  # native cat(cls, dist, patch-mean), not Essentia's 
 MERT_REPO = "m-a-p/MERT-v2-30s"
 MERT_SR = 24000
 MERT_EMBED_DIM = 1024
-#: Model card: hidden_states[0] = block 1, so L19/L23 are indices 18/22.
-MERT_BLOCKS = (1, 4, 14, 16, 19, 23)
 
 MAX_TRACK_WINDOWS = 3  # NPZ excerpt schema is (N, 3, D); dataset caps manifests at 3
 MIN_DECODE_FRACTION = 0.95  # gross-truncation guard for frozen-window decode

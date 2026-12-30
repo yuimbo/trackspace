@@ -37,6 +37,7 @@ from backend.embeddings.clap import EMBEDDING_VERSION
 from backend.embeddings.librosa_audio_features import FEATURES_VERSION
 from backend.embeddings.maest import MAEST_LAYER7_VERSION, MAEST_VERSION
 from backend.embeddings.mert import MERT_VERSION
+from backend.embeddings.mert_layers import MERT_LAYER_SOURCES
 from backend.embeddings.rhythm_features import RHYTHM_VERSION
 from backend.embeddings.structure import STRUCTURE_VERSION
 from backend.embeddings.coverage import (
@@ -132,7 +133,7 @@ SOURCE_VERSIONS: dict[str, int] = {
     "features": FEATURES_VERSION,
     "maest": MAEST_VERSION,
     "maest_layer7": MAEST_LAYER7_VERSION,
-    "mert_l19": MERT_VERSION,
+    **{source: MERT_VERSION for source in MERT_LAYER_SOURCES},
     "rhythm": RHYTHM_VERSION,
     "structure": STRUCTURE_VERSION,
 }
@@ -148,7 +149,7 @@ PURGED_SOURCE_KINDS: dict[str, str] = {
     "features": KIND_FEATURES,
     "maest": KIND_MAEST,
     "maest_layer7": KIND_MAEST,
-    "mert_l19": KIND_MERT,
+    **{source: KIND_MERT for source in MERT_LAYER_SOURCES},
     "rhythm": KIND_FEATURES,
     "structure": KIND_STRUCTURE,
 }

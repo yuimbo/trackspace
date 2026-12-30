@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from backend.embeddings.feature_cache import FeatureCache
+from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS, MERT_LAYER_SOURCES
 from backend.jobs import JOB_KINDS, KIND_MAEST, KIND_MERT, Job, JobQueue, kind_label
 from backend.services.analysis_pipeline import (
     AnalysisDeps,
@@ -77,9 +78,15 @@ class _FakeMert:
     def load_model(self):
         return None
 
-    def analyze_batch(self, paths, *, on_decode_warning=None, max_batch=12):
+    def analyze_batch_layers(self, paths, *, on_decode_warning=None, max_batch=12):
         self.calls.append(list(paths))
-        return {p: np.full(MERT_DIM, float(len(p)), np.float32) for p in paths}
+        return {
+            p: {
+                block: np.full(MERT_DIM, float(block), np.float32)
+                for block in MERT_LAYER_BLOCKS
+            }
+            for p in paths
+        }
 
 
 def _deps(
@@ -209,8 +216,11 @@ def test_mert_handler_writes_source_then_serves_cache(tmp_path):
 
     out = handler([_job(kind=KIND_MERT)])
     assert out[1].ok is True
-    assert fc.has("mert_l19", "fp", version=1)
-    assert fc.get("mert_l19", "fp", version=1).shape == (MERT_DIM,)
+    for source in MERT_LAYER_SOURCES:
+        assert fc.has(source, "fp", version=1)
+        assert fc.get(source, "fp", version=1).shape == (MERT_DIM,)
+    assert fc.get("mert_l19", "fp", version=1)[0] == 19.0
+    assert fc.get("mert_l23", "fp", version=1)[0] == 23.0
 
     again = handler([_job(2, KIND_MERT)])
     assert again[2].ok is True
@@ -244,7 +254,7 @@ def test_mert_handler_produced_nothing_is_retryable(tmp_path):
     fc = FeatureCache(str(tmp_path / "features.db"))
 
     class _EmptyMert(_FakeMert):
-        def analyze_batch(self, paths, **kw):
+        def analyze_batch_layers(self, paths, **kw):
             return {p: None for p in paths}
 
     handler = make_mert_handler(
@@ -253,6 +263,28 @@ def test_mert_handler_produced_nothing_is_retryable(tmp_path):
     out = handler([_job(kind=KIND_MERT)])
     assert out[1].ok is False
     assert out[1].retry is True
+
+
+def test_mert_handler_missing_layer_fails_without_partial_write(tmp_path):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+
+    class _PartialMert(_FakeMert):
+        def analyze_batch_layers(self, paths, **kw):
+            return {
+                p: {
+                    block: np.ones(MERT_DIM, np.float32)
+                    for block in MERT_LAYER_BLOCKS
+                    if block != 23
+                }
+                for p in paths
+            }
+
+    handler = make_mert_handler(
+        _deps(tmp_path, fc, mert=_PartialMert(), mert_enabled=True)
+    )
+    out = handler([_job(kind=KIND_MERT)])
+    assert out[1].ok is False
+    assert not any(fc.has(source, "fp", version=1) for source in MERT_LAYER_SOURCES)
 
 
 # ── MERT enqueue filter ───────────────────────────────────────
@@ -281,7 +313,8 @@ def test_enqueue_mert_queues_missing_when_enabled(tmp_path):
 
 def test_enqueue_mert_skips_fully_cached_when_enabled(tmp_path):
     fc = FeatureCache(str(tmp_path / "features.db"))
-    fc.put("mert_l19", "fp1", np.ones(MERT_DIM, np.float32), version=1)
+    for source in MERT_LAYER_SOURCES:
+        fc.put(source, "fp1", np.ones(MERT_DIM, np.float32), version=1)
     queue = JobQueue(str(tmp_path / "jobs.db"))
     infos = [{"path": "a.mp3", "fingerprint": "fp1"}]
     queued = enqueue_library_work(
@@ -289,3 +322,17 @@ def test_enqueue_mert_skips_fully_cached_when_enabled(tmp_path):
         kinds=(KIND_MERT,),
     )
     assert queued[KIND_MERT] == 0
+
+
+def test_enqueue_mert_requeues_when_one_layer_missing(tmp_path):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    for source in MERT_LAYER_SOURCES:
+        if source != "mert_l23":
+            fc.put(source, "fp1", np.ones(MERT_DIM, np.float32), version=1)
+    queue = JobQueue(str(tmp_path / "jobs.db"))
+    infos = [{"path": "a.mp3", "fingerprint": "fp1"}]
+    queued = enqueue_library_work(
+        queue, infos, deps=_deps(tmp_path, fc, mert_enabled=True),
+        kinds=(KIND_MERT,),
+    )
+    assert queued[KIND_MERT] == 1

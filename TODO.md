@@ -131,16 +131,19 @@ The rationale is in `audio_pipeline.md` → *Composite vector construction*.
   failed fixed-position fetch as ready. Files:
   `frontend/src/coordinators/embedding-coordinator.ts` (`_fixedMap` /
   `_applyDeterministic`), `backend/routes/api_embeddings.py` (`api_mood`).
-- [ ] **Layer-specific MERT musical sources.** The corrected-layer experiment
-  (`musical-lenses.md`, `backend/experiments/musical_lenses.py`) shows L4 is
-  distinctly better for Harmony (22.5 vs 2.3 for L19), L23/L14 are marginally
-  better for Mood, L1 is best for the spectral Timbre proxy, and L19 is already
-  near-best for Rhythm. Production stores only `mert_l19`; if an additional layer
-  is added, store/version it (e.g. L4 for Harmony/Timbre), map it through
-  `MUSICAL_PROJECTIONS`, and validate with listening tests before changing a
-  default. Files: `backend/embeddings/mert.py`,
-  `backend/embeddings/feature_cache.py`, `backend/embeddings/projection_config.py`,
-  `audio_pipeline.md`.
+- [ ] **Wire stored MERT layers into musical lenses.** Production now captures and
+  caches all six probe layers (`mert_l1/l4/l14/l16/l19/l23`, `MERT_VERSION=5`,
+  float16) and bundles export them, but coverage/projection still expose only
+  `mert_l19` and the lenses still consume the old sources. Corrected-layer results
+  (`musical-lenses.md`): L4 is distinctly better for Harmony (22.5 vs 2.3 for L19),
+  L23/L14 are marginally better for Mood, L1 is best for the spectral Timbre proxy,
+  and L19 is already near-best for Rhythm. Next: decide Harmony (Camelot vs L4 map
+  or second mode), Timbre (CLAP vs L1/L14 or blend) and Mood (MERT recalibration),
+  add chosen sources to projection/bundle/coverage vocabulary and validate with
+  listening tests before changing defaults. Files:
+  `backend/embeddings/projection_config.py`, `backend/embeddings/coverage.py`,
+  `backend/embeddings/mood.py`, `backend/embeddings/layout.py`,
+  `frontend/src/lib/lenses.ts`.
 - [ ] **Mood axes after a semantic-model swap.** `mood.py` reuses the calibrated
   CLAP `AXES` means/stds and is non-orthogonal (axis correlation ~0.66 on the
   corrected cohort). If the semantic source changes (or a better mood calibration
@@ -520,12 +523,13 @@ done. The detailed, sliced plans for the work below live in `embedding-next-step
 
 - [ ] **WS 1 follow-up — single-pass L7 timing and peak RSS.** MERT live parity is done
   (Dec 2026: production `_extract_l19` matched an independent full forward, the frozen
-  extractor matched production within `1.14e-5`, `MERT_VERSION=4`, and the early-stop
-  pre-hook was checked across 6 alternating warm runs with no measurable delta). The
-  6-probe MERT extract recorded peak RSS ~864 MB and MPS driver ~4.76 GB. Still capture
-  single-pass L7 wall-clock/GPU-time removal (~99 ms/3-excerpt) plus peak RSS / MPS
-  memory for `maest_layer7` alongside `mert_l19`. Do not mark these measurements done
-  until actually taken.
+  extractor matched production within `1.14e-5`, `MERT_VERSION=5` captures all six
+  probe layers, and the early-stop pre-hook was checked across 6 alternating warm runs
+  with no measurable delta). The 6-probe MERT extract recorded peak RSS ~864 MB and MPS
+  driver ~4.76 GB. Still capture single-pass L7 wall-clock/GPU-time removal
+  (~99 ms/3-excerpt) plus peak RSS / MPS memory for `maest_layer7` alongside the six
+  `mert_l*` columns (and re-measure MERT's L23 four-block cost on real batches). Do not
+  mark these measurements done until actually taken.
 - [ ] **WS 3 — Compare music search on short and detailed prompts separately.**
   Extend the offline comparison in `embedding-next-steps.md:361` with
   [AllMusicCaps](https://huggingface.co/mtg-upf/allmusiccaps_all_layers) for

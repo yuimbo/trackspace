@@ -18,9 +18,10 @@ from scipy.spatial.distance import cdist
 
 from backend.embeddings.clap_describe import AxisDirections
 from backend.embeddings.feature_encoding import camelot_xy
+from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS
 from backend.embeddings.mood import MOOD_AXES, mood_coordinates
 
-LAYERS = (1, 4, 14, 16, 19, 23)
+LAYERS = MERT_LAYER_BLOCKS
 
 
 def load_corrected(root: Path):

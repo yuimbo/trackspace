@@ -20,7 +20,8 @@ source-parameterised::
     cache.put_maest(fp, embedding, logits, excerpts)   # paired escape hatch
 
 Canonical source names are ``clap``, ``features``, ``maest``, ``maest_logits``,
-``maest_excerpts``, ``maest_layer7``, ``rhythm`` and ``mert_l19``.
+``maest_excerpts``, ``maest_layer7``, ``rhythm`` and the MERT probe layers
+``mert_l1``, ``mert_l4``, ``mert_l14``, ``mert_l16``, ``mert_l19``, ``mert_l23``.
 
 ``maest_excerpts`` stores the per-excerpt MAEST embeddings as one flat float32
 blob of shape ``(n_excerpts, MAEST_EMBED_DIM)``. It shares ``maest_version``
@@ -33,12 +34,12 @@ version column (``maest_layer7_version``) but is produced by the same model pass
 as the rest of the MAEST family, so it is purged/invalidated together with them
 via the MAEST checkpoint fingerprint (see ``maest.reconcile_checkpoint``).
 
-``mert_l19`` is the pooled 1024-D MERT layer-19 vector, produced by an
-independent encoder (``backend.embeddings.mert``) and versioned by its own
-``mert_version`` column.
+Each MERT probe source is a pooled 1024-D vector from the independent encoder
+(``backend.embeddings.mert``). All six layers come from one forward and share the
+``mert_version`` column, so a model/pooling change invalidates them together.
 
-Large vector sources (``clap``, ``clap_segments``, ``maest_layer7``,
-``mert_l19``) are stored as float16 blobs and decoded back to float32 on read
+Large vector sources (``clap``, ``clap_segments``, ``maest_layer7``, and the
+MERT layers) are stored as float16 blobs and decoded back to float32 on read
 (parity: cosine ≥ 0.999999, max abs error ≤ 0.02 on the real cache; layout/search
 ranking unchanged). Changing a source's storage encoding is a version change, so
 each converted source carries a bumped version constant. Small or shared-version
@@ -60,6 +61,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from backend.sqlite_conn import ClosingConnection, chunked
+from .mert_layers import MERT_LAYER_SOURCES
 
 log = logging.getLogger(__name__)
 
@@ -166,10 +168,6 @@ _SOURCES: dict[str, _SourceSpec] = {
         storage_dtype="float16",
     ),
     "rhythm": _SourceSpec("rhythm", "rhythm_version", "rhythm:"),
-    #: Pooled 1024-D MERT layer-19 vector from the independent MERT encoder.
-    "mert_l19": _SourceSpec(
-        "mert_l19", "mert_version", "mertl19:", storage_dtype="float16"
-    ),
     #: Folder-supervised projection output. Versioned by training-run id, so a
     #: retrain rewrites every row under a new version and old rows read absent.
     "supervised": _SourceSpec("supervised_embedding", "supervised_version", "sup:"),
@@ -177,6 +175,16 @@ _SOURCES: dict[str, _SourceSpec] = {
     #: clustering/projection vector — kept out of ``FROZEN_SOURCES``.
     "structure": _SourceSpec("structure", "structure_version", "struct:"),
 }
+
+#: Pooled 1024-D MERT probe layers; one forward writes all columns under the
+#: shared ``mert_version``.
+for _mert_source in MERT_LAYER_SOURCES:
+    _SOURCES[_mert_source] = _SourceSpec(
+        _mert_source,
+        "mert_version",
+        f"mertl{_mert_source.removeprefix('mert_l')}:",
+        storage_dtype="float16",
+    )
 
 #: ``clap_embedding`` is NOT NULL, so writing another source to a new row pads
 #: it with an empty blob.
@@ -327,7 +335,7 @@ class FeatureCache:
                 ("maest_version", "INTEGER NOT NULL DEFAULT 0"),
                 ("maest_layer7", "BLOB"),
                 ("maest_layer7_version", "INTEGER NOT NULL DEFAULT 0"),
-                ("mert_l19", "BLOB"),
+                *[(source, "BLOB") for source in MERT_LAYER_SOURCES],
                 ("mert_version", "INTEGER NOT NULL DEFAULT 0"),
                 ("supervised_embedding", "BLOB"),
                 ("supervised_version", "INTEGER NOT NULL DEFAULT 0"),

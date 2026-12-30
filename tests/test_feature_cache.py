@@ -12,6 +12,7 @@ from backend.embeddings.feature_cache import (
     _TSNE_FIT_MAGIC_ZLIB,
     FeatureCache,
 )
+from backend.embeddings.mert_layers import MERT_LAYER_SOURCES
 from tests.conftest import install_counting_conn
 
 
@@ -59,7 +60,9 @@ def test_float16_sources_halve_blob_and_decode_to_float32(tmp_path):
     fc = _mk(tmp_path)
     rng = np.random.default_rng(0)
     vec = rng.standard_normal(64).astype(np.float32)
-    for source in ("clap", "clap_segments", "maest_layer7", "mert_l19"):
+    for source in (
+        "clap", "clap_segments", "maest_layer7", *MERT_LAYER_SOURCES
+    ):
         fc.put(source, "fp", vec, version=1)
         fc.clear_memory()
         col = _SOURCES[source].blob_col
@@ -128,6 +131,23 @@ def test_mert_l19_roundtrip(tmp_path):
     np.testing.assert_allclose(fc.get("mert_l19", "fp", version=2), vec)
     fc.clear_memory()
     assert fc.has("mert_l19", "fp", version=3) is False
+
+
+def test_mert_probe_layers_share_version_and_purge_together(tmp_path):
+    fc = _mk(tmp_path)
+    for i, source in enumerate(MERT_LAYER_SOURCES):
+        fc.put(source, "fp", np.full(1024, float(i + 1), np.float32), version=1)
+    assert all(fc.has(source, "fp", version=1) for source in MERT_LAYER_SOURCES)
+    assert all(fc.count(source, 1) == 1 for source in MERT_LAYER_SOURCES)
+    fc.clear_memory()
+    assert all(not fc.has(source, "fp", version=2) for source in MERT_LAYER_SOURCES)
+    # Startup purge iterates every versioned source; shared-version columns all
+    # read as absent once the version bumps.
+    for source in MERT_LAYER_SOURCES:
+        fc.purge_old_versions(source, 2)
+    fc.clear_memory()
+    assert all(not fc.has(source, "fp", version=1) for source in MERT_LAYER_SOURCES)
+    assert all(fc.count(source) == 0 for source in MERT_LAYER_SOURCES)
 
 
 _FAMILY = ("maest", "maest_logits", "maest_excerpts", "maest_layer7")
@@ -350,7 +370,7 @@ def test_unknown_source_raises(tmp_path):
 
 def test_lru_keys_use_documented_source_prefixes(tmp_path):
     """Every source maps to its own prefix, so mixed-source keys cannot collide."""
-    fc = _mk(tmp_path, max_memory=16)
+    fc = _mk(tmp_path, max_memory=len(_SOURCES) + 4)
     for i, source in enumerate(_SOURCES):
         fc.put(source, f"fp{i}", np.ones(2, np.float32))
 

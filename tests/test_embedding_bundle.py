@@ -23,6 +23,7 @@ from backend.embeddings.embedding_bundle import (
     read_bundle_header,
 )
 from backend.embeddings.feature_cache import FeatureCache
+from backend.embeddings.mert_layers import MERT_LAYER_SOURCES
 
 _DIMS = {
     "clap": 512,
@@ -33,7 +34,7 @@ _DIMS = {
     "maest_logits": 519,
     "maest_excerpts": 3 * 768,
     "maest_layer7": 2304,
-    "mert_l19": 1024,
+    **{source: 1024 for source in MERT_LAYER_SOURCES},
     "rhythm": 14,
     "structure": 6,
 }
@@ -50,7 +51,7 @@ def _populate(fc, fps, *, seed=0):
     for fp in fps:
         for source in (
             "clap", "clap_segments", "clap_segment_pos", "features",
-            "mert_l19", "rhythm", "structure",
+            *MERT_LAYER_SOURCES, "rhythm", "structure",
         ):
             vec = _vec(rng, source)
             fc.put(source, fp, vec, version=versions[source])
@@ -75,7 +76,9 @@ def _populate(fc, fps, *, seed=0):
 
 
 def _expected_stored(source, vec):
-    if source in ("clap", "clap_segments", "maest_layer7", "mert_l19"):
+    if source in (
+        "clap", "clap_segments", "maest_layer7", *MERT_LAYER_SOURCES
+    ):
         return vec.astype(np.float16).astype(np.float32)
     return vec
 
@@ -138,7 +141,8 @@ def test_roundtrip_all_default_sources_float16_and_float32(tmp_path):
     assert header["compression"] == "zlib"
     names = {e["name"] for e in header["sources"]}
     assert "clap" in names and "clap_segments" in names
-    assert "maest_layer7" in names and "mert_l19" in names
+    assert "maest_layer7" in names
+    assert set(MERT_LAYER_SOURCES) <= names
     assert "supervised" not in names  # excluded by default
     assert read_bundle_header(str(bundle))["body_sha256"] == header["body_sha256"]
 
@@ -170,7 +174,10 @@ def test_roundtrip_all_default_sources_float16_and_float32(tmp_path):
     # float16 raw blobs are byte-identical after round-trip
     with fc._conn() as a, dfc._conn() as b:
         for fp in fps[:1]:
-            for col in ("clap_embedding", "clap_segments", "maest_layer7", "mert_l19"):
+            for col in (
+                "clap_embedding", "clap_segments", "maest_layer7",
+                *MERT_LAYER_SOURCES,
+            ):
                 ra = a.execute(
                     f"SELECT {col} FROM audio_features WHERE fingerprint=?", (fp,)
                 ).fetchone()[0]

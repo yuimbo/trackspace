@@ -45,6 +45,36 @@ expands the same values into its existing list. Status now includes
 `required_sources` for the parsed lens, so the frontend waits on the backend's
 mapping instead of mirroring source blocks for musical lenses.
 
+## Production MERT layers (v5)
+
+Production now captures **all six evaluated probe layers** in the existing MERT
+forward: L1, L4, L14, L16, L19, L23 (one-based blocks; `MERT_LAYER_BLOCKS` in
+`backend/embeddings/mert_layers.py`). Scoped hooks read each block's hidden state
+with `output_hidden_states=False`; the forward now stops before block 24 instead of
+block 20, so L23 adds four transformer blocks (~21% more block passes) relative to
+the L19-only pass. L1/L4/L14/L16 are on the existing path and cost only hooks,
+pooled copies and cache writes.
+
+Each layer is stored as a float16 blob in its own `audio_features` column
+(`mert_l1`, `mert_l4`, `mert_l14`, `mert_l16`, `mert_l19`, `mert_l23`) under the
+shared `mert_version` (bumped **4 → 5**). One MERT job writes all six atomically
+through `FeatureCache.put_many`; a track counts as cached only when every layer is
+present, so a missing or failed layer re-queues the job. Startup purge/backfill and
+portable embedding bundles include every layer. The coverage panel and projection
+sources still expose only `mert_l19`; the extra columns are stored for later lenses
+and can be read directly with `FeatureCache.get("mert_l4", fp, version=MERT_VERSION)`.
+
+**Space.** 1024 dimensions × float16 = **2 KiB per layer per track**:
+
+| Tracks | One layer | All six (MERT total) | Five new columns |
+|-------:|----------:|---------------------:|-----------------:|
+| 14,401 | 28.1 MiB | 168.8 MiB (~177 MB) | 140.6 MiB (~147 MB) |
+| 15,195 (current DB rows) | 29.7 MiB | 178.1 MiB (~187 MB) | 148.4 MiB (~156 MB) |
+
+SQLite page overhead/WAL can add a few percent during backfill; the file does not
+shrink until `VACUUM`. Storing all 24 hidden layers instead of the six probes would
+be 4× larger (~700 MiB for 15k tracks) and was not done.
+
 ## MERT layer evaluation (corrected v4 extraction, Dec 2026)
 
 Experiment: `python -m backend.experiments.musical_lenses
@@ -93,14 +123,22 @@ broadly populated rather than the axes being independent.
   favors L19/L23 for genre. Do not replace L19 globally; if adding layers, L4 is the
   clearest distinct gain (harmony/timbre), with L23/L14 a smaller mood gain.
 
-## Limits and next checks
+## Limits and open tweaks
 
 These are descriptor-agreement measurements on one cohort, not listening tests and
-without confidence intervals. CLAP mood is a proxy, not ground truth. Production
-currently stores only `mert_l19`; adding layer-specific sources requires MERT
-multi-layer cache/versioning, a source mapping and a listening/A-B check before
-making any layer the default. Mood currently reuses CLAP-calibrated reference
-means/stds; swapping the semantic model would need those constants recalibrated.
+without confidence intervals. CLAP mood is a proxy, not ground truth. Production now
+stores all six probe layers, but the musical lenses still consume the previous
+sources; wiring a layer into a lens still needs a `MUSICAL_PROJECTIONS` mapping and
+a listening/A-B check before changing a default. Open choices: whether Harmony stays
+the deterministic Camelot wheel or becomes an L4-driven similarity map (or adds a
+second mode); whether Timbre swaps CLAP for / blends with L1 or L14; whether Mood
+recalibrates on MERT L14/L23 instead of CLAP axes; Rhythm currently stays DSP.
 
-Tests: `tests/test_musical_lenses.py`, `frontend/src/lib/lenses.test.ts`,
+Mood reuses CLAP-calibrated reference means/stds; swapping the semantic model would
+need those constants recalibrated. Axis correlation is ~0.66, so a future calibration
+should also check whether the two mood axes are too diagonal.
+
+Tests: `tests/test_musical_lenses.py`, `tests/test_mert.py`,
+`tests/test_genre_full_stage.py`, `tests/test_feature_cache.py`,
+`tests/test_embedding_bundle.py`, `frontend/src/lib/lenses.test.ts`,
 `frontend/src/model.test.ts`, `frontend/src/coordinators/embedding-coordinator.test.ts`.

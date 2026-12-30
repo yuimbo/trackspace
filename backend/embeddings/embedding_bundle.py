@@ -56,6 +56,7 @@ import numpy as np
 from backend.sqlite_conn import ClosingConnection, chunked
 
 from .feature_cache import _SOURCES, FeatureCache
+from .mert_layers import MERT_LAYER_SOURCES
 
 BUNDLE_FORMAT = "trackspace-embedding-bundle"
 BUNDLE_FORMAT_VERSION = 1
@@ -86,6 +87,7 @@ _FLOAT16_SINCE = {
     "clap_segments": 5,
     "maest_layer7": 2,
     "mert_l19": 3,
+    **{source: 5 for source in MERT_LAYER_SOURCES if source != "mert_l19"},
 }
 
 #: Sources exported by default: everything except ``supervised`` (its version is
@@ -125,7 +127,7 @@ def current_source_versions(feature_cache=None) -> dict[str, int]:
         "maest_logits": MAEST_VERSION,
         "maest_excerpts": MAEST_VERSION,
         "maest_layer7": MAEST_LAYER7_VERSION,
-        "mert_l19": MERT_VERSION,
+        **{source: MERT_VERSION for source in MERT_LAYER_SOURCES},
         "rhythm": RHYTHM_VERSION,
         "structure": STRUCTURE_VERSION,
         "supervised": cache_version(feature_cache) if feature_cache is not None else 0,

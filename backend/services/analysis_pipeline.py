@@ -34,6 +34,7 @@ from backend.embeddings import clustering as clustering_mod
 from backend.embeddings import structure as structure_mod
 from backend.embeddings import supervised as supervised_mod
 from backend.embeddings.clustering import ClusterResult, ProgressFn
+from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS, MERT_LAYER_SOURCES
 from backend.embeddings.projection_config import (
     DEFAULT_PROJECTION_METHOD,
     SUPERVISED_INPUT_WEIGHTS,
@@ -775,11 +776,12 @@ def make_maest_handler(
 def make_mert_handler(
     deps: AnalysisDeps, *, batch_size: int = 4
 ) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
-    """MERT layer-19 embedding, batched across the claimed jobs.
+    """MERT probe-layer embeddings, batched across the claimed jobs.
 
-    MERT is an independent encoder with its own worker and its own cache source
-    (``mert_l19``); it is never a MAEST-stage flag. Permanent errors (missing
-    file, no fingerprint) return ``retry=False``.
+    MERT is an independent encoder with its own worker and its own cache sources
+    (all six ``mert_l*`` columns written together from one forward); it is never
+    a MAEST-stage flag. A track is cached only when every layer is present.
+    Permanent errors (missing file, no fingerprint) return ``retry=False``.
     """
 
     def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
@@ -789,9 +791,13 @@ def make_mert_handler(
             return out
         fps = list(dict.fromkeys(fp for _, _, fp in candidates))
         presence = _presence_sets(
-            deps.feature_cache, {"mert_l19": deps.mert_version}, fps
+            deps.feature_cache,
+            {source: deps.mert_version for source in MERT_LAYER_SOURCES},
+            fps,
         )
-        have = presence.get("mert_l19", set())
+        have = set(fps)
+        for source in MERT_LAYER_SOURCES:
+            have &= set(presence.get(source, set()))
         grouped: dict[str, tuple[str, list[Job]]] = {}
         for job, abs_path, fp in candidates:
             if fp in have:
@@ -820,7 +826,7 @@ def make_mert_handler(
         def _warn(path: str, message: str) -> None:
             warns[path] = message
 
-        results = deps.mert_mod.analyze_batch(
+        results = deps.mert_mod.analyze_batch_layers(
             [abs_path for abs_path, _ in grouped.values()],
             on_decode_warning=_warn,
             max_batch=max(1, batch_size * 3),
@@ -828,14 +834,18 @@ def make_mert_handler(
         _relay_warnings(deps, warns)
 
         for fp, (abs_path, group_jobs) in grouped.items():
-            vec = results.get(abs_path)
-            if vec is None:
+            layers = results.get(abs_path)
+            if layers is None:
                 result = JobResult.failure("MERT produced no embedding")
+            elif any(block not in layers for block in MERT_LAYER_BLOCKS):
+                result = JobResult.failure("MERT missing probe layers")
             else:
                 try:
-                    deps.feature_cache.put(
-                        "mert_l19", fp, vec, version=deps.mert_version
-                    )
+                    entries = [
+                        (f"mert_l{block}", fp, layers[block], deps.mert_version)
+                        for block in MERT_LAYER_BLOCKS
+                    ]
+                    _cache_put_many(deps.feature_cache, entries)
                     result = JobResult.success()
                 except Exception as e:
                     result = JobResult.failure(f"cache write failed: {e}")
@@ -2162,7 +2172,8 @@ def enqueue_library_work(
         if deps.layer7_enabled:
             wanted_versions["maest_layer7"] = deps.maest_layer7_version
     if KIND_MERT in kinds and deps.mert_enabled:
-        wanted_versions["mert_l19"] = deps.mert_version
+        for source in MERT_LAYER_SOURCES:
+            wanted_versions[source] = deps.mert_version
     if KIND_CLAP in kinds:
         wanted_versions["clap"] = deps.clap_version
         # Segment vectors shipped after the pooled CLAP mean, so a track can be
@@ -2174,7 +2185,12 @@ def enqueue_library_work(
     have_maest = presence.get("maest", set())
     have_excerpts = presence.get("maest_excerpts", set())
     have_maest_layer7 = presence.get("maest_layer7", set())
-    have_mert = presence.get("mert_l19", set())
+    have_mert = set(fps)
+    if KIND_MERT in kinds and deps.mert_enabled:
+        for source in MERT_LAYER_SOURCES:
+            have_mert &= set(presence.get(source, set()))
+    else:
+        have_mert.clear()
     have_rhythm = presence.get("rhythm", set())
     have_feats = presence.get("features", set())
     have_clap = presence.get("clap", set())

@@ -406,3 +406,64 @@ def test_run_forward_l19_asserts_single_hook_fire():
         mert_mod._extract_l19(model, input_values, None, batch_len=1)
     assert not model.layers[mert_mod.MERT_L19_INDEX]._forward_hooks
     assert not model.layers[mert_mod.MERT_L19_INDEX + 1]._forward_pre_hooks
+
+
+def test_extract_layers_matches_all_probe_hidden_states_and_stops_before_l24():
+    model = _FakeMert2()
+    input_values, attention_mask = _heterogeneous_batch()
+    pooled = mert_mod._extract_layers(model, input_values, attention_mask, batch_len=2)
+    assert all(block.calls == 2 for block in model.layers[:23])
+    assert model.layers[23].calls == 0
+    assert not model.layers[23]._forward_pre_hooks
+    out = model(input_values, attention_mask, output_hidden_states=True)
+    for block in mert_mod.MERT_LAYER_BLOCKS:
+        expected = mert_mod.mask_pool(
+            out.hidden_states[block - 1].numpy(),
+            out.feature_attention_mask.numpy(),
+        )
+        np.testing.assert_allclose(pooled[block].numpy(), expected)
+        assert tuple(pooled[block].shape) == (2, 1024)
+        assert pooled[block].device.type == "cpu"
+        assert not model.layers[block - 1]._forward_hooks
+
+
+def test_analyze_batch_layers_averages_excerpts_for_every_block(monkeypatch):
+    model = _FakeMert2()
+    _reset(monkeypatch, accepted=True, trusted=True)
+    monkeypatch.setattr(mert_mod, "_loaded", True)
+    monkeypatch.setattr(mert_mod, "_model", model)
+    monkeypatch.setattr(mert_mod, "_device", "cpu")
+
+    class _Extractor:
+        def __call__(self, chunk, **kwargs):
+            values = torch.zeros(len(chunk), 1920)
+            values[:, 0] = torch.tensor([float(seg[0]) for seg in chunk])
+            return {
+                "input_values": values,
+                "attention_mask": torch.ones_like(values),
+            }
+
+    monkeypatch.setattr(mert_mod, "_extractor", _Extractor())
+    excerpts = {
+        "a": [np.array([1.0], np.float32), np.array([2.0], np.float32)],
+        "b": [np.array([3.0], np.float32)],
+    }
+    segments = {
+        path: [np.full(1920, seed, np.float32) for seed in seeds]
+        for path, seeds in excerpts.items()
+    }
+    monkeypatch.setattr(mert_mod, "_load_excerpts", lambda path: (segments[path], None))
+
+    layers = mert_mod.analyze_batch_layers(["a", "b"])
+    assert set(layers) == {"a", "b"}
+    for block in mert_mod.MERT_LAYER_BLOCKS:
+        assert set(layers["a"]) == set(mert_mod.MERT_LAYER_BLOCKS)
+        contribution = block * (block - 1) / 2
+        np.testing.assert_allclose(
+            layers["a"][block], np.full(1024, 1.5 + 0.5 + contribution, np.float32)
+        )
+        np.testing.assert_allclose(
+            layers["b"][block], np.full(1024, 3.0 + 0.5 + contribution, np.float32)
+        )
+    l19 = mert_mod.analyze_batch(["a", "b"])
+    np.testing.assert_allclose(l19["a"], layers["a"][19])
