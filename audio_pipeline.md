@@ -132,9 +132,9 @@ is absent from `FROZEN_SOURCES` and from the source-weight sliders.
 |--------|-----------------|---------------|---------|
 | CLAP | `EMBEDDING_VERSION` (`embeddings/clap.py`) | `clap_embedding` + `clap_segments` + `clap_segment_pos`, `version` | float16 (embedding/segments) |
 | Audio features | `FEATURES_VERSION` (`embeddings/librosa_audio_features.py`) | `features`, `features_version` | float32 |
-| MAEST | `MAEST_VERSION` (`embeddings/maest.py`) | `maest_embedding` + `maest_logits` + `maest_excerpts`, `maest_version` | float32 |
-| MAEST layer-7 | `MAEST_LAYER7_VERSION` (`embeddings/maest.py`) | `maest_layer7`, `maest_layer7_version` | float16 |
-| MERT hidden layers | `MERT_VERSION` (`embeddings/mert.py`) | `mert_l1` … `mert_l24`, `mert_version` | float16 |
+| MAEST | `MAEST_VERSION` (`embeddings/maest.py`) | `maest_embedding` + `maest_logits` + `maest_excerpts` + `maest_excerpts_logits`, `maest_version` | float32 |
+| MAEST layer-7 | `MAEST_LAYER7_VERSION` (`embeddings/maest.py`) | `maest_layer7` + `maest_excerpts_layer7`, `maest_layer7_version` | float16 |
+| MERT hidden layers | `MERT_VERSION` (`embeddings/mert.py`) | `mert_l1` … `mert_l24` + `mert_excerpts`, `mert_version` | float16 |
 | Rhythm | `RHYTHM_VERSION` (`embeddings/rhythm_features.py`) | `rhythm`, `rhythm_version` | float32 |
 | Supervised | training-run id (see *Weak supervision*) | `supervised_embedding`, `supervised_version` | float32 |
 | Structure | `STRUCTURE_VERSION` (`embeddings/structure.py`) | `structure`, `structure_version` | float32 |
@@ -142,6 +142,16 @@ is absent from `FROZEN_SOURCES` and from the source-weight sliders.
 Bumping one source's version invalidates only that source's cached data.
 MAEST's embedding and logits share one version column because a single model
 pass produces both — `put_maest()` writes them in one statement.
+
+**Store raw outputs, derive later.** Persist every vector an encoder already
+computes in the pass (per-excerpt, per-segment, per-layer) rather than only the
+pooled summary a current consumer happens to use. Storage is cheap and adding a
+source later means bumping its version and re-running the encoder over the
+library (hours); keeping the extras now costs only bytes and lets later
+experiments, search and pooling changes cherry-pick without invalidating the
+analysis. This is why `clap_segments`, `maest_excerpts` (+ logits/layer-7) and
+`mert_excerpts` are all cached even though the composite projection currently
+consumes only the pooled means.
 
 **Float16 blob storage (measured).** `_SourceSpec.storage_dtype` stores the large
 vector columns (CLAP, layer-7 and all 24 MERT layers) as float16 and decodes them
@@ -159,10 +169,10 @@ queries kept top-1 20/20 and top-50 overlap 1.000 (max score diff 4e-5).
 Version bumps: `EMBEDDING_VERSION` 4 → 5, `MAEST_LAYER7_VERSION` 1 → 2,
 `MERT_VERSION` 2 → 3 (each source's encoding change is its own version change;
 the real cache still held CLAP v3 / MERT v1 / layer7 v1 rows, so no extra already-
-reanalysed rows were invalidated). `maest`, `maest_logits` and `maest_excerpts`
-stay float32: converting them would bump `MAEST_VERSION` and re-run the expensive
-MAEST encoder over all ~15k tracks for ~67 MB, not worth the backfill cost; the
-small columns (`rhythm`, `features`, `structure`, `supervised`) save <4 MB total.
+reanalysed rows were invalidated). `maest`, `maest_logits`, `maest_excerpts` and `maest_excerpts_logits` stay
+float32; the newly stored per-excerpt stacks `maest_excerpts_layer7` and
+`mert_excerpts` use float16 like the other large vector columns. The small columns
+(`rhythm`, `features`, `structure`, `supervised`) stay float32 (<4 MB total).
 Purge still blanks old-version blobs to empty; SQLite reuses the freed pages and
 the file only shrinks after `VACUUM`.
 
@@ -203,7 +213,8 @@ compressed (header says which) and starts directly with `row_count` records:
 UTF-8 fingerprint + stored blob bytes. Each record stores the *stored* blob
 bytes with its encoding (`float32`/`float16`), so float16 sources stay half
 size; legacy float32 rows are labelled by version history (`clap`/`clap_segments`
-< 5, `maest_layer7` < 2, `mert_l19` < 3). Header records format/version,
+< 5, `maest_layer7`/`maest_excerpts_layer7` < 2, `mert_l19` < 3, `mert_excerpts`
+< 7). Header records format/version,
 compression, created time, row/fingerprint counts, body size + sha256,
 fingerprint-set sha256, selection, and per-source `rows`, `versions` counts,
 `encodings` counts, `storage_dtype`, and export-time `current_version` constant.
@@ -281,7 +292,8 @@ adds ~3.1 s lazy import of encoder version constants (torch/transformers).
 - **Per-segment vectors are cached too.** `analyze_batch_segments` returns each
   segment's vector and its centre fraction; `make_clap_handler` stores them as the
   `clap_segments` / `clap_segment_pos` blobs (sharing the CLAP `version` column)
-  alongside the pooled mean. Text search ranks against them so a hit auditions the
+  alongside the pooled mean. CLAP already stores every segment, so the
+  per-excerpt storage change needs no CLAP version bump. Text search ranks against them so a hit auditions the
   best-matching section (see *Text search* below). `analyze_batch` remains the
   mean-pooled view for layout/clustering. A pooled row without segments is
   re-queued once to backfill them.
@@ -414,9 +426,13 @@ Batching matters: mel-on-CPU + batched transformer inference measured
 **~0.11 s/excerpt** on MPS versus ~1.0 s/excerpt unbatched on CPU (~9×).
 
 Three 30 s excerpts at 20/50/80 % are embedded as one batch and mean-pooled.
-Per-excerpt vectors are stored alongside the pooled pair (the `maest_excerpts`
-blob) so weak supervision can mine hard negatives and detect genre-spanning
-tracks without re-running inference.
+Per-excerpt embeddings, style logits and layer-7 vectors are stored alongside the
+pooled outputs (`maest_excerpts`, `maest_excerpts_logits`, `maest_excerpts_layer7`;
+the first two share `maest_version`, the last shares `maest_layer7_version`), so
+weak supervision can mine hard negatives, genre-spanning tracks can be detected,
+and pooling strategies can be ablated without re-running inference.
+`MAEST_VERSION` is **2** for the per-excerpt storage; the pooled vectors are
+still the arithmetic mean of the excerpts.
 
 **Adaptive excerpt count was measured and rejected (keep 3).** On a deterministic
 42-track sample (2 tracks from each of the 21 GENRES folders), MPS, 3 interleaved
@@ -1591,8 +1607,12 @@ bench, B=12 × T=750 × D=1024, MPS: post-forward time 9.5 → 0.3 ms homogeneou
 ms; max abs diff vs the old numpy `mask_pool` ~1.4e-7, not bit-identical). Because
 the accumulation order changed, `MERT_VERSION` was bumped 1 → 2; v3 stores MERT
 columns as float16 (~58 → 29 MB per column), v4 rebuilds the rotary frequencies
-before inference, v5 stores the six probe layers, and v6 stores all 24 hidden layers
-under the shared `mert_version` (24 columns ≈ 48 KiB/track). CLAP's startup loader prefers the local cached snapshot and moves weights to the
+before inference, v5 stores the six probe layers, v6 stores all 24 hidden layers
+under the shared `mert_version` (24 columns ≈ 48 KiB/track), and v7 adds the
+per-excerpt stack `mert_excerpts` — one float16 blob of shape
+`(n_excerpts, 24, 1024)` in `MERT_LAYER_BLOCKS` order (up to ~144 KiB/track at
+3 excerpts). The pooled per-layer vectors remain the arithmetic mean over
+excerpts. CLAP's startup loader prefers the local cached snapshot and moves weights to the
 accelerator under `inference_lock`. Startup skips the bootstrap cluster when a
 version purge is about to backfill the vectors (the drain hook clusters once), and
 skips it entirely when there are no MAEST rows.

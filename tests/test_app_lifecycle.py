@@ -181,6 +181,7 @@ def test_source_versions_covers_every_versioned_cache_source():
         "maest",
         "maest_layer7",
         *MERT_LAYER_SOURCES,
+        "mert_excerpts",
         "rhythm",
         "structure",
     }

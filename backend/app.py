@@ -28,12 +28,12 @@ from backend.tags import read_all
 from backend.fingerprint import compute_fingerprint
 from backend import audio_features
 from backend import embeddings
-from backend.embeddings import clap as clap_mod
+from backend.embeddings import allmusiccaps as clap_mod
 from backend.embeddings import maest as maest_mod
 from backend.embeddings import mert as mert_mod
 from backend.embeddings import rhythm_features as rhythm_mod
 from backend.embeddings import supervised as supervised_mod
-from backend.embeddings.clap import EMBEDDING_VERSION
+from backend.embeddings.allmusiccaps import EMBEDDING_VERSION
 from backend.embeddings.librosa_audio_features import FEATURES_VERSION
 from backend.embeddings.maest import MAEST_LAYER7_VERSION, MAEST_VERSION
 from backend.embeddings.mert import MERT_VERSION
@@ -134,6 +134,7 @@ SOURCE_VERSIONS: dict[str, int] = {
     "maest": MAEST_VERSION,
     "maest_layer7": MAEST_LAYER7_VERSION,
     **{source: MERT_VERSION for source in MERT_LAYER_SOURCES},
+    "mert_excerpts": MERT_VERSION,
     "rhythm": RHYTHM_VERSION,
     "structure": STRUCTURE_VERSION,
 }
@@ -150,6 +151,7 @@ PURGED_SOURCE_KINDS: dict[str, str] = {
     "maest": KIND_MAEST,
     "maest_layer7": KIND_MAEST,
     **{source: KIND_MERT for source in MERT_LAYER_SOURCES},
+    "mert_excerpts": KIND_MERT,
     "rhythm": KIND_FEATURES,
     "structure": KIND_STRUCTURE,
 }
@@ -167,8 +169,8 @@ DEFAULT_FEATURES_WORKERS = 4
 #: cost the features process pool pays. Override with ``TRACKSPACE_STRUCTURE_WORKERS``.
 DEFAULT_STRUCTURE_WORKERS = 4
 
-#: CLAP embedding batch. Throughput still improves from 4 to 8 (measured
-#: 153 -> 115 ms/track). Override with ``TRACKSPACE_CLAP_BATCH``.
+#: AllMusicCaps embedding batch (tracks per batch; 3 excerpts each). Override
+#: with ``TRACKSPACE_CLAP_BATCH`` (legacy env name retained).
 DEFAULT_CLAP_BATCH = 8
 
 #: MAEST is saturated at 4 (measured 310 -> 306 ms/track from 4 to 8).
@@ -252,7 +254,7 @@ def build_app(
     ``backend.app`` has no side effects (no caches, thread pool, or purge) and
     tests can inject a scratch state.
 
-    *clap_enabled* mirrors ``--no-clap``: when False the CLAP stage is never
+    *clap_enabled* mirrors ``--no-clap``: when False the AllMusicCaps stage is never
     enqueued, so a disabled server cannot accumulate jobs that will never run.
 
     *genre_full_enabled* mirrors ``--no-genre-full`` (Genre is the default; the
@@ -1249,7 +1251,7 @@ def main():
     parser.add_argument("-p", "--port", type=int, default=5111)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--no-clap", action="store_true",
-                        help="Skip eager CLAP model loading at startup")
+                        help="Skip eager AllMusicCaps model loading at startup")
     parser.add_argument("--no-maest", action="store_true",
                         help="Skip eager MAEST model loading at startup")
     parser.add_argument(
@@ -1364,7 +1366,7 @@ def main():
                 f"entr{'y' if n == 1 else 'ies'} (on load)"
             )
     print(
-        f"Versions: CLAP={EMBEDDING_VERSION} "
+        f"Versions: AllMusicCaps={EMBEDDING_VERSION} "
         f"Features={FEATURES_VERSION} MAEST={MAEST_VERSION} "
         f"Layer7={MAEST_LAYER7_VERSION} MERT={MERT_VERSION} "
         f"Rhythm={RHYTHM_VERSION} Structure={STRUCTURE_VERSION}"
@@ -1419,12 +1421,12 @@ def main():
 
     if not args.no_clap:
         def _bg_load_clap():
-            print("Loading CLAP model in background (this may take a moment on first run)…")
+            print("Loading AllMusicCaps model in background (this may take a moment on first run)…")
             embeddings.load_model()
             if clap_mod.is_model_ready():
-                print("CLAP model ready.")
+                print("AllMusicCaps model ready.")
             else:
-                print(f"CLAP not available: {clap_mod.load_error()}")
+                print(f"AllMusicCaps not available: {clap_mod.load_error()}")
             # Workers gate on model readiness; nudge them once it flips.
             state.workers.wake(KIND_CLAP)
         threading.Thread(target=_bg_load_clap, daemon=True).start()

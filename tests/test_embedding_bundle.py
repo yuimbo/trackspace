@@ -33,8 +33,11 @@ _DIMS = {
     "maest": 768,
     "maest_logits": 519,
     "maest_excerpts": 3 * 768,
+    "maest_excerpts_logits": 3 * 519,
     "maest_layer7": 2304,
+    "maest_excerpts_layer7": 3 * 2304,
     **{source: 1024 for source in MERT_LAYER_SOURCES},
+    "mert_excerpts": 3 * len(MERT_LAYER_SOURCES) * 1024,
     "rhythm": 14,
     "structure": 6,
 }
@@ -51,7 +54,7 @@ def _populate(fc, fps, *, seed=0):
     for fp in fps:
         for source in (
             "clap", "clap_segments", "clap_segment_pos", "features",
-            *MERT_LAYER_SOURCES, "rhythm", "structure",
+            *MERT_LAYER_SOURCES, "mert_excerpts", "rhythm", "structure",
         ):
             vec = _vec(rng, source)
             fc.put(source, fp, vec, version=versions[source])
@@ -59,16 +62,22 @@ def _populate(fc, fps, *, seed=0):
         emb = _vec(rng, "maest")
         logits = _vec(rng, "maest_logits")
         excerpts = _vec(rng, "maest_excerpts")
+        excerpt_logits = _vec(rng, "maest_excerpts_logits")
         layer7 = _vec(rng, "maest_layer7")
+        excerpt_layer7 = _vec(rng, "maest_excerpts_layer7")
         fc.put_maest(
             fp, emb, logits, excerpts.reshape(3, 768), version=versions["maest"],
             layer7=layer7, layer7_version=versions["maest_layer7"],
+            excerpt_logits=excerpt_logits.reshape(3, 519),
+            excerpt_layer7=excerpt_layer7.reshape(3, 2304),
         )
         for source, vec in (
             ("maest", emb),
             ("maest_logits", logits),
             ("maest_excerpts", excerpts),
+            ("maest_excerpts_logits", excerpt_logits),
             ("maest_layer7", layer7),
+            ("maest_excerpts_layer7", excerpt_layer7),
         ):
             originals[(source, fp)] = vec
     fc.clear_memory()
@@ -77,7 +86,8 @@ def _populate(fc, fps, *, seed=0):
 
 def _expected_stored(source, vec):
     if source in (
-        "clap", "clap_segments", "maest_layer7", *MERT_LAYER_SOURCES
+        "clap", "clap_segments", "maest_layer7", "maest_excerpts_layer7",
+        "mert_excerpts", *MERT_LAYER_SOURCES,
     ):
         return vec.astype(np.float16).astype(np.float32)
     return vec
@@ -176,7 +186,7 @@ def test_roundtrip_all_default_sources_float16_and_float32(tmp_path):
         for fp in fps[:1]:
             for col in (
                 "clap_embedding", "clap_segments", "maest_layer7",
-                *MERT_LAYER_SOURCES,
+                "maest_excerpts_layer7", "mert_excerpts", *MERT_LAYER_SOURCES,
             ):
                 ra = a.execute(
                     f"SELECT {col} FROM audio_features WHERE fingerprint=?", (fp,)

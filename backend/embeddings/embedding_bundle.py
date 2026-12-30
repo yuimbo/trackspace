@@ -86,7 +86,9 @@ _FLOAT16_SINCE = {
     "clap": 5,
     "clap_segments": 5,
     "maest_layer7": 2,
+    "maest_excerpts_layer7": 2,
     "mert_l19": 3,
+    "mert_excerpts": 7,
     **{source: 5 for source in MERT_LAYER_SOURCES if source != "mert_l19"},
 }
 
@@ -110,7 +112,7 @@ def current_source_versions(feature_cache=None) -> dict[str, int]:
     pull torch/transformers). ``supervised`` needs *feature_cache* to resolve its
     training-run id; without it ``0`` (no head) is reported.
     """
-    from .clap import EMBEDDING_VERSION
+    from .allmusiccaps import EMBEDDING_VERSION
     from .librosa_audio_features import FEATURES_VERSION
     from .maest import MAEST_LAYER7_VERSION, MAEST_VERSION
     from .mert import MERT_VERSION
@@ -126,8 +128,11 @@ def current_source_versions(feature_cache=None) -> dict[str, int]:
         "maest": MAEST_VERSION,
         "maest_logits": MAEST_VERSION,
         "maest_excerpts": MAEST_VERSION,
+        "maest_excerpts_logits": MAEST_VERSION,
         "maest_layer7": MAEST_LAYER7_VERSION,
+        "maest_excerpts_layer7": MAEST_LAYER7_VERSION,
         **{source: MERT_VERSION for source in MERT_LAYER_SOURCES},
+        "mert_excerpts": MERT_VERSION,
         "rhythm": RHYTHM_VERSION,
         "structure": STRUCTURE_VERSION,
         "supervised": cache_version(feature_cache) if feature_cache is not None else 0,

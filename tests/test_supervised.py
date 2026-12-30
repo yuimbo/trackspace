@@ -259,6 +259,9 @@ class _FakeAnalysis:
             [np.full(dim, k + 1, dtype=np.float32) for k in range(n_excerpts)]
         )
         self.num_excerpts = n_excerpts
+        self.excerpt_logits = np.ones((n_excerpts, logit_dim), dtype=np.float32)
+        self.excerpt_layer7 = None
+        self.layer7 = None
 
 
 class _FakeMaest:
@@ -363,6 +366,7 @@ def test_enqueue_backfills_tracks_missing_excerpts(tmp_path):
         np.ones(519, np.float32),
         excerpts=np.ones((3, 768), np.float32),
         version=1,
+        excerpt_logits=np.ones((3, 519), np.float32),
     )
     queue = JobQueue(str(tmp_path / "jobs.db"))
     infos = [
@@ -382,6 +386,7 @@ def test_enqueue_skips_tracks_with_excerpts(tmp_path):
             np.ones(519, np.float32),
             excerpts=np.ones((3, 768), np.float32),
             version=1,
+            excerpt_logits=np.ones((3, 519), np.float32),
         )
     queue = JobQueue(str(tmp_path / "jobs.db"))
     infos = [

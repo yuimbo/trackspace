@@ -61,7 +61,8 @@ def test_float16_sources_halve_blob_and_decode_to_float32(tmp_path):
     rng = np.random.default_rng(0)
     vec = rng.standard_normal(64).astype(np.float32)
     for source in (
-        "clap", "clap_segments", "maest_layer7", *MERT_LAYER_SOURCES
+        "clap", "clap_segments", "maest_layer7", "maest_excerpts_layer7",
+        "mert_excerpts", *MERT_LAYER_SOURCES
     ):
         fc.put(source, "fp", vec, version=1)
         fc.clear_memory()
@@ -77,10 +78,41 @@ def test_float16_sources_halve_blob_and_decode_to_float32(tmp_path):
         expected = vec.astype(np.float16).astype(np.float32)
         np.testing.assert_array_equal(got, expected)
     # Shared-MAEST sources keep the exact float32 encoding.
-    fc.put("maest_excerpts", "fp2", vec, version=1)
+    for source in ("maest_excerpts", "maest_excerpts_logits"):
+        fc.put(source, "fp2", vec, version=1)
+        fc.clear_memory()
+        got = fc.get(source, "fp2", version=1)
+        np.testing.assert_array_equal(got, vec)
+
+
+def test_put_maest_writes_and_preserves_per_excerpt_outputs(tmp_path):
+    fc = _mk(tmp_path)
+    emb = np.ones(8, np.float32)
+    logits = np.ones(519, np.float32)
+    exc = np.arange(3 * 768, dtype=np.float32).reshape(3, 768)
+    exc_logits = np.arange(3 * 519, dtype=np.float32).reshape(3, 519)
+    exc_l7 = np.arange(3 * 2304, dtype=np.float32).reshape(3, 2304)
+    fc.put_maest(
+        "fp", emb, logits, excerpts=exc, version=2,
+        excerpt_logits=exc_logits, excerpt_layer7=exc_l7, layer7_version=2,
+    )
     fc.clear_memory()
-    got = fc.get("maest_excerpts", "fp2", version=1)
-    np.testing.assert_array_equal(got, vec)
+    np.testing.assert_allclose(
+        fc.get("maest_excerpts", "fp", version=2), exc.reshape(-1)
+    )
+    np.testing.assert_allclose(
+        fc.get("maest_excerpts_logits", "fp", version=2),
+        exc_logits.reshape(-1),
+    )
+    got_l7 = fc.get("maest_excerpts_layer7", "fp", version=2)
+    np.testing.assert_array_equal(
+        got_l7, exc_l7.astype(np.float16).astype(np.float32).reshape(-1)
+    )
+    # A pooled-only write leaves the per-excerpt blobs untouched.
+    fc.put_maest("fp", emb, logits, version=2)
+    assert fc.has("maest_excerpts", "fp", version=2)
+    assert fc.has("maest_excerpts_logits", "fp", version=2)
+    assert fc.has("maest_excerpts_layer7", "fp", version=2)
 
 
 def test_put_maest_writes_layer7_atomically(tmp_path):
@@ -150,7 +182,10 @@ def test_mert_probe_layers_share_version_and_purge_together(tmp_path):
     assert all(fc.count(source) == 0 for source in MERT_LAYER_SOURCES)
 
 
-_FAMILY = ("maest", "maest_logits", "maest_excerpts", "maest_layer7")
+_FAMILY = (
+    "maest", "maest_logits", "maest_excerpts", "maest_excerpts_logits",
+    "maest_layer7", "maest_excerpts_layer7",
+)
 
 
 def test_reconcile_source_fingerprint_atomic_purge(tmp_path):
@@ -159,6 +194,9 @@ def test_reconcile_source_fingerprint_atomic_purge(tmp_path):
     fc.put_maest(
         "m", np.ones(8, np.float32), np.ones(519, np.float32),
         version=3, layer7=np.ones(2304, np.float32),
+        excerpts=np.ones((1, 768), np.float32),
+        excerpt_logits=np.ones((1, 519), np.float32),
+        excerpt_layer7=np.ones((1, 2304), np.float32),
     )
     fc.put("clap", "c", np.ones(4, np.float32), version=9)
     e0 = fc.write_epoch()
@@ -169,10 +207,15 @@ def test_reconcile_source_fingerprint_atomic_purge(tmp_path):
     assert fc.has("maest_layer7", "m", version=3) is False
     assert fc.has("maest_logits", "m", version=3) is False
     assert fc.has("maest_excerpts", "m", version=3) is False
+    assert fc.has("maest_excerpts_logits", "m", version=3) is False
+    assert fc.has("maest_excerpts_layer7", "m", version=3) is False
     # Unrelated block preserved; LRU evicted; epoch bumped (invalidates presence).
     assert fc.has("clap", "c", version=9) is True
     assert not any(
-        k.startswith(("maest:", "maestlog:", "maestexc:", "maestl7:"))
+        k.startswith((
+            "maest:", "maestlog:", "maestexc:", "maestexclog:", "maestl7:",
+            "maestexcl7:",
+        ))
         for k in fc._mem
     )
     assert fc.write_epoch() > e0

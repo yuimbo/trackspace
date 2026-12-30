@@ -15,8 +15,10 @@ model must be driven on Apple Silicon.
 
 **Excerpt-level vectors are pooled, not concatenated.** Three 30 s excerpts at
 20/50/80 % are embedded as one batch and mean-pooled (plan §2/§4). Per-excerpt
-vectors are kept in the returned :class:`MaestAnalysis` so callers can later
-detect genre-spanning tracks without re-running inference.
+embeddings, logits and layer-7 vectors are kept in the returned
+:class:`MaestAnalysis` and persisted by the analysis stage, so callers can
+detect genre-spanning tracks or experiment with pooling without re-running
+inference.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from urllib.parse import urlparse
 import numpy as np
 
 from .audio_decode import load_resilient_audio_segments
-from .clap import inference_lock
+from .allmusiccaps import inference_lock
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +56,8 @@ MAEST_LAYER7_BLOCK = 6
 MAEST_LAYER7_DIM = 3 * MAEST_EMBED_DIM
 
 #: Bump when excerpt strategy, pooling, or the checkpoint changes.
-MAEST_VERSION = 1
+#: v2: persist per-excerpt embeddings, style logits and layer-7 vectors.
+MAEST_VERSION = 2
 #: Algorithm version for the ``maest_layer7`` cache column. Coupled to MAEST via
 #: the checkpoint fingerprint (see :func:`reconcile_checkpoint`): a changed
 #: checkpoint invalidates layer-7 and maest together, never one alone.
@@ -96,6 +99,8 @@ class MaestAnalysis:
     excerpt_embeddings: np.ndarray  # (n_excerpts, 768)
     num_excerpts: int
     layer7: np.ndarray | None = None  # (2304,) pooled; always set by analyze_batch
+    excerpt_logits: np.ndarray | None = None  # (n_excerpts, 519)
+    excerpt_layer7: np.ndarray | None = None  # (n_excerpts, 2304)
 
 
 def is_model_ready() -> bool:
@@ -382,16 +387,21 @@ def analyze_batch(
         if not embs or not lgts:
             continue
         stacked = np.stack(embs, axis=0).astype(np.float32)
+        stacked_logits = np.stack(lgts, axis=0).astype(np.float32)
         layer7 = None
+        excerpt_layer7 = None
         l7s = per_track_layer7.get(p) or []
         if l7s:
-            layer7 = np.stack(l7s, axis=0).mean(axis=0).astype(np.float32)
+            excerpt_layer7 = np.stack(l7s, axis=0).astype(np.float32)
+            layer7 = excerpt_layer7.mean(axis=0).astype(np.float32)
         results[p] = MaestAnalysis(
             embedding=stacked.mean(axis=0).astype(np.float32),
-            logits=np.stack(lgts, axis=0).mean(axis=0).astype(np.float32),
+            logits=stacked_logits.mean(axis=0).astype(np.float32),
             excerpt_embeddings=stacked,
             num_excerpts=len(embs),
             layer7=layer7,
+            excerpt_logits=stacked_logits,
+            excerpt_layer7=excerpt_layer7,
         )
 
     return results

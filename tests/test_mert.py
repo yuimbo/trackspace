@@ -466,3 +466,16 @@ def test_analyze_batch_layers_averages_excerpts_for_every_block(monkeypatch):
         )
     l19 = mert_mod.analyze_batch(["a", "b"])
     np.testing.assert_allclose(l19["a"], layers["a"][19])
+
+    # The excerpt-preserving API returns one row per excerpt; the pooled API is
+    # exactly its mean.
+    excerpts = mert_mod.analyze_batch_layers_excerpts(["a", "b"])
+    for block in mert_mod.MERT_LAYER_BLOCKS:
+        assert excerpts["a"][block].shape == (2, 1024)
+        assert excerpts["b"][block].shape == (1, 1024)
+        np.testing.assert_allclose(
+            excerpts["a"][block].mean(axis=0), layers["a"][block]
+        )
+        np.testing.assert_allclose(
+            excerpts["b"][block].mean(axis=0), layers["b"][block]
+        )

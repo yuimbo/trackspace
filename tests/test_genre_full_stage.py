@@ -34,6 +34,10 @@ def _analysis(layer7=True, npad=1):
         excerpt_embeddings=np.full((1, MAEST_DIM), float(npad), np.float32),
         num_excerpts=1,
         layer7=np.full(L7_DIM, float(npad), np.float32) if layer7 else None,
+        excerpt_logits=np.full((1, 519), float(npad), np.float32),
+        excerpt_layer7=(
+            np.full((1, L7_DIM), float(npad), np.float32) if layer7 else None
+        ),
     )
 
 
@@ -78,11 +82,13 @@ class _FakeMert:
     def load_model(self):
         return None
 
-    def analyze_batch_layers(self, paths, *, on_decode_warning=None, max_batch=12):
+    def analyze_batch_layers_excerpts(
+        self, paths, *, on_decode_warning=None, max_batch=12
+    ):
         self.calls.append(list(paths))
         return {
             p: {
-                block: np.full(MERT_DIM, float(block), np.float32)
+                block: np.full((1, MERT_DIM), float(block), np.float32)
                 for block in MERT_LAYER_BLOCKS
             }
             for p in paths
@@ -150,8 +156,12 @@ def test_maest_handler_writes_layer7_when_enabled(tmp_path):
     assert out[1].ok is True
     assert fc.has("maest", "fp", version=1)
     assert fc.has("maest_excerpts", "fp", version=1)
+    assert fc.has("maest_excerpts_logits", "fp", version=1)
+    assert fc.get("maest_excerpts_logits", "fp", version=1).shape == (519,)
     assert fc.has("maest_layer7", "fp", version=1)
     assert fc.get("maest_layer7", "fp", version=1).shape == (L7_DIM,)
+    assert fc.has("maest_excerpts_layer7", "fp", version=1)
+    assert fc.get("maest_excerpts_layer7", "fp", version=1).shape == (L7_DIM,)
 
     again = handler([_job(2)])
     assert again[2].ok is True
@@ -176,6 +186,7 @@ def test_maest_handler_ignores_layer7_when_disabled(tmp_path):
     fc.put_maest(
         "fp", np.ones(MAEST_DIM, np.float32), np.ones(519, np.float32),
         excerpts=np.ones((1, MAEST_DIM), np.float32), version=1,
+        excerpt_logits=np.ones((1, 519), np.float32),
     )
     fake = _FakeMaest()
     handler = make_maest_handler(_deps(tmp_path, fc, maest=fake))
@@ -190,6 +201,7 @@ def test_enqueue_maest_backfills_missing_layer7(tmp_path):
     fc.put_maest(
         "fp1", np.ones(MAEST_DIM, np.float32), np.ones(519, np.float32),
         excerpts=np.ones((1, MAEST_DIM), np.float32), version=1,
+        excerpt_logits=np.ones((1, 519), np.float32),
     )
     queue = JobQueue(str(tmp_path / "jobs.db"))
     infos = [{"path": "a.mp3", "fingerprint": "fp1"}]
@@ -221,6 +233,13 @@ def test_mert_handler_writes_source_then_serves_cache(tmp_path):
         assert fc.get(source, "fp", version=1).shape == (MERT_DIM,)
     assert fc.get("mert_l19", "fp", version=1)[0] == 19.0
     assert fc.get("mert_l23", "fp", version=1)[0] == 23.0
+    excerpts = fc.get("mert_excerpts", "fp", version=1)
+    assert excerpts is not None
+    assert excerpts.reshape(1, len(MERT_LAYER_BLOCKS), MERT_DIM).shape == (
+        1,
+        len(MERT_LAYER_BLOCKS),
+        MERT_DIM,
+    )
 
     again = handler([_job(2, KIND_MERT)])
     assert again[2].ok is True
@@ -254,7 +273,7 @@ def test_mert_handler_produced_nothing_is_retryable(tmp_path):
     fc = FeatureCache(str(tmp_path / "features.db"))
 
     class _EmptyMert(_FakeMert):
-        def analyze_batch_layers(self, paths, **kw):
+        def analyze_batch_layers_excerpts(self, paths, **kw):
             return {p: None for p in paths}
 
     handler = make_mert_handler(
@@ -269,10 +288,10 @@ def test_mert_handler_missing_layer_fails_without_partial_write(tmp_path):
     fc = FeatureCache(str(tmp_path / "features.db"))
 
     class _PartialMert(_FakeMert):
-        def analyze_batch_layers(self, paths, **kw):
+        def analyze_batch_layers_excerpts(self, paths, **kw):
             return {
                 p: {
-                    block: np.ones(MERT_DIM, np.float32)
+                    block: np.ones((1, MERT_DIM), np.float32)
                     for block in MERT_LAYER_BLOCKS
                     if block != 23
                 }
@@ -315,6 +334,7 @@ def test_enqueue_mert_skips_fully_cached_when_enabled(tmp_path):
     fc = FeatureCache(str(tmp_path / "features.db"))
     for source in MERT_LAYER_SOURCES:
         fc.put(source, "fp1", np.ones(MERT_DIM, np.float32), version=1)
+    fc.put("mert_excerpts", "fp1", np.ones((1, 24, MERT_DIM), np.float32), version=1)
     queue = JobQueue(str(tmp_path / "jobs.db"))
     infos = [{"path": "a.mp3", "fingerprint": "fp1"}]
     queued = enqueue_library_work(

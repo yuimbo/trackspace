@@ -85,6 +85,18 @@ def test_maest_analysis_shapes() -> None:
         result.num_excerpts,
         maest_mod.MAEST_EMBED_DIM,
     )
+    assert result.excerpt_logits is not None
+    assert result.excerpt_logits.shape == (
+        result.num_excerpts,
+        maest_mod.MAEST_LOGIT_DIM,
+    )
+    assert result.excerpt_layer7 is not None
+    assert result.excerpt_layer7.shape == (
+        result.num_excerpts,
+        maest_mod.MAEST_LAYER7_DIM,
+    )
+    assert np.allclose(result.logits, result.excerpt_logits.mean(axis=0), atol=1e-5)
+    assert np.allclose(result.layer7, result.excerpt_layer7.mean(axis=0), atol=1e-5)
     assert np.isfinite(result.embedding).all()
     assert np.isfinite(result.logits).all()
 

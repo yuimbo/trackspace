@@ -524,11 +524,16 @@ none require re-running an encoder over the library.
   direction, a centroid of vectors on a curved/anisotropic manifold can sit
   off-manifold, and within-excerpt temporal mean dilutes short events. Reasonable
   cheap default for whole-track similarity and matches the offline extractor, but
-  lossy and never ablated. Cheapest next step: cache per-excerpt MERT layer vectors
-  (the offline artifact already does) and compare mean vs spherical/normalized mean
-  vs max/best-excerpt similarity before bumping any source version. Files:
-  `backend/embeddings/mert.py`, `backend/embeddings/clap.py`,
-  `backend/embeddings/maest.py`.
+  lossy and never ablated. **Per-excerpt storage is done** (`mert_excerpts`
+  (n, 24, 1024) float16, `maest_excerpts` / `maest_excerpts_logits` /
+  `maest_excerpts_layer7`, `clap_segments`; `MAEST_VERSION=2`, `MERT_VERSION=7`,
+  CLAP unchanged). Remaining: run the ablation — compare arithmetic mean vs
+  spherical/normalized mean vs max/best-excerpt similarity across MERT per-layer,
+  MAEST embedding/logits/layer7 and CLAP, using the cached per-excerpt vectors, and
+  only adopt a new aggregator if it wins on the offline retrieval harness before
+  bumping a source version. Files: `backend/embeddings/mert.py`,
+  `backend/embeddings/clap.py`, `backend/embeddings/maest.py`,
+  `backend/embeddings/feature_cache.py`.
 
 ## Offline genre benchmark (heldout microgenre evaluation)
 

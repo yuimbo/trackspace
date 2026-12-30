@@ -79,7 +79,7 @@ class AnalysisDeps:
     clap_version: int = 0
     #: Coarse track-structure (intro/drop/break) cache version.
     structure_version: int = 0
-    #: False when the server was started with ``--no-clap`` — the CLAP stage is
+    #: False when the server was started with ``--no-clap`` — the AllMusicCaps stage is
     #: then never enqueued, so a disabled server cannot accumulate pending jobs
     #: behind a model that will never load.
     clap_enabled: bool = True
@@ -683,19 +683,27 @@ def make_maest_handler(
         versions = {
             "maest": deps.maest_version,
             "maest_excerpts": deps.maest_version,
+            "maest_excerpts_logits": deps.maest_version,
         }
         if deps.layer7_enabled:
             versions["maest_layer7"] = deps.maest_layer7_version
+            versions["maest_excerpts_layer7"] = deps.maest_layer7_version
         presence = _presence_sets(deps.feature_cache, versions, fps)
         have_maest = presence.get("maest", set())
         have_excerpts = presence.get("maest_excerpts", set())
+        have_excerpt_logits = presence.get("maest_excerpts_logits", set())
         have_layer7 = presence.get("maest_layer7", set())
+        have_layer7_excerpts = presence.get("maest_excerpts_layer7", set())
 
         def _cached(fp: str) -> bool:
             return (
                 fp in have_maest
                 and fp in have_excerpts
-                and (not deps.layer7_enabled or fp in have_layer7)
+                and fp in have_excerpt_logits
+                and (
+                    not deps.layer7_enabled
+                    or (fp in have_layer7 and fp in have_layer7_excerpts)
+                )
             )
 
         grouped: dict[str, tuple[str, list[Job]]] = {}
@@ -744,7 +752,9 @@ def make_maest_handler(
                 continue
             # A successful result always carries layer-7 (the hook raises rather
             # than degrades); if it is somehow absent, requeue the same job.
-            if deps.layer7_enabled and analysis.layer7 is None:
+            if deps.layer7_enabled and (
+                analysis.layer7 is None or analysis.excerpt_layer7 is None
+            ):
                 _assign(
                     group_jobs, JobResult.failure("MAEST produced no layer-7 vector")
                 )
@@ -760,6 +770,10 @@ def make_maest_handler(
                         analysis.layer7 if deps.layer7_enabled else None
                     ),
                     layer7_version=deps.maest_layer7_version,
+                    excerpt_logits=analysis.excerpt_logits,
+                    excerpt_layer7=(
+                        analysis.excerpt_layer7 if deps.layer7_enabled else None
+                    ),
                 )
             except Exception as e:
                 _assign(group_jobs, JobResult.failure(f"cache write failed: {e}"))
@@ -779,8 +793,9 @@ def make_mert_handler(
     """MERT probe-layer embeddings, batched across the claimed jobs.
 
     MERT is an independent encoder with its own worker and its own cache sources
-    (all six ``mert_l*`` columns written together from one forward); it is never
-    a MAEST-stage flag. A track is cached only when every layer is present.
+    (all 24 ``mert_l*`` columns and the per-excerpt stack ``mert_excerpts``
+    written together from one forward); it is never a MAEST-stage flag. A track
+    is cached only when every layer and the excerpt stack are present.
     Permanent errors (missing file, no fingerprint) return ``retry=False``.
     """
 
@@ -790,13 +805,14 @@ def make_mert_handler(
         if not candidates:
             return out
         fps = list(dict.fromkeys(fp for _, _, fp in candidates))
+        mert_sources = (*MERT_LAYER_SOURCES, "mert_excerpts")
         presence = _presence_sets(
             deps.feature_cache,
-            {source: deps.mert_version for source in MERT_LAYER_SOURCES},
+            {source: deps.mert_version for source in mert_sources},
             fps,
         )
         have = set(fps)
-        for source in MERT_LAYER_SOURCES:
+        for source in mert_sources:
             have &= set(presence.get(source, set()))
         grouped: dict[str, tuple[str, list[Job]]] = {}
         for job, abs_path, fp in candidates:
@@ -826,7 +842,7 @@ def make_mert_handler(
         def _warn(path: str, message: str) -> None:
             warns[path] = message
 
-        results = deps.mert_mod.analyze_batch_layers(
+        results = deps.mert_mod.analyze_batch_layers_excerpts(
             [abs_path for abs_path, _ in grouped.values()],
             on_decode_warning=_warn,
             max_batch=max(1, batch_size * 3),
@@ -841,10 +857,22 @@ def make_mert_handler(
                 result = JobResult.failure("MERT missing probe layers")
             else:
                 try:
+                    pooled: dict[int, np.ndarray] = {}
+                    for block in MERT_LAYER_BLOCKS:
+                        vec = layers[block].mean(axis=0).astype(np.float32)
+                        if not np.isfinite(vec).all() or np.all(vec == 0.0):
+                            raise ValueError(f"MERT L{block} excerpt mean invalid")
+                        pooled[block] = vec
+                    stacked = np.stack(
+                        [layers[block] for block in MERT_LAYER_BLOCKS], axis=1
+                    ).astype(np.float32)
                     entries = [
-                        (f"mert_l{block}", fp, layers[block], deps.mert_version)
+                        (f"mert_l{block}", fp, pooled[block], deps.mert_version)
                         for block in MERT_LAYER_BLOCKS
                     ]
+                    entries.append(
+                        ("mert_excerpts", fp, stacked, deps.mert_version)
+                    )
                     _cache_put_many(deps.feature_cache, entries)
                     result = JobResult.success()
                 except Exception as e:
@@ -859,9 +887,9 @@ def make_mert_handler(
 def make_clap_handler(
     deps: AnalysisDeps, *, batch_size: int = 4
 ) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
-    """CLAP audio embedding, batched across the claimed jobs.
+    """AllMusicCaps audio embedding, batched across the claimed jobs.
 
-    CLAP is optional but not ornamental: its audio block is the column span the
+    AllMusicCaps is optional but not ornamental: its audio block is the column span the
     semantic weighting in ``layout`` projects tag text directions onto, so without it
     tag-based weighting is inert (see ``audio_pipeline.md``).
     """
@@ -899,7 +927,7 @@ def make_clap_handler(
         if not deps.clap_mod.is_model_ready():
             deps.clap_mod.load_model()
         if not deps.clap_mod.is_model_ready():
-            err = deps.clap_mod.load_error() or "CLAP model unavailable"
+            err = deps.clap_mod.load_error() or "AllMusicCaps model unavailable"
             for _, group_jobs in grouped.values():
                 for job in group_jobs:
                     out[job.id] = JobResult.failure(err)
@@ -920,7 +948,7 @@ def make_clap_handler(
         for fp, (abs_path, group_jobs) in grouped.items():
             entry = results.get(abs_path)
             if entry is None:
-                result = JobResult.failure("CLAP produced no embedding")
+                result = JobResult.failure("AllMusicCaps produced no embedding")
             else:
                 seg_vecs, seg_positions = entry
                 mean = np.mean(seg_vecs, axis=0).astype(np.float32)
@@ -2168,13 +2196,16 @@ def enqueue_library_work(
         # Excerpt vectors shipped after the pooled MAEST pair, so a track can be
         # "analysed" yet still lack them; the queue re-runs it once to backfill.
         wanted_versions["maest_excerpts"] = deps.maest_version
+        wanted_versions["maest_excerpts_logits"] = deps.maest_version
         # Layer-7 shipped after the pooled pair too; when genre_full is active a
         # row missing it is re-queued on the same MAEST job (single-pass capture).
         if deps.layer7_enabled:
             wanted_versions["maest_layer7"] = deps.maest_layer7_version
+            wanted_versions["maest_excerpts_layer7"] = deps.maest_layer7_version
     if KIND_MERT in kinds and deps.mert_enabled:
         for source in MERT_LAYER_SOURCES:
             wanted_versions[source] = deps.mert_version
+        wanted_versions["mert_excerpts"] = deps.mert_version
     if KIND_CLAP in kinds:
         wanted_versions["clap"] = deps.clap_version
         # Segment vectors shipped after the pooled CLAP mean, so a track can be
@@ -2185,11 +2216,14 @@ def enqueue_library_work(
     presence = _presence_sets(fc, wanted_versions, fps)
     have_maest = presence.get("maest", set())
     have_excerpts = presence.get("maest_excerpts", set())
+    have_excerpt_logits = presence.get("maest_excerpts_logits", set())
     have_maest_layer7 = presence.get("maest_layer7", set())
+    have_layer7_excerpts = presence.get("maest_excerpts_layer7", set())
     have_mert = set(fps)
     if KIND_MERT in kinds and deps.mert_enabled:
         for source in MERT_LAYER_SOURCES:
             have_mert &= set(presence.get(source, set()))
+        have_mert &= set(presence.get("mert_excerpts", set()))
     else:
         have_mert.clear()
     have_rhythm = presence.get("rhythm", set())
@@ -2232,9 +2266,13 @@ def enqueue_library_work(
                 force
                 or t["fingerprint"] not in have_maest
                 or t["fingerprint"] not in have_excerpts
+                or t["fingerprint"] not in have_excerpt_logits
                 or (
                     deps.layer7_enabled
-                    and t["fingerprint"] not in have_maest_layer7
+                    and (
+                        t["fingerprint"] not in have_maest_layer7
+                        or t["fingerprint"] not in have_layer7_excerpts
+                    )
                 )
             )
         ]

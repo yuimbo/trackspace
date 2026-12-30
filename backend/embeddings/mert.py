@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     import torch
 
 from .audio_decode import load_resilient_audio_segments
-from .clap import inference_lock
+from .allmusiccaps import inference_lock
 from .mert_layers import MERT_LAYER_BLOCKS
 
 log = logging.getLogger(__name__)
@@ -70,7 +70,9 @@ MERT_L19_BLOCK = MERT_L19_INDEX + 1  # 19
 #: v4: rebuild rotary frequencies after loading (Transformers 5.x).
 #: v5: capture and store all probe layers L1/L4/L14/L16/L19/L23 in one forward.
 #: v6: capture and store all 24 hidden layers in one forward.
-MERT_VERSION = 6
+#: v7: persist the per-excerpt stack (all 24 layers × excerpts) alongside the
+#: pooled vectors.
+MERT_VERSION = 7
 
 _model = None
 _extractor = None
@@ -451,14 +453,19 @@ def _load_excerpts(path: str) -> tuple[list[np.ndarray], str | None]:
         return [], None
 
 
-def analyze_batch_layers(
+def analyze_batch_layers_excerpts(
     paths: list[str],
     *,
     on_decode_warning: Callable[[str, str], None] | None = None,
     max_batch: int = 12,
     blocks: tuple[int, ...] = MERT_LAYER_BLOCKS,
 ) -> dict[str, dict[int, np.ndarray] | None]:
-    """Pooled probe-layer vectors ``{block: vector}`` per track, or ``None`` on failure."""
+    """Per-excerpt probe-layer vectors ``{block: (n_excerpts, 1024)}`` per track.
+
+    Returns ``None`` for a track that produced no usable result. Matches
+    :func:`analyze_batch_layers` except the excerpt axis is preserved instead of
+    mean-pooled.
+    """
     blocks = tuple(sorted(set(int(b) for b in blocks)))
     results: dict[str, dict[int, np.ndarray] | None] = {p: None for p in paths}
     if not paths or not blocks:
@@ -535,21 +542,54 @@ def analyze_batch_layers(
     for p in paths:
         if not any(per_track[p][block] for block in blocks):
             continue
-        layer_vectors: dict[int, np.ndarray] = {}
+        layer_excerpts: dict[int, np.ndarray] = {}
         valid = True
         for block in blocks:
             vecs = per_track[p][block]
             if not vecs:
                 valid = False
                 break
-            pooled_vec = np.stack(vecs, axis=0).mean(axis=0).astype(np.float32)
+            stacked = np.stack(vecs, axis=0).astype(np.float32)
+            if not np.isfinite(stacked).all():
+                valid = False
+                break
+            layer_excerpts[block] = stacked
+        if valid:
+            results[p] = layer_excerpts
+
+    return results
+
+
+def analyze_batch_layers(
+    paths: list[str],
+    *,
+    on_decode_warning: Callable[[str, str], None] | None = None,
+    max_batch: int = 12,
+    blocks: tuple[int, ...] = MERT_LAYER_BLOCKS,
+) -> dict[str, dict[int, np.ndarray] | None]:
+    """Pooled probe-layer vectors ``{block: vector}`` per track, or ``None`` on failure."""
+    blocks = tuple(sorted(set(int(b) for b in blocks)))
+    excerpts = analyze_batch_layers_excerpts(
+        paths,
+        on_decode_warning=on_decode_warning,
+        max_batch=max_batch,
+        blocks=blocks,
+    )
+    results: dict[str, dict[int, np.ndarray] | None] = {}
+    for p in paths:
+        per_block = excerpts.get(p)
+        if per_block is None:
+            results[p] = None
+            continue
+        layer_vectors: dict[int, np.ndarray] = {}
+        valid = True
+        for block in blocks:
+            pooled_vec = per_block[block].mean(axis=0).astype(np.float32)
             if not np.isfinite(pooled_vec).all() or np.all(pooled_vec == 0.0):
                 valid = False
                 break
             layer_vectors[block] = pooled_vec
-        if valid:
-            results[p] = layer_vectors
-
+        results[p] = layer_vectors if valid else None
     return results
 
 

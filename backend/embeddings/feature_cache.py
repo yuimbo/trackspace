@@ -20,26 +20,34 @@ source-parameterised::
     cache.put_maest(fp, embedding, logits, excerpts)   # paired escape hatch
 
 Canonical source names are ``clap``, ``features``, ``maest``, ``maest_logits``,
-``maest_excerpts``, ``maest_layer7``, ``rhythm`` and the MERT layers ``mert_l1``
-through ``mert_l24``.
+``maest_excerpts``, ``maest_excerpts_logits``, ``maest_layer7``,
+``maest_excerpts_layer7``, ``rhythm``, the MERT layers ``mert_l1`` through
+``mert_l24`` and their per-excerpt stack ``mert_excerpts``.
 
 ``maest_excerpts`` stores the per-excerpt MAEST embeddings as one flat float32
-blob of shape ``(n_excerpts, MAEST_EMBED_DIM)``. It shares ``maest_version``
-because a single model pass produces the pooled embedding, the logits and the
-excerpts together, and the reader owns the dimension (the blob carries no header).
+blob of shape ``(n_excerpts, MAEST_EMBED_DIM)``; ``maest_excerpts_logits`` holds
+the matching ``(n_excerpts, MAEST_LOGIT_DIM)`` style logits. Both share
+``maest_version`` because a single model pass produces the pooled outputs and the
+per-excerpt vectors together, and the reader owns the dimensions (the blobs carry
+no header).
 
 ``maest_layer7`` is the pooled native 2304-D ``cat(cls, dist, patch-mean)`` of
-MAEST block 6, captured single-pass in the same forward. It gets its **own**
-version column (``maest_layer7_version``) but is produced by the same model pass
-as the rest of the MAEST family, so it is purged/invalidated together with them
-via the MAEST checkpoint fingerprint (see ``maest.reconcile_checkpoint``).
+MAEST block 6, captured single-pass in the same forward; ``maest_excerpts_layer7``
+is the matching ``(n_excerpts, 2304)`` per-excerpt stack. They get their **own**
+version column (``maest_layer7_version``) but are produced by the same model pass
+as the rest of the MAEST family, so they are purged/invalidated together with
+them via the MAEST checkpoint fingerprint (see ``maest.reconcile_checkpoint``).
 
 Each MERT layer source is a pooled 1024-D vector from the independent encoder
 (``backend.embeddings.mert``). All 24 layers come from one forward and share the
 ``mert_version`` column, so a model/pooling change invalidates them together.
+``mert_excerpts`` stores the per-excerpt stack as one flat float16 blob of shape
+``(n_excerpts, 24, 1024)`` in ``MERT_LAYER_BLOCKS`` order, sharing the same
+version column.
 
-Large vector sources (``clap``, ``clap_segments``, ``maest_layer7``, and the
-MERT layers) are stored as float16 blobs and decoded back to float32 on read
+Large vector sources (``clap``, ``clap_segments``, ``maest_layer7``,
+``maest_excerpts_layer7``, the MERT layers and ``mert_excerpts``) are stored as
+float16 blobs and decoded back to float32 on read
 (parity: cosine ≥ 0.999999, max abs error ≤ 0.02 on the real cache; layout/search
 ranking unchanged). Changing a source's storage encoding is a version change, so
 each converted source carries a bumped version constant. Small or shared-version
@@ -149,14 +157,25 @@ _SOURCES: dict[str, _SourceSpec] = {
         "maest_embedding",
         "maest_version",
         "maest:",
-        purge_cols=("maest_embedding", "maest_logits", "maest_excerpts"),
-        purge_prefixes=("maest:", "maestlog:", "maestexc:"),
+        purge_cols=(
+            "maest_embedding",
+            "maest_logits",
+            "maest_excerpts",
+            "maest_excerpts_logits",
+        ),
+        purge_prefixes=("maest:", "maestlog:", "maestexc:", "maestexclog:"),
         count_cols=("maest_embedding", "maest_logits"),
     ),
     "maest_logits": _SourceSpec("maest_logits", "maest_version", "maestlog:"),
     #: Per-excerpt MAEST vectors; shares the MAEST version column. Only written by
-    #: ``put_maest`` and read back for weak-supervision hard-negative mining.
+    #: ``put_maest``; used for weak-supervision hard-negative mining and pooling
+    #: experiments.
     "maest_excerpts": _SourceSpec("maest_excerpts", "maest_version", "maestexc:"),
+    #: Per-excerpt MAEST style logits, parallel to ``maest_excerpts``; shares the
+    #: MAEST version column and is only written by ``put_maest``.
+    "maest_excerpts_logits": _SourceSpec(
+        "maest_excerpts_logits", "maest_version", "maestexclog:"
+    ),
     #: Pooled native 2304-D ``cat(cls, dist, patch-mean)`` of MAEST block 6. Own
     #: version column (single-pass capture is independent of the pooled pair) but
     #: coupled to the MAEST family through the checkpoint fingerprint so a changed
@@ -165,6 +184,16 @@ _SOURCES: dict[str, _SourceSpec] = {
         "maest_layer7",
         "maest_layer7_version",
         "maestl7:",
+        purge_cols=("maest_layer7", "maest_excerpts_layer7"),
+        purge_prefixes=("maestl7:", "maestexcl7:"),
+        storage_dtype="float16",
+    ),
+    #: Per-excerpt MAEST layer-7 vectors, parallel to ``maest_excerpts``; shares
+    #: the layer-7 version column and is only written by ``put_maest``.
+    "maest_excerpts_layer7": _SourceSpec(
+        "maest_excerpts_layer7",
+        "maest_layer7_version",
+        "maestexcl7:",
         storage_dtype="float16",
     ),
     "rhythm": _SourceSpec("rhythm", "rhythm_version", "rhythm:"),
@@ -185,6 +214,9 @@ for _mert_source in MERT_LAYER_SOURCES:
         f"mertl{_mert_source.removeprefix('mert_l')}:",
         storage_dtype="float16",
     )
+_SOURCES["mert_excerpts"] = _SourceSpec(
+    "mert_excerpts", "mert_version", "mertexc:", storage_dtype="float16"
+)
 
 #: ``clap_embedding`` is NOT NULL, so writing another source to a new row pads
 #: it with an empty blob.
@@ -332,10 +364,13 @@ class FeatureCache:
                 ("maest_embedding", "BLOB"),
                 ("maest_logits", "BLOB"),
                 ("maest_excerpts", "BLOB"),
+                ("maest_excerpts_logits", "BLOB"),
                 ("maest_version", "INTEGER NOT NULL DEFAULT 0"),
                 ("maest_layer7", "BLOB"),
+                ("maest_excerpts_layer7", "BLOB"),
                 ("maest_layer7_version", "INTEGER NOT NULL DEFAULT 0"),
                 *[(source, "BLOB") for source in MERT_LAYER_SOURCES],
+                ("mert_excerpts", "BLOB"),
                 ("mert_version", "INTEGER NOT NULL DEFAULT 0"),
                 ("supervised_embedding", "BLOB"),
                 ("supervised_version", "INTEGER NOT NULL DEFAULT 0"),
@@ -1012,29 +1047,33 @@ class FeatureCache:
         version: int = 0,
         layer7: np.ndarray | None = None,
         layer7_version: int | None = None,
+        excerpt_logits: np.ndarray | None = None,
+        excerpt_layer7: np.ndarray | None = None,
     ) -> None:
         """Write MAEST embedding + style logits (+ optional per-excerpt vectors).
 
-        All three outputs come from one model pass and share ``maest_version``.
-        When *excerpts* is omitted, an existing excerpt blob is left untouched
-        (so a caller that only has pooled outputs cannot erase mined vectors).
-        Excerpts are stored flattened; the reader reshapes by ``MAEST_EMBED_DIM``.
-
-        *layer7* (the pooled 2304-D block-6 vector) is written atomically in the
-        same row when provided, under its own ``maest_layer7_version`` column
-        (defaulting to *version*). It too is left untouched when omitted, so a
-        caller that has not captured it cannot erase a previously stored vector.
+        Pooled outputs and the per-excerpt stacks all come from one model pass.
+        ``embedding``, ``logits``, ``excerpts`` and ``excerpt_logits`` share
+        ``maest_version``; ``layer7`` and ``excerpt_layer7`` share
+        ``maest_layer7_version`` (defaulting to *version*). Every optional output
+        is left untouched when omitted, so a caller that has only some of the
+        outputs cannot erase a previously stored vector. Excerpt stacks are stored
+        flattened; the reader reshapes by the matching dimension constant.
         """
         emb_arr = np.asarray(embedding, dtype=np.float32)
         log_arr = np.asarray(logits, dtype=np.float32)
 
-        exc_arr: np.ndarray | None = None
-        if excerpts is not None:
-            exc_arr = np.asarray(excerpts, dtype=np.float32)
-            if exc_arr.ndim == 1:
-                exc_arr = exc_arr.reshape(1, -1)
-            if exc_arr.size == 0:
-                exc_arr = None
+        def _excerpt_stack(value: np.ndarray | None) -> np.ndarray | None:
+            if value is None:
+                return None
+            arr = np.asarray(value, dtype=np.float32)
+            if arr.ndim == 1:
+                arr = arr.reshape(1, -1)
+            return None if arr.size == 0 else arr
+
+        exc_arr = _excerpt_stack(excerpts)
+        exc_log_arr = _excerpt_stack(excerpt_logits)
+        exc_l7_arr = _excerpt_stack(excerpt_layer7)
 
         l7_arr: np.ndarray | None = None
         if layer7 is not None:
@@ -1042,41 +1081,43 @@ class FeatureCache:
             if l7_arr.size == 0:
                 l7_arr = None
 
-        cols = [
+        l7_ver = layer7_version if layer7_version is not None else version
+        optional: dict[str, object] = {}
+        if exc_arr is not None:
+            optional["maest_excerpts"] = exc_arr.tobytes()
+        if exc_log_arr is not None:
+            optional["maest_excerpts_logits"] = _encode_blob(
+                self._spec("maest_excerpts_logits"), exc_log_arr
+            )
+        if l7_arr is not None:
+            optional["maest_layer7"] = _encode_blob(
+                self._spec("maest_layer7"), l7_arr
+            )
+        if exc_l7_arr is not None:
+            optional["maest_excerpts_layer7"] = _encode_blob(
+                self._spec("maest_excerpts_layer7"), exc_l7_arr
+            )
+        if l7_arr is not None or exc_l7_arr is not None:
+            optional["maest_layer7_version"] = l7_ver
+
+        base_cols = [
             "fingerprint",
             "clap_embedding",
             "maest_embedding",
             "maest_logits",
             "maest_version",
         ]
-        vals: list = [
+        base_vals: list = [
             fingerprint,
             _CLAP_PAD,
             emb_arr.tobytes(),
             log_arr.tobytes(),
             version,
         ]
-        set_clause = (
-            "maest_embedding=excluded.maest_embedding, "
-            "maest_logits=excluded.maest_logits, "
-            "maest_version=excluded.maest_version"
-        )
-        if exc_arr is not None:
-            cols.insert(4, "maest_excerpts")
-            vals.insert(4, exc_arr.tobytes())
-            set_clause += ", maest_excerpts=excluded.maest_excerpts"
-        if l7_arr is not None:
-            cols.insert(4, "maest_layer7")
-            vals.insert(4, _encode_blob(self._spec("maest_layer7"), l7_arr))
-            cols.insert(5, "maest_layer7_version")
-            vals.insert(
-                5,
-                layer7_version if layer7_version is not None else version,
-            )
-            set_clause += (
-                ", maest_layer7=excluded.maest_layer7, "
-                "maest_layer7_version=excluded.maest_layer7_version"
-            )
+        cols = [*base_cols[:-1], *optional.keys(), base_cols[-1]]
+        vals = [*base_vals[:-1], *optional.values(), base_vals[-1]]
+        set_cols = ["maest_embedding", "maest_logits", "maest_version", *optional]
+        set_clause = ", ".join(f"{c}=excluded.{c}" for c in set_cols)
 
         sql = (
             f"INSERT INTO audio_features ({', '.join(cols)}) "
@@ -1094,5 +1135,13 @@ class FeatureCache:
             self._lru_put("maestlog:" + fingerprint, log_arr)
             if exc_arr is not None:
                 self._lru_put("maestexc:" + fingerprint, exc_arr.reshape(-1))
+            if exc_log_arr is not None:
+                self._lru_put(
+                    "maestexclog:" + fingerprint, exc_log_arr.reshape(-1)
+                )
             if l7_arr is not None:
                 self._lru_put("maestl7:" + fingerprint, l7_arr.reshape(-1))
+            if exc_l7_arr is not None:
+                self._lru_put(
+                    "maestexcl7:" + fingerprint, exc_l7_arr.reshape(-1)
+                )

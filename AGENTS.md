@@ -103,6 +103,11 @@ The rules most likely to be violated. Each links to its full explanation.
     `backend.sqlite_conn.ClosingConnection` from each cache's `_conn()`; the
     `with self._conn() as conn:` idiom is then correct at every call site.
     → `architecture.md`
+12. **Store raw outputs, derive later.** When an encoder already computes extra
+    per-excerpt, per-layer or per-segment vectors, persist all of them in the same
+    pass instead of keeping only a pooled summary. Disk is cheap; re-running the
+    analysis is hours. Adding the storage is a version bump; cherry-picking what to
+    consume later is free. → `audio_pipeline.md`
 
 ---
 
