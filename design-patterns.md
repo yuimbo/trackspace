@@ -23,7 +23,8 @@ type HoverTarget =
   | { kind: "cluster"; id: number }
   | { kind: "key"; value: string }       // musical key, e.g. "Am"
   | { kind: "bpm"; value: number }       // ± BPM_MATCH_TOLERANCE
-  | { kind: "paths"; paths: string[]; color?: string }; // a bloom cluster
+  | { kind: "track"; path: string }      // a single hovered track
+  | { kind: "paths"; paths: string[]; color?: string; label?: string }; // a bloom cluster
 ```
 
 - `Model.trackMatchesHoverTarget(track, target)` is the **only** place a target is
@@ -43,7 +44,7 @@ type HoverTarget =
 
 | Affordance | Implementation | Effect |
 |---|---|---|
-| Glow | `CanvasView._inHoverGlow` / `_hoverGlowColor` | matching dots halo (folder colour, cluster swatch, a bloom cluster's own colour, or the neutral accent) |
+| Glow | `CanvasView._inHoverGlow` / `_hoverGlowColor` | matching dots halo (folder colour, cluster swatch, a bloom cluster's own colour, or the neutral accent; `_hoverGlowColor` also handles the `track` kind via `hoveredPath`) |
 | **S** solo | `CanvasInteractionController.solo()` → `Model.focusPaths` / `Model.bloomPaths` | over a bloomed dot: isolate its bloom class (folder subtree for folder colour); else the target's tracks; press again to show all |
 | **H** fit | `CanvasInteractionController.fitView()` | 80th-percentile disc around the target's visible tracks |
 | **F** select | `CanvasInteractionController.selectFromHover()` → `Model.selectPaths` | over a bloomed dot: select its bloom class (folder subtree for folder colour), else the target's tracks; again on the same selection clears; **Shift+F** appends; a folder resolution opens in the left browser |
@@ -80,8 +81,9 @@ the unpinned tooltip follows the cursor and must not swallow canvas hovers.
 
 ## Pattern: hover state is view state
 
-Hover never mutates the model. `hoverTarget`, `hoveredSiblingFolder` and
-`hoveredIdx` live on `CanvasView` and repaint via `scheduleDraw()`; they do not emit
+Hover never mutates the model. `hoverTarget`, `hoveredPath` / `hoveredPathDock`
+(the card-anchor fields used by search hits and Properties rows) and `hoveredIdx`
+live on `CanvasView` and repaint via `scheduleDraw()`; they do not emit
 `"change"`. The model owns only the *pure matcher* and the mutations an explicit
 action (S/H/F/Shift+S) performs. This keeps a mousemove from re-rendering every
 sidebar panel.
@@ -117,8 +119,9 @@ whose output is perceived non-linearly (gain, speed, zoom):
 
 `HOTKEY_MAP` entries are the single source of truth: the F1 overlay is rendered from
 them, and their `description` must name every target the action resolves
-(e.g. "Isolate to hovered cluster/folder or selection"). When an action gains a new
-target kind, update its description — the overlay follows automatically. The F1
+(e.g. "Isolate to hovered cluster/folder or selection"); the description phrasing rule
+lives in `ui_conventions.md` → *Hotkey system*. When an action gains a new target
+kind, update its description — the overlay follows automatically. The F1
 view is a non-modal overlay, not a modal: each card is anchored near its real UI
 affordance so labels sit beside the control they describe.
 

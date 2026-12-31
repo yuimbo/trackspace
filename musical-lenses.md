@@ -13,11 +13,11 @@ versions, not the tab id, saved scopes or preset migration.
 | **Timbre** (`timbre`) | projection | `MUSICAL_PROJECTIONS["timbre"]` → `mert_l14` (Instrument) | t-SNE fit over the MERT L14 similarity space |
 | **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `mert_l21` (Beat) | t-SNE fit over the MERT L21 similarity space |
 | **Mood** (`mood`) | projection | `MUSICAL_PROJECTIONS["mood"]` → `mert_l16` (Mood/theme) | t-SNE fit over the MERT L16 similarity space |
-| **Mood axes** (`mood_axes`) | fixed | pooled AllMusicCaps vectors (legacy cache key `clap`) | `/api/lenses/mood`: two AllMusicCaps-v6-calibrated contrasts, fixed percentiles |
+| **Mood axes** (`mood_axes`) | deterministic | pooled AllMusicCaps vectors (legacy cache key `clap`) | `/api/lenses/mood`: two AllMusicCaps-v6-calibrated contrasts, fixed percentiles |
 | **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4` (Key) | t-SNE fit over the MERT L4 similarity space |
-| **Camelot wheel** (`camelot`) | fixed | cached `features` key/mode | client-side Camelot wheel (`camelot_xy`) |
+| **Camelot wheel** (`camelot`) | deterministic | cached `features` key/mode | client-side Camelot wheel (`camelot_xy`) |
 | **Tagging** (`tagging`) | projection | `MUSICAL_PROJECTIONS["tagging"]` → `mert_l22` (Tagging) | t-SNE fit over the MERT L22 similarity space |
-| **Tempo spiral** (`tempo`) | fixed | cached `features` tempo | client-side spiral |
+| **Tempo spiral** (`tempo`) | deterministic | cached `features` tempo | client-side spiral |
 
 The unified **Genre** map (`genre_full`) combines the genre blocks: MAEST
 logits/embedding/layer-7, **MERT L19 + L23** (the .15 MERT budget split .075/.075),
@@ -54,16 +54,19 @@ batched cache query and encodes the four pole prompts once per process.
 
 Legacy ids migrate in the frontend wherever lens state is read: `clap → timbre`,
 including saved active lens, scope lens, presets, scope chips and per-view t-SNE
-iteration keys. `camelot` stays the Camelot wheel; `harmony` is the learned L4 map.
-Backend prefetch ids are unchanged for Timbre/Rhythm, and legacy projection requests
-by `sources=` still parse.
+iteration keys. `camelot` and `harmony` pass through unchanged (`camelot` stays the
+Camelot wheel; `harmony` is the learned L4 map). `legacyToGenreLensId` maps `combined`,
+`maest` and `supervised` to `genre_full` when the genre map is enabled; `maest` and
+`supervised` are hidden from the lens cycle (`GENRE_HIDDEN_IDS`), and `combined` is
+replaced by `genre_full`. Backend prefetch ids are unchanged for Timbre/Rhythm, and
+legacy projection requests by `sources=` still parse.
 
-New top-level keys are `MUSICAL_PROJECTIONS` and `mood.py`; `PROJECTION_LENSES`
-expands the same values into its existing list. Status now includes
+The top-level keys `MUSICAL_PROJECTIONS` and `mood.py` hold the mapping;
+`PROJECTION_LENSES` expands the same values into its existing list. Status includes
 `required_sources` for the parsed lens, so the frontend waits on the backend's
 mapping instead of mirroring source blocks for musical lenses.
 
-## Production MERT layers (v6)
+## Production MERT layers (v7)
 
 Production captures **all 24 hidden layers** in the existing MERT forward:
 `mert_l1` … `mert_l24` (`MERT_CAPTURE_BLOCKS` in
@@ -74,32 +77,38 @@ offline genre/musical experiments continue to use the original six probe blocks
 (`MERT_PROBE_BLOCKS = L1/L4/L14/L16/L19/L23`).
 
 Each layer is stored as a float16 blob in its own `audio_features` column under the
-shared `mert_version` (bumped **5 → 6**). One MERT job writes all 24 atomically
-through `FeatureCache.put_many`; a track counts as cached only when every layer is
-present, so a missing or failed layer re-queues the job. Startup purge/backfill and
-portable embedding bundles include every layer. Projection maps the guide layers:
+shared `mert_version`. The version history is **5 → 6** (all 24 layers) and
+**6 → 7** (the per-excerpt stack). The internal MERT persistent storage also includes
+`mert_excerpts`, a float16 blob of shape `(n_excerpts, 24, 1024)` in
+`MERT_LAYER_BLOCKS` order. One MERT job writes `(*MERT_LAYER_SOURCES, "mert_excerpts")`
+atomically through `FeatureCache.put_many`; a track counts as cached only when every
+layer plus `mert_excerpts` is present, so a missing or failed blob re-queues the job.
+Startup purge/backfill and portable embedding bundles include it. Projection maps the guide layers:
 L14→Timbre, L21→Rhythm, L16→Mood, L4→Harmony, L22→Tagging; L19 and L23 both join
 the unified Genre map. The coverage panel still shows one `MERT` row for the shared MERT
 stage; every mapped MERT source maps to that row while waiting for analysis.
 
 **Space.** 1024 dimensions × float16 = **2 KiB per layer per track**:
 
-| Tracks | One layer | All 24 (MERT total) | 18 new columns since v5 |
-|-------:|----------:|--------------------:|------------------------:|
+| Tracks | One layer | All 24 pooled layers (MERT total) | 18 new columns since v5 |
+|-------:|----------:|----------------------------------:|------------------------:|
 | 14,401 | 28.1 MiB | 675.0 MiB (~708 MB) | 506.3 MiB (~531 MB) |
 | 15,195 (current DB rows) | 29.7 MiB | 712.3 MiB (~747 MB) | 534.2 MiB (~560 MB) |
 
-SQLite page overhead/WAL can add a few percent during backfill; the file does not
-shrink until `VACUUM`. L13 is included as part of the all-24 capture for all-layer
-probes, but there is no Top-50 lens.
+The v7 per-excerpt stack (`mert_excerpts`) adds up to ~144 KiB/track (≈1.9–2.0 GiB at
+14.4–15.2k rows). SQLite page overhead/WAL can add a few percent during backfill; the
+file does not shrink until `VACUUM`. L13 is included as part of the all-24 capture for
+all-layer probes, but there is no Top-50 lens.
 
 ## MERT layer evaluation (corrected v4 extraction, Dec 2026)
 
 Historical experiment (CLAP-era run; the current script uses the local AllMusicCaps
 snapshot): `python -m backend.experiments.musical_lenses
 data/genre-space/rotary-v4` (read-only DB connection, same row intersection for every layer). Cohort: 356 dev / 143 heldout tracks, group-disjoint;
-499/500 corrected MERT tracks matched current cache rows. Artifact digest and
-`rotary == rebuilt_from_config_v1` are required, so old v3 vectors are rejected.
+499/500 corrected MERT tracks matched the then-current CLAP v5 cache rows. Artifact
+digest and `rotary == rebuilt_from_config_v1` are required, so old v3 vectors are rejected.
+The table below is the pre-swap CLAP-v5 run; the current script uses the production
+AllMusicCaps mood source and reports an `AllMusicCaps` row rather than `Legacy CLAP`.
 
 Metric: at **k=5**, mean reduction in distance to each proxy from the random dev-pool
 distance (`%`, higher is better), using only dev neighbours to answer heldout queries.
@@ -133,36 +142,39 @@ axes being independent.
   recommendation; L19 is near-useless for this proxy (2.31).
 - **Mood** is strong from L14 onward, with L23 (43.66) and L14 (43.10) slightly ahead
   of L19 (42.40); early layers L1/L4 are weaker (34.6/34.2).
-- **Rhythm** is flat across L14–L23 (19.2–19.8), with L19 within noise of the best
-  MERT layer. The explicit DSP rhythm block is far stronger on its own proxy.
+- **Rhythm** is flat across L14–L23 (19.2–19.8), with L19 within ~0.5 pts of L14/L23;
+  no confidence intervals were measured. The explicit DSP rhythm block is far stronger
+  on its own proxy.
 - **Timbre** favors L1 (26.24), close to legacy CLAP (26.65) and above L19 (24.06), though
   all middle layers are within ~1 point and the proxy is spectral/bass descriptors
   only.
 - The earlier independent genre benchmark (session #1, `rotary-v4/NOTES.md`) still
-  favors L19/L23 for genre. Do not replace L19 globally; if adding layers, L4 is the
-  clearest distinct gain (harmony/timbre), with L23/L14 a smaller mood gain.
+  favors the L19/L23 genre pair. L4 is chosen for Harmony and all 24 layers are already
+  captured in production, so no extra layers are needed.
 
 ## Limits and open tweaks
 
 These are descriptor-agreement measurements on one cohort, not listening tests and
 without confidence intervals. The semantic-model mood score is a proxy, not ground truth;
-the table above uses legacy CLAP v5, not the production AllMusicCaps v6 source. Production
-stores all 24 layers and maps the guide's specific layers to lenses; Mood axes and
-Camelot wheel remain available as the earlier deterministic views. The guide's
-supervised probe heads (Emotion/Chords all-layer MLPs, Tagging/Genre/Instrument
-probe training and their learning rates) are not implemented; our lens mappings
-use raw-layer t-SNE similarity. The earlier layer-proxy evaluation still reported
-DSP rhythm stronger than MERT on its rhythm descriptor proxy, so the L21 Rhythm map
-is a guide-driven trial rather than a validated replacement. A key-labelled
-Harmony map would need a separate alignment fit; no key → embedding-position map
-is assumed. Top-50 (L13) has no lens; L13 is stored only as part of the full 24-layer
-capture.
+the table above is the pre-swap legacy CLAP v5 run, not the production AllMusicCaps v6
+source. The proxy evaluation only covered six probe layers; L21/L22 were never measured,
+so the Rhythm and Tagging maps are guide-driven trials. Production stores all 24 layers
+(MERT v7) and maps the guide's specific layers to lenses; Mood axes and Camelot wheel
+remain available as the earlier deterministic views. The guide's supervised probe heads
+(Emotion/Chords all-layer MLPs, Tagging/Genre/Instrument probe training and their
+learning rates) are not implemented; our lens mappings use raw-layer t-SNE similarity.
+The earlier layer-proxy evaluation still reported DSP rhythm stronger than MERT on its
+rhythm descriptor proxy, so the L21 Rhythm map is a guide-driven trial rather than a
+validated replacement. A key-labelled Harmony map would need a separate alignment fit;
+no key → embedding-position map is assumed. Top-50 (L13) has no lens; L13 is stored only
+as part of the full 24-layer capture.
 
-Mood axes uses AllMusicCaps-v6 reference means/stds refitted on the 499-track / 21-genre
-evaluation cohort; validate that calibration on held-out tracks and check whether the
-two mood axes are too diagonal (the old CLAP correlation was ~0.66).
+Mood axes uses AllMusicCaps v6 reference means/stds refitted on the 499-track / 21-genre
+evaluation cohort (`AXES`); held-out validation is still open. Check whether the two mood
+axes are too diagonal (the old CLAP correlation was ~0.66).
 
 Tests: `tests/test_musical_lenses.py`, `tests/test_mert.py`,
 `tests/test_genre_full_stage.py`, `tests/test_feature_cache.py`,
-`tests/test_embedding_bundle.py`, `frontend/src/lib/lenses.test.ts`,
-`frontend/src/model.test.ts`, `frontend/src/coordinators/embedding-coordinator.test.ts`.
+`tests/test_embedding_bundle.py`, `tests/test_supervised.py` (stale-head layout/cluster
+invalidation guard), `frontend/src/lib/lenses.test.ts`, `frontend/src/model.test.ts`,
+`frontend/src/coordinators/embedding-coordinator.test.ts`.

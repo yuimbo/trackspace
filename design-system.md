@@ -77,7 +77,7 @@ groups, reveals, and responds**.
 | `.ds-disclosure-body`, `.ds-subhead` | `trackspace.css` | Inner layout and nested section headings |
 | `.ds-actions` | `trackspace.css` | Wrapping button rows inside panels/modals |
 | `.btn-primary`, `.btn-danger` | `trackspace.css` | Single primary action, destructive confirmation action |
-| `.modal-head`, `.modal-close`, `.modal-hint` | `trackspace.css` | Shared dialog chrome (all four modals) |
+| `.modal-head`, `.modal-close`, `.modal-hint` | `trackspace.css` | Shared dialog chrome (all modals) |
 | `.ds-label`, `.ds-empty` | `trackspace.css` | Form labels and empty-state copy |
 | `.folder-action-sep`, `.folder-action-btn.danger` | `trackspace.css` | Destructive separation in the row popout |
 

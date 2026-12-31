@@ -1,6 +1,6 @@
 # Trackspace — Agent & Contributor Guidelines
 
-Trackspace organises music in a 2D tag space. Tags are stored as private ID3
+Trackspace organises music in a 2D/3D embedding space. Tags are stored as private ID3
 frames (`TXXX:trackspace:*`) directly in the mp3 files; audio similarity comes
 from cached embeddings.
 
@@ -11,14 +11,13 @@ you are touching.
 
 | Doc | Covers |
 |-----|--------|
-| `architecture.md` | Where things live, frontend MVC + event bus, backend packages, lifecycle, HTTP API, non-goals |
+| `architecture.md` | Where things live, frontend MVC + event bus, backend conventions, lifecycle, HTTP API, non-goals |
 | `ui_conventions.md` | Frontend interaction rules: canvas, tags, batch, selection, folder tree, commands, hotkeys |
 | `design-system.md` | Visual principles, tokens, shared primitives, progressive disclosure, scenario affordance map |
 | `design-patterns.md` | Shared interaction patterns: navigation targets, hover state, coordinators, input controls |
-| `audio_pipeline.md` | Fingerprinting → embeddings → projection → clustering, and the analysis job queue |
-| `embedding-next-steps.md` | The implementation plans for embedding/analysis work (selected `genre_full` adoption, optimization, MuQ evaluation, validation) |
-| `trackspace-projection-methods.md` | Research notes on parametric/kernel projection candidates; background, not normative |
+| `audio_pipeline.md` | Fingerprinting → embeddings → projection → clustering, the analysis job queue, plus the WS2 scheduler/draft-map design brief and projection ADR rationale |
 | `layout-evaluation.md` | Offline layout-evaluation recipe catalogue, CLI, gallery and benchmark protocols |
+| `research.md` | Model/flag details for the Genre lens, offline layout evaluation and the offline genre-space benchmark |
 | `musical-lenses.md` | Musical lens abstraction (Timbre/Rhythm/Mood/Harmony), source mapping and MERT layer evaluation |
 | `TODO.md` | Actionable tasks, deferred work, product roadmap |
 | `README.md` | Setup and running |
@@ -34,14 +33,23 @@ tests/      pytest suite; frontend vitest tests live beside their sources
 data/       SQLite caches (gitignored, created at runtime)
 ```
 
-The detailed file tree and line-count snapshot are in `architecture.md`.
+The detailed module map and conventions are in `architecture.md`.
 
 ---
 
 ## Running
 
 **Backend:**  `python -m backend.app /path/to/music`
-(The `dev:all` npm script does this automatically from `frontend/`.)
+Genre is the default lens; MERT additionally needs `--trust-remote-code` (and is
+skipped with `--no-mert`). `--no-genre-full` opts out of the genre lens entirely.
+
+**Frontend build:**  from `frontend/`: `npm run build` (`tsc --noEmit` + vite).
+Production serves `frontend/dist/` from Flask — rebuild after changing `frontend/src/`.
+
+**Dev mode:**  from `frontend/`: `ROOT=/path/to/music npm run dev:all`
+  (`concurrently` runs Flask + Vite; `/api` and `/partials` are proxied to Flask
+  on port 5111). `dev:all` passes `--trust-remote-code` so MERT is wired in dev
+  (`MERT_ALLOW_DOWNLOAD=1 npm run dev:all` allows the one-time MERT weight download).
 
 **Backend tests:**  `.venv/bin/python -m pytest tests/ -v`
   or standalone:  `.venv/bin/python -m tests.test_embeddings`
@@ -49,12 +57,6 @@ The detailed file tree and line-count snapshot are in `architecture.md`.
 **Frontend tests:**  from `frontend/`: `npm test` (vitest + happy-dom).
   Vitest picks up `src/**/*.test.ts`; `EventSource` and `fetch` are stubbed with
   `vi.stubGlobal` because the DOM environment implements neither.
-
-**Frontend build:**  from `frontend/`: `npm run build` (`tsc --noEmit` + vite).
-
-**Dev mode:**  from `frontend/`: `ROOT=/path/to/music npm run dev:all`
-  (`concurrently` runs Flask + Vite; `/api` and `/partials` are proxied to Flask
-  on port 5111).
 
 **Layout-evaluation CLI + gallery:** `python -m backend.precompute_layout_evaluation`
   generates the offline eval maps; open the app with `?layout_eval=1` for the browser
@@ -81,11 +83,12 @@ The rules most likely to be violated. Each links to its full explanation.
 5. **One animation frame for all position animations.** New position animations route
    through `EmbeddingCoordinator`, never their own `requestAnimationFrame` loop.
    → `ui_conventions.md`
-6. **Every HTTP failure is JSON** (`{"ok": false, "error": "…"}`) and every request is
-   validated in `backend/services/request_validation.py`. Batch IO keeps partial success
-   and error messages stay client-safe. → `architecture.md`
-7. **Guard GPU work from request threads** with `allmusiccaps.inference_lock`, or prove the
-   backend is thread-safe under mixed PyTorch/MLX load. → `audio_pipeline.md`
+6. **Every HTTP failure is JSON** (`{"ok": false, "error": "…"}`). Request values are
+   validated through `backend/services/request_validation.py` helpers (not every arg is
+   wrapped — a few routes read raw Flask args). Batch IO keeps partial success and error
+   messages stay client-safe. → `architecture.md`
+7. **Guard GPU work from request threads** with the shared `allmusiccaps.inference_lock`,
+   or prove the backend is thread-safe under mixed PyTorch/MLX load. → `audio_pipeline.md`
 8. **Version every embedding source independently.** Changing how a source is produced
    means bumping that source's version constant; all cache reads use
    empty-blob-as-absent. → `audio_pipeline.md`
@@ -115,9 +118,9 @@ The rules most likely to be violated. Each links to its full explanation.
 
 After any major session, ask yourself:
 
-- Any architectural insights about things to abstract or refactor → `architecture.md`
-  (modularisation log) or a task in `TODO.md`.
-- Any common pitfalls worth recording → the relevant doc above, or `AGENTS.md` if it is
+- Any architectural insight about things to abstract or refactor → the *Structural seams
+  and conventions* / *Backend* sections of `architecture.md`, or a task in `TODO.md`.
+- Any common pitfall worth recording → the relevant doc above, or `AGENTS.md` if it is
   a top-level invariant.
 
 ---
@@ -132,15 +135,16 @@ Before you call a task done, always do all four of these:
 2. **Add viable follow-ups to `TODO.md`.** Anything you noticed but did not do —
    refactors, correctness gaps, perf work, dependency risks — goes in as a concrete,
    actionable item with file/line references and a "why". Follow the existing sections
-   (`Deferred / optional`, `Product roadmap`, `Analysis performance`); add a new section
-   if none fits. Do not pad it with speculative work you would not act on.
+   (`User feedback`, `Deferred / optional`, `Product roadmap`, `Analysis performance`);
+   add a new section if none fits. Do not pad it with speculative work you would not act
+   on.
 3. **Sanity-review your local changes.** Re-read `git diff` for the files you touched:
    no debug leftovers, no dead code, no missing direct dependencies for new imports, no
    docs that now contradict the code, and tests for new behaviour. Run the relevant suites
    (`.venv/bin/python -m pytest tests/`, and `npm test` + `npm run build` from
    `frontend/` for frontend changes) and fix what you broke.
-4. **Commit with a sensible message.** Stage the intended files (never secrets or
-   unrelated scratch) and write a message that matches the repo style: a short imperative
-   subject, then a body explaining the what and why. One topic per commit where the change
-   can be separated cleanly; do not bundle unrelated work.
-
+4. **Commit — only when asked and only in repos you maintain.** Stage the intended files
+   (never secrets or unrelated scratch) and write a message that matches the repo style: a
+   short imperative subject, then a body explaining the what and why. One topic per commit
+   where the change can be separated cleanly; do not bundle unrelated work. If the user
+   did not ask for a commit, leave changes in the working tree.

@@ -136,7 +136,7 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   scatter points and crisp dots, so a halo is hidden by dots at its depth or nearer and shows
   over deeper ones. In 3-D the glow canvas is hidden and blitted into the scatter canvas right
   after the points (below the crisp dots); in 2-D it stays a DOM layer under the scatter. The halo
-  is compact (`HOVER_GLOW_R` is 0.4× the old radius) and covers the background (fogged) group too,
+  is compact (`HOVER_GLOW_R`) and covers the background (fogged) group too,
   faded in step with each dot's fog. Every selected crisp dot carries a slight SDF halo in
   the selection colour (`SELECTION_GLOW_R` / `SELECTION_GLOW_ALPHA`) so the selection set stays
   legible as a group. A glowing **non-selected** dot grows by `GLOW_DOT_GROW`
@@ -189,6 +189,10 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
 
 ## Tag values and persistence
 
+> **Queued for removal:** the custom-tags UI is queued to be hidden/removed (see
+> `TODO.md` → *User feedback*). The audio-feature axes in the Features panel
+> (`featuresPanel`) remain. Retire this note with the feature.
+
 Tag values are floats clamped to `[0, 1]`.  They live in MP3 ID3 frames on disk.
 
 Mutations flow: **drag → update `track.tags[name]` in memory → emit `"tags-dirty"` →
@@ -203,6 +207,9 @@ view settings; see layout-evaluation.md. Hover-to-play works unchanged in it.
 ---
 
 ## BatchView snapshots
+
+> **Queued for removal:** the custom-tags UI (including this batch editor) is queued
+> to be hidden/removed; see `TODO.md` → *User feedback*.
 
 `BatchView` keeps a `_snapshots` map (tag → Map<path, originalValue>) that records the
 state of selected tracks at the start of a slider interaction.
@@ -280,9 +287,9 @@ means the track sits directly at the root.
   flush against the right edge of the sidebar inside `#selection-dock`. It breaks the
   current selection down by folder /
   BPM / key / cluster, with a **Descriptions** tab that lazily `POST`s the selected
-  paths to `/api/tracks/describe` and lists the top CLAP phrases for the selection's
+  paths to `/api/tracks/describe` and lists the top AllMusicCaps phrases for the selection's
   unit-mean centroid. Clicking a description row runs the phrase as a semantic search
-  (`onSearchTerm` → `SearchView.setQuery`); the section shows "Asking CLAP…", the
+  (`onSearchTerm` → `SearchView.setQuery`); the section shows "Asking AllMusicCaps…", the
   described/total track count, or an inline error.
 - **Selection playlist** (`#selection-playlist`, `PlaylistCoordinator`) nests to the
   right of that overlay in the same dock. It lists the individual selected tracks in
@@ -303,25 +310,9 @@ means the track sits directly at the root.
   so the card itself does not rebuild/flicker. Clicking the header play button starts from the first track (or pauses/resumes
   the active one); clicking a row starts that track, and `ended` advances to the next
   row until the list finishes or the active track leaves the selection.
-- **External visibility and refit are view-modifier chips**, not graph controls.
-  The permanent **Library + External / Library Only** chip is the click target for
-  `model.showExternal` (**V**); toggling it is a **pure redraw**, never a refetch.
-  When on, external dots are drawn at half alpha (`CanvasView._pointSpec`) so they read as
-  secondary to My library. External positions ride along with **every** projection request
-  (`EmbeddingCoordinator._projectionQueryString` sends `include_external=1` whenever
-  `model.externalRootIds` is non-empty), so the toggle only has to reveal dots the chart
-  already carries. A chart fetched before the tree revealed the roots is healed once in the
-  background by `FolderTreeCoordinator._healExternalPositions`, so the toggle is never the
-  thing that waits. `FolderTreeCoordinator._syncExternalRoots` reads roles from the swapped
-  tree, so a role change only needs a tree `refresh()`, never the expensive
-  `onRootsChanged()` reload.
-- The chip's inline **Refit** checkbox (`model.externalInProjection`, action
-  `"toggle-external-refit"`, **R**) is shown only while externals are on the map. It is
-  **off by default**: showing externals keeps the library t-SNE layout and the server places
-  the external dots onto it by Nyström extension (`fit_scope=library`, the default).
-  Turning it on sends `fit_scope=all` and refits the map with externals included — the old
-  behaviour. Only this switch calls `refreshProjection()`; it is the only one that changes
-  the fitted track set, so only it moves the library dots.
+- **External visibility and refit are view-modifier chips**, not graph controls; the
+  chip contract is in `design-patterns.md` → *Active view modifiers* and the
+  position/refit behaviour under *Hotkey system* below.
 
 ---
 
@@ -455,7 +446,7 @@ already provides optimistic behavior for that hot path.
 **Adding a new command:**
 1. Implement the `Command` interface in `command.ts`.
 2. Pick the right `effect` (`"change"` for most, `"change+htmx"` if folder tree must refresh).
-3. In the controller, replace the old `postJSON` + model mutation with `this.cmdMgr.run(new YourCommand(...), m)`.
+3. In the controller, replace direct `postJSON` + model mutation with `this.cmdMgr.run(new YourCommand(...), m)`.
 4. Ctrl+Z undo works automatically via the stack.
 
 ---
@@ -520,8 +511,8 @@ marker is highlighted and labelled in the tooltip's seekbar (`model.previewSecti
 **Selection bloom cursor** (action `"cycle-selection-bloom"`, **D**; backward with **Shift+D**) is a
 second marker drawn around the **top colour tabber**, separate from the active-mode highlight. It picks
 the variable used for the **selection bloom**: hovering a bare dot glows every track that falls in the hovered
-track's bloom on the cursor variable (`Model.trackBloomsWith`), the way the old rule only bloomed the hovered
-dot's folder. So the map can be coloured by one variable and bloom by another.
+track's bloom on the cursor variable (`Model.trackBloomsWith`). So the map can be
+coloured by one variable and bloom by another.
 
 **The cursor ring borrows the hovered class's colour** (`trackColor(hovered, selectionBloom)`), so it reads as
 that class; with nothing hovered it is the warm default. **A chip under the cursor** names the hovered class
@@ -571,9 +562,17 @@ instead of an em dash (`TooltipCard.projectedNote`): *No head*, *Not analysed*, 
 permanent **Library + External / Library Only** chip mirrors it and is the click target. Hiding externals
 is a visibility filter, so the chip is never dismissed and carries no ×. While hidden, the External section
 is dimmed (`#folder-tree.externals-off`) and the row action popout greys out *Project folder structure onto
-here*, offering *Show external tracks* at the top instead. The inline **Refit** checkbox (action
-`"toggle-external-refit"`, **R**) is shown only while externals are on the map — there is nothing to refit
-while they are hidden.
+here*, offering *Show external tracks* at the top instead. External dots draw at half alpha
+(`CanvasView._pointSpec`); positions ride along with every projection request
+(`EmbeddingCoordinator._projectionQueryString` sends `include_external=1` whenever
+`model.externalRootIds` is non-empty), so the toggle is a pure redraw, never a refetch. A
+chart fetched before the tree revealed the roots is healed once in the background by
+`FolderTreeCoordinator._healExternalPositions`; `_syncExternalRoots` reads roles from the
+swapped tree, so a role change only needs a tree `refresh()`. The inline **Refit** checkbox
+(action `"toggle-external-refit"`, **R**) is shown only while externals are on the map; it is
+**off by default** (externals placed onto the library t-SNE by Nyström extension,
+`fit_scope=library`), and turning it on sends `fit_scope=all` and refits with externals
+included. Only this switch calls `refreshProjection()` and moves the library dots.
 
 **Predicting folders** walks the library server-side, so while
 `model.folderPredictionsLoading` is set the status bar shows *Predicting folders…* — otherwise selecting the
@@ -597,37 +596,41 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 
 ### Lenses
 
-- `model.lensId` selects the lens: the tag axes (`tags`), the combined map
-  (`combined`), one lens per source block (`maest`, `clap`, `rhythm`, `supervised`),
-  and the deterministic feature lenses (`camelot`, `tempo`). `model.viewMode` is a
-  derived getter — `"tags"` for the tag lens, `"embeddings"` for every other — so
+- `model.lensId` selects the lens. The built-ins (`BUILTIN_LENSES` in `lib/lenses.ts`,
+  in **E**-cycle order) are `tags`, `combined`, `maest`, `supervised`, `timbre`,
+  `rhythm`, `mood`, `mood_axes`, `harmony`, `camelot`, `tagging`, `tempo`; the genre
+  lens `genre_full` replaces `combined` when enabled (`availableLenses`; `maest` and
+  `supervised` are dropped from the cycle via `GENRE_HIDDEN_IDS`), and legacy ids resolve
+  through `legacyToGenreLensId` (`clap` → `timbre`). `mood_axes` is a deterministic
+  lens whose positions come from `/api/lenses/mood` (`positionsUrl`). `model.viewMode`
+  is a derived getter — `"tags"` for the tag lens, `"embeddings"` for every other — so
   the embedding-mode rules below need no per-lens branch.
-- Hotkey **E** cycles every built-in lens forward; **Shift+E** cycles backward. The
-  **top lens tabber** always shows the built-ins with the active lens highlighted, so the
-  change is legible without checking the View tab and a tab can be clicked directly. The
-  **View** tab has a lens select plus *Save preset…* / *Delete preset*; a preset captures
-  the lens and the display options it was saved with (source weights, colour mode,
-  granularity) and is listed in the same select. A preset's tabber highlight follows its
-  base lens. Source weights only affect the combined lens, so their panel is hidden for
-  the others.
+- Hotkey **E** cycles the available lenses forward; **Shift+E** cycles backward. The
+  **top lens tabber** always shows them with the active lens highlighted, so the
+  change is legible without a separate selector and a tab can be clicked directly.
+  (The lens-preset model methods remain for a future surface; nothing in the UI
+  reaches them.)
 - A projection lens requests a source subset (`sources=`) from the backend; the
-  combined lens projects every frozen source. The source set is part of
-  `layout_revision`, so each lens caches its own coordinates.
-- The **Genre** lens (`genre_full`) is the **default map lens**: the legacy Combined /
-  single-source MAEST / Folder-head maps are replaced by it (CLAP and Rhythm lenses
-  remain in the cycle). It is a **canonical recipe**, not
-  a source/weight selection: the backend fixes its source blocks, weights and
-  50/0 multilevel t-SNE budget (the gallery 500/250 is an explicit override), so the query
-  sends `recipe=genre_full` instead of
-  `sources=`/`w=`. A server started with `--no-genre-full` disables its layer-7/MERT
-  analysis blocks and the frontend falls back to the Combined map. Switching to it is a
-  **view only** — it changes the projection, never
+  combined lens projects every frozen source and exists only as the `--no-genre-full`
+  fallback. The source set is part of `layout_revision`, so each lens caches its own
+  coordinates.
+- The **Genre** lens (`genre_full`) is the **default map lens**: it replaces the
+  Combined map, and the single-source MAEST / Folder-head probes are hidden from the
+  cycle when it is enabled (`maest`/`supervised` return only in the Combined
+  fallback). The rest of the cycle — Timbre, Rhythm, Mood, Mood axes, Harmony,
+  Tagging, Camelot, Tempo — remains. It is a **canonical recipe**, not a
+  source/weight selection: the backend fixes its source blocks, weights (8 tunable
+  keys) and 50/0 multilevel t-SNE budget (the gallery 500/250 is an explicit
+  override), so the query sends `recipe=genre_full` instead of `sources=`/`w=`. A
+  server started with `--no-genre-full` disables its layer-7/MERT analysis blocks and
+  the frontend falls back to the Combined map; MERT is additionally gated by
+  `--no-mert`. Switching to it is a **view only** — it changes the projection, never
   the cluster assignments; re-clustering to the genre space is a separate, explicit
   action (the Analysis panel's rebuild, `POST /api/clusters/rebuild` with
   `recipe=genre_full`). The Genre map's tunable weights preview live in the **View
   options** panel (draft through the in-memory Jacobian; **Apply** re-clusters + exact
   refit; **Reset** restores the exact applied baseline; a server-off source's slider is
-  disabled). See README → *Genre lens & Genre-full rebuild*.
+  disabled). See `research.md` → *Genre lens & Genre-full rebuild*.
 - Layouts are **pre-warmed in the background**: after the cluster pass drains the
   durable queue runs one low-priority `layout` job per built-in projection lens, and
   whenever a full projection response is served it also enqueues every other built-in
@@ -638,7 +641,7 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   switch never queues behind several prefetched fits. The status bar shows it as
   **Preparing views**; a lens whose revision is unchanged is a no-op.
 - While a lens is loading, a **throbber pill** names the **target** lens and an elapsed
-  readout (`Loading CLAP timbre · laying out · 12s`) — the map keeps showing the previous
+  readout (`Loading Timbre · laying out · 12s`) — the map keeps showing the previous
   lens until the new layout lands, so the spinner is what makes the wait legible. It is
   drawn **stacked below** the analysis pipeline pill rather than replacing it, so track
   analysis progress can never hide a lens switch. A `layout_progress` phase carries its
@@ -655,14 +658,14 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   During animation, tracks have interpolated positions; after animation completes,
   `animPositions` is cleared and the canvas falls through to embedding positions.
 - The controller auto-triggers embedding generation when switching to embedding mode
-  for the first time (`_ensureEmbeddingsAndProject`).  If required models are still
+  for the first time (`EmbeddingCoordinator.ensureAndProject()`).  If required models are still
   loading in the background, the frontend polls every 3 s until ready.
 - During generation the controller opens an `EventSource` on `/api/embeddings/stream`.
   As embeddings complete, PCA is re-fetched at intervals (roughly every 10 % of the
   batch) so dots appear progressively on canvas rather than all at once.
   Incremental PCA intentionally skips `context_tags` / `context_folders`
   (semantic weighting) to avoid contending with the generation thread for
-  the CLAP model; the final TSNE/UMAP projection after generation applies
+  the AllMusicCaps model; the final TSNE/UMAP projection after generation applies
   full weighting.
 - Switching projection method or source checkboxes re-fetches positions from the
   backend and animates the transition.
@@ -726,7 +729,7 @@ so a cluster can be read in a different space without leaving the map.
   wide or tall box is used). A deterministic scope lens is instant, a projection scope lens
   reuses its cached global layout. The tab bar lists the built-ins except the tag lens.
 - **Semantic scopes refine their own subset.** When the scope lens is a projection
-  lens (CLAP, Genre, Rhythm, …), `openScope` / `setScopeLens` / resize POST the
+  lens (Timbre, Genre, Rhythm, …), `openScope` / `setScopeLens` / resize POST the
   in-scope paths to `/api/embeddings/projection` and fit a fresh PCA→t-SNE on just
   those tracks instead of slicing the library-wide lens layout. The server isolates
   the fit key from the library fit, the frontend caches by `(lens query, path set)`
@@ -769,8 +772,9 @@ the box without clearing the search; global hotkeys resume once focus leaves the
 input (text-entry focus suppresses them).
 
 Search is **hybrid**: local metadata text matching (`lib/track-search.ts`) merged
-with server-side CLAP semantic similarity (`/api/search`). Metadata is already on the
-model, so text hits are instant, cover tracks without CLAP embeddings, and still work
+with server-side AllMusicCaps semantic similarity (`/api/search`; legacy cache key
+`clap`). Metadata is already on the
+model, so text hits are instant, cover tracks without AllMusicCaps embeddings, and still work
 when the semantic request fails (the result list notes that similarity is
 unavailable). Matching normalises case, diacritics, ligatures/lookalike characters,
 punctuation and separators (`&` reads as `and`, apostrophes vanish), requires every
@@ -819,7 +823,7 @@ contextual display toggles live in the top-right **View options** panel
 folder* mode is active), the **Common source weights** editor (the combined map's
 vector, which also drives microgenre clustering; its Jacobian preview still loads
 when the fold opens), the **Genre map weights** preview (only while the Genre map is
-active), the read-only **All influences** fold, and the **openTSNE iteration**
+active; its 8 tunable keys), the read-only **All influences** fold, and the **openTSNE iteration**
 control (only for a projection lens; its budget is stored **per dimensionality** —
 keyed by `d2`/`d3`, so all 2-D map lenses share the 2-D override, 3-D keeps its
 own, and switching resyncs the control). An empty control (the *Default* preset)
@@ -831,7 +835,7 @@ deviation. The panel appears whenever at least one `.view-option` row is relevan
 **All influences** is driven by `GET /api/embeddings/projection-settings`, fetched
 with the same query as the layout and cached per query. It lists every source the
 projection can consume, but omits rows already represented by an editable slider
-above (the combined editor's six keys, or the genre recipe's seven); the remainder
+above (the combined editor's six keys, or the genre recipe's eight); the remainder
 shows its effective weight and why it is fixed (`not in lens`, `inactive`,
 `fixed by lens`, or `unavailable` from the server capability — never a
 vector-count). A collapsible **Processing (fixed)** group renders the folder basis,
@@ -843,20 +847,18 @@ settings on screen; in the read-only eval gallery it shows a fixed note and neve
 calls the endpoint. Hover
 preview is a **right-aligned**
 status-bar speaker toggle + volume (`#status-preview`). The status bar does **not** repeat the
-active lens — the top tabber is that feedback. `OptionsPanelBinder` owns only the hover-preview
-control; the lens `<select>`, the colour `<select>` and the preset save/delete buttons were
-removed, because the top tabbers are now their single surface. (The lens-preset model methods
-remain for a future surface; nothing in the UI reaches them yet.)
+active lens — the top tabber is that feedback. `OptionsPanelBinder` owns the hover-preview
+control and the **Rendering** sliders (motion blur, 3-D perspective/shading, external-track
+opacity); the lens `<select>`, colour `<select>` and preset save/delete buttons do not exist,
+because the top tabbers are their single surface. (The lens-preset model methods remain for a
+future surface; nothing in the UI reaches them yet.)
 
 ### Active view modifiers
 
-The corner chip stack (`#view-modifiers`, bottom-left above the status bar, under an
-**Active viewport filters:** heading) shows the **active view modifiers** — search,
-proximity, scope, exclusions, tag filters, shown externals. **Esc** dismisses the
-newest dismissible chip; a chip's `×` dismisses one. A **permanent** chip (the
-external visibility filter) has no `×` and is never popped. The stack, its coordinator
-and the clear-callback contract are in `design-patterns.md` → *Active view modifiers*;
-each owner pushes/updates its own chip:
+The corner chip stack (`#view-modifiers`) shows the **active view modifiers** — search,
+proximity, scope, exclusions, tag filters, shown externals. The stack, its coordinator,
+permanent chips, Esc-dismissal and clear-callback contract are canonical in
+`design-patterns.md` → *Active view modifiers*; each owner pushes/updates its own chip:
 
 - **Search** — `SearchCoordinator` (one chip, refreshed in place per query).
 - **Proximity** — `InspectCoordinator`: the distance slider pushes a chip whose inline
@@ -878,6 +880,7 @@ each owner pushes/updates its own chip:
   When no exclusions remain (**Alt+s**, or a chip's ×) the stale chips are dropped. It
   deliberately does **not** count the distance filter's hides.
 - **Filters** — one chip per active `filterRanges` tag; its `×` drops that range.
+  (Custom-tags UI is queued for hide/removal; see `TODO.md` → *User feedback*.)
 - **External** — one **permanent** chip, never dismissed: it reads *Library +
   External* while `showExternal` is on and *Library Only* while off, and clicking it
   (or **V**) toggles. It carries an inline *Refit* toggle (**R**) on a second line,
@@ -899,7 +902,7 @@ each owner pushes/updates its own chip:
   It seeks to the **detected drop** when the track has a
   cached structure row, else **from the start of the track** — `previewStartSeconds` in
   `lib/structure.ts` owns that choice. A **search hit** overrides that: the hit's
-  best-matching CLAP segment centre (`model.searchSections`, a duration fraction)
+  best-matching AllMusicCaps segment centre (`model.searchSections`, a duration fraction)
   wins, so hovering a result auditions the part that actually matched the query.
   **W** cycles the preview between the sections the track actually has (drop →
   break → intro; **Shift+W** backward) and re-seeks; the intro seeks to `intro_start`
@@ -968,7 +971,8 @@ each owner pushes/updates its own chip:
   ("Am" = minor, "A" = major) — so it stays a canvas axis/filter but has no tooltip
   row of its own.
   Personal tags are **sorted by label** so the card does not jump as you move between
-  dots. The card has a **fixed width** (300 px) so rows wrap the same way for every
+  dots. (Custom-tags UI, including this stat section, is queued for hide/removal; see
+  `TODO.md` → *User feedback*.) The card has a **fixed width** (300 px) so rows wrap the same way for every
   track. `buildTooltip` returns a `key`; the canvas re-renders the DOM only when that
   key changes, so pan/zoom frames do not rebuild the card.
 
@@ -978,13 +982,18 @@ The right panel's **Analysis** section is the overview of what the pipeline has
 produced per track, and the way to re-run one stage.
 
 - `AnalysisCoordinator.fetchCoverage()` reads `/api/embeddings/status` (whole
-  library) and renders one row per source (Audio features, Rhythm, Structure, MAEST,
-  CLAP, Supervised) as a determinate bar `done / total`; a pending count renders
-  red. The payload is already one `sources[]` row per source in display order
-  (`id`/`label`/`done`/`pending`/`failed`); the frontend maps the source id to its
-  job kind, so adding a source is a one-place backend change. The summary line is
+  library) and renders one row per source (`SOURCE_ROWS` in `backend/embeddings/coverage.py`:
+  Audio features, Rhythm, Structure, MAEST, MAEST layer-7, AllMusicCaps, MERT, Supervised;
+  the optional layer-7/MERT rows appear only when enabled) as a determinate bar
+  `done / total`; a pending count renders red. The payload is already one `sources[]`
+  row per source in display order (`id`/`label`/`done`/`pending`/`failed`); the
+  frontend maps the source id to its job kind via `SOURCE_STAGE` (`features`, `rhythm`,
+  `structure` with retrigger, `maest`, `mert_l19` → `mert`, legacy `clap` → `clap`,
+  `supervised`), so adding a source is a one-place backend change. The summary line is
   `fingerprinted / total`. This is how a missing **structure** row (no section
-  timestamps) becomes visible.
+  timestamps) becomes visible. When the server reports MERT unavailable
+  (`mert_model_ready === false`) the summary and MERT row show **MERT unavailable**
+  with the error in the hover title.
 - **Analyse selected (N)** appears in `#analysis-selection` while tracks are selected and
   queues missing stages only for those paths (`POST /api/embeddings/generate` with
   `paths: [...]`), so the user can narrow the set (folder/BPM/key/cluster/search) and iterate
@@ -1071,8 +1080,7 @@ same seam as `SearchCoordinator`:
   (keep the closest tracks) and *Anti-track* (keep the furthest). It re-ranks the
   result list for the new direction; the slider is the main affordance and follows the
   toggle.
-- **Distance-filter slider** — replaces the old discrete top-N *Solo* and the separate
-  Anti-track / Nearest buttons. It ranges 0–100 % and starts at 100 % (the whole
+- **Distance-filter slider** — ranges 0–100 % and starts at 100 % (the whole
   library is visible). Narrowing keeps the nearest *proximity*% of the ranked library
   (or the furthest *proximity*% in anti-track mode), and hides the rest. It
   deliberately does **not** re-home the view, so adjusting the filter never yanks the
@@ -1104,7 +1112,7 @@ same seam as `SearchCoordinator`:
 - **Describe** — opening the tab **folds out a wide two-column panel** beside
   the card (`#coords-panel`, `renderDescribePanel`); the card body stays empty
   there, because the content needs more width than its 300 px. **Left column** is
-  the flat list of zero-shot phrases CLAP ranks closest to the track
+  the flat list of zero-shot phrases AllMusicCaps ranks closest to the track
   (`GET /api/tracks/describe?path=…&limit=…`, `DESCRIBE_K`), each row a **search
   term**: clicking it runs it as a semantic query (`data-search-term` →
   `SearchView.setQuery` → `SearchCoordinator`), so the list is a way into the
@@ -1113,10 +1121,10 @@ same seam as `SearchCoordinator`:
   with weak matches; the top phrase is always kept. **Right column** is the
   semantic coordinates (below). There is no panel title — the tab already says
   Describe. The `PromptBank` (`embeddings/clap_describe.py`) is a fixed candidate
-  bank — CLAP has no text decoder, so these are ranked candidates, not generated
+  bank — AllMusicCaps has no text decoder, so these are ranked candidates, not generated
   text. The fetch is lazy (the pinned card's `open` action loads it) and cached
   per path; the state carries the path it belongs to, so a late response for a
-  previous track is never shown on the current card. The panel shows "Asking CLAP…"
+  previous track is never shown on the current card. The panel shows "Asking AllMusicCaps…"
   while loading and an inline error note on failure.
 - **Coordinates** — the track's position on the contrastive semantic axes
   (`dark <-> bright`, …), rendered in the panel's right column as a **bipolar
