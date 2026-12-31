@@ -3157,6 +3157,17 @@ kbd {
   min-width: 0;
   font-size: 11px;
 }
+.head-match-floor input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.head-match-floor output {
+  flex: 0 0 54px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
 
 /* Training-folder checkbox tree: one row per folder, depth-indented. */
 .head-folder-tree {

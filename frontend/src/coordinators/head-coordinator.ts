@@ -85,6 +85,8 @@ export class HeadCoordinator {
   private _imprintFolder: string | null = null;
   /** Analysis-status poll for the imprint target. */
   private _imprintPoll = new Poller(2000, () => this._pollImprint());
+  /** Whether the current imprint target's analysis has settled. */
+  private _imprintReady = false;
   /** The imprint dialog, with one backdrop + Esc dismissal wiring. */
   private _modal = new Modal("head-modal");
 
@@ -169,6 +171,17 @@ export class HeadCoordinator {
     const $imprintApply = document.getElementById("btn-imprint-apply");
     if ($imprintApply) {
       $imprintApply.addEventListener("click", () => void this._imprintFanout(true));
+    }
+    const $matchPercentile = document.getElementById(
+      "imprint-match-percentile",
+    ) as HTMLInputElement | null;
+    if ($matchPercentile) {
+      $matchPercentile.addEventListener("input", () =>
+        this._renderMatchPercentile(),
+      );
+      $matchPercentile.addEventListener("change", () =>
+        void this._replanImprint(),
+      );
     }
     const $undo = document.getElementById("btn-imprint-undo");
     if ($undo) {
@@ -325,6 +338,41 @@ export class HeadCoordinator {
     if (el) el.textContent = text;
   }
 
+  /** Current match-floor percentile from the imprint slider, or null if absent. */
+  private _matchPercentile(): number | null {
+    const input = document.getElementById(
+      "imprint-match-percentile",
+    ) as HTMLInputElement | null;
+    if (!input) return null;
+    const value = Number(input.value);
+    return Number.isFinite(value) ? value : 5;
+  }
+
+  /** Mirror the slider value into its readout ("5th pct"). */
+  private _renderMatchPercentile(): void {
+    const output = document.getElementById("imprint-match-percentile-value");
+    if (!output) return;
+    const value = this._matchPercentile();
+    output.textContent = value == null ? "" : `${Math.round(value)}th pct`;
+  }
+
+  /** Set the slider to *percentile* (e.g. the installed head's trained floor). */
+  private _setMatchPercentile(percentile: number | null | undefined): void {
+    const input = document.getElementById(
+      "imprint-match-percentile",
+    ) as HTMLInputElement | null;
+    if (!input || percentile == null) return;
+    input.value = String(Math.round(percentile));
+    this._renderMatchPercentile();
+  }
+
+  /** Re-run the dry-run plan when the match-floor slider changes. */
+  private async _replanImprint(): Promise<void> {
+    this._renderMatchPercentile();
+    if (!this._imprintFolder || !this._imprintReady) return;
+    await this._imprintFanout(false, true);
+  }
+
   /** Disable the modal's async action buttons while a request is in flight. */
   private _setImprintActionsDisabled(disabled: boolean): void {
     for (const id of [
@@ -348,6 +396,7 @@ export class HeadCoordinator {
       return;
     }
     this._setImprintActionsDisabled(true);
+    this._imprintReady = false;
     try {
       const res = await postJSON<ImprintStatus & {
         root_id?: string;
@@ -389,11 +438,13 @@ export class HeadCoordinator {
     const pending = res.pending ?? 0;
     const failed = res.failed ?? 0;
     if (pending > 0) {
+      this._imprintReady = false;
       this._setImprintNote(
         `Analysing ${tracks} tracks — ${analyzed} done, ${pending} left…`,
       );
       return true;
     }
+    this._imprintReady = true;
     this._setImprintNote(
       failed
         ? `${analyzed} / ${tracks} tracks ready — ${failed} failed.`
@@ -428,7 +479,10 @@ export class HeadCoordinator {
   }
 
   /** Plan (``apply=false``) or apply the imprint target's predicted moves. */
-  private async _imprintFanout(apply: boolean): Promise<void> {
+  private async _imprintFanout(
+    apply: boolean,
+    quiet = false,
+  ): Promise<void> {
     if (!this._imprintFolder) {
       toast("Analyze a folder first", "error");
       return;
@@ -445,6 +499,14 @@ export class HeadCoordinator {
     const generic =
       (document.getElementById("imprint-generic-toggle") as HTMLInputElement | null)
         ?.checked ?? true;
+    const matchPercentile = this._matchPercentile();
+    const body: Record<string, unknown> = {
+      folder: this._imprintFolder,
+      recursive: true,
+      apply,
+      generic,
+    };
+    if (matchPercentile != null) body.match_percentile = matchPercentile;
     this._setImprintActionsDisabled(true);
     try {
       const res = await postJSON<{
@@ -453,14 +515,10 @@ export class HeadCoordinator {
         moved?: number;
         generic?: number;
         unmatched?: number;
+        match_percentile?: number;
         plan?: { target: string; folder: string }[];
         error?: string;
-      }>("/api/supervised/fanout", {
-        folder: this._imprintFolder,
-        recursive: true,
-        apply,
-        generic,
-      });
+      }>("/api/supervised/fanout", body);
       if (!res.ok) {
         this._setImprintNote(res.error || "Fan out failed");
         return;
@@ -468,10 +526,11 @@ export class HeadCoordinator {
       const tracks = res.tracks ?? 0;
       const unmatched = res.unmatched ?? 0;
       const genericCount = res.generic ?? 0;
-      const parts: string[] = [];
-      if (genericCount) parts.push(`${genericCount} into Generic/`);
-      if (unmatched) parts.push(`${unmatched} left unmatched`);
-      const suffix = parts.length ? ` (${parts.join(", ")})` : "";
+      const matched = Math.max(0, tracks - unmatched - genericCount);
+      const counts = [`${matched} matched`];
+      if (genericCount) counts.push(`${genericCount} into Generic/`);
+      if (unmatched) counts.push(`${unmatched} left unmatched`);
+      const suffix = ` (${counts.join(", ")})`;
       if (apply) {
         this._setImprintNote(`Moved ${res.moved ?? 0} / ${tracks} tracks${suffix}.`);
         toast(`Moved ${res.moved ?? 0} tracks`, "ok");
@@ -489,7 +548,7 @@ export class HeadCoordinator {
         this._setImprintNote(
           `Planned ${tracks} tracks → ${folders.size} folders${suffix} — Apply moves to run it.`,
         );
-        toast(`Planned ${tracks} tracks`, "ok");
+        if (!quiet) toast(`Planned ${tracks} tracks`, "ok");
       }
     } catch {
       /* api() already toasted */
@@ -503,6 +562,7 @@ export class HeadCoordinator {
     const rootId = this._imprintRootId;
     this._imprintRootId = null;
     this._imprintFolder = null;
+    this._imprintReady = false;
     this._stopImprintPoll();
     if (!rootId) return;
     try {
@@ -646,8 +706,10 @@ export class HeadCoordinator {
     if (info.input_sources?.length)
       rows.push(["Sources", info.input_sources.join(", ")]);
     if (info.in_dim != null) rows.push(["Input", `${info.in_dim}-D`]);
-    if (info.match_percentile != null)
+    if (info.match_percentile != null) {
       rows.push(["Match floor", `${Math.round(info.match_percentile)}th pct`]);
+      this._setMatchPercentile(info.match_percentile);
+    }
     if (info.run_id != null) rows.push(["Run", String(info.run_id)]);
     for (const [label, value] of rows) {
       const line = document.createElement("div");

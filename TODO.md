@@ -21,21 +21,22 @@ no key/chord supervision and no exact-tempo output. Its text-retrieval win
 legacy CLAP 12.2% / 15.8%) is not proof of better audio-cluster geometry.
 
 **Current decisions.** Combined map uses AllMusicCaps at `clap: 0.10`; Folder-head input
-`0.10` (after retrain); `genre_full` stays at `clap: 0.00` until an audio-geometry
+`0.10`; `genre_full` stays at `clap: 0.00` until an audio-geometry
 ablation clears. Timbre, Rhythm, Mood, Harmony and Tagging maps remain MERT single-layer
 maps; MAEST genre pure MAEST; Camelot wheel and Tempo spiral deterministic DSP lenses.
 AllMusicCaps already drives Tags/Describe/search and Mood axes. Correctness guard
 implemented in `b208e25`: `project_supervised_missing` skips a head whose recorded
 `source_versions` differ from current encoders (via `bundle_version_mismatches`),
-covered in `tests/test_supervised.py`. The Folder head is stale:
-`data/supervised_head.json` records `source_versions.clap == 3` vs current 6, so it is
-skipped by the guard until retrained.
+covered in `tests/test_supervised.py`; the Folder head was retrained with all seven
+input sources on clap v6 (2026-12-31).
 
-- [ ] **The match floor is a fixed 5th percentile.** `DEFAULT_MATCH_PERCENTILE` is
-  not user-tunable and there is no preview of what would be left unmatched. Consider
-  a slider in the imprint panel that re-plans against a given percentile (the plan
-  already reports `unmatched`), and re-measure the default on the real library.
-  Files: `backend/embeddings/supervised.py`, `frontend/src/coordinators/head-coordinator.ts`.
+- [ ] **Re-measure the default match floor on the real library.** The imprint panel's
+  **Match floor** slider now previews matched/unmatched counts at any percentile
+  (`match_percentile`, computed from the head's stored quantiles), but
+  `DEFAULT_MATCH_PERCENTILE` is still the untuned 5th percentile. Sweep the slider on
+  the real library / a representative imprint folder and adjust the default (or leave 5
+  with a recorded rationale). Files: `backend/embeddings/supervised.py`,
+  `audio_pipeline.md` → *Match floor*.
 - [ ] **Timbre lens A/B (highest-priority lens experiment).** Compare `clap`
   (AllMusicCaps) only vs `mert_l14` only vs a blend (e.g. 0.7/0.3) on the same
   cohort: timbre/texture descriptor agreement, held-out genre/NDCG and a listening

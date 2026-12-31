@@ -1686,6 +1686,9 @@ def train_supervised(
     thresholds = supervised_mod.compute_match_thresholds(
         projected, labels, centroids, len(class_names)
     )
+    quantiles = supervised_mod.compute_match_quantiles(
+        projected, labels, centroids, len(class_names)
+    )
 
     run_id = supervised_mod.new_run_id(deps.data_dir)
     meta = supervised_mod.build_meta(
@@ -1699,6 +1702,7 @@ def train_supervised(
         train_folders=[str(f) for f in folders] if folders else [],
         source_versions=_current_source_versions(deps),
         class_match_thresholds=thresholds.tolist(),
+        class_match_quantiles=quantiles,
         stats=result["stats"],
     )
     supervised_mod.save_head(
@@ -1995,6 +1999,7 @@ class _HeadParts:
     class_names: list[str]
     centroids: np.ndarray | None
     thresholds: np.ndarray | None
+    quantiles: list[list[float]] | None
 
 
 def _load_head_parts(
@@ -2010,7 +2015,7 @@ def _load_head_parts(
     """
     head = supervised_mod.load_head(deps.data_dir)
     if head is None:
-        return _HeadParts(None, {}, [], None, None)
+        return _HeadParts(None, {}, [], None, None, None)
     mismatches = supervised_mod.bundle_version_mismatches(
         head, _current_source_versions(deps)
     )
@@ -2023,13 +2028,19 @@ def _load_head_parts(
             "Supervised head skipped: encoder versions changed (%s) — retrain the folder head",
             detail,
         )
-        return _HeadParts(None, {}, [], None, None)
+        return _HeadParts(None, {}, [], None, None, None)
     meta = head["meta"]
     class_names = list(meta.get("class_names", []))
     raw_thresholds = meta.get("class_match_thresholds")
     thresholds = (
         np.asarray(raw_thresholds, dtype=np.float32)
         if isinstance(raw_thresholds, (list, tuple)) and raw_thresholds
+        else None
+    )
+    raw_quantiles = meta.get("class_match_quantiles")
+    quantiles = (
+        [list(row) for row in raw_quantiles]
+        if isinstance(raw_quantiles, (list, tuple)) and raw_quantiles
         else None
     )
     centroids = supervised_mod.head_centroids(deps.data_dir, head)
@@ -2041,7 +2052,11 @@ def _load_head_parts(
                 centroids = centroids[keep]
             if thresholds is not None:
                 thresholds = thresholds[keep]
-    return _HeadParts(head, meta, class_names, centroids, thresholds)
+            if quantiles is not None and len(quantiles) == len(
+                meta.get("class_names", [])
+            ):
+                quantiles = [quantiles[i] for i in keep]
+    return _HeadParts(head, meta, class_names, centroids, thresholds, quantiles)
 
 
 def _write_epoch(feature_cache: Any) -> int:
@@ -2189,6 +2204,7 @@ def fanout_supervised(
     apply: bool = False,
     generic_unmatched: bool = False,
     library_root_ids: Sequence[str] | None = None,
+    match_percentile: float | None = None,
 ) -> dict[str, Any]:
     """Sort the tracks in *folder_vpath* into the head's folder subpaths.
 
@@ -2200,7 +2216,10 @@ def fanout_supervised(
 
     A track only moves when it is *close enough* to a learned folder: its winning
     similarity must clear that class's training-distance floor (see
-    :func:`supervised_mod.compute_match_thresholds`). With *generic_unmatched*,
+    :func:`supervised_mod.compute_match_thresholds`). *match_percentile* re-calibrates
+    that floor to another percentile from the head's stored quantiles (omitted keeps
+    the trained floor; heads trained before quantiles were stored require a retrain
+    to tune it). With *generic_unmatched*,
     a track that resembles no learned folder is filed under its top Discogs label
     as ``Generic/<Genre>/<Style>`` instead; without it (or when the label table is
     unavailable) the track is reported as ``unmatched`` and left where it is.
@@ -2223,6 +2242,31 @@ def fanout_supervised(
         return {"ok": False, "error": "head centroids do not match its folders"}
     head, meta, class_names = parts.head, parts.meta, parts.class_names
     centroids, thresholds = parts.centroids, parts.thresholds
+    trained_percentile = meta.get("match_percentile")
+    effective_percentile = (
+        float(match_percentile)
+        if match_percentile is not None
+        else (
+            float(trained_percentile)
+            if trained_percentile is not None
+            else supervised_mod.DEFAULT_MATCH_PERCENTILE
+        )
+    )
+    if match_percentile is not None:
+        same_as_trained = (
+            trained_percentile is not None
+            and abs(float(match_percentile) - float(trained_percentile)) < 1e-9
+        )
+        if parts.quantiles is not None:
+            thresholds = supervised_mod.thresholds_for_quantiles(
+                parts.quantiles, len(class_names), effective_percentile
+            )
+        elif not same_as_trained:
+            return {
+                "ok": False,
+                "error": "head has no match-percentile data; retrain it to tune the match floor",
+            }
+        # else: the requested percentile equals the trained floor already stored.
 
     infos = build_track_infos(folder_vpath, recursive)
     if not infos:
@@ -2233,6 +2277,7 @@ def fanout_supervised(
             "moved": 0,
             "generic": 0,
             "unmatched": 0,
+            "match_percentile": effective_percentile,
             "applied": bool(apply),
             "plan": [],
             "swept_dirs": 0,
@@ -2372,6 +2417,7 @@ def fanout_supervised(
         "moved": moved,
         "generic": generic,
         "unmatched": unmatched,
+        "match_percentile": effective_percentile,
         "applied": bool(apply),
         "errors": errors,
         "plan": plan,

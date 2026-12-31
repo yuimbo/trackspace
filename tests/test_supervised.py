@@ -816,6 +816,33 @@ def test_compute_match_thresholds_is_per_class_percentile():
     assert empty[2] == sup.MATCH_ALWAYS
 
 
+def test_compute_match_quantiles_reproduces_any_percentile():
+    centroids = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    rng = np.random.default_rng(1)
+    z = np.vstack(
+        [
+            l2_normalize(rng.normal(size=(20, 2)).astype(np.float32) + [2.0, 0.0]),
+            l2_normalize(rng.normal(size=(20, 2)).astype(np.float32) + [0.0, 2.0]),
+        ]
+    )
+    y = np.array([0] * 20 + [1] * 20, dtype=np.int64)
+    quantiles = sup.compute_match_quantiles(z, y, centroids, 3)
+    assert len(quantiles) == 3 and quantiles[2] == []
+    for pct in (0.0, 5.0, 17.0, 100.0):
+        expected = sup.compute_match_thresholds(
+            z, y, centroids, 3, percentile=pct
+        )
+        got = sup.thresholds_for_quantiles(quantiles, 3, pct)
+        assert np.allclose(got[:2], expected[:2], atol=1e-5)
+        assert got[2] == sup.MATCH_ALWAYS
+    # Fractional percentiles interpolate between neighbouring grid points.
+    mid = sup.thresholds_for_quantiles(quantiles, 3, 17.5)
+    low = sup.thresholds_for_quantiles(quantiles, 3, 17.0)
+    high = sup.thresholds_for_quantiles(quantiles, 3, 18.0)
+    assert np.all(mid[:2] >= low[:2] - 1e-6)
+    assert np.all(mid[:2] <= high[:2] + 1e-6)
+
+
 def test_matches_thresholds_gates_far_rows_only():
     idx = np.array([0, 1, -1], dtype=np.int64)
     sim = np.array([0.9, 0.2, 0.99], dtype=np.float32)
@@ -1179,6 +1206,75 @@ def test_fanout_leaves_a_track_far_from_every_folder(tmp_path):
     # Nothing moved, so there is nothing to undo.
     assert fc.latest_move_batch() is None
     assert undo_fanout_supervised(fdeps)["ok"] is False
+
+
+def test_fanout_rethresholds_at_requested_percentile(tmp_path):
+    fc, fdeps, _loose, fanout_infos = _fanout_scenario(tmp_path)
+    head = sup.load_head(str(tmp_path))
+    assert head is not None
+    # Deterministic quantile grid: floors run from 0.0 (p0) to 1.5 (p100), so
+    # a ~1.0-cosine track matches at p0 and is gated at p100.
+    head["meta"]["class_match_quantiles"] = [
+        [i * 0.015 for i in range(101)] for _ in range(2)
+    ]
+    sup.save_head(
+        str(tmp_path),
+        head["payload"]["state_dict"],
+        head["meta"],
+        centroids=head["payload"].get("centroids"),
+    )
+
+    loose_plan = fanout_supervised(
+        fdeps,
+        build_track_infos=lambda _f, _r: fanout_infos,
+        folder_vpath="loose",
+        match_percentile=0.0,
+    )
+    assert loose_plan["ok"] is True
+    assert loose_plan["unmatched"] == 0
+    assert loose_plan["match_percentile"] == 0.0
+
+    strict_plan = fanout_supervised(
+        fdeps,
+        build_track_infos=lambda _f, _r: fanout_infos,
+        folder_vpath="loose",
+        match_percentile=100.0,
+    )
+    assert strict_plan["ok"] is True
+    assert strict_plan["unmatched"] == 2
+    assert strict_plan["match_percentile"] == 100.0
+
+
+def test_fanout_custom_percentile_needs_a_retrained_head(tmp_path):
+    fc, fdeps, _loose, fanout_infos = _fanout_scenario(tmp_path)
+    head = sup.load_head(str(tmp_path))
+    assert head is not None
+    head["meta"].pop("class_match_quantiles", None)
+    head["meta"]["match_percentile"] = 5.0
+    head["meta"]["class_match_thresholds"] = [2.0, 2.0]
+    sup.save_head(
+        str(tmp_path),
+        head["payload"]["state_dict"],
+        head["meta"],
+        centroids=head["payload"].get("centroids"),
+    )
+
+    same = fanout_supervised(
+        fdeps,
+        build_track_infos=lambda _f, _r: fanout_infos,
+        folder_vpath="loose",
+        match_percentile=5.0,
+    )
+    assert same["ok"] is True and same["unmatched"] == 2
+
+    tuned = fanout_supervised(
+        fdeps,
+        build_track_infos=lambda _f, _r: fanout_infos,
+        folder_vpath="loose",
+        match_percentile=10.0,
+    )
+    assert tuned["ok"] is False
+    assert "retrain" in tuned["error"]
 
 
 def test_fanout_journals_moves_and_undo_restores_them(tmp_path):

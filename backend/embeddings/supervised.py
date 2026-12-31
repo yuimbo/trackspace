@@ -93,6 +93,11 @@ SPANNING_DISPERSION_THRESHOLD = 0.25
 #: folders is left alone rather than forced into the nearest one.
 DEFAULT_MATCH_PERCENTILE = 5.0
 
+#: Percentile grid stored per class with the head, so a fan-out can re-threshold at
+#: any requested percentile without retraining (linear interpolation between grid
+#: points; integer percentiles are exact). 101 points per class keeps the meta small.
+MATCH_PERCENTILE_GRID = tuple(float(p) for p in range(0, 101))
+
 #: Sentinel match floor for a class with no training rows: cosine lives in
 #: ``[-1, 1]``, so ``-2`` can never gate a track (i.e. "always match").
 MATCH_ALWAYS = -2.0
@@ -800,6 +805,7 @@ def build_meta(
     stats: dict,
     train_folders: list[str] | None = None,
     class_match_thresholds: Sequence[float] | None = None,
+    class_match_quantiles: Sequence[Sequence[float]] | None = None,
     match_percentile: float = DEFAULT_MATCH_PERCENTILE,
 ) -> dict:
     """Sidecar payload; ``trained_at`` is informational, the rest is auditable.
@@ -808,7 +814,9 @@ def build_meta(
     (empty = the whole library), so a head can report what it was trained on.
     *class_match_thresholds* is the per-class cosine floor (aligned with
     ``class_names``) a fan-out uses to decide whether a track is close enough to
-    a learned folder to be placed in it.
+    a learned folder to be placed in it. *class_match_quantiles* stores each
+    class's similarity-to-centroid percentiles on :data:`MATCH_PERCENTILE_GRID`,
+    so a fan-out can re-threshold at another percentile without retraining.
     """
     return {
         "run_id": int(run_id),
@@ -825,6 +833,9 @@ def build_meta(
         "source_versions": {k: int(v) for k, v in source_versions.items()},
         "class_match_thresholds": [
             float(v) for v in (class_match_thresholds or [])
+        ],
+        "class_match_quantiles": [
+            [float(v) for v in row] for row in (class_match_quantiles or [])
         ],
         "match_percentile": float(match_percentile),
         "stats": stats,
@@ -897,6 +908,32 @@ def predict_folders(
     return idx, sim
 
 
+def _class_centroid_similarities(
+    projected: np.ndarray,
+    labels: np.ndarray,
+    centroids: np.ndarray,
+    n_classes: int,
+) -> list[np.ndarray]:
+    """Per-class cosine similarities of each class's training rows to its centroid."""
+    x = np.asarray(projected, dtype=np.float32)
+    y = np.asarray(labels, dtype=np.int64).reshape(-1)
+    c = np.asarray(centroids, dtype=np.float32)
+    n = int(max(0, n_classes))
+    if (
+        x.ndim != 2
+        or c.ndim != 2
+        or x.shape[0] != y.shape[0]
+        or c.shape[0] != n
+    ):
+        return []
+    xn = l2_normalize(x)
+    out: list[np.ndarray] = []
+    for cls in range(n):
+        rows = xn[y == cls]
+        out.append(rows @ c[cls] if rows.shape[0] else np.empty(0, np.float32))
+    return out
+
+
 def compute_match_thresholds(
     projected: np.ndarray,
     labels: np.ndarray,
@@ -914,25 +951,65 @@ def compute_match_thresholds(
     floor and is left unplaced. Classes with no training row get
     :data:`MATCH_ALWAYS`, which can never gate a track.
     """
-    x = np.asarray(projected, dtype=np.float32)
-    y = np.asarray(labels, dtype=np.int64).reshape(-1)
-    c = np.asarray(centroids, dtype=np.float32)
     n = int(max(0, n_classes))
     out = np.full(n, MATCH_ALWAYS, dtype=np.float32)
-    if (
-        x.ndim != 2
-        or c.ndim != 2
-        or x.shape[0] != y.shape[0]
-        or c.shape[0] != n
-    ):
+    sims = _class_centroid_similarities(projected, labels, centroids, n)
+    if not sims:
         return out
-    xn = l2_normalize(x)
-    for cls in range(n):
-        rows = xn[y == cls]
+    for cls, rows in enumerate(sims):
         if rows.shape[0] == 0:
             continue
-        sims = rows @ c[cls]
-        out[cls] = float(np.percentile(sims, float(percentile)))
+        out[cls] = float(np.percentile(rows, float(percentile)))
+    return out
+
+
+def compute_match_quantiles(
+    projected: np.ndarray,
+    labels: np.ndarray,
+    centroids: np.ndarray,
+    n_classes: int,
+    *,
+    grid: Sequence[float] = MATCH_PERCENTILE_GRID,
+) -> list[list[float]]:
+    """Per-class similarity-to-centroid percentiles on *grid*.
+
+    Stored with the head so :func:`thresholds_for_quantiles` can reproduce the
+    match floor at any percentile later. A class with no training rows stores an
+    empty list (and always matches).
+    """
+    n = int(max(0, n_classes))
+    quantiles: list[list[float]] = [[] for _ in range(n)]
+    sims = _class_centroid_similarities(projected, labels, centroids, n)
+    if not sims:
+        return quantiles
+    points = np.asarray(grid, dtype=np.float64)
+    for cls, rows in enumerate(sims):
+        if rows.shape[0] == 0:
+            continue
+        quantiles[cls] = [
+            float(v) for v in np.percentile(rows, points).reshape(-1)
+        ]
+    return quantiles
+
+
+def thresholds_for_quantiles(
+    quantiles: Sequence[Sequence[float]] | None,
+    n_classes: int,
+    percentile: float,
+    *,
+    grid: Sequence[float] = MATCH_PERCENTILE_GRID,
+) -> np.ndarray:
+    """Per-class match floors interpolated at *percentile* from stored quantiles."""
+    n = int(max(0, n_classes))
+    out = np.full(n, MATCH_ALWAYS, dtype=np.float32)
+    if not isinstance(quantiles, (list, tuple)):
+        return out
+    points = np.asarray(grid, dtype=np.float64)
+    for cls in range(min(n, len(quantiles))):
+        row = quantiles[cls]
+        if not isinstance(row, (list, tuple)) or len(row) != points.size:
+            continue
+        out[cls] = float(np.interp(float(percentile), points, row))
     return out
 
 

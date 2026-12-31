@@ -586,6 +586,22 @@
       <input id="imprint-generic-toggle" type="checkbox" checked />
       <span>Sort unmatched into Generic/&lt;genre&gt;/&lt;style&gt;</span>
     </label>
+    <label
+      class="head-fanout-folder head-match-floor"
+      title="A track moves only when it is at least as close to a learned folder as this percentile of that folder's own training tracks"
+    >
+      <span>Match floor</span>
+      <input
+        id="imprint-match-percentile"
+        type="range"
+        min="0"
+        max="50"
+        step="1"
+        value="5"
+        aria-label="Match floor percentile"
+      />
+      <output id="imprint-match-percentile-value" for="imprint-match-percentile">5th pct</output>
+    </label>
     <div class="cluster-weight-actions ds-actions">
       <button id="btn-imprint-analyze" type="button" class="btn-primary" title="Scan and analyse that folder's tracks">
         Analyze

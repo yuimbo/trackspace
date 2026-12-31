@@ -846,9 +846,17 @@ The head is a **portable artifact**: training stores per-folder **centroids** in
   id; `folder_subpath` strips the first component, a root class maps to the target root
   and is skipped. Dry-run by default (`apply` moves files); collisions get a ` (n)` suffix.
 - **Match floor:** training stores a per-class floor (`compute_match_thresholds`), the 5th
-  percentile of that class's training rows' cosine to its centroid. A track moves only
+  percentile (`DEFAULT_MATCH_PERCENTILE`) of that class's training rows' cosine to its
+  centroid, plus a compact per-class quantile grid (`class_match_quantiles`,
+  `compute_match_quantiles` over `MATCH_PERCENTILE_GRID` = 0…100). A track moves only
   when winning similarity clears its class floor; else `unmatched` and left in place (old
-  heads without floors match everything).
+  heads without floors match everything). `POST /api/supervised/fanout` accepts an optional
+  `match_percentile` (0–100, validated with `opt_float`); the server re-derives the floors
+  from the stored quantiles (`thresholds_for_quantiles`) without retraining. Omitting it
+  keeps the trained floor (backwards compatible); old heads without quantiles accept only
+  their stored percentile (`match_percentile`) and otherwise return a retrain error. The
+  response echoes the effective `match_percentile`; the imprint dialog's **Match floor**
+  slider previews the matched/unmatched counts by re-planning on change.
 - **Predictions** (`GET /api/supervised/predictions`): nearest learned folder per track +
   floor-clearing subset from cached `supervised` rows (no projection/encoder work); drives
   *Predicted folder* colour mode (`model.colorMode === "head"`), with *Confident only* /

@@ -28,6 +28,7 @@ from backend.services import analysis_pipeline as pipeline
 from backend.services.request_validation import (
     ApiValidationError,
     opt_bool,
+    opt_float,
     opt_str,
     parse_json_body,
 )
@@ -194,6 +195,9 @@ def create_api_supervised_blueprint(
         recursive = opt_bool(data, "recursive", False)
         apply = opt_bool(data, "apply", False)
         generic = opt_bool(data, "generic", False)
+        match_percentile = opt_float(
+            data, "match_percentile", None, lo=0.0, hi=100.0
+        )
         try:
             result = pipeline.fanout_supervised(
                 analysis_deps,
@@ -203,6 +207,7 @@ def create_api_supervised_blueprint(
                 apply=apply,
                 generic_unmatched=generic,
                 library_root_ids=_library_roots(),
+                match_percentile=match_percentile,
             )
         except ApiValidationError as e:
             return jsonify({"ok": False, "error": str(e)}), 400

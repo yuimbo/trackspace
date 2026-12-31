@@ -462,9 +462,13 @@ The main actions are *Analyze* (`.btn-primary`) → *Review plan* → *Apply mov
   `recursive`, so nested files under the target are gathered and lifted. The ephemeral root is
   dropped via `POST /api/supervised/imprint/finish` after the moves land. *Apply moves*
   is the only step that touches disk and always confirms first. The plan note reports how
-  many tracks went `Generic/` and how many were left `unmatched` (too far from every learned
-  folder to be placed). The *Sort unmatched into Generic/&lt;genre&gt;/&lt;style&gt;* checkbox
-  (default on) sends `generic`, filing unmatched tracks under their top Discogs label.
+  many tracks matched, how many went `Generic/`, and how many were left `unmatched` (too
+  far from every learned folder to be placed). The *Sort unmatched into Generic/&lt;genre&gt;/&lt;style&gt;*
+  checkbox (default on) sends `generic`, filing unmatched tracks under their top Discogs
+  label. The **Match floor** slider (0–50th pct, default synced to the installed head's
+  `match_percentile`) sends `match_percentile` with the fan-out request; releasing it
+  re-runs the dry-run plan once the imprint target is analysed, previewing the resulting
+  matched/unmatched counts.
 - **Undo moves** reverses the last applied fan-out batch through
   `POST /api/supervised/fanout/undo`; it is enabled only while a batch is available
   (`GET` on the same path) and disabled again after a successful undo.

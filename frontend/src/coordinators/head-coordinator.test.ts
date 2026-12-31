@@ -30,6 +30,8 @@ const PANEL_HTML = `
     <p id="head-modal-target"></p>
     <input id="head-imprint-path" />
     <input id="imprint-generic-toggle" type="checkbox" checked />
+    <input id="imprint-match-percentile" type="range" min="0" max="50" step="1" value="5" />
+    <output id="imprint-match-percentile-value">5th pct</output>
   </div>
   <input id="head-import-file" type="file" hidden />
   <input id="head-compare-file" type="file" hidden />
@@ -254,6 +256,7 @@ describe("HeadCoordinator imprint", () => {
       recursive: true,
       apply: true,
       generic: true,
+      match_percentile: 5,
     });
     // The ephemeral imprint root is dropped once the moves are done.
     expect(
@@ -359,6 +362,80 @@ describe("HeadCoordinator imprint", () => {
     expect(document.getElementById("imprint-note")!.textContent).toContain(
       "1 left unmatched",
     );
+  });
+
+  it("re-plans against the chosen match floor and reports matched/unmatched", async () => {
+    const { coord, fetchSpy } = makeHarness((url) => {
+      if (url.startsWith("/api/supervised/imprint/analyze")) {
+        return {
+          ok: true,
+          root_id: "tmp",
+          folder: "tmp/Downloads",
+          tracks: 4,
+          analyzed: 4,
+          pending: 0,
+        };
+      }
+      if (url.startsWith("/api/supervised/fanout")) {
+        return {
+          ok: true,
+          tracks: 4,
+          moved: 0,
+          unmatched: 3,
+          plan: [],
+        };
+      }
+      return {};
+    });
+    coord.bindPanel();
+    (
+      document.getElementById("head-imprint-path") as HTMLInputElement
+    ).value = "/tmp/Downloads";
+    document.getElementById("btn-imprint-analyze")!.click();
+    await flush();
+
+    const $slider = document.getElementById(
+      "imprint-match-percentile",
+    ) as HTMLInputElement;
+    $slider.value = "20";
+    $slider.dispatchEvent(new Event("input"));
+    expect(
+      document.getElementById("imprint-match-percentile-value")!.textContent,
+    ).toBe("20th pct");
+
+    $slider.dispatchEvent(new Event("change"));
+    await flush();
+
+    expect(postBody(fetchSpy, "/api/supervised/fanout")).toMatchObject({
+      folder: "tmp/Downloads",
+      apply: false,
+      match_percentile: 20,
+    });
+    const note = document.getElementById("imprint-note")!.textContent ?? "";
+    expect(note).toContain("1 matched");
+    expect(note).toContain("3 left unmatched");
+  });
+
+  it("syncs the match-floor slider to the installed head percentile", async () => {
+    const { coord } = makeHarness((url) =>
+      url === "/api/supervised/head"
+        ? {
+            available: true,
+            match_percentile: 8,
+            has_centroids: true,
+            has_match_thresholds: true,
+          }
+        : {},
+    );
+    coord.bindPanel();
+    await coord.refreshHeadInfo();
+    const $slider = document.getElementById(
+      "imprint-match-percentile",
+    ) as HTMLInputElement;
+    expect($slider.value).toBe("8");
+    expect(
+      document.getElementById("imprint-match-percentile-value")!.textContent,
+    ).toBe("8th pct");
   });
 
   it("sends generic: false when the generic toggle is off", async () => {
