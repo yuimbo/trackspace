@@ -328,9 +328,12 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
 
 ### Interaction hot paths & pipeline throughput
 
-- [ ] **Tooltip measurement in `canvas-view._updateTooltip`.** Consider whether
-      the `offsetWidth/offsetHeight` read can be avoided on docked card changes.
-      File: `frontend/src/components/canvas-view.ts`.
+- [ ] **Reduce the remaining bulk-selection frame spike.** With external
+      roots enabled, growing a 3,500-track selection to 15,544 peaked at
+      62.5 ms. Trace style/layout after `frontend/src/controller.ts:595`
+      and benchmark asynchronous ordering at
+      `frontend/src/coordinators/playlist-coordinator.ts:144` with cancellation
+      on selection changes. Preserve immediate playback and primary focus.
 - [ ] **Remaining rendering hot-path follow-ups (from the parallel audit).**
       (a) Server: raise idle worker sleep / pre-check before `BEGIN IMMEDIATE`
       (`idle_sleep 1.0`), run projection fits off the request thread (currently

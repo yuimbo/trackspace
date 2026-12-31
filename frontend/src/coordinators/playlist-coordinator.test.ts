@@ -60,6 +60,7 @@ function makeHarness(
   selected: string[],
   opts: {
     trackColor?: (track: Track) => string;
+    hoverHighlightSets?: () => { fullPath: string | null; weakPaths: Set<string> };
     highlightLevel?: (track: Track) => "full" | "weak" | null;
   } = {},
 ) {
@@ -85,6 +86,7 @@ function makeHarness(
     playBtn,
     playback,
     card,
+    hoverHighlightSets: opts.hoverHighlightSets,
     trackColor: opts.trackColor ?? (() => "#ffdd8b"),
     highlightLevel: opts.highlightLevel ?? (() => null),
   });
@@ -98,6 +100,35 @@ beforeEach(() => {
 });
 
 describe("PlaylistCoordinator", () => {
+  it("windows large playlists and restores active and hover state across jumps", () => {
+    const paths = Array.from({ length: 1000 }, (_, i) => String(i).padStart(4, "0"));
+    let fullPath: string | null = null;
+    const { list, model, coord, playback } = makeHarness(
+      paths.map(path => makeTrack({ path, title: path })), paths,
+      { hoverHighlightSets: () => ({ fullPath, weakPaths: new Set<string>() }) },
+    );
+    const rows = () => list.querySelectorAll<HTMLButtonElement>("[data-playlist-path]");
+    expect(rows().length).toBeLessThan(80);
+    rows()[0].click();
+    fullPath = paths[950];
+    coord.syncHover();
+    expect(list.querySelector<HTMLElement>(".hover-target")?.dataset.playlistPath).toBe(fullPath);
+    expect(playback.state.path).toBe(paths[0]);
+    const focused = list.querySelector<HTMLButtonElement>(".hover-target")!;
+    focused.focus();
+    fullPath = null;
+    list.scrollTop -= 8 * 34;
+    list.dispatchEvent(new Event("scroll"));
+    expect((document.activeElement as HTMLElement).dataset.playlistPath).toBe(paths[950]);
+    list.scrollTop = 0;
+    list.dispatchEvent(new Event("scroll"));
+    expect(list.querySelector<HTMLElement>(".active")?.dataset.playlistPath).toBe(paths[0]);
+    model.clearSelection();
+    coord.render();
+    expect(rows().length).toBe(0);
+    expect(playback.state.path).toBeNull();
+  });
+
   it("falls back to artist/title order without embeddings and hides when empty", () => {
     const { model, panel, list, coord } = makeHarness(
       [
@@ -324,6 +355,20 @@ describe("PlaylistCoordinator", () => {
     coord.render();
     expect(audio.paused).toBe(true);
     expect(audio.currentTime).toBe(0);
+  });
+
+  it("intersects both broad and sparse blooms with the rendered rows", () => {
+    const weakPaths = new Set(["a", "c", "d"]);
+    const { list, coord } = makeHarness(
+      [makeTrack({ path: "a" }), makeTrack({ path: "b" })], ["a", "b"],
+      { hoverHighlightSets: () => ({ fullPath: null, weakPaths }) },
+    );
+    expect(list.querySelector(".hover-match")?.getAttribute("data-playlist-path")).toBe("a");
+    weakPaths.clear();
+    weakPaths.add("b");
+    coord.syncHover();
+    expect(list.querySelectorAll(".hover-match")).toHaveLength(1);
+    expect(list.querySelector(".hover-match")?.getAttribute("data-playlist-path")).toBe("b");
   });
 
   it("colors rows from the active mode and mirrors map hover highlights", () => {

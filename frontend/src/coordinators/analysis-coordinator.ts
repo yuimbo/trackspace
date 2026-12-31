@@ -43,6 +43,7 @@ export interface AnalysisDeps {
   scheduleDraw(): void;
   /** Request a glow-only hover redraw (falls back to a full draw when needed). */
   scheduleGlowDraw?(): void;
+  scheduleHoverDraw?(): void;
   /** Canvas hover state — hovering a cluster row glows its member points. */
   canvas: {
     hoverTarget: HoverTarget | null;
@@ -1487,7 +1488,7 @@ export class AnalysisCoordinator {
         toast("Train the folder head to bloom by predicted folder", "warn");
       }
     }
-    this.deps.scheduleDraw();
+    (this.deps.scheduleHoverDraw ?? this.deps.scheduleDraw)();
   }
 
   /** Invalidate the cached predictions (the head changed) and refetch if in use. */
@@ -2150,14 +2151,17 @@ export class AnalysisCoordinator {
       levels.push([m.clusterResolution, m.clusterAssignments]);
     }
     const counts = new Map<string, number>();
+    // Build string DOM keys once per occupied cluster, not once per track.
+    const bins = levels.map(() => new Map<number, number>());
     for (const path of paths) {
-      for (const [res, assignments] of levels) {
-        const id = assignments.get(path);
-        if (id === undefined) continue;
-        const key = `${res}:${id}`;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+      for (let i = 0; i < levels.length; i++) {
+        const id = levels[i][1].get(path);
+        if (id !== undefined) bins[i].set(id, (bins[i].get(id) ?? 0) + 1);
       }
     }
+    levels.forEach(([res], i) => {
+      for (const [id, count] of bins[i]) counts.set(`${res}:${id}`, count);
+    });
     return counts;
   }
 

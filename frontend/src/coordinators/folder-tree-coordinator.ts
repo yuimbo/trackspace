@@ -198,11 +198,10 @@ export class FolderTreeCoordinator {
   /** Selected-folder counts, cached until the selection mutates. */
   private _folderSelectedCache: {
     version: number;
+    library: Track[];
+    tracks: Track[];
+    direct: Map<string, number>;
     selected: Map<string, number>;
-  } | null = null;
-  /** Ancestor folder set of the selected tracks, cached by selection version. */
-  private _foldersWithSelCache: {
-    version: number;
     folders: Set<string>;
   } | null = null;
 
@@ -1218,26 +1217,37 @@ export class FolderTreeCoordinator {
   /** Returns the data-folder-path values (including ancestors) of selected
    *  tracks. Root is represented as ".". */
   private _getFoldersWithSelection(): Set<string> {
-    const m = this.deps.model;
-    if (this._foldersWithSelCache?.version === m.selectionVersion) {
-      return this._foldersWithSelCache.folders;
-    }
-    const folders = new Set<string>();
-    for (const path of m.selected) {
-      const t = m.trackByPath(path);
-      if (t) this._addFolderAndAncestors(folders, t.folder ?? "");
-    }
-    this._foldersWithSelCache = { version: m.selectionVersion, folders };
-    return folders;
+    return this._selectionSummary().folders;
   }
 
-  private _addFolderCounts(counts: Map<string, number>, folder: string): void {
-    counts.set(".", (counts.get(".") ?? 0) + 1);
-    if (!folder) return;
-    const parts = folder.split("/");
-    for (let i = 1; i <= parts.length; i++) {
-      const key = parts.slice(0, i).join("/");
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+  private _selectionSummary() {
+    const m = this.deps.model;
+    const cached = this._folderSelectedCache;
+    if (cached?.version === m.selectionVersion && cached.library === m.tracks) return cached;
+    const tracks: Track[] = [];
+    const direct = new Map<string, number>();
+    for (const path of m.selected) {
+      const t = m.trackByPath(path);
+      if (!t) continue;
+      tracks.push(t);
+      const folder = t.folder ?? "";
+      direct.set(folder, (direct.get(folder) ?? 0) + 1);
+    }
+    const selected = new Map<string, number>();
+    for (const [folder, count] of direct) this._addFolderCounts(selected, folder, count);
+    const folders = new Set(selected.keys());
+    return this._folderSelectedCache = {
+      version: m.selectionVersion, library: m.tracks, tracks, direct, selected, folders,
+    };
+  }
+
+  private _addFolderCounts(counts: Map<string, number>, folder: string, count = 1): void {
+    counts.set(".", (counts.get(".") ?? 0) + count);
+    while (folder) {
+      counts.set(folder, (counts.get(folder) ?? 0) + count);
+      const slash = folder.lastIndexOf("/");
+      if (slash < 0) break;
+      folder = folder.slice(0, slash);
     }
   }
 
@@ -1252,20 +1262,7 @@ export class FolderTreeCoordinator {
       for (const t of m.allTracks) this._addFolderCounts(totals, t.folder ?? "");
       this._folderTotalsCache = { tracks: m.allTracks, totals };
     }
-    let selected: Map<string, number>;
-    if (this._folderSelectedCache?.version === m.selectionVersion) {
-      selected = this._folderSelectedCache.selected;
-    } else {
-      selected = new Map<string, number>();
-      for (const path of m.selected) {
-        const t = m.trackByPath(path);
-        if (t) this._addFolderCounts(selected, t.folder ?? "");
-      }
-      this._folderSelectedCache = {
-        version: m.selectionVersion,
-        selected,
-      };
-    }
+    const { selected } = this._selectionSummary();
     for (const row of document.querySelectorAll<HTMLElement>(
       "#folder-tree .folder-row",
     )) {
@@ -1379,7 +1376,6 @@ export class FolderTreeCoordinator {
 
     this._highlightKey = key;
     this._highlightHoverKey = hoverKey;
-    const $tree = this.$folderTree;
     this._updateTreeCounts();
     const foldersWithSel = this._getFoldersWithSelection();
     const hoveredLeafPath =
@@ -1397,6 +1393,7 @@ export class FolderTreeCoordinator {
       ...this._hoverHighlightFolders,
     ]);
 
+    const treeRows = new Map<string, HTMLElement>();
     // Update glow class on every folder row in tree and selected-folders overlay.
     for (const row of document.querySelectorAll<HTMLElement>(
       "#folder-tree .folder-row, #selected-folders-overlay .folder-row",
@@ -1405,6 +1402,7 @@ export class FolderTreeCoordinator {
       const path = row.dataset.folderPath;
       if (!path) continue;
       const inOverlay = !!row.closest("#selected-folders-overlay");
+      if (!inOverlay) treeRows.set(path, row);
       setClass(row, "folder-sel", !inOverlay && highlighted.has(path));
       setClass(
         row,
@@ -1433,9 +1431,7 @@ export class FolderTreeCoordinator {
       if (folderPath === ".") continue; // root is always visible
       if (this._manuallyOpenedFolders.has(folderPath)) continue;
       if (this._autoOpenedFolders.has(folderPath)) continue;
-      const row = $tree.querySelector<HTMLElement>(
-        `.folder-row[data-folder-path="${CSS.escape(folderPath)}"]`,
-      );
+      const row = treeRows.get(folderPath);
       const sib = row?.nextElementSibling;
       if (!sib?.classList.contains("folder-children")) continue;
       const isOpen = (sib as HTMLElement).style.display !== "none";
@@ -1506,8 +1502,18 @@ export class FolderTreeCoordinator {
 
   private _renderOverlayRows(host: HTMLElement, active: OverlayClass): void {
     host.replaceChildren();
-    for (const item of active.items)
-      host.appendChild(this._buildOverlayRow(item, active.id));
+    // Keep every label searchable and keyboard accessible, but let the
+    // browser skip layout and paint for distant blocks of folder rows.
+    let block = host;
+    active.items.forEach((item, index) => {
+      if (active.items.length > 80 && index % 24 === 0) {
+        block = document.createElement("div");
+        block.style.contentVisibility = "auto";
+        block.style.containIntrinsicHeight = `auto ${22 * Math.min(24, active.items.length - index)}px`;
+        host.appendChild(block);
+      }
+      block.appendChild(this._buildOverlayRow(item, active.id));
+    });
   }
 
   /** Granularity slider on the overlay's Clusters tab; linked to the sidebar one. */
@@ -1672,13 +1678,7 @@ export class FolderTreeCoordinator {
 
   /** Selected tracks resolved against the loaded library, in selection order. */
   private _selectedOverlayTracks(): Track[] {
-    const m = this.deps.model;
-    const tracks: Track[] = [];
-    for (const path of m.selected) {
-      const t = m.trackByPath(path);
-      if (t) tracks.push(t);
-    }
-    return tracks;
+    return this._selectionSummary().tracks;
   }
 
   /** One tab per non-empty class, checked in one cheap pass over the selection. */
@@ -1711,7 +1711,7 @@ export class FolderTreeCoordinator {
     const m = this.deps.model;
     switch (id) {
       case "folders":
-        return this._folderOverlayItems(selectedTracks);
+        return this._folderOverlayItems();
       case "bpms": {
         // BPMs and keys are clustered at the current bloom range, so their rows
         // merge the way the hover bloom would — and each row's swatch spans its
@@ -1764,18 +1764,18 @@ export class FolderTreeCoordinator {
    * selection prevalence (count desc), so the busiest folders float up at every
    * level. Counts aggregate the folder's whole selected subtree.
    */
-  private _folderOverlayItems(selectedTracks: Track[]): OverlayItem[] {
+  private _folderOverlayItems(): OverlayItem[] {
     interface FolderNode {
       path: string;
       count: number;
       children: Map<string, FolderNode>;
     }
     const topLevel = new Map<string, FolderNode>();
-    const addTrack = (folder: string) => {
+    const addFolder = (folder: string, count: number) => {
       if (!folder) {
         const root: FolderNode =
           topLevel.get("") ?? { path: "", count: 0, children: new Map() };
-        root.count += 1;
+        root.count += count;
         topLevel.set("", root);
         return;
       }
@@ -1789,11 +1789,11 @@ export class FolderTreeCoordinator {
           node = { path, count: 0, children: new Map() };
           siblings.set(path, node);
         }
-        node.count += 1;
+        node.count += count;
         siblings = node.children;
       }
     };
-    for (const t of selectedTracks) addTrack(t.folder ?? "");
+    for (const [folder, count] of this._selectionSummary().direct) addFolder(folder, count);
 
     const items: OverlayItem[] = [];
     const emit = (nodes: Map<string, FolderNode>, depth: number) => {

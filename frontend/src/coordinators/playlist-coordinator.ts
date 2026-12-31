@@ -63,12 +63,12 @@ export class PlaylistCoordinator {
   /** Rows currently carrying the two hover classes, for delta updates. */
   private _hoverMatchedRows = new Set<HTMLElement>();
   private _hoverTargetRow: HTMLElement | null = null;
-  /** Generation for chunked large-list renders; stale frames bail out. */
-  private _renderSeq = 0;
-  private _renderRaf = 0;
-
-  /** Rows created synchronously before continuing in animation frames. */
-  private static readonly SYNC_ROWS = 120;
+  // Large selections keep the full playback order but mount only a viewport
+  // plus overscan. Pitch includes the 1px flex gap.
+  private static readonly PITCH = 34;
+  private _tracks: Track[] = [];
+  private _first = -1;
+  private _indices = new Map<string, number>();
 
   /** Row hover drives the map highlight and the docked hover card. */
   onHoverTrack: ((path: string) => void) | null = null;
@@ -79,6 +79,12 @@ export class PlaylistCoordinator {
   constructor(private deps: PlaylistDeps) {}
 
   bind(): void {
+    const { list } = this.deps;
+    const updateWindow = () => {
+      if (this._indices.size && this._mount(list.scrollTop)) this.syncHover();
+    };
+    list.addEventListener("scroll", updateWindow);
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(updateWindow).observe(list);
     this.deps.panel.addEventListener("mouseleave", (e) => {
       const to = e.relatedTarget as Node | null;
       if (to && (this.deps.panel.contains(to) || this.deps.card?.contains(to)))
@@ -135,67 +141,56 @@ export class PlaylistCoordinator {
 
   /** Rebuild the list from the current selection, preserving active playback. */
   render(): void {
-    const seq = ++this._renderSeq;
-    if (this._renderRaf) {
-      cancelAnimationFrame(this._renderRaf);
-      this._renderRaf = 0;
-    }
-    const tracks = sortedSelectedTracks(this.deps.model);
-    const paths = tracks.map((t) => t.path);
+    const { list, model, panel } = this.deps;
+    const tracks = sortedSelectedTracks(model);
+    const paths = tracks.map(t => t.path);
+    this._tracks = tracks;
     this._paths = paths;
-    const pathSet = new Set(paths);
-
-    if (this._activePath && !pathSet.has(this._activePath)) this._stop();
-    if (this._hoverPath && !pathSet.has(this._hoverPath)) this._clearHover();
-
-    const hidden = paths.length === 0;
-    this.deps.panel.classList.toggle("hidden", hidden);
-    if (hidden) {
-      this._clearHover();
-      this._rowByPath.clear();
-      this._hoverMatchedRows.clear();
-      this._hoverTargetRow = null;
-      this._syncSig = "";
-      this.deps.list.innerHTML = "";
-      this._sync();
-      return;
+    this._indices.clear();
+    if (paths.length > 80) {
+      paths.forEach((path, i) => this._indices.set(path, i));
     }
-
-    const scrollTop = this.deps.list.scrollTop;
+    const contains = (path: string) => this._indices.size ? this._indices.has(path) : paths.includes(path);
+    if (this._activePath && !contains(this._activePath)) this._stop();
+    if (this._hoverPath && !contains(this._hoverPath)) this._clearHover();
+    const top = paths.length && list.childElementCount ? list.scrollTop : 0;
+    panel.classList.toggle("hidden", !paths.length);
+    this._first = -1;
     this._scrolledHoverPath = null;
+    this._mount(top);
+    if (top) list.scrollTop = top;
+    if (paths.length) this.syncHover();
+  }
+
+  private _mount(top: number): boolean {
+    const { list } = this.deps;
+    const pitch = PlaylistCoordinator.PITCH;
+    const n = this._tracks.length;
+    const virtual = this._indices.size > 0;
+    const count = virtual ? Math.ceil((list.clientHeight || 800) / pitch) + 24 : n;
+    const first = Math.max(0, Math.min(n - count, Math.floor(top / pitch / 8) * 8 - 8));
+    if (first === this._first && this._rowByPath.size === Math.min(n, count)) return false;
+    this._first = first;
+    const end = Math.min(n, first + count);
+    const focused = list.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.playlistPath : undefined;
     this._rowByPath.clear();
     this._hoverMatchedRows.clear();
     this._hoverTargetRow = null;
     this._syncSig = "";
     this._syncActivePath = null;
-    this._syncPlaying = false;
-    this.deps.list.replaceChildren();
-    let rendered = Math.min(tracks.length, PlaylistCoordinator.SYNC_ROWS);
-    this.deps.list.appendChild(this._buildRows(tracks, 0, rendered));
-    this.deps.list.scrollTop = scrollTop;
-    this._sync();
-    this.syncHover();
-
-    if (rendered >= tracks.length) return;
-    const step = () => {
-      if (seq !== this._renderSeq) return;
-      const end = Math.min(
-        tracks.length,
-        rendered + PlaylistCoordinator.SYNC_ROWS,
-      );
-      this.deps.list.appendChild(this._buildRows(tracks, rendered, end));
-      rendered = end;
-      if (rendered < tracks.length) {
-        this._renderRaf = requestAnimationFrame(step);
-        return;
-      }
-      this._renderRaf = 0;
-      // New rows may include the active track; re-run the state sweep once.
-      this._syncSig = "";
-      this._sync();
-      this.syncHover();
+    const rows = this._buildRows(this._tracks, first, end);
+    const spacer = (length: number) => {
+      const div = document.createElement("div");
+      div.style.flex = `0 0 ${length * pitch - 1}px`;
+      return div;
     };
-    this._renderRaf = requestAnimationFrame(step);
+    if (first) rows.prepend(spacer(first));
+    if (end < n) rows.append(spacer(n - end));
+    list.replaceChildren(rows);
+    if (focused) this._rowByPath.get(focused)?.row.focus({ preventScroll: true });
+    this._sync();
+    return true;
   }
 
   /** Build playlist rows for tracks[start..end) and register them by path. */
@@ -205,6 +200,7 @@ export class PlaylistCoordinator {
       const track = tracks[i];
       const row = document.createElement("button");
       row.type = "button";
+      if (this._indices.size) row.style.flex = `0 0 ${PlaylistCoordinator.PITCH - 1}px`;
       row.className = "playlist-row";
       row.dataset.playlistPath = track.path;
       row.addEventListener("mouseenter", () => {
@@ -242,8 +238,26 @@ export class PlaylistCoordinator {
     let targetRow: HTMLElement | null = null;
     if (this.deps.hoverHighlightSets) {
       const { fullPath, weakPaths } = this.deps.hoverHighlightSets();
+      if (!fullPath) this._scrolledHoverPath = null;
+      if (fullPath && this._indices.size && !this._rowByPath.has(fullPath) &&
+          this._scrolledHoverPath !== fullPath && !this.deps.panel.matches(":hover") &&
+          !this.deps.card?.matches(":hover")) {
+        const index = this._indices.get(fullPath);
+        if (index !== undefined) {
+          const list = this.deps.list;
+          list.scrollTop = Math.max(0, index * PlaylistCoordinator.PITCH - list.clientHeight / 2);
+          this._mount(list.scrollTop);
+          this._scrolledHoverPath = fullPath;
+        }
+      }
       const next = new Set<HTMLElement>();
-      if (weakPaths) {
+      // Broad blooms often contain the entire library while the dock has
+      // only a handful of rows. Intersect from the smaller side.
+      if (weakPaths && weakPaths.size > this._rowByPath.size) {
+        for (const [path, entry] of this._rowByPath) {
+          if (weakPaths.has(path)) next.add(entry.row);
+        }
+      } else if (weakPaths) {
         for (const path of weakPaths) {
           const entry = this._rowByPath.get(path);
           if (entry) next.add(entry.row);
@@ -293,7 +307,7 @@ export class PlaylistCoordinator {
     // dot do not force layout with getBoundingClientRect twice per frame.
     const targetPath = targetRow?.dataset.playlistPath ?? null;
     if (!targetRow) {
-      this._scrolledHoverPath = null;
+      if (!this._indices.size) this._scrolledHoverPath = null;
       return;
     }
     if (targetPath !== this._scrolledHoverPath) {

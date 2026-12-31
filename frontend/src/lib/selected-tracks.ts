@@ -56,6 +56,7 @@ export function mostCentralSelectedTrack(model: Model): Track | null {
     const dy = entry.pos[1] - cy;
     const dz = entry.pos[2] - cz;
     const d = dx * dx + dy * dy + dz * dz;
+    if (d > bestD + 1e-12) continue;
     const key = sortKey(entry.track);
     if (d < bestD - 1e-12 || (Math.abs(d - bestD) <= 1e-12 && key < bestKey)) {
       best = entry;
@@ -107,18 +108,16 @@ export function sortedSelectedTracks(model: Model): Track[] {
     return dx * dx + dy * dy + dz * dz;
   };
 
-  return entries
+  const ranked = entries.map(({ track, pos }) => ({
+    track, distance: pos ? distance(pos) : Infinity, key: undefined as string | undefined,
+  }));
+  return ranked
     .sort((a, b) => {
-      if (a.pos && b.pos) {
-        const diff = distance(a.pos) - distance(b.pos);
-        if (Math.abs(diff) > 1e-12) return diff;
-      } else if (a.pos) {
-        return -1;
-      } else if (b.pos) {
-        return 1;
-      }
-      const ka = sortKey(a.track);
-      const kb = sortKey(b.track);
+      const diff = a.distance - b.distance;
+      // Infinity - Infinity is NaN, so unpositioned tracks use the fallback.
+      if (Math.abs(diff) > 1e-12) return diff;
+      const ka = a.key ??= sortKey(a.track);
+      const kb = b.key ??= sortKey(b.track);
       return ka < kb ? -1 : ka > kb ? 1 : 0;
     })
     .map((e) => e.track);

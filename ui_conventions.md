@@ -53,7 +53,10 @@ it. A grey point — a track the head cannot place, or an unanalysed one — is 
 `PointSpec.under`: it draws beneath the coloured points, so a grey dot never covers an
 informative hue.
 
-**Motion blur** (`lib/screen-motion.ts`) is an always-on analytic shutter: each draw diffs
+Full projections reuse dense track slots and update pooled motion vectors inline.
+The first pick after projection builds the hit grid on demand.
+
+**Motion blur** (`lib/screen-motion.ts`) is an always-on analytic shutter: each full draw diffs
 every visible track's projected centre and radius against its previous projection, scales the
 step to a fixed exposure (`MOTION_EXPOSURE_MS` = 12 ms, sweep capped at `MOTION_MAX_PX` = 128
 px), and passes `PointSpec.motion = [dx, dy, dr]`. The vertex shader widens the quad to cover
@@ -68,8 +71,16 @@ and persists them in the model; `?motionExposure=` / `?motionMax=` / `?persp=` s
 the session. Fitted viewport tweens, position lerps and 3-D orbit motion keep their history so
 the shutter follows the move.
 
-**Hovered and selected points are excluded from the point pass** and drawn crisp on top
-(`_dot`). Hit testing stays CPU-side on `CanvasView.positions`; a click between the discs
+**The scatter persists between hover frames.** With WebGL2, a transparent Canvas2D
+layer between the glow and `#viewport` retains the map, fog, glass and selected dots.
+Selection is excluded from the GPU point pass. The ordinary disc stays in the map
+when hovered, with a larger crisp dot or selection ring painted on the interaction
+canvas. Both GPU layers share the indexed quad layout in `lib/webgl-layer.ts`.
+Run `npm run dev` in `frontend/` and open `/hover-bench.html` in a visible tab to
+compare full and hover frame pacing on 14,000 synthetic tracks. See
+[rendering-performance.md](rendering-performance.md) for measurements and limits.
+
+Hit testing stays CPU-side on `CanvasView.positions`; a click between the discs
 falls back to `nearestInBlob`, which takes the nearest member of the cursor's 3×3 screen-grid
 neighbourhood (only when it holds at least two points, so a far lone dot is never grabbed).
 
@@ -142,11 +153,8 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   the visible disc and normalises its average brightness to the unlit 2-D dot (≈1.22 at the
   shipped defaults, exactly 1 when the shadow tone is 1). **View options → Rendering** exposes
   all four live and persists them (sanitised by `sanitizeShadingTune`).
-- **Depth-aware glow.** `GlowLayer.render(points, occluders)` depth-tests each halo against the
-  scatter points and crisp dots, so a halo is hidden by dots at its depth or nearer and shows
-  over deeper ones. In 3-D the glow canvas is hidden and blitted into the scatter canvas right
-  after the points (below the crisp dots); in 2-D it stays a DOM layer under the scatter. The halo
-  is compact (`HOVER_GLOW_R`) and covers the background (fogged) group too,
+- **Glow.** In both views the transparent WebGL glow canvas sits behind the scatter.
+  Each halo is compact (`HOVER_GLOW_R`) and covers the background (fogged) group too,
   faded in step with each dot's fog. Every selected crisp dot carries a slight SDF halo in
   the selection colour (`SELECTION_GLOW_R` / `SELECTION_GLOW_ALPHA`) so the selection set stays
   legible as a group; the focused selected track (`CanvasView.focusedPath`) is excluded from
@@ -273,8 +281,10 @@ previews the centroid-nearest member. The controller mirrors this path to
 2. Implement it in `Controller._wireViewCallbacks`.
 3. If it changes model state structurally → call `m.emit("change")`.
 4. If it only mutates in-memory tag values → call `m.emit("tags-dirty")`.
-5. If it's purely visual (e.g. hover highlight) → update a field on `CanvasView` and call
-   `canvas.scheduleDraw()` — no model event needed.
+5. For hover, bloom or preview-only changes use `canvas.scheduleHoverDraw()`.
+   Category highlights can use `scheduleGlowDraw()`. Use `scheduleDraw()` for any
+   change to positions, visibility, selection, camera, colours or search. A full
+   draw takes priority when requests share a frame.
 
 ---
 
@@ -330,8 +340,11 @@ previews the centroid-nearest member. The controller mirrors this path to
   described/total track count, or an inline error.
 - **Selection playlist** (`#selection-playlist`, `PlaylistCoordinator`) stacks below
   that overlay in the same right dock. It lists the individual selected tracks in
-  artist/title order and plays them sequentially through its own `#playlist-audio`
-  element (separate from the hover preview, so the two never interrupt each other).
+  order of distance from the selection centroid, using artist/title for ties
+  and tracks without positions. Playback shares the preview transport.
+  Above 80 tracks, the list mounts a window of fixed-height rows with overscan
+  and spacers. The playback order still includes every track. Keep the 34 px
+  pitch in `PlaylistCoordinator` in sync with the row height and 1 px CSS gap.
   Each row's swatch (and hover outline) uses the active colour mode, and the row list
   mirrors the map's hover highlight: hovering a dot, a playlist/search/Properties row,
   or a category target glows the matching rows too. Category/bloom matches get a weak
@@ -342,8 +355,8 @@ previews the centroid-nearest member. The controller mirrors this path to
   hover auditions the track
   through the hover preview; if full playlist playback is active on a different track it
   is temporarily suspended while the hover lasts and resumes when the hover leaves (the
-  active track itself is never double-played). Clicking a playlist track stops any hover
-  audition first. The card's seekbar updates in place as preview metadata/structure land,
+  active track itself is never double-played). Clicking an auditioned row
+  promotes playback without restarting it. The card's seekbar updates in place as preview metadata/structure land,
   so the card itself does not rebuild/flicker. Clicking the header play button starts from the first track (or pauses/resumes
   the active one); clicking a row starts that track and makes it the inspector's
   primary track (`onPrimaryTrack`), and `ended` advances to the next row (also making
@@ -1002,7 +1015,14 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
 
 - **Hover preview** (**M** toggles; the status bar's right-aligned **speaker icon**
   + volume slider, `#status-preview`) streams the
-  track through `/api/audio/…`. **M** is owned by `CanvasInteractionController`, not
+  track through `/api/audio/…`. A worker uses Mediabunny and WebCodecs to
+  decode a short window ahead of playback. It loads compressed files up to
+  16 MiB in one request and uses a bounded range cache for larger or unknown
+  sizes. Web Audio schedules the buffers. Unsupported browsers and decoding
+  failures fall back to native playback. The controller starts device setup
+  during library loading. Selection, playlist and hover share one context
+  that suspends after five idle seconds. Promoting a hover keeps its player.
+  **M** is owned by `CanvasInteractionController`, not
   `HotkeyManager` (`dispatch: false`): a bare tap toggles the preview, but **M +
   scroll** scales `model.previewVolume` instead and shows a cursor-adjacent **panel**
   with a level progress bar and a glass blur (`CanvasView.showVolumeHud`) — a scroll
