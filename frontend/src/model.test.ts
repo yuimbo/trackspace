@@ -101,7 +101,7 @@ describe("Model external-root view", () => {
     expect(clamped.motionExposureMs).toBe(100);
     expect(clamped.motionMaxPx).toBe(0);
     expect(clamped.externalOpacity).toBe(0.2);
-    expect(clamped.colorContrast).toBe(2);
+    expect(clamped.colorContrast).toBe(5);
 
     localStorage.setItem(
       "trackspace",
@@ -210,33 +210,6 @@ describe("Model visible tree prefixes", () => {
     expect(m.hasVisibleTracksUnderTreePrefix("q")).toBe(false);
     m.clearExclusions();
     expect(m.hasVisibleTracksUnderTreePrefix("q")).toBe(true);
-  });
-});
-
-describe("Model right-panel tab", () => {
-  beforeEach(() => localStorage.clear());
-
-  it("defaults to Analysis", () => {
-    expect(new Model().rightPanelTab).toBe("analysis");
-  });
-
-  it("persists the active tab", () => {
-    const m = new Model();
-    m.rightPanelTab = "tracks";
-    m.saveLS();
-    const m2 = new Model();
-    m2.loadLS();
-    expect(m2.rightPanelTab).toBe("tracks");
-  });
-
-  it("falls back to Analysis for an unknown persisted tab", () => {
-    localStorage.setItem(
-      "trackspace",
-      JSON.stringify({ rightPanelTab: "bogus" }),
-    );
-    const m = new Model();
-    m.loadLS();
-    expect(m.rightPanelTab).toBe("analysis");
   });
 });
 

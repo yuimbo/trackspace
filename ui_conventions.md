@@ -283,16 +283,17 @@ means the track sits directly at the root.
   at the left edge of `#main`, just right of the sidebar) appears with a red gradient outline and a
   trashcan glyph; dropping the row there (or anywhere outside the sidebar) removes the root after a
   `confirm`.
-- **Selected-tracks overlay** (`#selected-folders-overlay`) floats over the map,
-  flush against the right edge of the sidebar inside `#selection-dock`. It breaks the
+- **Selected-tracks overlay** (`#selected-folders-overlay`) floats right-anchored
+  beside the inspector inside `#selection-dock` (a 240 px stacked column: selected
+  tracks, playlist, then the docked hover preview). It breaks the
   current selection down by folder /
   BPM / key / cluster, with a **Descriptions** tab that lazily `POST`s the selected
   paths to `/api/tracks/describe` and lists the top AllMusicCaps phrases for the selection's
   unit-mean centroid. Clicking a description row runs the phrase as a semantic search
   (`onSearchTerm` → `SearchView.setQuery`); the section shows "Asking AllMusicCaps…", the
   described/total track count, or an inline error.
-- **Selection playlist** (`#selection-playlist`, `PlaylistCoordinator`) nests to the
-  right of that overlay in the same dock. It lists the individual selected tracks in
+- **Selection playlist** (`#selection-playlist`, `PlaylistCoordinator`) stacks below
+  that overlay in the same right dock. It lists the individual selected tracks in
   artist/title order and plays them sequentially through its own `#playlist-audio`
   element (separate from the hover preview, so the two never interrupt each other).
   Each row's swatch (and hover outline) uses the active colour mode, and the row list
@@ -300,16 +301,17 @@ means the track sits directly at the root.
   or a category target glows the matching rows too. Category/bloom matches get a weak
   highlight; the specifically hovered track gets the full-opacity highlight and is
   scrolled into view if the playlist is scrolled past it. Hovering a row glows its dot in the
-  map and shows the info card as a third dock panel to the right (`#tooltip.docked`);
-  moving from the row onto that card keeps it open, and clicking the card locks it into
-  the interactive pinned inspect state in place. Playlist row hover auditions the track
+  map and shows the simple hover preview as a third stacked dock panel below it
+  (`#tooltip.docked`); moving from the row onto that card keeps it open. Playlist row
+  hover auditions the track
   through the hover preview; if full playlist playback is active on a different track it
   is temporarily suspended while the hover lasts and resumes when the hover leaves (the
   active track itself is never double-played). Clicking a playlist track stops any hover
   audition first. The card's seekbar updates in place as preview metadata/structure land,
   so the card itself does not rebuild/flicker. Clicking the header play button starts from the first track (or pauses/resumes
-  the active one); clicking a row starts that track, and `ended` advances to the next
-  row until the list finishes or the active track leaves the selection.
+  the active one); clicking a row starts that track and makes it the inspector's
+  primary track (`onPrimaryTrack`), and `ended` advances to the next row (also making
+  it primary) until the list finishes or the active track leaves the selection.
 - **External visibility and refit are view-modifier chips**, not graph controls; the
   chip contract is in `design-patterns.md` → *Active view modifiers* and the
   position/refit behaviour under *Hotkey system* below.
@@ -352,22 +354,49 @@ folder-tree swatches.
 
 ---
 
-## Right panel (tabs)
+## Right panel (inspector)
 
-The right column pins **Selection** above a tab strip (`#rp-tabs`,
-`RightPanelBinder`). Everything else lives in one of two tabs, and secondary or
-technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
+The right column is the **Inspector**, not a tabbed status panel. It is collapsed
+(`#right-panel.hidden`) while the selection is empty and only appears once at least
+one track is selected. Both side panels are fixed overlays above the canvas (stopping
+above the 28 px status bar, which therefore spans the full horizontal screen): the
+left sidebar is a 240 px overlay (`--sidebar-width`) and the inspector uses
+`--inspector-width`. Opening/closing the inspector never changes the canvas size or
+relayouts the map; the root-drop zone starts at the sidebar's right edge, the
+right-anchored selection dock and top-right View options panel shift left to stay
+visible beside the inspector, view-modifier chips stay bottom-left, and the canvas
+re-measures its top-tabber reserve when the inspector toggles:
 
-| Tab | Primary (visible) | Advanced (collapsed `<details>`) |
-|-----|-------------------|-----------------------------------|
-| **Analysis** | Audio analysis: coverage, selection-scoped **Analyse selected**, per-stage retrigger, broken files | Folder head (Train + **Sort folder…**; Archive & compare and Training folders are further compact disclosures) |
-| **Tracks** | Batch edit | Features, Personal tags |
-
-- `RightPanelBinder.sync` hides every `[data-rp-panel]` not matching `model.rightPanelTab`
-  (sections and disclosure wrappers alike) and syncs `active`/`aria-selected`/roving
-  `tabindex`. ArrowLeft/Right and Home/End move between tabs.
-- The active tab is persisted in `localStorage` (like `showExternal`), so a reload returns to
-  the same tab; an unknown stored value falls back to **Analysis**.
+- **Primary selected track** (`#inspector-section`, driven by `InspectorView`) is
+  shown whenever any track is selected. There is no separate multi-selection list in
+  the inspector — the selected-tracks panel / playlist own selection management.
+  `Controller._syncInspectorSelection` tracks `_primaryPath`: it is forced by a
+  playlist row click/playback (or preserved while still selected) and otherwise
+  falls back to the first selected track. The inspector `×` deselects the primary
+  track only, handing the inspector to the next selected track (or collapsing the
+  right panel when the selection empties). The rich content is **flattened** (no tabs/folds):
+  header with title/artist, BPM/key chips and close; a transport seekbar (play/pause
+  + progress/time); a full-width **Describe** strip of clickable AllMusicCaps phrases
+  (with a *click a phrase to search* hint); then a two-column grid — left is
+  **Placement** (Current folder / Predicted folder / Cluster navigation chips; the
+  predicted row carries a short explanation and, when it differs, a confirmed,
+  undoable **Move here** action; an in-place match says so), **Audio features** (bar
+  rows only) and **Your tags** (a compact chip cloud, visibly distinct from feature
+  bars); right is a single **Similar tracks** group holding the quiet segmented
+  `Nearest | Farthest` ranking control, the `Show nearest/farthest` slider and a
+  labelled ranked result list (`Top N nearest/farthest` + `similarity` column). A
+  full-width **Coordinates** gauge grid closes the panel. Selecting another track starts a fresh inspection; clearing or
+  multi-selecting hides the section.
+- **Analysis** is no longer a right-panel section. A tiny **Analysis** button in the
+  status bar (`#analysis-toggle`, outside the inspector) opens the floating
+  `#analysis-popout` above the status bar; its close button or **Esc** closes it
+  (consuming the Esc before it reaches the selection). The popout contains the
+  coverage bars, **Analyse selected**, per-stage retrigger, broken files, and the
+  Folder head tooling directly (no Advanced-analysis fold); all existing ids stay
+  the same so `AnalysisCoordinator` / `HeadCoordinator` are unaffected.
+- The old **Tracks** tab (batch edit, Features editor, Personal tags editor) is
+  removed from the UI, along with its right-panel tab strip and persisted tab
+  state. The view options live on the canvas edge as before (`#view-options`).
 - **Search is not here.** It is the **Search** tab of the left sidebar (see *Search panel
   and map highlight*), and commits to an **active view modifier** chip.
 - **View options are not here either.** Lens and colour live in the persistent top
@@ -378,14 +407,7 @@ technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
   relevant; tuning controls (source weights, genre weights, **All influences**,
   layout mode + dimensions, perplexity slider (default 75), openTSNE iteration
   budget, and **Projection tuning** — every processing recipe knob) sit inside its
-  collapsed **Advanced** disclosure. **Load defaults** restores every view option
-  (projection tuning, layout, perplexity, iterations, 2-D, weights, rendering
-  including colour spread).
-- **The imprint controls are not here either.** They live in the **head modal** (see below);
-  the head's info and training (plus the discoverable **Sort folder…** button that opens the
-  head modal) live in the Analysis tab's **Folder head** section.
-
----
+  **Advanced** fold.
 
 ## Head modal
 
@@ -580,8 +602,9 @@ included. Only this switch calls `refreshProjection()` and moves the library dot
 `model.folderPredictionsLoading` is set the status bar shows *Predicting folders…* — otherwise selecting the
 *Predicted folder* colour mode looks like nothing happened until the map recolours.
 
-**Inspect card** is pinned by **Shift** (action `"pin-inspect"`, `dispatch: false`) — a bare modifier over
-a hovered dot, so its keydown lives in `CanvasInteractionController._bindInspectKey`. See *Inspect card* below.
+**Inspector** is driven by the current selection rather than a pin gesture: select a
+track to inspect it, deselect or multi-select to clear it. See *Selected-track
+inspector* below.
 
 **Adding a new hotkey:**
 1. Add an entry to `HOTKEY_MAP` in `hotkeys.ts` with its key, display `label`, and `description`.
@@ -690,9 +713,9 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   degenerate) result set **pans only** at the current zoom — it has no extent to fit,
   so homing one hit centres it instead of jumping to the ~16× a 0.05-wide window
   would give.
-- **The pinned card follows its track.** While pinned, the card's anchor is the
-  inspected track's *current* screen position, so a tweened move carries the card with
-  it rather than leaving it at a stale screen position.
+- **The hover preview follows the hovered dot.** Its anchor is the hovered track's
+  *current* screen position each frame, so a tweened move carries the card with it
+  rather than leaving it at a stale screen position.
 
 ### Scopes
 
@@ -785,10 +808,12 @@ the right panel):
   node switches the active granularity to its level and selects its tracks. Cluster colors follow the tree like folder colours: each
   parent's hue band is subdivided among its children, so related clusters share a
   nearby hue region while siblings stay distinct. Subfolders get a matching hue
-  deviation inside their anchor family. The **View options → Rendering → Colours →
-  Spread** slider multiplies this within-family hue contrast (`model.colorContrast`,
-  default `1.4`, persisted); changing it repaints the map, cluster tree and folder
-  swatches live, and **Load defaults** restores it.
+  deviation inside their anchor family; folder anchor hues keep their original
+  full-wheel distribution so unrelated genre folders stay distinct (at `1×` the
+  folder palette matches the original exactly). The **View options → Rendering →
+  Colours → Spread** slider multiplies this hue contrast (`model.colorContrast`,
+  range `0.5×–5×`, default `1.4`, persisted); changing it repaints the map, cluster
+  tree and folder swatches live, and **Load defaults** restores it.
 
 The active tab persists as `model.sidebarTab` in `localStorage`; an unknown stored
 value falls back to **Folder**. `/` or **⌘/Ctrl+F** (and a Describe / selection
@@ -944,7 +969,13 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   break → intro; **Shift+W** backward) and re-seeks; the intro seeks to `intro_start`
   (the detected audio start after lead-in silence), falling back to `0`.
   `model.previewTrackPath` / `model.previewSection` / `model.previewTime` are
-  in-memory preview state, not persisted.
+  in-memory preview state, not persisted. **The selected track is the persistent
+  preview**: with exactly one selected track and no hovered track, its preview plays
+  (and resumes from its saved position after hovering another track auditions over
+  it). Leaving a hovered dot/row, clearing hover, or leaving a result row falls back
+  to the selected track instead of stopping audio. Active selection-playlist playback
+  suppresses the selection fallback (`PlaylistCoordinator.blocksPreview`), and **M**
+  off still stops everything.
 - **A search hit behaves like a track.** Hovering a result row glows its dot
   (`canvas.hoverTarget` = `{kind: "track", path}`), auditions it, and shows the
   same info **card** a canvas hover would, anchored at its dot — so a result reads
@@ -956,13 +987,12 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   the normal "not analysed yet" case; the preview keeps its fallback position and
   re-seeks to the drop if the fetch lands while the track is still auditioning
   (unless the user has already cycled to another section).
-- The hover **tooltip** is a card (`lib/tooltip.ts`: pure `buildTooltip` +
-  `renderTooltip`), not a block of text. It shows a **title/artist header** (the
-  title is bold; the artist line is dropped when there is no artist metadata, and the
-  whole header collapses to just the **filename** when there is neither), a
-  **location stack** with the folder and cluster tags on separate lines, a
-  **preview seekbar** and two stat areas — user **Personal tags** and audio
-  **Features**. The **seekbar** (`tt-seek`) is always rendered — the structure
+- The hover **tooltip** is a deliberately lightweight preview (`buildHoverPreview` +
+  `renderHoverPreview`): a **title/artist header** (collapsing to the filename when
+  metadata is missing) plus the **preview seekbar** only. The rich card — location
+  chips, Personal tags, Features and exploration — lives in the right-panel
+  inspector for the selected track (`buildTooltip` + `renderTooltip`); see
+  *Selected-track inspector*. The **seekbar** (`tt-seek`) is always rendered — the structure
   sections never render as chips: a timeline filled to the current position/duration with
   a **playhead** at the leading edge and a `pos / total` readout (`0:32 / 4:16`), and
   the cached structure sections (`intro 0:12–0:32`, `drop 1:04`, `break 3:12`) as
@@ -974,8 +1004,8 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   header, so no decode), falling back to the audio element's own duration until the
   fetch lands — but only for the track being auditioned. The fill, playhead, and readout
   are moved by `updateSeekProgress` on every audio `timeupdate`
-  (the card's re-render `key` carries the duration and play state but deliberately
-  not the live position). The seekbar is **interactive on the pinned card**
+  (the inspector card's re-render `key` carries the duration and play state but deliberately
+  not the live position). The seekbar is **interactive in the inspector**
   (`CanvasView` delegates its mousedown to `onSeek`): clicking or dragging the
   track seeks the audition to that fraction and resumes playback, and hovering the
   track **highlights** it (`:hover`), so a paused/inactive timeline still reads as
@@ -988,17 +1018,16 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   a **tag** glyph), and the stat chips carry a **Tempo** / **Key** caption. A chip with
   a colour is **filled** (`chip-filled`; a nested folder gets a parent→own **gradient**,
   `dirTagColors`) with its text in the dark canvas colour for contrast. The
-  **pinned card expands the genres inline** (`genreList`), replacing the compact
-  location stack: a caption **above** each chip (so the chip gets the full row width),
-  for the track's **Folder**, the head's **Projected folder**, and its **Cluster**,
-  all styled the same. The projected row reads one short word when the head has no
-  prediction for the track (*No head*, *Not analysed*, *Loading…*). The folder
-  and cluster chips are navigation targets, so **S** / **H** / **F** act on them like
-  a sidebar row. The plain
-  hover card keeps the compact folder/cluster tags. The card (and the hover surfaces
-  around it) carry no native browser `title` tooltips, which would overlap the custom
-  card. The predictions are fetched the first
-  time a card is pinned. Feature axis ids never render as tags, and BPM/key
+  **inspector shows the genres inline** (`genreList`): a caption **above** each
+  chip (so the chip gets the full row width), for the track's **Folder**, the head's
+  **Projected folder**, and its **Cluster**, all styled the same. The projected row
+  reads one short word when the head has no prediction for the track (*No head*, *Not
+  analysed*, *Loading…*). The folder and cluster chips are navigation targets, so
+  **S** / **H** / **F** act on them like a sidebar row. The compact hover preview
+  keeps no location tags. The inspector (and the hover surfaces around it) carry no
+  native browser `title` tooltips, which would overlap the custom card. The
+  predictions are fetched the first time a track is selected. Feature axis ids never
+  render as tags, and BPM/key
   are **not** duplicated near the title: both render as **chips** in Features
   (`TooltipBar.chip`) because a key or a BPM has no magnitude to bar. The BPM and key
   chips are **filled** with the same colours as the tempo/key colour modes
@@ -1009,8 +1038,9 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   Personal tags are **sorted by label** so the card does not jump as you move between
   dots. (Custom-tags UI, including this stat section, is queued for hide/removal; see
   `TODO.md` → *User feedback*.) The card has a **fixed width** (300 px) so rows wrap the same way for every
-  track. `buildTooltip` returns a `key`; the canvas re-renders the DOM only when that
-  key changes, so pan/zoom frames do not rebuild the card.
+  track. `buildHoverPreview` / `buildTooltip` return a `key`; the canvas / inspector
+  re-render the DOM only when that key changes, so pan/zoom and preview progress
+  frames do not rebuild the card.
 
 ## Analysis panel (coverage + retrigger)
 
@@ -1083,30 +1113,21 @@ at-a-glance status plus its training and bundle actions.
   and mean centroid cosine against an uploaded bundle. The `#head-note` line carries their results.
 - A head missing centroids or match thresholds renders a warning row pointing at **Train**.
 
-## Inspect card (pinned, interactive)
+## Selected-track inspector
 
-The tooltip is `pointer-events: none` and follows the hover. **Shift** over a hovered
-dot pins it: `CanvasView.inspect` is set, the card anchors to the dot's
-*current* screen position (so a viewport tween carries it along), gets
-`pointer-events: auto` and a **Navigate / Describe** tab strip. It stays
-open when the pointer leaves the canvas (that is how you reach it), and closes on
-**Esc**, a plain click on empty canvas, the card's `×`, or another Shift press. A
-second **Shift** only releases the pin — it does **not** end the audition, which keeps
-playing while the pointer is still over the dot.
-`CanvasInteractionController._bindInspectKey` owns the Shift toggle; `CanvasView`
-owns the pin/anchor state and delegates clicks (`data-inspect-action`,
-`data-inspect-focus`, `data-inspect-close`) to `onInspectAction`.
+The rich track card is selection-driven in the right panel. Exactly one selected track
+gives `InspectorView` a state and `InspectCoordinator` loads the nearest ranking and
+AllMusicCaps descriptions; deselecting, multi-selecting or pressing the card's `×`/Esc
+(the global deselect hotkey) clears it. `Controller._syncInspectorSelection` watches
+`model.selected` and calls `InspectCoordinator.action("open", path)` / `"close"`.
+The hover card is independent: moving across the map freely retargets the simple
+preview, and canvas hover is never paused by the inspector.
 
-While the card is pinned, the canvas hover is **paused**:
-`CanvasInteractionController._updateCanvasHoverAt` keeps `hoveredIdx` on the
-inspected track and returns before hit-testing, so moving across the map cannot
-retarget the glow, audition or tooltip to another track. Closing the card resumes
-free hover on the next move.
-
-In the pinned card the folder tag, cluster tag and the key/BPM feature rows are
+In the inspector the folder tag, cluster tag and the key/BPM feature rows are
 **navigation targets** (`data-hover-target`, `.tt-target`): hovering one glows the matching
 dots and makes **S**/**H**/**F**/**Shift+S** act on that set, exactly like a sidebar row.
-`CanvasView` delegates the card's `mouseover`/`mouseout` onto `canvas.hoverTarget`; see
+`InspectorView` delegates its `mouseover`/`mouseout` onto
+`InspectorView.onHoverTarget` → `controller` → `canvas.hoverTarget`; see
 `design-patterns.md` → *Navigation targets*.
 
 `InspectCoordinator` (`coordinators/inspect-coordinator.ts`) owns the actions —
@@ -1121,8 +1142,8 @@ same seam as `SearchCoordinator`:
   (or the furthest *proximity*% in anti-track mode), and hides the rest. It
   deliberately does **not** re-home the view, so adjusting the filter never yanks the
   camera. The full ranking is fetched once per inspected track (`…&all=1`, paths
-  only, no scores), **pre-loaded when the card is pinned** and cached, so a drag never
-  hits the network; widening reveals exactly what the previous step hid
+  only, no scores), **pre-loaded when the track is selected** and cached, so a drag
+  never hits the network; widening reveals exactly what the previous step hid
   (`Model.setProximityKeep`). The slider is excluded from the card's re-render key,
   so dragging does not rebuild the input under the pointer.
   Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst applies the first
@@ -1132,52 +1153,43 @@ same seam as `SearchCoordinator`:
   cancels the pending step. A failed pre-load is silent; the error is only shown when
   the slider actually needs the ranking.
   The filter is a `proximity` **view modifier** chip whose inline slider drives the
-  same path, so it survives the card closing; its `×` reveals every track it hid.
+  same path, so it survives the inspector closing; its `×` reveals every track it hid.
 - **Nearest / Anti-track list** — the ranked rows for the toggle's current direction
   (`mode=near` → `NEAR_K` closest; `mode=far` → `ANTI_K` furthest), fetched when
-  the card is pinned and again when the toggle flips.
-- **Result row** — click focuses it: select alone, fit the view, audition it (only
-  when hover preview is on). **Hovering** a row glows that track in the map
-  (`{kind: "track", path}` hover target) and auditions it immediately, like a
-  canvas hover. The audition lasts while the pointer is over the **track or the
-  card**: leaving the row (or the dot) does not stop it, and it ends when the
-  pointer leaves the card (`$tip` `mouseleave`), the card closes, or another row is
-  hovered. While the card is pinned the canvas hover does not stop it either
-  (`controller._handlePreview`), so crossing the gap from the dot to the card keeps
-  playing.
-- **Describe** — opening the tab **folds out a wide two-column panel** beside
-  the card (`#coords-panel`, `renderDescribePanel`); the card body stays empty
-  there, because the content needs more width than its 300 px. **Left column** is
-  the flat list of zero-shot phrases AllMusicCaps ranks closest to the track
-  (`GET /api/tracks/describe?path=…&limit=…`, `DESCRIBE_K`), each row a **search
+  the track is selected and again when the toggle flips.
+- **Result row** — click focuses it: select alone (which re-opens the inspector on
+  it), fit the view, audition it (only when hover preview is on). **Hovering** a row
+  glows that track in the map (`{kind: "track", path}` hover target) and auditions it
+  immediately, like a canvas hover. Leaving the inspector (`mouseleave`) or
+  selecting another row stops the audition.
+- **Describe** — rendered alongside Navigate (flattened, no tabs): the wrapped pill
+  list of zero-shot phrases AllMusicCaps ranks closest to the track
+  (`GET /api/tracks/describe?path=…&limit=…`, `DESCRIBE_K`). Each term is a **search
   term**: clicking it runs it as a semantic query (`data-search-term` →
   `SearchView.setQuery` → `SearchCoordinator`), so the list is a way into the
-  collection, not just a label. Phrases below the backend's similarity floor
-  (`MIN_SIMILARITY`) are dropped, so the list stays short rather than padded
-  with weak matches; the top phrase is always kept. **Right column** is the
-  semantic coordinates (below). There is no panel title — the tab already says
-  Describe. The `PromptBank` (`embeddings/clap_describe.py`) is a fixed candidate
-  bank — AllMusicCaps has no text decoder, so these are ranked candidates, not generated
-  text. The fetch is lazy (the pinned card's `open` action loads it) and cached
-  per path; the state carries the path it belongs to, so a late response for a
-  previous track is never shown on the current card. The panel shows "Asking AllMusicCaps…"
-  while loading and an inline error note on failure.
+  collection, not just a label. Phrases below the backend's similarity
+  floor (`MIN_SIMILARITY`) are dropped, so the list stays short rather than padded
+  with weak matches; the top phrase is always kept. The `PromptBank`
+  (`embeddings/clap_describe.py`) is a fixed candidate bank — AllMusicCaps has no text
+  decoder, so these are ranked candidates, not generated text. The fetch is lazy (a
+  newly selected track loads it) and cached per path; the state carries the path it
+  belongs to, so a late response for a previous track is never shown on the current
+  inspector. The panel shows "Asking AllMusicCaps…" while loading and an inline error
+  note on failure.
 - **Coordinates** — the track's position on the contrastive semantic axes
-  (`dark <-> bright`, …), rendered in the panel's right column as a **bipolar
-  track**: both pole names with the leaning one highlighted and a marker at the
-  track's position, so the read is "leans this way, by this much" rather than a
-  percentile a non-statistician has to decode. Pole labels share a **fixed width**
-  with ellipsis, so a long name never shortens the slider relative to its
-  neighbours. Each axis is a difference of the two pole text embeddings, z-scored
-  against a reference mean/std, and ranked by `|z| × reliability` (`AXES` in
-  `embeddings/clap_describe.py`), so a non-discriminative axis does not crowd
-  out the informative ones. The positive pole sits on the left and percentile
-  increases toward it, so the marker is placed at `100 − percentile`%. The
-  marker position is relative to the reference library, not an absolute cosine.
+  (`dark <-> bright`, …), rendered in the inspector's Coordinates block as a
+  **bipolar track**: both pole names above a track with the leaning pole highlighted
+  and a marker at the track's position, so the read is "leans this way, by this much"
+  rather than a percentile a non-statistician has to decode. Pole labels ellipsise
+  rather than shrinking the track.
+  Each axis is a difference of the two pole text embeddings, z-scored against a
+  reference mean/std, and ranked by `|z| × reliability` (`AXES` in
+  `embeddings/clap_describe.py`), so a non-discriminative axis does not crowd out the
+  informative ones. The positive pole sits on the left and percentile increases
+  toward it, so the marker is placed at `100 − percentile`%. The marker position is
+  relative to the reference library, not an absolute cosine.
 
 Results are shown as title/artist/folder + similarity score, resolved against the
-loaded library (the endpoint returns only `path` + `score`). The card shows a
+loaded library (the endpoint returns only `path` + `score`). The inspector shows a
 "Searching…" note while a ranking is in flight and an inline error note when the
-endpoint fails (e.g. no analysed tracks yet). The plain hover card carries a footer
-hint (*Hold ⇧ (Shift) to interact*); the pinned card omits it, being already
-interactive.
+endpoint fails (e.g. no analysed tracks yet).

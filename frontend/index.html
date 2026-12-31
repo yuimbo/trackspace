@@ -389,7 +389,7 @@
         <label title="Hue contrast within colour families: higher separates neighbouring clusters and subfolders">
           Spread
           <span id="color-contrast-value" class="option-value">1.40×</span>
-          <input id="color-contrast-slider" type="range" min="0.5" max="2" step="0.05" value="1.4" />
+          <input id="color-contrast-slider" type="range" min="0.5" max="5" step="0.05" value="1.4" />
         </label>
         <div class="view-options-heading">Motion blur</div>
         <label title="Motion shutter exposure in milliseconds (0 disables motion blur)">
@@ -441,6 +441,21 @@
   <footer id="statusbar">
     <span id="status-text" role="status" aria-live="polite">Select a folder to begin</span>
     <span id="shortcuts-hint"><kbd data-hotkey-action="toggle-shortcuts">F1</kbd> shortcuts</span>
+    <!-- Tiny always-available trigger for the floating analysis popout. -->
+    <button
+      id="analysis-toggle"
+      type="button"
+      class="status-btn"
+      title="Open analysis panel"
+      aria-label="Open analysis panel"
+      aria-expanded="false"
+      aria-controls="analysis-popout"
+    >
+      <svg class="status-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12h4l2.5-6 5 12 2.5-6H21" />
+      </svg>
+      <span>Analysis</span>
+    </button>
     <!-- Hover preview: a speaker toggle + volume, right-aligned. -->
     <span id="status-preview" data-hotkey-action="toggle-preview" data-hotkey-template="Hover preview streams the track under the pointer. Hold {key} + scroll to adjust the volume.">
       <label class="status-speaker" data-hotkey-title="toggle-preview">
@@ -467,114 +482,79 @@
   </footer>
 </main>
 
-<!-- component: right-panel -->
-<aside id="right-panel" aria-label="Inspector">
-  <section id="properties-section" x-data>
-    <h2>Selection</h2>
-    <div id="properties-list"></div>
-  </section>
+<!-- component: right-panel (selection + selected-track inspector + collapsible analysis) -->
+<aside id="right-panel" class="hidden" aria-label="Inspector">
+  <!-- component: inspector-panel (selected track details + exploration; driven by InspectorView) -->
+  <section id="inspector-section" class="hidden" aria-label="Selected track"></section>
 
-  <!-- Tab strip: Selection stays pinned above it; these two tabs own the rest.
-       Sections are tagged with `data-rp-panel` in place (their cross-tab DOM
-       order is irrelevant). Technical tools are collapsed behind disclosures. -->
-  <nav id="rp-tabs" role="tablist" aria-label="Right panel sections">
-    <button type="button" class="panel-tab" data-rp-tab="analysis" role="tab" aria-selected="false" aria-controls="analysis-section">Analysis</button>
-    <button type="button" class="panel-tab" data-rp-tab="tracks" role="tab" aria-selected="false" aria-controls="batch-section">Tracks</button>
-  </nav>
-
-  <!-- component: analysis-panel (coverage + selection-scoped analysis + problems) -->
-  <section id="analysis-section" data-rp-panel="analysis" role="tabpanel">
-    <h2>Audio analysis</h2>
-    <div id="analysis-coverage"></div>
-    <div id="analysis-colors"></div>
-    <div id="analysis-selection" class="ds-actions"></div>
-    <div id="analysis-retrigger" class="analysis-retrigger"></div>
-    <div id="analysis-problems"></div>
-  </section>
-
-  <!-- Advanced analysis: folder-head tooling stays collapsed until the user
-       asks for it, so the primary tab stays a status + action summary. -->
-  <details id="analysis-advanced" class="ds-disclosure" data-rp-panel="analysis">
-    <summary>Advanced analysis</summary>
-    <div class="ds-disclosure-body">
-      <!-- component: head-panel (folder head: trained-head info + train + archive tools) -->
-      <section id="head-section" x-data>
-        <h3 class="ds-subhead">Folder head</h3>
-        <div id="head-info"></div>
-        <div class="head-actions ds-actions">
-          <button
-            id="btn-train-supervised"
-            type="button"
-            class="btn-primary"
-            title="Train the folder head on your folder structure"
-          >
-            Train
-          </button>
-          <button
-            id="btn-sort-folder"
-            type="button"
-            title="Project your learned folder structure onto a folder of unsorted tracks"
-          >
-            Sort folder…
-          </button>
-          <input type="file" id="head-import-file" accept=".pt" hidden />
-          <input type="file" id="head-compare-file" accept=".pt" hidden />
-        </div>
-        <details id="head-archive-details" class="ds-disclosure ds-disclosure-compact">
-          <summary>Archive &amp; compare</summary>
-          <div class="head-actions ds-actions">
-            <button id="btn-export-head" type="button" title="Download this library's trained folder head">
-              Export
-            </button>
-            <button id="btn-import-head" type="button" title="Load someone else's head">
-              Import
-            </button>
-            <button id="btn-compare-head" type="button" title="Compare a head with this one">
-              Compare
-            </button>
-          </div>
-        </details>
-        <details id="head-train-folders-details" class="ds-disclosure ds-disclosure-compact">
-          <summary>Training folders</summary>
-          <div id="head-train-folders" class="head-folder-tree"></div>
-          <div class="cluster-weight-actions ds-actions">
-            <button id="btn-head-folders-all" type="button" title="Train on every My library root (the default)">
-              All library folders
-            </button>
-          </div>
-        </details>
-        <p id="head-note" class="cluster-weights-note"></p>
-      </section>
-    </div>
-  </details>
-
-  <!-- component: tracks-panel (selection editing stays visible; secondary tag editing is collapsed) -->
-  <section id="batch-section" data-rp-panel="tracks" role="tabpanel">
-    <h2>Batch edit</h2>
-    <div id="batch-list"></div>
-  </section>
-
-  <details id="features-details" class="ds-disclosure" data-rp-panel="tracks">
-    <summary>Features</summary>
-    <div class="ds-disclosure-body">
-      <section id="features-section" x-data>
-        <ul id="feature-list"></ul>
-      </section>
-    </div>
-  </details>
-
-  <details id="tags-details" class="ds-disclosure" data-rp-panel="tracks">
-    <summary>Personal tags</summary>
-    <div class="ds-disclosure-body">
-      <section id="tag-section" x-data>
-        <div id="tag-controls">
-          <button id="btn-add-tag" type="button" title="New tag">+ Tag</button>
-        </div>
-        <ul id="tag-list"></ul>
-      </section>
-    </div>
-  </details>
 </aside>
+
+<!-- component: analysis-popout — floating window toggled by the tiny statusbar button -->
+<div id="analysis-popout" class="analysis-popout hidden" role="region" aria-label="Analysis">
+  <div class="analysis-popout-head">
+    <h2>Analysis</h2>
+    <button id="analysis-popout-close" type="button" class="modal-close" title="Close (Esc)" aria-label="Close analysis">×</button>
+  </div>
+  <div class="analysis-popout-body">
+    <!-- component: analysis-panel (coverage + selection-scoped analysis + problems) -->
+    <section id="analysis-section" role="region">
+      <div id="analysis-coverage"></div>
+      <div id="analysis-colors"></div>
+      <div id="analysis-selection" class="ds-actions"></div>
+      <div id="analysis-retrigger" class="analysis-retrigger"></div>
+      <div id="analysis-problems"></div>
+    </section>
+
+    <!-- component: head-panel (folder head: trained-head info + train + archive tools) -->
+    <section id="head-section" role="region" x-data>
+      <h3 class="ds-subhead">Folder head</h3>
+      <div id="head-info"></div>
+      <div class="head-actions ds-actions">
+        <button
+          id="btn-train-supervised"
+          type="button"
+          class="btn-primary"
+          title="Train the folder head on your folder structure"
+        >
+          Train
+        </button>
+        <button
+          id="btn-sort-folder"
+          type="button"
+          title="Project your learned folder structure onto a folder of unsorted tracks"
+        >
+          Sort folder…
+        </button>
+        <input type="file" id="head-import-file" accept=".pt" hidden />
+        <input type="file" id="head-compare-file" accept=".pt" hidden />
+      </div>
+      <details id="head-archive-details" class="ds-disclosure ds-disclosure-compact">
+        <summary>Archive &amp; compare</summary>
+        <div class="head-actions ds-actions">
+          <button id="btn-export-head" type="button" title="Download this library's trained folder head">
+            Export
+          </button>
+          <button id="btn-import-head" type="button" title="Load someone else's head">
+            Import
+          </button>
+          <button id="btn-compare-head" type="button" title="Compare a head with this one">
+            Compare
+          </button>
+        </div>
+      </details>
+      <details id="head-train-folders-details" class="ds-disclosure ds-disclosure-compact">
+        <summary>Training folders</summary>
+        <div id="head-train-folders" class="head-folder-tree"></div>
+        <div class="cluster-weight-actions ds-actions">
+          <button id="btn-head-folders-all" type="button" title="Train on every My library root (the default)">
+            All library folders
+          </button>
+        </div>
+      </details>
+      <p id="head-note" class="cluster-weights-note"></p>
+    </section>
+  </div>
+</div>
 
 <!-- component: head-modal — right-click a folder inside an External root and
      choose "Project folder structure onto here". The imprint target and its
@@ -656,8 +636,6 @@
 
 <!-- Action popout for the hovered folder row: every row action plus its hotkey. -->
 <div id="folder-actions" class="folder-actions hidden" role="toolbar" aria-label="Folder actions"></div>
-<!-- Popped-out coordinate sliders, shown beside the pinned card on the Describe tab. -->
-<div id="coords-panel" class="coords-panel hidden"></div>
 <div id="toast-container" role="status" aria-live="polite"></div>
 <div id="loading-overlay" class="hidden" role="status" aria-live="polite">
   <div class="spinner" aria-hidden="true"></div>

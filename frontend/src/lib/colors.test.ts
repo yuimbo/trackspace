@@ -95,14 +95,21 @@ describe("dirColor", () => {
     }
   });
 
-  it("spreads subfolder hues with the contrast option", () => {
+  it("keeps folder anchor hues fixed while boosting subfolder spread", () => {
     const path = "abc12345/GENRES/Rock/70s";
-    const anchorHue = toOklch(dirColor("abc12345/GENRES")).h;
+    const anchor = "abc12345/GENRES";
+    const anchorDefault = dirColor(anchor);
     setColorContrast(1);
-    const low = hueDistance(toOklch(dirColor(path)).h, anchorHue);
-    setColorContrast(2);
-    const high = hueDistance(toOklch(dirColor(path)).h, anchorHue);
-    expect(high).toBeGreaterThan(low);
+    const anchorLow = toOklch(dirColor(anchor)).h;
+    const low = hueDistance(toOklch(dirColor(path)).h, anchorLow);
+    expect(low).toBeLessThan(1);
+    setColorContrast(5);
+    const anchorHigh = toOklch(dirColor(anchor)).h;
+    const high = hueDistance(toOklch(dirColor(path)).h, anchorHigh);
+    expect(high).toBeGreaterThan(low + 5);
+    // Anchor hues stay put so unrelated genre folders do not collapse together.
+    expect(dirColor(anchor)).toBe(anchorDefault);
+    expect(anchorHigh).toBeCloseTo(anchorLow, 1);
   });
 
   it("keeps OKLCH lightness near the base and halves the deviation per level", () => {

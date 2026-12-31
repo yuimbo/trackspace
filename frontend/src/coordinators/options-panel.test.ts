@@ -22,7 +22,7 @@ const OPTIONS_HTML = `
   <span id="shading-shadow-tone-value"></span>
   <input id="external-opacity-slider" type="range" min="0.2" max="1" step="0.05" />
   <span id="external-opacity-value"></span>
-  <input id="color-contrast-slider" type="range" min="0.5" max="2" step="0.05" />
+  <input id="color-contrast-slider" type="range" min="0.5" max="5" step="0.05" />
   <span id="color-contrast-value"></span>
 `;
 
@@ -249,7 +249,7 @@ describe("OptionsPanelBinder", () => {
     expect(save).not.toHaveBeenCalled();
     $contrast.value = "9";
     change("color-contrast-slider");
-    expect(model.colorContrast).toBe(2);
+    expect(model.colorContrast).toBe(5);
     expect(save).toHaveBeenCalledTimes(1);
   });
 
