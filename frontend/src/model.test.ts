@@ -859,6 +859,20 @@ describe("Model rule readouts", () => {
     );
   });
 
+  it("matches paths targets by set membership", () => {
+    const m = new Model();
+    const a = track("a.mp3", "House");
+    const b = track("b.mp3", "House");
+    m.setAllTracks([a, b]);
+    const target = { kind: "paths" as const, paths: ["a.mp3", "c.mp3"] };
+    expect(m.trackMatchesHoverTarget(a, target)).toBe(true);
+    expect(m.trackMatchesHoverTarget(b, target)).toBe(false);
+    // A new array on the same target object is reflected (no stale cache).
+    target.paths = ["b.mp3"];
+    expect(m.trackMatchesHoverTarget(a, target)).toBe(false);
+    expect(m.trackMatchesHoverTarget(b, target)).toBe(true);
+  });
+
   it("names the bloom's folder at its current range", () => {
     const m = new Model();
     m.selectionBloom = "folder";

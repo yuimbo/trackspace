@@ -9,10 +9,12 @@ import type { HoverTarget, Model } from "../model";
 import {
   buildTooltip,
   emptyDescribe,
+  emptySteer,
   renderTooltip,
   updateSeekProgress,
   updateSeekbar,
   type InspectState,
+  type SteerState,
   type TooltipCard,
 } from "../lib/tooltip";
 import { clamp01 } from "../lib/util";
@@ -24,6 +26,14 @@ export class InspectorView {
   onHoverTarget: ((target: HoverTarget | null) => void) | null = null;
   onSeek: ((path: string, fraction: number) => void) | null = null;
   onSearchTerm: ((term: string) => void) | null = null;
+  onSteer:
+    | ((
+        path: string,
+        toward: string,
+        away: string | null,
+        alpha: number,
+      ) => void)
+    | null = null;
 
   private _key = "";
   private _seekKey = "";
@@ -37,6 +47,8 @@ export class InspectorView {
   ) {
     this.$el.addEventListener("click", (e) => this._onClick(e));
     this.$el.addEventListener("input", (e) => this._onInput(e));
+    this.$el.addEventListener("change", (e) => this._onChange(e));
+    this.$el.addEventListener("keydown", (e) => this._onKeyDown(e));
     this.$el.addEventListener("mousedown", (e) => this._onSeekDown(e));
     this.$el.addEventListener("mouseover", (e) => this._onOver(e));
     this.$el.addEventListener("mouseout", (e) => this._onOut(e));
@@ -55,6 +67,7 @@ export class InspectorView {
       results: [],
       proximity: 100,
       describe: emptyDescribe(path),
+      steer: emptySteer(path),
     };
     this._key = "";
     this._seekKey = "";
@@ -66,6 +79,29 @@ export class InspectorView {
     if (!this.state) return;
     this.state = { ...this.state, ...patch };
     this.render();
+  }
+
+  /** Merge a patch into the steering state for *path* (stale paths are ignored). */
+  patchSteer(path: string, patch: Partial<SteerState>): void {
+    const state = this.state;
+    if (!state || state.path !== path || !state.steer) return;
+    this.state = { ...state, steer: { ...state.steer, ...patch } };
+    this.render();
+  }
+
+  /**
+   * Advance the rendered seekbar on a playback tick without rebuilding the card.
+   * Preview time advances far faster than any other card input changes.
+   */
+  refreshPreviewProgress(): void {
+    const state = this.state;
+    if (!state || this.model.previewTrackPath !== state.path) return;
+    const structure = this.model.trackStructure.get(state.path);
+    const structureDuration = structure?.duration ?? 0;
+    const timeline =
+      structureDuration > 0 ? structureDuration : this.model.previewDuration;
+    if (!(timeline > 0)) return;
+    updateSeekProgress(this.$el, this.model.previewTime, timeline);
   }
 
   /** Hide and clear the inspector (no single selected track). */
@@ -149,6 +185,21 @@ export class InspectorView {
       this.onInspectAction?.("focus", focus.dataset.inspectFocus!);
       return;
     }
+    const suggestion = t.closest<HTMLElement>("[data-steer-suggestion]");
+    if (suggestion && this.state?.steer) {
+      this.state.steer.toward =
+        suggestion.dataset.steerSuggestionToward ?? "";
+      this.state.steer.away =
+        suggestion.dataset.steerSuggestionAway || null;
+      const input = this.$el.querySelector<HTMLInputElement>("[data-steer-toward]");
+      if (input) input.value = this.state.steer.toward;
+      this._runSteer();
+      return;
+    }
+    if (t.closest("[data-steer-run]")) {
+      this._runSteer();
+      return;
+    }
     const action = t.closest<HTMLElement>("[data-inspect-action]");
     if (action) {
       this.onInspectAction?.(action.dataset.inspectAction!, this._path());
@@ -157,8 +208,30 @@ export class InspectorView {
 
   private _onInput(e: Event): void {
     const t = e.target as HTMLElement;
+    if (!this.state) return;
+    const toward = t.closest<HTMLInputElement>("[data-steer-toward]");
+    if (toward && this.state.steer) {
+      this.state.steer.toward = toward.value;
+      this.state.steer.away = null;
+      for (const chip of this.$el.querySelectorAll(".tt-steer-chip.active")) {
+        chip.classList.remove("active");
+      }
+      return;
+    }
+    const alpha = t.closest<HTMLInputElement>("[data-steer-alpha]");
+    if (alpha && this.state.steer) {
+      const value = Number(alpha.value);
+      if (Number.isFinite(value)) {
+        this.state.steer.alpha = value;
+        const readout = this.$el.querySelector<HTMLElement>(
+          "[data-steer-alpha-value]",
+        );
+        if (readout) readout.textContent = value.toFixed(2);
+      }
+      return;
+    }
     const range = t.closest<HTMLInputElement>("[data-inspect-proximity]");
-    if (!range || !this.state) return;
+    if (!range) return;
     const value = Number(range.value);
     if (!Number.isFinite(value)) return;
     const readout = this.$el.querySelector<HTMLElement>(
@@ -167,6 +240,36 @@ export class InspectorView {
     if (readout) readout.textContent = `${Math.round(value)}%`;
     this.state.proximity = value;
     this.onInspectAction?.("proximity", this._path(), value);
+  }
+
+  private _onChange(e: Event): void {
+    const alpha = (e.target as HTMLElement).closest<HTMLInputElement>(
+      "[data-steer-alpha]",
+    );
+    if (!alpha || !this.state?.steer) return;
+    if (this.state.steer.toward.trim()) this._runSteer();
+  }
+
+  private _onKeyDown(e: KeyboardEvent): void {
+    if (e.key !== "Enter") return;
+    const target = e.target as HTMLElement;
+    if (!target.closest?.("[data-steer-toward]")) return;
+    e.preventDefault();
+    this._runSteer();
+  }
+
+  /** Send the current steering controls to the coordinator. */
+  private _runSteer(): void {
+    const steer = this.state?.steer;
+    if (!steer) return;
+    const input = this.$el.querySelector<HTMLInputElement>("[data-steer-toward]");
+    if (input) steer.toward = input.value;
+    this.onSteer?.(
+      this._path(),
+      steer.toward.trim(),
+      steer.away,
+      steer.alpha,
+    );
   }
 
   private _seekFraction(track: HTMLElement, clientX: number): number {
@@ -205,7 +308,7 @@ export class InspectorView {
       this.onInspectAction?.("hover", preview.dataset.preview!);
     }
     const el = t.closest<HTMLElement>("[data-hover-target]");
-    if (!el) return;
+    if (!el || el === this._hoveredTarget) return;
     this._hoveredTarget = el;
     try {
       this.onHoverTarget?.(JSON.parse(el.dataset.hoverTarget!) as HoverTarget);

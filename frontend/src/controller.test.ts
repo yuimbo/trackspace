@@ -29,7 +29,6 @@ const SHELL_HTML = `
   <div id="toast-container"></div>
   <div id="eval-toolbar"></div>
   <audio id="preview-audio"></audio>
-  <audio id="playlist-audio"></audio>
   <button id="btn-add-tag"></button>
   <div id="folder-section"><div id="folder-tree"></div></div>
   <div id="root-drop-zone" class="hidden"></div>
@@ -61,6 +60,7 @@ interface FakeCanvas {
   hoveredIdx: number;
   hoveredBloomTrack: Track | null;
   hoverTarget: { kind: string; path?: string; prefix?: string } | null;
+  focusedPath: string | null;
   inspect: unknown;
   boxSel: unknown;
   lassoPoints: unknown[];
@@ -99,6 +99,7 @@ function makeCanvas(): FakeCanvas {
     hoveredIdx: -1,
     hoveredBloomTrack: null,
     hoverTarget: null,
+    focusedPath: null,
     inspect: null,
     boxSel: null,
     lassoPoints: [],
@@ -148,11 +149,13 @@ function makeViews() {
     render: vi.fn(),
     startInspect: vi.fn(),
     setInspect: vi.fn(),
+    patchSteer: vi.fn(),
     clearInspect: vi.fn(),
     onInspectAction: null,
     onHoverTarget: null,
     onSeek: null,
     onSearchTerm: null,
+    onSteer: null,
   };
   const status = { update: vi.fn() };
   const search = {
@@ -238,11 +241,11 @@ function move(canvas: FakeCanvas, x: number, y: number) {
   canvas.$canvas.dispatchEvent(mouseEvent("mousemove", { x, y }));
 }
 
-/** Drag a dot and release it over a folder label — the folder-drop gesture. */
+/** Drag a dot with Mod and release it over a folder label — the folder-drop gesture. */
 function dragToFolder(canvas: FakeCanvas, folder: string) {
-  down(canvas, 10, 10);
-  move(canvas, 30, 30);
-  move(canvas, 40, 40);
+  canvas.$canvas.dispatchEvent(mouseEvent("mousedown", { x: 10, y: 10, ctrlKey: true }));
+  canvas.$canvas.dispatchEvent(mouseEvent("mousemove", { x: 30, y: 30, ctrlKey: true }));
+  canvas.$canvas.dispatchEvent(mouseEvent("mousemove", { x: 40, y: 40, ctrlKey: true }));
   const folderLabel = document.createElement("span");
   folderLabel.className = "folder-label";
   folderLabel.dataset.path = folder;
@@ -282,6 +285,74 @@ describe("Controller playlist hover", () => {
     expect(h.canvas.hoveredPath).toBe("a.mp3");
     expect(h.canvas.hoveredPathDock).toBe(true);
     expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
+  });
+
+  it("continues a hovered playlist track in the inspector after clicking it", () => {
+    const h = makeHarness();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const body = url.includes("/api/tracks/describe")
+          ? { ok: true, results: [], coordinates: [] }
+          : url.includes("/api/tracks/similar")
+            ? { ok: true, results: [], ranking: [] }
+            : { ok: true };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () => Promise.resolve(body),
+        });
+      }),
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    h.model.hoverPreview = true;
+    h.model.selected.add("a.mp3");
+    h.model.selected.add("b.mp3");
+    h.model.emit("change");
+    const internals = h.ctrl as unknown as {
+      audio: {
+        state: {
+          path: string | null;
+          owner: string | null;
+          playing: boolean;
+        };
+      };
+    };
+    const rowB = document.querySelector<HTMLElement>(
+      '#playlist-list [data-playlist-path="b.mp3"]',
+    )!;
+    rowB.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(internals.audio.state).toMatchObject({
+      path: "b.mp3",
+      owner: "hover",
+      playing: true,
+    });
+    expect(h.model.previewTrackPath).toBe("b.mp3");
+
+    // Clicking the hovered row promotes it to playlist playback without a
+    // restart; the inspector opens it and mirrors the playing state.
+    rowB.click();
+    expect(internals.audio.state).toMatchObject({
+      path: "b.mp3",
+      owner: "playlist",
+      playing: true,
+    });
+    expect(h.inspector.startInspect).toHaveBeenLastCalledWith("b.mp3");
+    expect(h.model.previewTrackPath).toBe("b.mp3");
+    expect(h.model.previewPlaying).toBe(true);
+
+    // Leaving the playlist keeps it playing in the inspector.
+    const panel = document.getElementById("selection-playlist")!;
+    panel.dispatchEvent(new MouseEvent("mouseleave"));
+    expect(internals.audio.state).toMatchObject({
+      path: "b.mp3",
+      owner: "playlist",
+      playing: true,
+    });
+    expect(h.model.previewTrackPath).toBe("b.mp3");
+    expect(h.model.previewPlaying).toBe(true);
   });
 });
 
@@ -326,6 +397,126 @@ describe("Controller selection inspector", () => {
     h.model.emit("change");
     expect(h.inspector.clearInspect).toHaveBeenCalled();
   });
+
+  it("focuses and previews the most central track when a batch selection changes", () => {
+    const h = makeHarness();
+    h.model.hoverPreview = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const body = url.includes("/api/tracks/describe")
+          ? { ok: true, results: [], coordinates: [] }
+          : url.includes("/api/tracks/similar")
+            ? { ok: true, results: [], ranking: [] }
+            : { ok: true };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () => Promise.resolve(body),
+        });
+      }),
+    );
+    const internals = h.ctrl as unknown as {
+      audio: { playSelection(path: string): void };
+    };
+    const playSelection = vi
+      .spyOn(internals.audio, "playSelection")
+      .mockImplementation(() => {});
+    h.model.setAllTracks([
+      makeTrack({ path: "edge.mp3" }),
+      makeTrack({ path: "center.mp3" }),
+      makeTrack({ path: "mid.mp3" }),
+    ]);
+    h.model.embeddingPositions = new Map([
+      ["edge.mp3", { x: 0.9, y: 0.5 }],
+      ["mid.mp3", { x: 0.6, y: 0.5 }],
+      ["center.mp3", { x: 0.4, y: 0.5 }],
+    ]);
+
+    // An initial single selection makes edge primary automatically…
+    h.model.selected.add("edge.mp3");
+    h.model.emit("change");
+    expect(h.canvas.focusedPath).toBe("edge.mp3");
+    expect(h.inspector.startInspect).toHaveBeenLastCalledWith("edge.mp3");
+
+    // …then widening the selection moves focus/first preview to the most central track.
+    h.model.selected.add("center.mp3");
+    h.model.selected.add("mid.mp3");
+    h.model.emit("change");
+    expect(h.canvas.focusedPath).toBe("mid.mp3");
+    expect(h.inspector.startInspect).toHaveBeenLastCalledWith("mid.mp3");
+    expect(playSelection).toHaveBeenLastCalledWith("mid.mp3");
+  });
+
+  it("continues a clicked hovered selected track after the pointer leaves its dot", () => {
+    const h = makeHarness();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const body = url.includes("/api/tracks/describe")
+          ? { ok: true, results: [], coordinates: [] }
+          : url.includes("/api/tracks/similar")
+            ? { ok: true, results: [], ranking: [] }
+            : { ok: true };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () => Promise.resolve(body),
+        });
+      }),
+    );
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    h.model.hoverPreview = true;
+    h.model.selected.add("a.mp3");
+    h.model.selected.add("b.mp3");
+    h.model.emit("change");
+    const internals = h.ctrl as unknown as {
+      _handlePreview(): void;
+      _setPrimaryTrack(path: string): void;
+      audio: {
+        state: {
+          path: string | null;
+          owner: string | null;
+          playing: boolean;
+        };
+      };
+    };
+
+    // Hover B's dot: B auditions while A's selected preview is suspended.
+    h.canvas.hoveredIdx = 1;
+    internals._handlePreview();
+    expect(internals.audio.state).toMatchObject({
+      path: "b.mp3",
+      owner: "hover",
+      playing: true,
+    });
+    const playsBeforeFocus = play.mock.calls.length;
+
+    // Click B while its dot is hovered: it becomes the primary selected track
+    // and keeps playing without a restart.
+    internals._setPrimaryTrack("b.mp3");
+    expect(internals.audio.state).toMatchObject({
+      path: "b.mp3",
+      owner: "selection",
+      playing: true,
+    });
+    expect(play).toHaveBeenCalledTimes(playsBeforeFocus);
+
+    // Moving off B's dot must not stop or restart the persistent preview.
+    h.canvas.hoveredIdx = -1;
+    internals._handlePreview();
+    expect(internals.audio.state).toMatchObject({
+      path: "b.mp3",
+      owner: "selection",
+      playing: true,
+    });
+    expect(play).toHaveBeenCalledTimes(playsBeforeFocus);
+  });
 });
 
 describe("Controller selected-track preview", () => {
@@ -334,35 +525,39 @@ describe("Controller selected-track preview", () => {
     h.model.hoverPreview = true;
     const internals = h.ctrl as unknown as {
       _handlePreview(): void;
-      _startPreview(t: Track): void;
+      audio: {
+        preview(path: string): void;
+        playSelection(path: string): void;
+      };
     };
-    const start = vi
-      .spyOn(internals, "_startPreview")
+    const preview = vi.spyOn(internals.audio, "preview").mockImplementation(() => {});
+    const playSelection = vi
+      .spyOn(internals.audio, "playSelection")
       .mockImplementation(() => {});
     h.model.selected.add("a.mp3");
 
     internals._handlePreview();
-    expect(start).toHaveBeenLastCalledWith(h.model.trackByPath("a.mp3"));
+    expect(playSelection).toHaveBeenLastCalledWith("a.mp3");
 
     // Grazing another dot auditions it temporarily.
     h.canvas.hoveredIdx = 1;
     internals._handlePreview();
-    expect(start).toHaveBeenLastCalledWith(h.model.trackByPath("b.mp3"));
+    expect(preview).toHaveBeenLastCalledWith("b.mp3");
 
     // Clearing the hover resumes the selected track.
     h.canvas.hoveredIdx = -1;
     internals._handlePreview();
-    expect(start).toHaveBeenLastCalledWith(h.model.trackByPath("a.mp3"));
+    expect(playSelection).toHaveBeenLastCalledWith("a.mp3");
   });
 
   it("starts the selected track's preview when it is selected", () => {
     const h = makeHarness();
     h.model.hoverPreview = true;
     const internals = h.ctrl as unknown as {
-      _startPreview(t: Track): void;
+      audio: { playSelection(path: string): void };
     };
-    const start = vi
-      .spyOn(internals, "_startPreview")
+    const playSelection = vi
+      .spyOn(internals.audio, "playSelection")
       .mockImplementation(() => {});
     vi.stubGlobal(
       "fetch",
@@ -378,7 +573,7 @@ describe("Controller selected-track preview", () => {
 
     h.model.selected.add("a.mp3");
     h.model.emit("change");
-    expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
+    expect(playSelection).toHaveBeenCalledWith("a.mp3");
   });
 });
 
@@ -403,6 +598,20 @@ describe("Controller tag filter chips", () => {
 });
 
 describe("Controller inspector actions", () => {
+  it("routes the inspector steering callback to the coordinator", () => {
+    const h = makeHarness();
+    const internals = h.ctrl as unknown as {
+      inspect: {
+        steer(p: string, toward: string, away: string | null, alpha: number): Promise<void>;
+      };
+    };
+    const steer = vi.spyOn(internals.inspect, "steer").mockResolvedValue();
+    (h.inspector as unknown as {
+      onSteer: (p: string, toward: string, away: string | null, alpha: number) => void;
+    }).onSteer("a.mp3", "more guitary", null, 0.6);
+    expect(steer).toHaveBeenCalledWith("a.mp3", "more guitary", null, 0.6);
+  });
+
   it("routes the inspector Move-to-predicted action", () => {
     const h = makeHarness();
     const internals = h.ctrl as unknown as {

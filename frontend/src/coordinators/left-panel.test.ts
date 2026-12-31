@@ -87,6 +87,23 @@ describe("LeftPanelBinder", () => {
     expect(model.sidebarTab).toBe("clusters");
   });
 
+  it("restores the previous tab when Search is dismissed", () => {
+    const model = new Model();
+    const binder = new LeftPanelBinder({ model });
+    binder.bind();
+
+    binder.setTab("clusters");
+    binder.setTab("search");
+    binder.restorePreviousTab();
+    expect(model.sidebarTab).toBe("clusters");
+    expect(panel("clusters").hidden).toBe(false);
+
+    // Already away from Search: a stray restore is a no-op.
+    binder.setTab("folders");
+    binder.restorePreviousTab();
+    expect(model.sidebarTab).toBe("folders");
+  });
+
   it("ignores an unknown persisted tab", () => {
     localStorage.setItem(
       "trackspace",

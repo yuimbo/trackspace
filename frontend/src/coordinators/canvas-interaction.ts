@@ -113,6 +113,8 @@ interface MouseState {
   hitWasSelected: boolean;
   /** Did mousedown land inside the selection bounding box (but not on a dot)? */
   hitInSelectionBox: boolean;
+  /** What a pending dot/selection press becomes once past DRAG_THRESH. */
+  pendingDrag: "box" | "lasso" | "doc";
   snap: Map<string, DragSnap> | null;
   draggingOutside: boolean;
   highlightedFolder: HTMLElement | null;
@@ -144,6 +146,8 @@ export interface CanvasInteractionDeps {
   flushTagWrites(): void;
   /** Move the current selection into a folder (undoable command). */
   moveSelectionToFolder(dest: string): void;
+  /** Focus a track in the inspector without changing the selection. */
+  onPrimaryTrack(path: string): void;
   /** Folder-tree glow follows the hovered track/folder. */
   onHoverFolderChanged(): void;
   /** Start/stop the hover audio preview for the hovered track. */
@@ -219,6 +223,7 @@ export class CanvasInteractionController {
       hitIdx: -1,
       hitWasSelected: false,
       hitInSelectionBox: false,
+      pendingDrag: "box",
       snap: null,
       draggingOutside: false,
       highlightedFolder: null,
@@ -293,6 +298,11 @@ export class CanvasInteractionController {
     mouse.ly = sy;
     mouse.hitWasSelected = false;
     mouse.hitInSelectionBox = false;
+    mouse.pendingDrag = e.shiftKey
+      ? "lasso"
+      : e.ctrlKey || e.metaKey
+        ? "doc"
+        : "box";
 
     // In the 3-D view Alt or middle orbits the map; Alt+Shift keeps the 2-D pan
     // so the view can still be repositioned there. In 2-D nothing changes:
@@ -471,7 +481,8 @@ export class CanvasInteractionController {
     const additive = e.ctrlKey || e.metaKey || e.shiftKey;
 
     if (hit >= 0) {
-      // Clicked on a track dot.
+      // Clicked on a track dot. A plain drag boxes and Shift+drag lassos even from
+      // on/near a dot; only the legacy Mod+drag keeps the tag/folder drag path.
       const hitPath = tracks[hit].path;
       mouse.hitWasSelected = m.selected.has(hitPath);
       if (!mouse.hitWasSelected) {
@@ -481,7 +492,7 @@ export class CanvasInteractionController {
       // In embedding mode allow pending so a threshold drag can trigger folder-drop,
       // but skip the tag-position snap (embedding positions are used for ghosts instead).
       mouse.mode = "pending";
-      if (m.viewMode !== "embeddings") {
+      if (m.viewMode !== "embeddings" && mouse.pendingDrag === "doc") {
         this._fillDragSnapFromSelection();
       }
     } else if (
@@ -489,10 +500,11 @@ export class CanvasInteractionController {
       m.viewMode !== "embeddings" &&
       (axisWritable(m.axisX) || axisWritable(m.axisY))
     ) {
-      // Clicked inside the selection bounding box — same drag path as track drag.
+      // Clicked inside the selection bounding box — plain drag boxes, Shift lassos,
+      // Mod drags the selection.
       mouse.hitInSelectionBox = true;
       mouse.mode = "pending";
-      this._fillDragSnapFromSelection();
+      if (mouse.pendingDrag === "doc") this._fillDragSnapFromSelection();
     } else {
       // Clicked on empty background → box selection.
       mouse.mode = "boxsel";
@@ -828,15 +840,38 @@ export class CanvasInteractionController {
     }
 
     if (mouse.mode === "pending") {
-      if (
-        Math.hypot(sx - mouse.sx, sy - mouse.sy) > DRAG_THRESH &&
-        m.selected.size > 0 &&
-        !m.scope &&
-        (m.viewMode === "embeddings" ||
-          axisWritable(m.axisX) ||
-          axisWritable(m.axisY))
-      ) {
-        this._startDocDragFromSelection();
+      if (Math.hypot(sx - mouse.sx, sy - mouse.sy) > DRAG_THRESH) {
+        if (mouse.pendingDrag === "box") {
+          mouse.mode = "boxsel";
+          cv.boxSel = { x0: mouse.sx, y0: mouse.sy, x1: sx, y1: sy };
+          cv.intersectMode = false;
+          cv.scheduleDraw();
+          return;
+        }
+        if (mouse.pendingDrag === "lasso") {
+          // Undo the dot selection made on mousedown so the lasso alone decides
+          // membership (matters for a shift-union from an unselected nearby dot).
+          if (!mouse.hitWasSelected && mouse.hitIdx >= 0) {
+            m.selected.delete(m.tracks[mouse.hitIdx]?.path ?? "");
+          }
+          mouse.mode = "lasso";
+          cv.lassoPoints = [
+            [mouse.sx, mouse.sy],
+            [sx, sy],
+          ];
+          cv.intersectMode = e.ctrlKey || e.metaKey;
+          cv.scheduleDraw();
+          return;
+        }
+        if (
+          m.selected.size > 0 &&
+          !m.scope &&
+          (m.viewMode === "embeddings" ||
+            axisWritable(m.axisX) ||
+            axisWritable(m.axisY))
+        ) {
+          this._startDocDragFromSelection();
+        }
       }
       return;
     }
@@ -1044,8 +1079,13 @@ export class CanvasInteractionController {
           m.selected.delete(hitPath);
         }
         // If !hitWasSelected the track was already added in _onDown, keep it.
+      } else if (hitPath && mouse.hitWasSelected) {
+        // Plain click on a track already in the selection: keep the
+        // multi-selection intact and only focus this track in the inspector.
+        this.deps.onPrimaryTrack(hitPath);
       } else {
-        // Plain click: narrow down to just this track (or clear if none).
+        // Plain click on empty space or an unselected track: narrow down to
+        // just this track (or clear if none).
         m.selected.clear();
         if (hitPath) m.selected.add(hitPath);
       }
@@ -1068,6 +1108,7 @@ export class CanvasInteractionController {
    *  "change" so all views (including folder highlights) update together. */
   private _finalizeSelection(): void {
     this.mouse.mode = "idle";
+    this.mouse.pendingDrag = "box";
     this.mouse.snap = null;
     this._setCursor("");
     this.deps.model.emit("change");

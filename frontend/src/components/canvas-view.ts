@@ -33,11 +33,14 @@ import {
   clusterColor,
   dirColor,
   keyColor,
+  liftOklchLightness,
   parseColor,
   tempoColor,
 } from "../lib/colors";
 import { cssToken, tokenAlpha } from "../lib/tokens";
 import {
+  BPM_HI,
+  BPM_LO,
   CAMELOT_MAJOR_RADIUS,
   CAMELOT_MINOR_RADIUS,
   availableLenses,
@@ -51,7 +54,7 @@ import {
 } from "../lib/lenses";
 import { hotkeyLabel } from "../hotkeys";
 import { pipelineProgress, phaseLabel, type PipelineProgress } from "../lib/pipeline";
-import { GlowLayer, type GlowOccluder, type GlowPoint } from "../lib/glow-layer";
+import { GlowLayer, type GlowPoint } from "../lib/glow-layer";
 import {
   POINT_RADIUS,
   PointLayer,
@@ -258,11 +261,30 @@ const HOVER_GLOW_ALPHA = 0.64;
 const SELECTION_GLOW_R = DOT_R_SEL + 8;
 const SELECTION_GLOW_CORE = 0.38;
 const SELECTION_GLOW_ALPHA = 0.3;
+/**
+ * The focused (inspected) selected track gets a much stronger halo than the rest
+ * of the selection, and that halo pulses with the track's BPM while its audio
+ * preview is playing.
+ */
+const FOCUSED_GLOW_R = DOT_R_SEL + 22;
+const FOCUSED_GLOW_CORE = 0.32;
+const FOCUSED_GLOW_ALPHA = 0.72;
+const FOCUSED_PULSE_R = 18;
+const FOCUSED_PULSE_ALPHA = 0.28;
+const FOCUSED_DOT_R = DOT_R_SEL + 1;
+/** Gap outside a focused selected dot before its accent ring, in screen px. */
+const FOCUSED_RING_GAP = 4.5;
+/**
+ * Selected dots keep the track's own colour as their fill, lifted slightly in
+ * OKLCH lightness, and carry a selection-colour stroke instead of a solid fill.
+ */
+const SELECTION_FILL_LIFT = 0.12;
+const SELECTION_RING_WIDTH = 2;
 /** A glowing dot draws this much larger, in screen px (not perspective-scaled). */
 const GLOW_DOT_GROW = 1.5;
 /** Gap outside a hovered selected dot before its hover ring, in screen px. */
 const HOVER_SELECTED_RING_GAP = 3.5;
-/** The selection yellow: the crisp dot fill and a far selected dot's splat. */
+/** The selection yellow: crisp selected dot border, halo and focus glow. */
 const SELECTED_COLOR = cssToken("--canvas-selection");
 /**
  * A selection is the user's active working set, not depth context, so it takes
@@ -404,6 +426,16 @@ export function readGlassBlur(search: string): number {
   return Math.max(0, Math.min(MAX_GLASS_BLUR, v));
 }
 
+/**
+ * Beat pulse for a track's BPM at wall-clock *nowMs*: 1 on each beat, decaying
+ * smoothly to 0 at the half-beat. Pure, so it is unit-tested directly.
+ */
+export function bpmPulse(nowMs: number, bpm: number): number {
+  if (!Number.isFinite(bpm) || bpm <= 0) return 0;
+  const phase = (nowMs / 1000) * (bpm / 60) * 2 * Math.PI;
+  return 0.5 + 0.5 * Math.cos(phase);
+}
+
 export class CanvasView {
   model: Model;
   $canvas: HTMLCanvasElement;
@@ -443,6 +475,18 @@ export class CanvasView {
   hoverTarget: HoverTarget | null = null;
   /** Hovered track: bloom every dot sharing its value on the selection cursor. */
   hoveredBloomTrack: Track | null = null;
+  /**
+   * The explicitly focused/inspected selected track (owned by Controller). It
+   * keeps its stronger halo and accent ring apart from the rest of the selection.
+   */
+  focusedPath: string | null = null;
+  /** True while the focused track's BPM pulse is animating (drives the rAF loop). */
+  private _focusedPulsing = false;
+  /**
+   * Live playback position in seconds, wired by Controller to the shared audio
+   * context. The pulse is evaluated against the music's clock, not wall time.
+   */
+  previewClock: (() => number) | null = null;
   /** Fires when the map's hover highlight state changes (connected row lists). */
   onHoverHighlightChange: (() => void) | null = null;
   /** Last hover state broadcast to connected lists, to dedupe draw frames. */
@@ -585,8 +629,6 @@ export class CanvasView {
     depth: number;
     scale: number;
   }[] = [];
-  /** Reused occluder list for the 3-D glow pass (see `_glowOccluders`). */
-  private _occluders: GlowOccluder[] = [];
   /** Cached map background colour for the sphere-scope glass tint. */
   private _mapBg: string | null = null;
   /** Screen grid over the visible dots, for the blob-aware hit fallback. */
@@ -1041,12 +1083,6 @@ export class CanvasView {
     this._beginDrawFrame();
     try {
     this._clampVP();
-    // In 3-D the glow is blitted into the scatter canvas (see the draw order
-    // below); hide its own stacked canvas so it is not composited a second time.
-    const glowVisibility = this.model.shows3d ? "hidden" : "";
-    if (this.glow.canvas.style.visibility !== glowVisibility) {
-      this.glow.canvas.style.visibility = glowVisibility;
-    }
     const m = this.model;
     const tracks = m.tracks;
     const w = this._frameW,
@@ -1079,6 +1115,7 @@ export class CanvasView {
       this._frameAnchor = null;
       this.points.render([]);
       this.glow.render([]);
+      this._focusedPulsing = false;
       this._syncHoverHighlight();
       return;
     }
@@ -1086,17 +1123,14 @@ export class CanvasView {
     this._drawLensGuide();
     this._drawDragGhosts();
     this._drawScatter(tracks);
+    // Glow is light behind the dots: blit it into the scatter canvas before any
+    // dot is drawn, so dots (crisp and background) always stay on top.
+    if (this._renderGlow(tracks)) this._blitGlow();
     if (this.model.shows3d) {
-      // The 3-D glow is composed into the scatter canvas between the dots and
-      // the crisp dots: it renders first, occluded by the points' depth field,
-      // then is blitted over the dots so a halo shows over deeper dots yet
-      // stays under its own and anything nearer (the crisp dots).
       this._renderDiscs(true);
-      if (this._renderGlow(tracks)) this._blitGlow();
       this._drawCrispDots(tracks);
     } else {
       this._renderPoints(tracks);
-      this._renderGlow(tracks);
     }
     this._drawTransformBox();
     this._drawBoxSel();
@@ -1108,6 +1142,7 @@ export class CanvasView {
     this._drawModeBadge(w, h, this._topTabsBottom + 8);
     this._updateTooltip(tracks);
     this._syncHoverHighlight();
+    if (this._focusedPulsing) this.scheduleDraw();
     } finally {
       this._endDrawFrame();
     }
@@ -1297,7 +1332,6 @@ export class CanvasView {
       return {
         x: p.x,
         y: p.y,
-        depth: p.depth,
         radius: FIELD_GLOW_R * (0.55 + 0.45 * w),
         core: 0,
         color: FIELD_GLOW_RGB,
@@ -1319,11 +1353,16 @@ export class CanvasView {
       fade: number,
     ): void => {
       const track = tracks[pos.idx];
-      if (!track || !selected.has(track.path)) return;
+      if (
+        !track ||
+        !selected.has(track.path) ||
+        track.path === this.focusedPath
+      ) {
+        return;
+      }
       points.push({
         x: pos.sx,
         y: pos.sy,
-        depth: pos.depth,
         radius: SELECTION_GLOW_R,
         core: SELECTION_GLOW_CORE,
         color: rgb,
@@ -1333,6 +1372,71 @@ export class CanvasView {
     for (const pos of this.positions) halo(pos, 1);
     for (const pos of this._backgroundDots)
       halo(pos, 1 - FOG_FADE * pos.fog);
+    return points;
+  }
+
+  /** BPM from the track's raw chip, falling back to its cached tempo feature. */
+  private _trackBpm(track: Track): number | null {
+    if (typeof track.bpm === "number" && Number.isFinite(track.bpm) && track.bpm > 0) {
+      return track.bpm;
+    }
+    const tempo = track.audio_features?.tempo;
+    if (typeof tempo === "number" && Number.isFinite(tempo)) {
+      return Math.max(1, BPM_LO + tempo * (BPM_HI - BPM_LO));
+    }
+    return null;
+  }
+
+  /**
+   * The focused track's stronger halo, pulsing at its BPM while its audio
+   * preview is playing. Reduced motion keeps a brighter static halo instead.
+   */
+  collectFocusedGlowPoints(tracks: Track[]): GlowPoint[] {
+    this._focusedPulsing = false;
+    const path = this.focusedPath;
+    if (!path) return [];
+    const m = this.model;
+    if (!m.selected.has(path)) return [];
+    const track = m.trackByPath(path);
+    if (!track) return [];
+    const rgb = parseColor(SELECTED_COLOR);
+    let radius = FOCUSED_GLOW_R;
+    let alpha = FOCUSED_GLOW_ALPHA;
+    if (m.previewTrackPath === path && m.previewPlaying) {
+      const bpm = this._trackBpm(track);
+      if (bpm != null) {
+        if (reducedMotionPreferred()) {
+          radius += FOCUSED_PULSE_R * 0.5;
+          alpha += FOCUSED_PULSE_ALPHA * 0.5;
+        } else {
+          const seconds = this.previewClock?.() ?? m.previewTime;
+          const beat = bpmPulse(seconds * 1000, bpm);
+          radius += FOCUSED_PULSE_R * beat;
+          alpha += FOCUSED_PULSE_ALPHA * beat;
+          this._focusedPulsing = true;
+        }
+      }
+    }
+    const points: GlowPoint[] = [];
+    const halo = (
+      pos: { idx: number; sx: number; sy: number; depth: number },
+      fade: number,
+    ): void => {
+      const candidate = tracks[pos.idx];
+      if (!candidate || candidate.path !== path) return;
+      points.push({
+        x: pos.sx,
+        y: pos.sy,
+        radius,
+        core: FOCUSED_GLOW_CORE,
+        color: rgb,
+        alpha: Math.min(1, alpha * fade),
+      });
+    };
+    for (const pos of this.positions) halo(pos, 1);
+    for (const pos of this._backgroundDots)
+      halo(pos, 1 - FOG_FADE * pos.fog);
+    if (!points.length) this._focusedPulsing = false;
     return points;
   }
 
@@ -1355,7 +1459,6 @@ export class CanvasView {
       points.push({
         x: pos.sx,
         y: pos.sy,
-        depth: pos.depth,
         radius: HOVER_GLOW_R,
         core: HOVER_GLOW_CORE,
         color: parseColor(this._hoverGlowColor(track)),
@@ -1368,52 +1471,18 @@ export class CanvasView {
     return points;
   }
 
-  /** Splat every glow for this frame in one additive overlay pass. In 3-D the
-   * dots (and crisp dots) in front of a halo are passed as occluders, so the
-   * glow composits behind its own dot yet above deeper ones. Returns whether
-   * the glow layer has anything to blit. */
+  /** Splat every glow for this frame in one pass. Returns whether the glow
+   * layer has anything to blit into the scatter canvas. */
   private _renderGlow(tracks: Track[]): boolean {
     const points = [
       ...this.collectSelectionGlowPoints(tracks),
+      ...this.collectFocusedGlowPoints(tracks),
       ...this.collectSearchGlowPoints(),
       ...this.collectHoverGlowPoints(tracks),
     ];
-    if (this.model.shows3d) {
-      // Building the occluder list is proportional to every rendered splat;
-      // skip both it and the full-canvas blit when there is no glow to draw.
-      if (!points.length) return false;
-      this.glow.render(points, this._glowOccluders());
-      return true;
-    }
+    if (!points.length) return false;
     this.glow.render(points);
-    return false;
-  }
-
-  /**
-   * The 3-D glow's occluders: every point the layer draws (the outer map plus
-   * the sphere scope's member points) plus the crisp hover/selected dots, each
-   * with the depth a halo must sit behind. Point radii are already
-   * perspective-scaled, so the occlusion footprint matches the dot on screen;
-   * crisp dots get a perspective-scaled `DOT_R_SEL` disc.
-   */
-  private _glowOccluders(): GlowOccluder[] {
-    const occ = this._occluders;
-    occ.length = 0;
-    for (const p of this._pointSpecs) {
-      occ.push({ x: p.x, y: p.y, radius: p.radius, depth: p.depth ?? 0.5 });
-    }
-    for (const p of this._scopeSpecs) {
-      occ.push({ x: p.x, y: p.y, radius: p.radius, depth: p.depth ?? 0.5 });
-    }
-    for (const c of this._crispDots) {
-      occ.push({
-        x: c.sx,
-        y: c.sy,
-        radius: DOT_R_SEL * c.scale,
-        depth: c.depth,
-      });
-    }
-    return occ;
+    return true;
   }
 
   /* ── Scatter plot (filter-aware) ────────────────────────── */
@@ -1737,10 +1806,10 @@ export class CanvasView {
     const faded =
       this.searchResults !== null && !this.searchResults.has(track.path);
     // A selected dot that is not drawn crisp (it is ghosted, i.e. pushed out of a
-    // sphere scope) still reads as selected: it keeps the selection yellow
-    // instead of the track's own colour.
+    // sphere scope) still reads as selected: it keeps the lifted track colour
+    // rather than a solid selection fill.
     const colour = this.model.selected.has(track.path)
-      ? SELECTED_COLOR
+      ? this._selectionFill(track)
       : this.trackColor(track);
     const shows3d = this.model.shows3d;
     const external = !this.model.evalMode && this.model.isExternalTrack(track);
@@ -2015,7 +2084,7 @@ export class CanvasView {
     this._drawCrispDots(tracks);
   }
 
-  /** Blit the (hidden) glow canvas over the points — the 3-D composition step. */
+  /** Blit the glow canvas into the scatter canvas (before the dots). */
   private _blitGlow(): void {
     const w = this._frameW || this.$canvas.clientWidth;
     const h = this._frameH || this.$canvas.clientHeight;
@@ -2275,6 +2344,7 @@ export class CanvasView {
     fade = 1,
   ): void {
     const sel = this.model.selected.has(track.path);
+    const focused = sel && this.focusedPath === track.path;
     const hov =
       this.hoveredIdx === idx ||
       this.hoveredPath === track.path ||
@@ -2282,15 +2352,16 @@ export class CanvasView {
         this.hoverTarget.path === track.path);
     // Glow mode: a NON-selected dot carrying a halo — the hovered dot, or a bloom
     // family member drawn crisp. It grows in *screen* px so the small halo and the
-    // dot stay one unit at any perspective scale. Selection keeps its own look
-    // (yellow fill, white ring, no growth), with a separate hover ring so a
-    // hovered selected dot is still legible.
+    // dot stay one unit at any perspective scale. Selection keeps the track's own
+    // (slightly lifted) colour with a selection-colour stroke and no growth, with
+    // a separate hover ring so a hovered selected dot is still legible.
     const glowing = !sel && (hov || this._inHoverGlow(track));
-    const r = (sel ? DOT_R_SEL : DOT_R) * scale + (glowing ? GLOW_DOT_GROW : 0);
+    const baseR = sel ? (focused ? FOCUSED_DOT_R : DOT_R_SEL) : DOT_R;
+    const r = baseR * scale + (glowing ? GLOW_DOT_GROW : 0);
     const ctx = this.ctx;
 
     let color: string;
-    if (sel) color = SELECTED_COLOR;
+    if (sel) color = this._selectionFill(track);
     else color = this.trackColor(track);
 
     // External-root tracks (shown via the sidebar toggle) read as secondary —
@@ -2317,9 +2388,19 @@ export class CanvasView {
 
     ctx.globalAlpha = 1;
 
-    // A selected dot's fill/white ring don't change on hover, so give it a
-    // separate outer target-glow ring — the same cue hover targets use.
-    if (sel && hov) {
+    // The focused track carries a persistent accent ring on top of its stronger
+    // glow, so it reads apart from the rest of the selected set.
+    if (focused) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, r + FOCUSED_RING_GAP, 0, Math.PI * 2);
+      ctx.strokeStyle = TARGET_GLOW_COLOR;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // A selected dot's fill/border don't change on hover, so give it a separate
+    // outer target-glow ring — the same cue hover targets use.
+    if (sel && hov && !focused) {
       ctx.beginPath();
       ctx.arc(sx, sy, r + HOVER_SELECTED_RING_GAP, 0, Math.PI * 2);
       ctx.strokeStyle = TARGET_GLOW_COLOR;
@@ -2327,15 +2408,23 @@ export class CanvasView {
       ctx.stroke();
     }
 
-    // Selected dots keep the white outline they always had, so a track stays
-    // legible against a merged blob. A glowing (non-selected) dot rings itself in
-    // a milder version of its own colour — half-way to black — so the halo reads
+    // Selected dots carry a selection-colour border around their lifted track
+    // fill, so the colour stays visible while the dot still reads as selected
+    // against a merged blob. A glowing (non-selected) dot rings itself in a
+    // milder version of its own colour — half-way to black — so the halo reads
     // as part of the dot without a bright badge over it.
-    if (glowing || sel) {
-      ctx.strokeStyle = glowing ? this._glowRingColor(track) : tokenAlpha("--canvas-dot-ring", 0.67);
-      ctx.lineWidth = 1.5;
+    if (sel || glowing) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.strokeStyle = sel ? SELECTED_COLOR : this._glowRingColor(track);
+      ctx.lineWidth = sel ? SELECTION_RING_WIDTH : 1.5;
       ctx.stroke();
     }
+  }
+
+  /** A selected dot's fill: the track's colour with a slight OKLCH lift. */
+  private _selectionFill(track: Track): string {
+    return liftOklchLightness(this.trackColor(track), SELECTION_FILL_LIFT);
   }
 
   /** A glowing dot's ring: its own colour mixed 50 % toward black. */

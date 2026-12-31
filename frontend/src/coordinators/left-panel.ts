@@ -12,6 +12,8 @@ export interface LeftPanelDeps {
 
 export class LeftPanelBinder {
   private tabs: PanelTabsBinder;
+  /** Last non-search tab, restored when Search is dismissed while empty. */
+  private previousTab: SidebarTab | null = null;
 
   constructor(private deps: LeftPanelDeps) {
     this.tabs = new PanelTabsBinder({
@@ -20,7 +22,12 @@ export class LeftPanelBinder {
       panelAttr: "data-sidebar-panel",
       get: () => deps.model.sidebarTab,
       set: (tab) => {
-        deps.model.sidebarTab = tab as SidebarTab;
+        const next = tab as SidebarTab;
+        const current = deps.model.sidebarTab;
+        if (next === "search" && current !== "search") {
+          this.previousTab = current;
+        }
+        deps.model.sidebarTab = next;
         deps.model.saveLS();
       },
     });
@@ -34,6 +41,12 @@ export class LeftPanelBinder {
   /** Activate one tab and persist it on the model. */
   setTab(tab: SidebarTab): void {
     this.tabs.setTab(tab);
+  }
+
+  /** Return from Search to the tab it was opened from (Search is a transient view). */
+  restorePreviousTab(): void {
+    if (this.deps.model.sidebarTab !== "search") return;
+    this.tabs.setTab(this.previousTab ?? "folders");
   }
 
   /** Mirror `model.sidebarTab` onto the buttons and the tagged sections. */

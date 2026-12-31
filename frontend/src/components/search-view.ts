@@ -5,6 +5,9 @@
 // metadata text matches are computed locally and merged with server-side AllMusicCaps
 // semantic similarity.
 //
+// The result list is virtualised: only the rows inside the scroll viewport are in
+// the DOM, and nearing the end asks the coordinator to load the next page.
+//
 // Views never mutate the model directly — the controller implements
 // `onSearch` / `onFocusResult` / `onHoverTrack` / `onHoverEnd`.
 
@@ -14,6 +17,14 @@ import { findMatchSpans, type MetadataField } from "../lib/track-search";
 
 /** Live-search delay: a burst of keystrokes collapses into one query. */
 export const SEARCH_DEBOUNCE_MS = 300;
+/** Fixed virtual-list row height, in CSS pixels (matches `.search-result-row`). */
+export const SEARCH_ROW_HEIGHT = 44;
+/** Extra rows rendered above and below the viewport. */
+const VIRTUAL_OVERSCAN = 6;
+/** Rows from the end of the loaded list that trigger the next page request. */
+const LOAD_MORE_AHEAD = 12;
+/** Fallback viewport height in rows when the panel is hidden/unmeasured. */
+const FALLBACK_VIEWPORT_ROWS = 24;
 
 export interface SearchResult {
   path: string;
@@ -30,8 +41,8 @@ export interface SearchResult {
 }
 
 export interface SearchMeta {
-  searched: number;
-  totalTracks: number;
+  /** Total number of ranked results across all pages. */
+  total: number;
   /** Warning shown above the rows (e.g. semantic ranking unavailable). */
   note?: string | null;
 }
@@ -41,13 +52,21 @@ export class SearchView {
   $el: HTMLElement;
   private $input: HTMLInputElement;
   private $results: HTMLElement;
+  private $summary: HTMLElement;
+  private $head: HTMLElement;
   /** A query is in flight; kept across renderResults so the busy row survives. */
   private _busy = false;
   /** True while the query box has keyboard focus (not a modal-open state). */
   private _open = false;
-  /** Keyboard-active result rows, in rendered order. */
-  private _rows: HTMLElement[] = [];
+  /** Logical result index of the keyboard-active row (-1 = none). */
   private _activeIdx = -1;
+  /** All loaded result rows, in ranked order. */
+  private _results: SearchResult[] = [];
+  private _query = "";
+  private _$virtual: HTMLElement | null = null;
+  private _rowByIndex = new Map<number, HTMLElement>();
+  private _rangeStart = -1;
+  private _rangeEnd = -1;
 
   onSearch: ((query: string) => void) | null = null;
   onFocusResult: ((path: string) => void) | null = null;
@@ -57,6 +76,10 @@ export class SearchView {
   onActiveChange: ((active: boolean) => void) | null = null;
   /** Enter or a result click committed: release focus back to the map. */
   onCommit: (() => void) | null = null;
+  /** Esc or blur left the box empty: the Search tab can return to its origin. */
+  onEmptyDismiss: (() => void) | null = null;
+  /** Scrolled near the end of the loaded results: fetch the next page. */
+  onLoadMore: (() => void) | null = null;
 
   /** Pending live-search timer, so a keystroke burst collapses into one query. */
   private _searchDebounced = debounce(
@@ -70,6 +93,25 @@ export class SearchView {
     this.$input = section.querySelector("#search-input") as HTMLInputElement;
     this.$results = section.querySelector("#search-results") as HTMLElement;
 
+    this.$summary = document.createElement("div");
+    this.$summary.className = "search-summary";
+    this.$summary.hidden = true;
+    this.$head = document.createElement("div");
+    this.$head.className = "search-results-head";
+    this.$head.hidden = true;
+    const headScore = document.createElement("span");
+    headScore.className = "col-score";
+    headScore.textContent = "score";
+    const headTrack = document.createElement("span");
+    headTrack.className = "col-track";
+    headTrack.textContent = "track";
+    const headSource = document.createElement("span");
+    headSource.className = "col-source";
+    headSource.textContent = "source";
+    this.$head.append(headScore, headTrack, headSource);
+    section.insertBefore(this.$summary, this.$results);
+    section.insertBefore(this.$head, this.$results);
+
     this.$input.setAttribute("role", "combobox");
     this.$input.setAttribute("aria-autocomplete", "list");
     this.$input.setAttribute("aria-controls", this.$results.id || "search-results");
@@ -78,7 +120,10 @@ export class SearchView {
     this.$input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        const active = this._activeIdx >= 0 ? this._rows[this._activeIdx] : null;
+        const active =
+          this._activeIdx >= 0
+            ? this._rowByIndex.get(this._activeIdx) ?? null
+            : null;
         if (active) {
           this._activateResult(active);
           return;
@@ -88,10 +133,10 @@ export class SearchView {
         // Enter commits: release focus to the map, the search stays live as a chip.
         this.onCommit?.();
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        if (!this._rows.length) return;
+        const n = this._results.length;
+        if (!n) return;
         e.preventDefault();
         const dir = e.key === "ArrowDown" ? 1 : -1;
-        const n = this._rows.length;
         this._setActive(
           this._activeIdx < 0
             ? dir === 1 ? 0 : n - 1
@@ -117,7 +162,16 @@ export class SearchView {
     });
     this.$input.addEventListener("blur", () => {
       this._open = false;
+      if (!this.$input.value.trim()) this.onEmptyDismiss?.();
     });
+    this.$results.addEventListener("scroll", () => {
+      if (!this._results.length) return;
+      this._renderWindow();
+      this._maybeLoadMore();
+    });
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => this._renderWindow()).observe(this.$results);
+    }
   }
 
   /** Focus the sidebar query box (``/`` or ``⌘/Ctrl+F``). */
@@ -126,6 +180,7 @@ export class SearchView {
     this.$input.focus();
     this.$input.select();
     this.onActiveChange?.(true);
+    this._renderWindow();
   }
 
   /** Release focus to the map, leaving the live search active in the sidebar. */
@@ -151,7 +206,10 @@ export class SearchView {
     this.$input.value = "";
     this.onSearch?.("");
     this.onActiveChange?.(false);
+    const focused = document.activeElement === this.$input;
     this.close();
+    // Blur handles the focused case; only fire directly when the box wasn't focused.
+    if (!focused) this.onEmptyDismiss?.();
   }
 
   /**
@@ -195,16 +253,32 @@ export class SearchView {
   clear(): void {
     this.$input.value = "";
     this.$results.innerHTML = "";
-    this._rows = [];
+    this._results = [];
+    this._query = "";
     this._setActive(-1);
+    this._$virtual = null;
+    this._rowByIndex.clear();
+    this._rangeStart = -1;
+    this._rangeEnd = -1;
+    this.$summary.hidden = true;
+    this.$summary.textContent = "";
+    this.$head.hidden = true;
     // Keep the in-flight indicator visible if a newer query is still running.
     this._syncBusyRow();
   }
 
   showError(message: string): void {
     this.$results.innerHTML = "";
-    this._rows = [];
+    this._results = [];
+    this._query = "";
     this._setActive(-1);
+    this._$virtual = null;
+    this._rowByIndex.clear();
+    this._rangeStart = -1;
+    this._rangeEnd = -1;
+    this.$summary.hidden = true;
+    this.$summary.textContent = "";
+    this.$head.hidden = true;
     const err = document.createElement("div");
     err.className = "search-error";
     err.textContent = message;
@@ -213,21 +287,33 @@ export class SearchView {
   }
 
   private _setActive(idx: number): void {
-    const prev = this._rows[this._activeIdx];
+    const prev = this._rowByIndex.get(this._activeIdx);
     if (prev) {
       prev.classList.remove("active");
       prev.setAttribute("aria-selected", "false");
     }
-    this._activeIdx = idx;
-    const row = this._rows[idx];
-    if (row) {
-      row.classList.add("active");
-      row.setAttribute("aria-selected", "true");
-      this.$input.setAttribute("aria-activedescendant", row.id);
-      row.scrollIntoView?.({ block: "nearest" });
-    } else {
-      this.$input.removeAttribute("aria-activedescendant");
+    const n = this._results.length;
+    this._activeIdx = idx >= 0 && idx < n ? idx : -1;
+    if (this._activeIdx >= 0) {
+      const vh =
+        this.$results.clientHeight || SEARCH_ROW_HEIGHT * FALLBACK_VIEWPORT_ROWS;
+      const top = this._activeIdx * SEARCH_ROW_HEIGHT;
+      const bottom = top + SEARCH_ROW_HEIGHT;
+      if (top < this.$results.scrollTop) {
+        this.$results.scrollTop = top;
+      } else if (bottom > this.$results.scrollTop + vh) {
+        this.$results.scrollTop = bottom - vh;
+      }
+      this._renderWindow();
+      const row = this._rowByIndex.get(this._activeIdx);
+      if (row) {
+        row.classList.add("active");
+        row.setAttribute("aria-selected", "true");
+        this.$input.setAttribute("aria-activedescendant", row.id);
+        return;
+      }
     }
+    this.$input.removeAttribute("aria-activedescendant");
   }
 
   /** Focus a result row: select+fit it and commit (close) the popup. */
@@ -261,115 +347,183 @@ export class SearchView {
     if (pos < text.length) parent.appendChild(document.createTextNode(text.slice(pos)));
   }
 
-  renderResults(results: SearchResult[], meta: SearchMeta): void {
+  renderResults(
+    results: SearchResult[],
+    meta: SearchMeta,
+    append = false,
+  ): void {
     // Rebuilding the rows drops the hovered row without firing mouseleave, so
     // clear the canvas hover/preview here instead of letting it linger.
     this.onHoverEnd?.();
-    this.$results.innerHTML = "";
-    this._rows = [];
-    this._activeIdx = -1;
-    this.$input.removeAttribute("aria-activedescendant");
-    // Re-add the busy row first; a render while a newer query is in flight
-    // must not wipe the only "Searching…" feedback.
-    this._syncBusyRow();
+    this._results = results;
+    this._query = this.$input.value.trim();
+    if (!append) {
+      this._setActive(-1);
+      this._activeIdx = -1;
+      this.$results.scrollTop = 0;
+      this._rangeStart = -1;
+      this._rangeEnd = -1;
+    }
 
     if (!results.length) {
+      this.$results.innerHTML = "";
+      this._$virtual = null;
+      this._rowByIndex.clear();
+      this._rangeStart = -1;
+      this._rangeEnd = -1;
+      this.$summary.hidden = true;
+      this.$summary.textContent = "";
+      this.$head.hidden = true;
       const empty = document.createElement("div");
       empty.className = "search-empty";
       empty.textContent = meta.note || "No matches.";
       this.$results.appendChild(empty);
+      this._syncBusyRow();
       return;
     }
 
-    const summary = document.createElement("div");
-    summary.className = "search-summary";
-    summary.textContent =
-      `${results.length} result${results.length === 1 ? "" : "s"}` +
-      (meta.totalTracks > 0 ? ` · ${meta.totalTracks} tracks` : "") +
-      (meta.searched > 0 ? ` · ${meta.searched} AllMusicCaps-indexed` : "") +
-      (meta.note ? ` · ${meta.note}` : "");
-    this.$results.appendChild(summary);
+    this.$summary.hidden = false;
+    this.$summary.textContent = `${meta.total} result${meta.total === 1 ? "" : "s"}`;
+    this.$head.hidden = false;
+    this._rangeStart = -1;
+    this._rangeEnd = -1;
+    this.$results.querySelector(".search-empty")?.remove();
+    this.$results.querySelector(".search-error")?.remove();
 
-    const head = document.createElement("div");
-    head.className = "search-results-head";
-    const headScore = document.createElement("span");
-    headScore.className = "col-score";
-    headScore.textContent = "score";
-    const headTrack = document.createElement("span");
-    headTrack.className = "col-track";
-    headTrack.textContent = "track";
-    const headSource = document.createElement("span");
-    headSource.className = "col-source";
-    headSource.textContent = "source";
-    head.append(headScore, headTrack, headSource);
-    this.$results.appendChild(head);
+    if (!this._$virtual || !this._$virtual.isConnected) {
+      const list = document.createElement("div");
+      list.className = "search-virtual-list";
+      this.$results.appendChild(list);
+      this._$virtual = list;
+    }
+    this._$virtual.style.height = `${results.length * SEARCH_ROW_HEIGHT}px`;
+    this._renderWindow();
+    this._syncBusyRow();
+    this._maybeLoadMore();
+  }
 
-    const query = this.$input.value.trim();
-    const top = Math.max(...results.map((r) => r.score), 1e-6);
+  /** Render only the rows intersecting the scroll viewport. */
+  private _renderWindow(): void {
+    const list = this._$virtual;
+    if (!list) return;
+    const n = this._results.length;
+    if (!n) return;
+    const scrollTop = this.$results.scrollTop || 0;
+    const viewport =
+      this.$results.clientHeight || SEARCH_ROW_HEIGHT * FALLBACK_VIEWPORT_ROWS;
+    const first = Math.max(
+      0,
+      Math.floor(scrollTop / SEARCH_ROW_HEIGHT) - VIRTUAL_OVERSCAN,
+    );
+    const last = Math.min(
+      n,
+      Math.ceil((scrollTop + viewport) / SEARCH_ROW_HEIGHT) + VIRTUAL_OVERSCAN,
+    );
+    if (
+      first === this._rangeStart &&
+      last === this._rangeEnd &&
+      list.childElementCount > 0
+    ) {
+      return;
+    }
+    this._rangeStart = first;
+    this._rangeEnd = last;
+    list.innerHTML = "";
+    this._rowByIndex.clear();
+    const top = Math.max(...this._results.map((r) => r.score), 1e-6);
+    for (let i = first; i < last; i++) {
+      const row = this._createRow(this._results[i], i, this._query, top);
+      row.style.position = "absolute";
+      row.style.left = "0";
+      row.style.right = "0";
+      row.style.top = `${i * SEARCH_ROW_HEIGHT}px`;
+      row.style.height = `${SEARCH_ROW_HEIGHT}px`;
+      list.appendChild(row);
+      this._rowByIndex.set(i, row);
+    }
+    const active = this._rowByIndex.get(this._activeIdx);
+    if (active) {
+      active.classList.add("active");
+      active.setAttribute("aria-selected", "true");
+      this.$input.setAttribute("aria-activedescendant", active.id);
+    }
+  }
 
-    results.forEach((r, i) => {
-      const t = this.model.trackByPath(r.path);
-      const row = document.createElement("div");
-      row.className = "search-result-row";
-      row.id = `search-result-${i}`;
-      row.dataset.path = r.path;
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", "false");
-      const source = r.source ?? "semantic";
+  /** Build one result row element from *r* at logical index *i*. */
+  private _createRow(
+    r: SearchResult,
+    i: number,
+    query: string,
+    top: number,
+  ): HTMLElement {
+    const t = this.model.trackByPath(r.path);
+    const row = document.createElement("div");
+    row.className = "search-result-row";
+    row.id = `search-result-${i}`;
+    row.dataset.path = r.path;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", "false");
+    const source = r.source ?? "semantic";
 
-      const bar = document.createElement("div");
-      bar.className = "search-score-bar";
-      const fill = document.createElement("div");
-      fill.className = "search-score-fill";
-      fill.style.width = `${Math.max(2, Math.round((r.score / top) * 100))}%`;
-      bar.appendChild(fill);
-      row.appendChild(bar);
+    const bar = document.createElement("div");
+    bar.className = "search-score-bar";
+    const fill = document.createElement("div");
+    fill.className = "search-score-fill";
+    fill.style.width = `${Math.max(2, Math.round((r.score / top) * 100))}%`;
+    bar.appendChild(fill);
+    row.appendChild(bar);
 
-      const label = document.createElement("div");
-      label.className = "search-result-label";
-      const primaryText = (t?.title || t?.filename) ?? r.path;
-      const primaryField = t?.title ? "title" : "filename";
-      const primary = document.createElement("span");
-      primary.className = "search-result-primary";
-      this._appendHighlighted(primary, primaryText, query);
-      label.appendChild(primary);
-      if (t?.artist) {
-        const secondary = document.createElement("span");
-        secondary.className = "search-result-secondary";
-        this._appendHighlighted(secondary, t.artist, query);
-        label.appendChild(secondary);
-      }
-      if (
-        r.match &&
-        r.match.field !== primaryField &&
-        r.match.field !== "artist"
-      ) {
-        const context = document.createElement("span");
-        context.className = "search-result-context";
-        const field = document.createElement("span");
-        field.className = "search-result-context-field";
-        field.textContent = `${r.match.field}: `;
-        context.appendChild(field);
-        this._appendHighlighted(context, r.match.value, query);
-        label.appendChild(context);
-      }
-      row.appendChild(label);
+    const label = document.createElement("div");
+    label.className = "search-result-label";
+    const primaryText = (t?.title || t?.filename) ?? r.path;
+    const primaryField = t?.title ? "title" : "filename";
+    const primary = document.createElement("span");
+    primary.className = "search-result-primary";
+    this._appendHighlighted(primary, primaryText, query);
+    label.appendChild(primary);
+    if (t?.artist) {
+      const secondary = document.createElement("span");
+      secondary.className = "search-result-secondary";
+      this._appendHighlighted(secondary, t.artist, query);
+      label.appendChild(secondary);
+    }
+    if (
+      r.match &&
+      r.match.field !== primaryField &&
+      r.match.field !== "artist"
+    ) {
+      const context = document.createElement("span");
+      context.className = "search-result-context";
+      const field = document.createElement("span");
+      field.className = "search-result-context-field";
+      field.textContent = `${r.match.field}: `;
+      context.appendChild(field);
+      this._appendHighlighted(context, r.match.value, query);
+      label.appendChild(context);
+    }
+    row.appendChild(label);
 
-      const sourceEl = document.createElement("span");
-      sourceEl.className = `search-result-source source-${source}`;
-      sourceEl.textContent =
-        source === "both" ? "both" : source === "text" ? "text" : "similar";
-      row.appendChild(sourceEl);
+    const sourceEl = document.createElement("span");
+    sourceEl.className = `search-result-source source-${source}`;
+    sourceEl.textContent =
+      source === "both" ? "both" : source === "text" ? "text" : "similar";
+    row.appendChild(sourceEl);
 
-      row.addEventListener("mouseenter", () => this.onHoverTrack?.(r.path));
-      row.addEventListener("mouseleave", () => this.onHoverEnd?.());
-      row.addEventListener("click", () => {
-        this.onFocusResult?.(r.path);
-        // A result click commits: close the popup, keep the search as a chip.
-        this.onCommit?.();
-      });
-      this._rows.push(row);
-      this.$results.appendChild(row);
+    row.addEventListener("mouseenter", () => this.onHoverTrack?.(r.path));
+    row.addEventListener("mouseleave", () => this.onHoverEnd?.());
+    row.addEventListener("click", () => {
+      this.onFocusResult?.(r.path);
+      // A result click commits: close the popup, keep the search as a chip.
+      this.onCommit?.();
     });
+    return row;
+  }
+
+  /** Ask for the next page when the rendered window nears the loaded end. */
+  private _maybeLoadMore(): void {
+    if (!this.onLoadMore) return;
+    const n = this._results.length;
+    if (!n) return;
+    if (this._rangeEnd >= n - LOAD_MORE_AHEAD) this.onLoadMore();
   }
 }

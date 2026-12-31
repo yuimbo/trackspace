@@ -1,19 +1,26 @@
 // ─── PlaylistCoordinator ────────────────────────────────────
 //
 // Owns the selection playlist nested to the right of the selected-tracks panel.
-// Lists the selected tracks in display order and plays them sequentially through
-// its own audio element, so playlist playback never fights the hover preview.
+// Lists the selected tracks in display order and drives sequential playback
+// through the shared AudioPreviewContext (never its own audio element), so
+// playlist playback can never overlap a hover audition or selected preview.
 
-import type { Model, Track } from "../model";
+import type { Model, PreviewSection, Track } from "../model";
 import { sortedSelectedTracks } from "../lib/selected-tracks";
+import type { AudioPreviewState } from "./audio-preview-context";
 
-/** The audio element surface the playlist needs; keeps unit tests audio-free. */
-export interface PlaylistAudio {
-  src: string;
-  currentTime: number;
-  play(): Promise<void>;
+/** The shared playback surface the playlist needs; keeps unit tests audio-free. */
+export interface PlaylistPlayback {
+  readonly state: AudioPreviewState;
+  playPlaylist(
+    path: string,
+    opts?: { resume?: { time: number; section: PreviewSection | null } },
+  ): void;
   pause(): void;
-  addEventListener(type: string, listener: () => void): void;
+  toggle(): void;
+  stopPlaylist(): void;
+  subscribe(listener: (state: AudioPreviewState) => void): () => void;
+  onEnded(listener: (state: AudioPreviewState) => void): () => void;
 }
 
 export interface PlaylistDeps {
@@ -21,7 +28,7 @@ export interface PlaylistDeps {
   panel: HTMLElement;
   list: HTMLElement;
   playBtn: HTMLButtonElement;
-  audio: PlaylistAudio;
+  playback: PlaylistPlayback;
   /** The docked hover card, so the hover survives the move from row to card. */
   card?: HTMLElement;
   /** Current map colour for a track (follows the active colour mode). */
@@ -34,18 +41,22 @@ export class PlaylistCoordinator {
   /** Current display order; drives next-track lookup on `ended`. */
   private _paths: string[] = [];
   private _activePath: string | null = null;
-  private _playing = false;
+  /** Last playback position of the active playlist track (for resume after preemption). */
+  private _resume: { time: number; section: PreviewSection | null } = {
+    time: 0,
+    section: null,
+  };
   private _hoverPath: string | null = null;
-  /** Full playback paused only because another track is hover-auditioned. */
-  private _suspendedForPreview = false;
   /** Last hovered playlist row scrolled into view (avoid repeat layout reads). */
   private _scrolledHoverPath: string | null = null;
+  /** Rendered row + track per path, so hover/state sweeps skip DOM queries. */
+  private _rowByPath = new Map<string, { row: HTMLElement; track: Track }>();
+  /** Active-path + playing signature; skips row sweeps on playback time ticks. */
+  private _syncSig = "";
 
   /** Row hover drives the map highlight and the docked hover card. */
   onHoverTrack: ((path: string) => void) | null = null;
   onHoverEnd: (() => void) | null = null;
-  /** A full playlist play/resume started: stop any hover audition. */
-  onPlaybackStart: (() => void) | null = null;
   /** A row was clicked / became the playing track: make it the inspector's primary track. */
   onPrimaryTrack: ((path: string) => void) | null = null;
 
@@ -70,12 +81,17 @@ export class PlaylistCoordinator {
 
     this.deps.playBtn.addEventListener("click", () => {
       if (!this._paths.length) return;
-      if (this._playing) {
-        this.deps.audio.pause();
+      if (this._playing()) {
+        this.deps.playback.pause();
         return;
       }
-      if (this._activePath) this._resume();
-      else this._play(this._paths[0]);
+      if (this._activePath) {
+        this.deps.playback.playPlaylist(this._activePath, {
+          resume: this._resume,
+        });
+      } else {
+        this._play(this._paths[0]);
+      }
     });
 
     this.deps.list.addEventListener("click", (e) => {
@@ -85,23 +101,20 @@ export class PlaylistCoordinator {
       const path = row?.dataset.playlistPath;
       if (!path) return;
       if (path === this._activePath) {
+        const state = this.deps.playback.state;
+        if (state.owner === "playlist" && state.path === path) {
+          this.deps.playback.toggle();
+        } else {
+          this.deps.playback.playPlaylist(path, { resume: this._resume });
+        }
         this.onPrimaryTrack?.(path);
-        if (this._playing) this.deps.audio.pause();
-        else this._resume();
       } else {
         this._play(path);
       }
     });
 
-    this.deps.audio.addEventListener("ended", () => this._onEnded());
-    this.deps.audio.addEventListener("play", () => {
-      this._playing = true;
-      this._sync();
-    });
-    this.deps.audio.addEventListener("pause", () => {
-      this._playing = false;
-      this._sync();
-    });
+    this.deps.playback.subscribe((state) => this._onPlaybackState(state));
+    this.deps.playback.onEnded((state) => this._onEnded(state));
   }
 
   /** Rebuild the list from the current selection, preserving active playback. */
@@ -117,6 +130,8 @@ export class PlaylistCoordinator {
     this.deps.panel.classList.toggle("hidden", hidden);
     if (hidden) {
       this._clearHover();
+      this._rowByPath.clear();
+      this._syncSig = "";
       this.deps.list.innerHTML = "";
       this._sync();
       return;
@@ -124,6 +139,8 @@ export class PlaylistCoordinator {
 
     const scrollTop = this.deps.list.scrollTop;
     this._scrolledHoverPath = null;
+    this._rowByPath.clear();
+    this._syncSig = "";
     this.deps.list.innerHTML = "";
     for (const track of tracks) {
       const row = document.createElement("button");
@@ -134,6 +151,7 @@ export class PlaylistCoordinator {
         this._hoverPath = track.path;
         this.onHoverTrack?.(track.path);
       });
+      this._rowByPath.set(track.path, { row, track });
 
       const swatch = document.createElement("span");
       swatch.className = "playlist-row-swatch";
@@ -163,17 +181,9 @@ export class PlaylistCoordinator {
 
   /** Mirror the map's hover highlight onto the matching playlist rows. */
   syncHover(): void {
-    const m = this.deps.model;
-    const pointerInPanel =
-      this.deps.panel.matches(":hover") ||
-      (this.deps.card?.matches(":hover") ?? false);
     let targetRow: HTMLElement | null = null;
-    for (const row of this.deps.list.querySelectorAll<HTMLElement>(
-      "[data-playlist-path]",
-    )) {
-      const path = row.dataset.playlistPath;
-      const track = path ? m.trackByPath(path) : undefined;
-      const level = track ? this.deps.highlightLevel(track) : null;
+    for (const { row, track } of this._rowByPath.values()) {
+      const level = this.deps.highlightLevel(track);
       const match = level !== null;
       const target = level === "full";
       if (row.classList.contains("hover-match") !== match) {
@@ -189,7 +199,14 @@ export class PlaylistCoordinator {
     // only when the target row actually changes, so repeated frames over one
     // dot do not force layout with getBoundingClientRect twice per frame.
     const targetPath = targetRow?.dataset.playlistPath ?? null;
-    if (!targetRow || pointerInPanel) {
+    if (!targetRow) {
+      this._scrolledHoverPath = null;
+      return;
+    }
+    const pointerInPanel =
+      this.deps.panel.matches(":hover") ||
+      (this.deps.card?.matches(":hover") ?? false);
+    if (pointerInPanel) {
       this._scrolledHoverPath = null;
       return;
     }
@@ -219,13 +236,8 @@ export class PlaylistCoordinator {
 
   /** Repaint row colours after the active colour mode changes. */
   syncColors(): void {
-    const m = this.deps.model;
-    for (const row of this.deps.list.querySelectorAll<HTMLElement>(
-      "[data-playlist-path]",
-    )) {
-      const path = row.dataset.playlistPath;
-      const track = path ? m.trackByPath(path) : undefined;
-      if (track) this._paintRow(row, track);
+    for (const { row, track } of this._rowByPath.values()) {
+      this._paintRow(row, track);
     }
   }
 
@@ -240,68 +252,39 @@ export class PlaylistCoordinator {
     }
   }
 
-  /** Pause full playback while another track is hover-auditioned, unless that
-   * track is already the active one (no preview of the same song on top). */
-  beginHoverPreview(path: string): boolean {
-    if (this._activePath === path) return false;
-    if (this._playing) {
-      this._suspendedForPreview = true;
-      this.deps.audio.pause();
+  private _playing(): boolean {
+    if (!this._activePath) return false;
+    const state = this.deps.playback.state;
+    return (
+      state.owner === "playlist" &&
+      state.path === this._activePath &&
+      state.playing
+    );
+  }
+
+  private _onPlaybackState(state: AudioPreviewState): void {
+    if (
+      state.owner === "playlist" &&
+      state.path === this._activePath
+    ) {
+      this._resume = { time: state.time, section: state.section };
     }
-    return true;
-  }
-
-  /** True while playlist audio owns the output (playing or suspended for a hover). */
-  blocksPreview(): boolean {
-    return this._playing || this._suspendedForPreview;
-  }
-
-  /** Resume a playback that was only paused for hover audition. */
-  endHoverPreview(): void {
-    if (!this._suspendedForPreview) return;
-    this._suspendedForPreview = false;
-    if (this._activePath && !this._playing) this._resume();
+    this._sync();
   }
 
   private _play(path: string): void {
-    this.onPlaybackStart?.();
-    this._suspendedForPreview = false;
     this._activePath = path;
-    this.deps.audio.src = `/api/audio/${encodeURIComponent(path)}`;
-    this.deps.audio.currentTime = 0;
-    this._playing = true;
+    this._resume = { time: 0, section: null };
+    this.deps.playback.playPlaylist(path);
     this.onPrimaryTrack?.(path);
     this._sync();
-    const played = this.deps.audio.play();
-    if (played && typeof played.catch === "function") {
-      void played.catch(() => {
-        this._playing = false;
-        this._sync();
-      });
-    }
-  }
-
-  private _resume(): void {
-    this.onPlaybackStart?.();
-    this._suspendedForPreview = false;
-    this._playing = true;
-    if (this._activePath) this.onPrimaryTrack?.(this._activePath);
-    this._sync();
-    const played = this.deps.audio.play();
-    if (played && typeof played.catch === "function") {
-      void played.catch(() => {
-        this._playing = false;
-        this._sync();
-      });
-    }
   }
 
   private _stop(): void {
     this._activePath = null;
-    this._playing = false;
-    this._suspendedForPreview = false;
-    this.deps.audio.pause();
-    this.deps.audio.currentTime = 0;
+    this._resume = { time: 0, section: null };
+    this.deps.playback.stopPlaylist();
+    this._sync();
   }
 
   private _clearHover(): void {
@@ -310,7 +293,8 @@ export class PlaylistCoordinator {
     this.onHoverEnd?.();
   }
 
-  private _onEnded(): void {
+  private _onEnded(state: AudioPreviewState): void {
+    if (state.owner !== "playlist" || state.path !== this._activePath) return;
     const idx = this._activePath ? this._paths.indexOf(this._activePath) : -1;
     const next = idx >= 0 ? this._paths[idx + 1] : undefined;
     if (next) this._play(next);
@@ -321,20 +305,24 @@ export class PlaylistCoordinator {
   }
 
   private _sync(): void {
-    const label = this._playing
+    const playing = this._playing();
+    const sig = `${this._activePath ?? ""}\u0000${playing ? 1 : 0}`;
+    // Playback time ticks emit on every timeupdate; only the active track and
+    // playing state change the rows, so skip the full DOM sweep otherwise.
+    if (sig === this._syncSig) return;
+    this._syncSig = sig;
+    const label = playing
       ? "Pause playlist"
       : this._activePath
         ? "Resume playlist"
         : "Play selected tracks in order";
-    this.deps.playBtn.textContent = this._playing ? "⏸" : "▶";
+    this.deps.playBtn.textContent = playing ? "⏸" : "▶";
     this.deps.playBtn.setAttribute("aria-label", label);
 
-    for (const row of this.deps.list.querySelectorAll<HTMLElement>(
-      "[data-playlist-path]",
-    )) {
-      const active = row.dataset.playlistPath === this._activePath;
+    for (const { row, track } of this._rowByPath.values()) {
+      const active = track.path === this._activePath;
       row.classList.toggle("active", active);
-      row.classList.toggle("playing", active && this._playing);
+      row.classList.toggle("playing", active && playing);
       if (active) row.setAttribute("aria-current", "true");
       else row.removeAttribute("aria-current");
     }

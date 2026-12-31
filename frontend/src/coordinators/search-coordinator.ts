@@ -8,22 +8,34 @@
 // coordinator is unit-testable.
 //
 // Search is whole-library: metadata is already loaded on the model, and the
-// backend ranks every track with a cached AllMusicCaps embedding.
+// backend ranks every track with a cached AllMusicCaps embedding. The result
+// list pages through that ranking on demand; the map only highlights the
+// strongest similarity band (see `MAP_SIMILARITY_CUTOFF_RATIO`).
 
 import { type Model } from "../model";
 import type { SearchResult, SearchMeta } from "../components/search-view";
 import type { SearchFieldPoint } from "../components/canvas-view";
-import { searchTracksByMetadata } from "../lib/track-search";
+import { searchTracksByMetadata, type MetadataHit } from "../lib/track-search";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 
-/** Ranked result list size requested from the backend (1–200). */
-export const SEARCH_LIMIT = 50;
+/** Paged result-list size requested from the backend (per page). */
+export const SEARCH_PAGE_SIZE = 100;
+
+/** Retain results within this fraction of the best similarity for the map. */
+export const MAP_SIMILARITY_CUTOFF_RATIO = 0.8;
+
+/** Hard upper bound on the number of tracks highlighted in the map. */
+export const MAP_MAX_RESULTS = 300;
 
 /** Shape of ``GET /api/search``. */
 export interface SearchResponse {
   ok: boolean;
   query?: string;
   results?: SearchResult[];
+  offset?: number;
+  limit?: number;
+  /** Total number of ranked tracks (all pages). */
+  total?: number;
   searched?: number;
   total_tracks?: number;
   /** Optional semantic field sample (kept for API compatibility). */
@@ -37,7 +49,7 @@ export interface SearchResponse {
  */
 export function mergeSearchResults(
   semantic: readonly SearchResult[],
-  text: ReturnType<typeof searchTracksByMetadata>,
+  text: readonly MetadataHit[],
   limit: number,
 ): SearchResult[] {
   const byPath = new Map<string, SearchResult>();
@@ -77,7 +89,12 @@ export interface SearchViewLike {
   setBusy(busy: boolean): void;
   clear(): void;
   showError(message: string): void;
-  renderResults(results: SearchResult[], meta: SearchMeta): void;
+  renderResults(
+    results: SearchResult[],
+    meta: SearchMeta,
+    append?: boolean,
+  ): void;
+  onLoadMore: (() => void) | null;
 }
 
 export interface SearchCoordinatorDeps {
@@ -85,8 +102,12 @@ export interface SearchCoordinatorDeps {
   view: SearchViewLike;
   /** The active-view-modifier stack: a live search is one chip. */
   viewMods: ViewModifierSink;
-  /** Fetch ranked matches for a query (injectable so tests avoid `fetch`). */
-  fetchResults(query: string, limit: number): Promise<SearchResponse>;
+  /** Fetch one page of ranked matches (injectable so tests avoid `fetch`). */
+  fetchResults(
+    query: string,
+    offset: number,
+    limit: number,
+  ): Promise<SearchResponse>;
   /** Fit the canvas viewport to the given paths (result-row focus). */
   fitToPaths(paths: string[]): void;
   /** Publish the landmark field to the canvas (``null`` clears it). */
@@ -95,12 +116,44 @@ export interface SearchCoordinatorDeps {
   setResults(paths: string[] | null): void;
 }
 
+/** Keep results within *ratio* of *top* (a lower-bound band for negative tops). */
+function scoreCutoff(top: number, ratio: number): number {
+  if (!Number.isFinite(top)) return -Infinity;
+  return top > 0 ? top * ratio : top - 0.05;
+}
+
+/** Max of *values* without spreading a potentially large array into `Math.max`. */
+function maxOf(values: Iterable<number>): number {
+  let top = -Infinity;
+  for (const v of values) if (v > top) top = v;
+  return top;
+}
+
 export class SearchCoordinator {
   private _lastQuery = "";
   /** Id of the active `search` modifier, or null when no search is live. */
   private _modifierId: string | null = null;
+  /** Invalidates in-flight responses when the query changes or is cleared. */
+  private _generation = 0;
+  /** Semantic hits loaded so far, in rank order (all pages fetched). */
+  private _semantic: SearchResult[] = [];
+  /** Raw semantic similarity by path, for the map cutoff. */
+  private _semanticScores = new Map<string, number>();
+  /** Local metadata text hits for the current query. */
+  private _textHits: MetadataHit[] = [];
+  /** Total ranked results reported by the backend (all pages). */
+  private _total = 0;
+  /** Next semantic offset to request. */
+  private _nextOffset = 0;
+  private _hasMore = false;
+  private _loading = false;
+  private _note: string | null = null;
 
-  constructor(private deps: SearchCoordinatorDeps) {}
+  constructor(private deps: SearchCoordinatorDeps) {
+    deps.view.onLoadMore = () => {
+      void this.loadMore();
+    };
+  }
 
   /** Clear the result list (the box clears itself) and drop the modifier. */
   clear(): void {
@@ -114,7 +167,16 @@ export class SearchCoordinator {
 
   /** Revert the canvas + panel state without touching the modifier stack. */
   private _clearState(): void {
+    this._generation++;
     this._lastQuery = "";
+    this._semantic = [];
+    this._semanticScores.clear();
+    this._textHits = [];
+    this._total = 0;
+    this._nextOffset = 0;
+    this._hasMore = false;
+    this._loading = false;
+    this._note = null;
     this.deps.model.searchSections = new Map();
     this.deps.setField(null);
     this.deps.setResults(null);
@@ -122,7 +184,8 @@ export class SearchCoordinator {
   }
 
   /**
-   * Encode *rawQuery* server-side and make the ranked hits the selection.
+   * Encode *rawQuery* server-side and make the top similarity band the
+   * selection/map highlight. Later pages are loaded lazily by the virtual list.
    *
    * A later query always wins: a response that arrives after a newer query was
    * submitted is dropped rather than overwriting the newer results.
@@ -130,6 +193,7 @@ export class SearchCoordinator {
   async search(rawQuery: string): Promise<void> {
     const query = rawQuery.trim();
     this._lastQuery = query;
+    const gen = ++this._generation;
     if (!query) {
       this.clear();
       return;
@@ -138,56 +202,111 @@ export class SearchCoordinator {
     const m = this.deps.model;
     // Metadata matching is local and instant; it still covers tracks without a
     // AllMusicCaps embedding, and becomes the fallback when semantic ranking is down.
-    const textHits = searchTracksByMetadata(m.allTracks, query, SEARCH_LIMIT);
+    this._textHits = searchTracksByMetadata(
+      m.allTracks,
+      query,
+      Number.MAX_SAFE_INTEGER,
+    );
+    this._semantic = [];
+    this._semanticScores.clear();
+    this._total = 0;
+    this._nextOffset = 0;
+    this._hasMore = false;
+    this._loading = false;
+    this._note = null;
 
     this.deps.view.setBusy(true);
+    await this._fetchPage(query, gen, 0, true);
+    if (gen !== this._generation) return;
+    this.deps.view.setBusy(false);
+  }
+
+  /** Load the next semantic page (called by the virtual list near its end). */
+  async loadMore(): Promise<void> {
+    if (this._loading || !this._hasMore || !this._lastQuery) return;
+    await this._fetchPage(
+      this._lastQuery,
+      this._generation,
+      this._nextOffset,
+      false,
+    );
+  }
+
+  private async _fetchPage(
+    query: string,
+    gen: number,
+    offset: number,
+    initial: boolean,
+  ): Promise<void> {
+    this._loading = true;
     let body: SearchResponse | null = null;
     let fetchError: string | null = null;
     try {
-      body = await this.deps.fetchResults(query, SEARCH_LIMIT);
+      body = await this.deps.fetchResults(query, offset, SEARCH_PAGE_SIZE);
     } catch (err) {
       fetchError = err instanceof Error ? err.message : String(err);
     }
-    if (this._lastQuery !== query) return;
-    this.deps.view.setBusy(false);
+    if (gen !== this._generation) return;
+    this._loading = false;
 
     // A failed semantic fetch with no text fallback behaves as before: surface
     // the error and drop the chip. With text matches, keep the usable result set
     // and note that similarity is unavailable.
-    if (!body && textHits.length === 0) {
-      this.deps.setField(null);
-      this.deps.view.showError(fetchError ?? "Search failed");
-      if (this._modifierId) {
-        const id = this._modifierId;
-        this._modifierId = null;
-        this.deps.viewMods.remove(id);
+    if (!body) {
+      if (initial) {
+        if (this._textHits.length === 0) {
+          this.deps.setField(null);
+          this.deps.view.showError(fetchError ?? "Search failed");
+          this._dropModifier();
+          return;
+        }
+        this._note = `similarity unavailable: ${fetchError ?? "Search failed"}`;
+        this._total = this._textHits.length;
+        this._hasMore = false;
+        this._syncModifier(query);
+        this._publish(true);
+        return;
       }
+      this._hasMore = false;
       return;
     }
 
-    const semantic = (body?.results ?? []).filter((r) => m.trackByPath(r.path));
+    const m = this.deps.model;
+    const raw = body.results ?? [];
     // Drop hits for files added since the last library load: the model cannot
-    // resolve them, so they must not enter the selection.
-    const results = body
-      ? mergeSearchResults(semantic, textHits, SEARCH_LIMIT)
-      : mergeSearchResults([], textHits, SEARCH_LIMIT);
-    m.replaceSelection(results.map((r) => r.path));
-    // Highlight and fade in the map: matched paths glow, the rest recede.
-    this.deps.setResults(results.map((r) => r.path));
-    this.deps.setField(
-      results.map((r) => ({ path: r.path, score: r.score })),
-    );
-    // Remember where each hit matched so the preview auditions that section.
-    m.searchSections = new Map(
-      results
-        .filter(
-          (r): r is SearchResult & { section: number } =>
-            typeof r.section === "number" && Number.isFinite(r.section),
-        )
-        .map((r) => [r.path, r.section]),
-    );
-    // A live search is an active view modifier: one chip, refreshed in place so a
-    // keystroke burst does not stack chips.
+    // resolve them, so they must not enter the selection. The raw page size
+    // still advances the offset so later backend pages stay aligned.
+    const page = raw.filter((r) => m.trackByPath(r.path));
+    for (const r of page) {
+      this._semantic.push(r);
+      this._semanticScores.set(r.path, r.score);
+    }
+    this._nextOffset = offset + raw.length;
+    const total =
+      typeof body.total === "number"
+        ? body.total
+        : (body.searched ?? offset + raw.length);
+    this._total = Math.max(total, this._semantic.length);
+    this._hasMore = raw.length > 0 && this._nextOffset < total;
+    if (fetchError) {
+      this._note = `similarity unavailable: ${fetchError}`;
+    } else if (initial) {
+      this._note = null;
+    }
+
+    this._syncModifier(query);
+    this._publish(initial);
+  }
+
+  private _dropModifier(): void {
+    if (!this._modifierId) return;
+    const id = this._modifierId;
+    this._modifierId = null;
+    this.deps.viewMods.remove(id);
+  }
+
+  /** One live search is an active view modifier: refresh its chip in place. */
+  private _syncModifier(query: string): void {
     if (this._modifierId) {
       this.deps.viewMods.update(this._modifierId, { label: query });
     } else {
@@ -199,11 +318,66 @@ export class SearchCoordinator {
         },
       );
     }
-    this.deps.view.renderResults(results, {
-      searched: body?.searched ?? 0,
-      totalTracks: body?.total_tracks ?? m.allTracks.length,
-      ...(fetchError ? { note: `similarity unavailable: ${fetchError}` } : {}),
-    });
+  }
+
+  /** Results whose semantic similarity is within the cutoff band for the map. */
+  private _mapResults(merged: readonly SearchResult[]): SearchResult[] {
+    if (!merged.length) return [];
+    const semTop = maxOf(this._semanticScores.values());
+    const semCutoff = scoreCutoff(semTop, MAP_SIMILARITY_CUTOFF_RATIO);
+    const textTop = maxOf(this._textHits.map((h) => h.score));
+    const textCutoff = scoreCutoff(textTop, MAP_SIMILARITY_CUTOFF_RATIO);
+
+    const out: SearchResult[] = [];
+    for (const r of merged) {
+      const sem = this._semanticScores.get(r.path);
+      const keep = sem !== undefined ? sem >= semCutoff : r.score >= textCutoff;
+      if (!keep) continue;
+      out.push(r);
+      if (out.length >= MAP_MAX_RESULTS) break;
+    }
+    return out;
+  }
+
+  private _publish(initial: boolean): void {
+    const m = this.deps.model;
+    const merged = mergeSearchResults(
+      this._semantic,
+      this._textHits,
+      Number.MAX_SAFE_INTEGER,
+    );
+    const mapHits = this._mapResults(merged);
+    // The list and the map show the same cutoff band. Once the ranked tail
+    // drops below the cutoff (or the hard cap is reached) there is nothing
+    // further to page through.
+    const semTop = maxOf(this._semanticScores.values());
+    const semCutoff = scoreCutoff(semTop, MAP_SIMILARITY_CUTOFF_RATIO);
+    const tail = this._semantic[this._semantic.length - 1];
+    if (
+      (tail && tail.score < semCutoff) ||
+      mapHits.length >= MAP_MAX_RESULTS
+    ) {
+      this._hasMore = false;
+    }
+    m.searchSections = new Map(
+      merged
+        .filter(
+          (r): r is SearchResult & { section: number } =>
+            typeof r.section === "number" && Number.isFinite(r.section),
+        )
+        .map((r) => [r.path, r.section]),
+    );
+    if (initial) {
+      m.replaceSelection(mapHits.map((r) => r.path));
+    }
+    // Highlight and fade in the map: matched paths glow, the rest recede.
+    this.deps.setResults(mapHits.map((r) => r.path));
+    this.deps.setField(mapHits.map((r) => ({ path: r.path, score: r.score })));
+    const meta: SearchMeta = {
+      total: mapHits.length,
+      ...(this._note ? { note: this._note } : {}),
+    };
+    this.deps.view.renderResults(mapHits, meta, !initial);
   }
 
   /** Focus one hit: select it alone and fit the viewport to it. */

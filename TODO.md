@@ -328,6 +328,15 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
 
 ### Interaction hot paths & pipeline throughput
 
+- [ ] **Hover audition still reloads audio on every row crossed.** With hover
+      preview on, each playlist/search/inspector row `mouseenter` calls
+      `AudioPreviewContext.preview`, resetting `audio.src` and issuing a fresh
+      `/api/audio` GET; add a short dwell debounce (~60–80 ms) before a hover
+      audition while keeping clicks immediate. Also consider whether the tooltip
+      `offsetWidth/offsetHeight` measurement in `canvas-view._updateTooltip` can be
+      avoided on docked card changes. Files:
+      `frontend/src/coordinators/audio-preview-context.ts`,
+      `frontend/src/controller.ts`, `frontend/src/components/canvas-view.ts`.
 - [ ] **Remaining rendering hot-path follow-ups (from the parallel audit).**
       (a) Server: raise idle worker sleep / pre-check before `BEGIN IMMEDIATE`
       (`idle_sleep 1.0`), run projection fits off the request thread (currently
@@ -514,15 +523,14 @@ run and listening pass are done.
   queries; fusion did not help). Use the demo to audition top-five results and preview
   sections (folder/proxy metrics cannot judge mood/texture/space/voice or preview
   accuracy), and review the CC BY-NC-SA 4.0 license before distributing the app.
-- [ ] **Semantic steering follow-up.** Offline AllMusicCaps additive slider
-  (`unit(q + alpha * axis_direction)`) is prototyped in
-  `backend/experiments/search_eval/steering.py` and browsable in the same demo: alpha
-  0.25–0.5 keeps genre NDCG near baseline while nudging brightness/tempo, but the bass
-  proxy failed and the published MuQ SAE cross-check collapsed preservation. Next:
-  audition the seven axes (especially bass and mood/texture/space/voice), then design
-  the UI slider (alpha 0–1, default ~0.5) only if listening passes. Files:
-  `backend/experiments/search_eval/steering.py`, `backend/experiments/search_eval/demo.py`,
-  `backend/experiments/search_eval/demo.html`.
+- [ ] **Steering quality audit.** Production `/api/tracks/steer` + the inspector Steer
+  block now implement `unit(seed + alpha * direction)` with track-specific suggestions
+  from the calibrated opposite poles. Still open: audition suggested steers and custom
+  text directions by ear (the offline bass proxy failed; text-only `toward` directions
+  use the text embedding directly rather than a contrast pair), tune suggestion count /
+  alpha range, and consider caching per-track suggestion payloads. Files:
+  `backend/embeddings/semantic_steering.py`, `backend/routes/api_search.py`,
+  `frontend/src/lib/tooltip.ts`, `frontend/src/coordinators/inspect-coordinator.ts`.
 - [ ] **Larger real microgenre validation, if viable.** The 33 eligible depth-2
   parents gave tiny per-parent query counts (often nq=1), so confidence is low; a bigger
   real cohort would firm it up. `genre_full` is recorded and selected, not proven at scale —

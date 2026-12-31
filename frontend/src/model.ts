@@ -403,6 +403,9 @@ export type HoverTarget =
 /** BPM window that counts as "the same tempo" for the BPM chip's hover target. */
 export const BPM_MATCH_TOLERANCE = 2;
 
+/** Shared empty fallback for a cluster level that has no assignment map. */
+const EMPTY_CLUSTER_MAP: Map<string, number> = new Map();
+
 /**
  * The class a Solo / Excluded chip filtered with, ready to render as a chip pill:
  * a folder path in its colour family, a cluster or key/BPM in its lens colour, or a
@@ -1568,7 +1571,7 @@ export class Model extends EventBus {
       this.clusterLevelAssignments.get(resolution) ??
       (resolution === this.clusterResolution
         ? this.clusterAssignments
-        : new Map())
+        : EMPTY_CLUSTER_MAP)
     );
   }
 
@@ -1584,6 +1587,20 @@ export class Model extends EventBus {
   }
 
   /* ── Hover targets ────────────────────────────────────────── */
+
+  /** Cached path sets for ``paths`` hover targets (membership is checked per point per frame). */
+  private _hoverPathSets = new WeakMap<
+    object,
+    { paths: string[]; set: Set<string> }
+  >();
+
+  private _hoverPathSet(target: { paths: string[] }): Set<string> {
+    const cached = this._hoverPathSets.get(target);
+    if (cached && cached.paths === target.paths) return cached.set;
+    const entry = { paths: target.paths, set: new Set(target.paths) };
+    this._hoverPathSets.set(target, entry);
+    return entry.set;
+  }
 
   /** True when *track* belongs to the hovered navigation element. */
   trackMatchesHoverTarget(track: Track, target: HoverTarget | null): boolean {
@@ -1612,7 +1629,7 @@ export class Model extends EventBus {
       case "track":
         return track.path === target.path;
       case "paths":
-        return target.paths.includes(track.path);
+        return this._hoverPathSet(target).has(track.path);
     }
   }
 

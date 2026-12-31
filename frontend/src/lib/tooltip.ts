@@ -112,6 +112,48 @@ export function emptyDescribe(path: string, busy = false): DescribeState {
   return { path, busy, message: null, results: [], coordinates: [] };
 }
 
+/** One track-specific suggested steer direction. */
+export interface SteerSuggestion {
+  id: string;
+  label: string;
+  toward: string;
+  away: string | null;
+}
+
+/** One ranked result of a steered query. */
+export interface SteerResult {
+  path: string;
+  score: number;
+  section?: number | null;
+}
+
+/** Directional-search state for the selected track. */
+export interface SteerState {
+  path: string;
+  toward: string;
+  away: string | null;
+  alpha: number;
+  busy: boolean;
+  message: string | null;
+  suggestions: SteerSuggestion[];
+  results: SteerResult[];
+}
+
+export const DEFAULT_STEER_ALPHA = 0.5;
+
+export function emptySteer(path: string): SteerState {
+  return {
+    path,
+    toward: "",
+    away: null,
+    alpha: DEFAULT_STEER_ALPHA,
+    busy: false,
+    message: null,
+    suggestions: [],
+    results: [],
+  };
+}
+
 /** Identity of the describe payload, so the panel rebuilds only when it changes. */
 export function describeKey(describe: DescribeState): string {
   return [
@@ -143,6 +185,8 @@ export interface InspectState {
   proximity: number;
   /** Zero-shot descriptions + semantic coordinates, loaded on selection. */
   describe: DescribeState;
+  /** Directional semantic steering state + track-specific suggestions. */
+  steer?: SteerState;
 }
 
 export interface TooltipCard {
@@ -187,6 +231,8 @@ export interface TooltipCard {
   inspect: InspectState | null;
   /** ``inspect.results`` resolved against the loaded library for display. */
   results: ResultRow[];
+  /** ``inspect.steer.results`` resolved against the loaded library. */
+  steerResults: ResultRow[];
 }
 
 /** A ranked neighbour resolved against the loaded library for display. */
@@ -381,6 +427,9 @@ export function buildTooltip(
   const results = effectiveInspect
     ? effectiveInspect.results.map((r) => resolveResult(r, m))
     : [];
+  const steerResults = effectiveInspect?.steer
+    ? effectiveInspect.steer.results.map((r) => resolveResult(r, m))
+    : [];
 
   const key = [
     track.path,
@@ -396,6 +445,7 @@ export function buildTooltip(
     projectedNote ?? "",
     m.clusterRevision ?? "",
     effectiveInspect ? inspectKey(effectiveInspect) : "",
+    effectiveInspect?.steer ? steerKey(effectiveInspect.steer) : "",
     previewPlaying ? "playing" : "paused",
   ].join("\u0001");
   // Preview metadata and structure land after the card first appears; keep them
@@ -428,6 +478,7 @@ export function buildTooltip(
     previewPlaying,
     inspect: effectiveInspect,
     results,
+    steerResults,
   };
 }
 
@@ -457,6 +508,24 @@ function inspectKey(inspect: InspectState): string {
     inspect.mode ?? "",
     inspect.results.map((r) => `${r.path}:${r.score}`).join("|"),
     describeKey(inspect.describe),
+    inspect.steer ? steerKey(inspect.steer) : "",
+  ].join("\u0001");
+}
+
+/** Identity of the steering interaction state.
+ *
+ * ``toward`` / ``away`` / ``alpha`` are deliberately excluded so typing in the
+ * direction input or dragging the strength slider does not rebuild the card
+ * under the pointer; busy/results/suggestions changes do.
+ */
+function steerKey(steer: SteerState): string {
+  return [
+    steer.busy ? "busy" : "",
+    steer.message ?? "",
+    steer.suggestions
+      .map((s) => `${s.id}:${s.label}:${s.toward}:${s.away ?? ""}`)
+      .join("|"),
+    steer.results.map((r) => `${r.path}:${r.score}`).join("|"),
   ].join("\u0001");
 }
 
@@ -723,6 +792,7 @@ function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
   grid.appendChild(explore);
   const coords = coordinatesBlock(inspect.describe);
   if (coords) grid.appendChild(coords);
+  if (inspect.steer) grid.appendChild(steeringBlock(inspect.steer, card.steerResults));
   return grid;
 }
 
@@ -846,6 +916,99 @@ function coordinatesBlock(describe: DescribeState): HTMLElement | null {
   const coords = el("div", "tt-coord-col");
   for (const c of describe.coordinates) coords.appendChild(coordinateRow(c));
   block.appendChild(coords);
+  return block;
+}
+
+/** Directional semantic search: suggestions, free-text direction, strength, results. */
+function steeringBlock(steer: SteerState, results: ResultRow[]): HTMLElement {
+  const block = el("div", "tt-block tt-steer");
+  const head = el("div", "tt-block-head");
+  head.appendChild(el("div", "tt-section-title", "Steer"));
+  head.appendChild(el("span", "tt-section-hint", "like this track, but…"));
+  block.appendChild(head);
+
+  if (steer.suggestions.length) {
+    const row = el("div", "tt-steer-suggestions");
+    for (const s of steer.suggestions) {
+      const active =
+        s.toward === steer.toward && (s.away ?? null) === (steer.away ?? null);
+      const chip = el(
+        "button",
+        `tt-steer-chip${active ? " active" : ""}`,
+        s.label,
+      ) as HTMLButtonElement;
+      chip.type = "button";
+      chip.dataset.steerSuggestion = "";
+      chip.dataset.steerSuggestionToward = s.toward;
+      chip.dataset.steerSuggestionAway = s.away ?? "";
+      chip.setAttribute("aria-label", `Steer ${s.label.toLowerCase()}`);
+      row.appendChild(chip);
+    }
+    block.appendChild(row);
+  }
+
+  const row = el("div", "tt-steer-row");
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "tt-steer-input";
+  input.dataset.steerToward = "";
+  input.placeholder = "more guitary";
+  input.value = steer.toward;
+  input.setAttribute("aria-label", "Steer direction");
+  row.appendChild(input);
+  const run = el("button", "tt-steer-btn", "Steer") as HTMLButtonElement;
+  run.type = "button";
+  run.dataset.steerRun = "";
+  run.setAttribute("aria-label", "Rank tracks steered by this direction");
+  row.appendChild(run);
+  block.appendChild(row);
+
+  const strength = el("label", "tt-steer-strength");
+  strength.appendChild(el("span", "tt-steer-strength-label", "Strength"));
+  const range = document.createElement("input");
+  range.type = "range";
+  range.className = "tt-steer-range";
+  range.min = "0";
+  range.max = "1";
+  range.step = "0.05";
+  range.value = String(steer.alpha);
+  range.dataset.steerAlpha = "";
+  range.setAttribute("aria-label", "Steering strength");
+  strength.appendChild(range);
+  const value = el(
+    "span",
+    "tt-steer-strength-value",
+    steer.alpha.toFixed(2),
+  );
+  value.dataset.steerAlphaValue = "";
+  strength.appendChild(value);
+  block.appendChild(strength);
+
+  if (steer.busy) {
+    block.appendChild(el("div", "tt-note", "Steering the library…"));
+  } else if (steer.message) {
+    block.appendChild(el("div", "tt-note tt-note-error", steer.message));
+  } else if (results.length) {
+    const listHead = el("div", "tt-results-head");
+    listHead.appendChild(
+      el("span", "tt-results-title", `Steered · top ${results.length}`),
+    );
+    listHead.appendChild(el("span", "tt-results-col", "similarity"));
+    block.appendChild(listHead);
+    const list = el("div", "tt-results");
+    for (const r of results) list.appendChild(resultRow(r));
+    block.appendChild(list);
+  } else if (steer.toward.trim()) {
+    block.appendChild(el("div", "tt-note", "No steered matches yet."));
+  } else {
+    block.appendChild(
+      el(
+        "div",
+        "tt-steer-note",
+        "Take this track as the starting point and nudge the ranking toward a sound.",
+      ),
+    );
+  }
   return block;
 }
 

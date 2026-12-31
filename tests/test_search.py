@@ -223,6 +223,20 @@ def test_search_limit_is_applied():
     assert body["results"][0]["path"] == "a.mp3"
 
 
+def test_search_offset_pages_through_the_ranking():
+    c = _client()
+    first = c.get("/api/search?q=x&limit=2&offset=0").get_json()
+    second = c.get("/api/search?q=x&limit=2&offset=2").get_json()
+    assert [x["path"] for x in first["results"]] == ["a.mp3", "c.mp3", "b.mp3"][:2]
+    assert [x["path"] for x in second["results"]] == ["b.mp3"]
+    assert first["total"] == 3
+    assert first["offset"] == 0
+    assert second["offset"] == 2
+    assert c.get("/api/search?q=x&offset=99").get_json()["results"] == []
+    assert c.get("/api/search?q=x&offset=abc").status_code == 400
+    assert c.get("/api/search?q=x&offset=-1").status_code == 400
+
+
 def test_search_missing_query_is_400():
     c = _client()
     r = c.get("/api/search")
@@ -327,10 +341,10 @@ def test_search_index_parity_with_per_track_scoring():
         return _app(bp).test_client()
 
     c = make_client()
-    for _ in range(6):
+    for attempt in range(6):
         q = rng.normal(size=dim).astype(np.float32)
         clap._vec = q.reshape(1, -1)
-        body = c.get("/api/search?q=parity&limit=200").get_json()
+        body = c.get(f"/api/search?q=parity-{attempt}&limit=200").get_json()
         old = _score_entries(q, tracks)
         old.sort(key=lambda t: (-t[0], t[1]))
         assert body["searched"] == len(tracks)

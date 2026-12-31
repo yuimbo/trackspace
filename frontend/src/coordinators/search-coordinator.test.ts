@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Model, type Track, type ViewModifier } from "../model";
 import {
   SearchCoordinator,
-  SEARCH_LIMIT,
+  SEARCH_PAGE_SIZE,
   type SearchResponse,
 } from "./search-coordinator";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
@@ -68,6 +68,7 @@ function makeHarness(fetchImpl: (q: string, limit: number) => Promise<SearchResp
     clear: vi.fn(),
     showError: vi.fn(),
     renderResults: vi.fn(),
+    onLoadMore: null as null | (() => void),
   };
   const viewMods = makeViewMods();
   const fitToPaths = vi.fn();
@@ -90,8 +91,9 @@ const HITS: SearchResponse = {
   ok: true,
   results: [
     { path: "b.mp3", score: 0.9 },
-    { path: "a.mp3", score: 0.5 },
+    { path: "a.mp3", score: 0.85 },
   ],
+  total: 2,
   searched: 2,
   total_tracks: 2,
 };
@@ -117,7 +119,7 @@ describe("SearchCoordinator", () => {
     await coord.search("x");
     expect(setField).toHaveBeenCalledWith([
       { path: "b.mp3", score: 0.9 },
-      { path: "a.mp3", score: 0.5 },
+      { path: "a.mp3", score: 0.85 },
     ]);
   });
 
@@ -138,17 +140,18 @@ describe("SearchCoordinator", () => {
   it("trims the query and passes it with the result limit", async () => {
     const { coord, fetchResults } = makeHarness(async () => HITS);
     await coord.search("  dark techno  ");
-    expect(fetchResults).toHaveBeenCalledWith("dark techno", SEARCH_LIMIT);
+    expect(fetchResults).toHaveBeenCalledWith("dark techno", 0, SEARCH_PAGE_SIZE);
   });
 
   it("makes the ranked hits the selection and renders them", async () => {
     const { coord, model, view } = makeHarness(async () => HITS);
     await coord.search("x");
     expect([...model.selected]).toEqual(["b.mp3", "a.mp3"]);
-    expect(view.renderResults).toHaveBeenCalledWith(HITS.results, {
-      searched: 2,
-      totalTracks: 2,
-    });
+    expect(view.renderResults).toHaveBeenCalledWith(
+      HITS.results,
+      { total: 2 },
+      false,
+    );
   });
 
   it("toggles the busy state around the fetch", async () => {
@@ -172,7 +175,8 @@ describe("SearchCoordinator", () => {
     expect([...model.selected]).toEqual(["a.mp3"]);
     expect(view.renderResults).toHaveBeenCalledWith(
       [{ path: "a.mp3", score: 0.4 }],
-      { searched: 3, totalTracks: 3 },
+      { total: 1 },
+      false,
     );
   });
 
@@ -317,6 +321,62 @@ describe("SearchCoordinator", () => {
       source: "both",
       match: { field: "title" },
     });
+  });
+
+  it("loads the next page on demand and appends it", async () => {
+    const page1: SearchResponse = {
+      ok: true,
+      results: [
+        { path: "b.mp3", score: 0.9 },
+        { path: "a.mp3", score: 0.85 },
+      ],
+      total: 3,
+    };
+    const page2: SearchResponse = {
+      ok: true,
+      results: [{ path: "c.mp3", score: 0.84 }],
+      total: 3,
+    };
+    const { coord, model, view, fetchResults } = makeHarness(async (_q, offset) =>
+      offset === 0 ? page1 : page2,
+    );
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+      makeTrack({ path: "c.mp3" }),
+    ]);
+    await coord.search("x");
+    expect(fetchResults).toHaveBeenCalledWith("x", 0, SEARCH_PAGE_SIZE);
+    expect(view.renderResults).toHaveBeenCalledTimes(1);
+    expect(view.renderResults.mock.calls[0][2]).toBe(false);
+
+    view.onLoadMore?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchResults).toHaveBeenLastCalledWith("x", 2, SEARCH_PAGE_SIZE);
+    expect(view.renderResults).toHaveBeenCalledTimes(2);
+    expect(view.renderResults.mock.calls[1][2]).toBe(true);
+    const appended = view.renderResults.mock.calls[1][0] as SearchResult[];
+    expect(appended.map((r) => r.path)).toEqual(["b.mp3", "a.mp3", "c.mp3"]);
+  });
+
+  it("caps both the map highlight and the list with the same similarity cutoff", async () => {
+    const { coord, model, view, setField, setResults } = makeHarness(async () => ({
+      ok: true,
+      results: [
+        { path: "b.mp3", score: 0.9 },
+        { path: "a.mp3", score: 0.2 },
+      ],
+      total: 2,
+    }));
+    await coord.search("x");
+    expect([...model.selected]).toEqual(["b.mp3"]);
+    expect(setResults).toHaveBeenCalledWith(["b.mp3"]);
+    expect(setField).toHaveBeenCalledWith([{ path: "b.mp3", score: 0.9 }]);
+    const listed = view.renderResults.mock.calls[0][0] as SearchResult[];
+    expect(listed.map((r) => r.path)).toEqual(["b.mp3"]);
+    expect(view.renderResults.mock.calls[0][1]).toEqual({ total: 1 });
   });
 
   it("keeps metadata matches when semantic ranking fails", async () => {

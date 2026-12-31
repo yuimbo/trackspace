@@ -28,7 +28,7 @@ import { postJSON } from "../lib/api";
 import { confirmAction } from "../lib/util";
 import { clearOnNewTimer, latestSeq } from "../lib/async";
 import type { DescribeResult } from "../lib/tooltip";
-import { Modal, buildTabStrip, createKbd, placeAt } from "../lib/dom";
+import { Modal, buildTabStrip, createKbd, placeAt, renderSelectedTotalCount } from "../lib/dom";
 import { displayFolderLeaf, displayFolderPath } from "../lib/path-presenter";
 import { hotkeyLabel } from "../hotkeys";
 import htmx from "htmx.org";
@@ -140,6 +140,10 @@ export interface FolderTreeDeps {
   onFolderExclusionToggle?(prefix: string): void;
   /** Run a description phrase as a search (selection description row click). */
   onSearchTerm?(term: string): void;
+  /** Apply a cluster granularity slider index (overlay Clusters tab). */
+  onClusterResolution?(index: number): void;
+  /** Commit the granularity drag on slider release. */
+  onClusterResolutionEnd?(): void;
 }
 
 export class FolderTreeCoordinator {
@@ -172,6 +176,8 @@ export class FolderTreeCoordinator {
   /** Cached centroid-description state for the current selection key. */
   private _selectionDescribe: SelectionDescribeState | null = null;
   private _selectionDescribeSeq = latestSeq();
+  /** True while the overlay's own granularity slider is being dragged. */
+  private _overlaySliderDragging = false;
 
   constructor(private deps: FolderTreeDeps) {
     this.$folderTree = document.getElementById("folder-tree")!;
@@ -1170,6 +1176,46 @@ export class FolderTreeCoordinator {
     return folders;
   }
 
+  private _addFolderCounts(counts: Map<string, number>, folder: string): void {
+    counts.set(".", (counts.get(".") ?? 0) + 1);
+    if (!folder) return;
+    const parts = folder.split("/");
+    for (let i = 1; i <= parts.length; i++) {
+      const key = parts.slice(0, i).join("/");
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+
+  /** Show selected/total track counts on every folder row. */
+  private _updateTreeCounts(): void {
+    const m = this.deps.model;
+    const totals = new Map<string, number>();
+    const selected = new Map<string, number>();
+    for (const t of m.allTracks) this._addFolderCounts(totals, t.folder ?? "");
+    for (const path of m.selected) {
+      const t = m.trackByPath(path);
+      if (t) this._addFolderCounts(selected, t.folder ?? "");
+    }
+    for (const row of document.querySelectorAll<HTMLElement>(
+      "#folder-tree .folder-row",
+    )) {
+      if (row.classList.contains("folder-row-create")) continue;
+      const path = row.dataset.folderPath;
+      if (path == null) continue;
+      const key = path === "" ? "." : path;
+      const total = totals.get(key) ?? 0;
+      const sel = selected.get(key) ?? 0;
+      let count = row.querySelector<HTMLElement>(".selected-row-count");
+      if (!count) {
+        count = document.createElement("span");
+        count.className = "selected-row-count";
+        row.appendChild(count);
+      }
+      renderSelectedTotalCount(count, sel, total);
+      count.title = `${sel} selected of ${total} tracks`;
+    }
+  }
+
   /** Apply glow class and auto-open / auto-close folder rows based on the
    *  current selection and hovered track. Hover only glows already-visible
    *  rows; it never opens/closes folders (which would flash the whole tree as
@@ -1177,6 +1223,7 @@ export class FolderTreeCoordinator {
   updateHighlights(): void {
     const m = this.deps.model;
     const $tree = this.$folderTree;
+    this._updateTreeCounts();
     const foldersWithSel = this._getFoldersWithSelection();
     const hoveredTrack =
       this.deps.canvas.hoveredIdx >= 0
@@ -1273,10 +1320,65 @@ export class FolderTreeCoordinator {
     if (active.id === "descriptions") {
       this._renderSelectionDescriptions(host);
     } else {
-      for (const item of active.items)
-        host.appendChild(this._buildOverlayRow(item, active.id));
+      if (active.id === "clusters") host.appendChild(this._buildOverlayGranularity());
+      const rows = document.createElement("div");
+      rows.className = "selected-overlay-rows";
+      this._renderOverlayRows(rows, active);
+      host.appendChild(rows);
     }
     host.classList.remove("hidden");
+  }
+
+  /** Re-render the overlay unless its own slider is mid-drag (keep the handle alive). */
+  refreshSelectionOverlay(): void {
+    if (this._overlaySliderDragging) return;
+    this._renderSelectionOverlay();
+  }
+
+  private _renderOverlayRows(host: HTMLElement, active: OverlayClass): void {
+    host.replaceChildren();
+    for (const item of active.items)
+      host.appendChild(this._buildOverlayRow(item, active.id));
+  }
+
+  /** Granularity slider on the overlay's Clusters tab; linked to the sidebar one. */
+  private _buildOverlayGranularity(): HTMLElement {
+    const m = this.deps.model;
+    const list = m.clusterResolutions;
+    const label = document.createElement("label");
+    label.className = "folder-tune selected-overlay-granularity";
+    const caption = document.createElement("span");
+    caption.textContent = "Granularity";
+    const input = document.createElement("input");
+    input.type = "range";
+    input.min = "0";
+    input.max = String(Math.max(0, list.length - 1));
+    input.step = "1";
+    const idx = list.indexOf(m.clusterResolution);
+    input.value = String(
+      idx >= 0 ? idx : Math.max(0, Math.floor(list.length / 2)),
+    );
+    input.disabled = !m.clustersAvailable || list.length === 0;
+    input.title = "Leiden resolution: left = broad genres, right = microgenres";
+    input.addEventListener("input", () => {
+      this._overlaySliderDragging = true;
+      try {
+        this.deps.onClusterResolution?.(parseInt(input.value, 10) || 0);
+      } finally {
+        this._overlaySliderDragging = false;
+      }
+      const rows = document.querySelector<HTMLElement>(
+        "#selected-folders-overlay .selected-overlay-rows",
+      );
+      const active = this._overlayClasses().find((c) => c.id === "clusters");
+      if (rows && active) this._renderOverlayRows(rows, active);
+    });
+    input.addEventListener("change", () => {
+      if (this.deps.onClusterResolutionEnd) this.deps.onClusterResolutionEnd();
+      else m.saveLS();
+    });
+    label.append(caption, input);
+    return label;
   }
 
   /** Lazily fetch/render top AllMusicCaps descriptions of the current selection centroid. */
@@ -1667,9 +1769,13 @@ export class FolderTreeCoordinator {
       label.setAttribute("role", "button");
       label.tabIndex = 0;
     }
-    label.textContent = `${item.text} (${item.count})`;
+    label.textContent = item.text;
     label.setAttribute("aria-label", `${item.ariaLabel} (${item.count})`);
     row.appendChild(label);
+    const count = document.createElement("span");
+    count.className = "selected-row-count";
+    renderSelectedTotalCount(count, item.count);
+    row.appendChild(count);
     return row;
   }
 }

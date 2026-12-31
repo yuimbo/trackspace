@@ -13,6 +13,30 @@ export function el(tag: string, className?: string, text?: string): HTMLElement 
   return node;
 }
 
+/**
+ * Render a row count pill. With selected tracks it shows the numerator by
+ * default and reveals `/total` on row hover; with none selected it shows the
+ * total alone. The slash is kept out of the numerator span so only the number
+ * is emphasized.
+ */
+export function renderSelectedTotalCount(
+  node: HTMLElement,
+  selected: number,
+  total?: number,
+): void {
+  node.replaceChildren();
+  if (selected > 0) {
+    node.append(el("span", "count-selected", String(selected)));
+    if (total != null) {
+      const den = el("span", "count-denominator");
+      den.append(el("span", "count-sep", "/"), el("span", "count-total", String(total)));
+      node.append(den);
+    }
+  } else if (total != null) {
+    node.append(el("span", "count-total", String(total)));
+  }
+}
+
 /** A `<kbd>` hotkey badge. */
 export function createKbd(label: string, className = "hotkey"): HTMLElement {
   return el("kbd", className, label);

@@ -24,8 +24,9 @@ import type {
 import { toast, showLoad, hideLoad, setLoadBar, clearLoadBar } from "./lib/toast";
 import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
-import { previewStartSeconds, sectionStartSeconds } from "./lib/structure";
+import { sectionStartSeconds } from "./lib/structure";
 import { displayFolderPath } from "./lib/path-presenter";
+import { sortedSelectedTracks } from "./lib/selected-tracks";
 import { cycle, clamp, clamp01, confirmAction } from "./lib/util";
 import { debounce, throttle } from "./lib/async";
 import { bloomRangeLabel } from "./lib/bloom";
@@ -46,6 +47,10 @@ import { CanvasInteractionController } from "./coordinators/canvas-interaction";
 import { OptionsPanelBinder } from "./coordinators/options-panel";
 import { LeftPanelBinder } from "./coordinators/left-panel";
 import { PlaylistCoordinator } from "./coordinators/playlist-coordinator";
+import {
+  AudioPreviewContext,
+  type AudioPreviewState,
+} from "./coordinators/audio-preview-context";
 import { ViewModifierCoordinator } from "./coordinators/view-modifier-coordinator";
 import {
   SearchCoordinator,
@@ -56,6 +61,7 @@ import {
   PROXIMITY_ALL,
   type DescribeResponse,
   type SimilarResponse,
+  type SteerResponse,
 } from "./coordinators/inspect-coordinator";
 import { EvaluationCoordinator } from "./coordinators/evaluation-coordinator";
 import { EvalToolbarView } from "./components/eval-toolbar-view";
@@ -105,15 +111,10 @@ export class Controller {
   /** Corner stack of active view modifiers (search, proximity, scope, …). */
   private viewModifiers: ViewModifierView;
 
-  private previewPath: string | null = null;
-  /** Fraction to seek to once a freshly-started preview's metadata lands. */
-  private pendingSeekFraction: number | null = null;
-  /** Where the selected track's preview was interrupted by a hover audition. */
-  private _selectedPreviewResume: {
-    path: string;
-    time: number;
-    section: PreviewSection | null;
-  } | null = null;
+  /** Single shared audio playback context (hover, selection, playlist, inspector). */
+  private audio: AudioPreviewContext;
+  /** Last track the playback context loaded; structure is fetched once per start. */
+  private _lastPlaybackPath: string | null = null;
   /** Paths queued for one batched structure request across a hover burst. */
   private structureQueue = new Set<string>();
   private structureFlushTimer: number | null = null;
@@ -127,7 +128,6 @@ export class Controller {
   private _filterSave = debounce(() => this.model.saveLS(), 250);
   /** Filter-tag → its chip id, so each active range filter has one chip. */
   private filterModifierIds = new Map<string, string>();
-  private $audio: HTMLAudioElement;
   private pending = new Map<string, PendingUpdate>();
   private cmdMgr: CommandManager;
   readonly hotkeyMgr = new HotkeyManager();
@@ -165,8 +165,12 @@ export class Controller {
   private inspect: InspectCoordinator;
   /** Path currently shown in the inspector. */
   private _inspectorPath: string | null = null;
-  /** The primary selected track (follows playlist clicks / falls back to selection). */
+  /** The primary focused selected track (playlist click or centrality fallback). */
   private _primaryPath: string | null = null;
+  /** True when the primary track was explicitly chosen, not the centrality fallback. */
+  private _primaryExplicit = false;
+  /** Selection signature, so an automatic primary recomputes when the set changes. */
+  private _selectionKey = "";
 
   /** Read-only layout-evaluation gallery toolbar + coordinator (`?layout_eval=1`). */
   private evalToolbar: EvalToolbarView;
@@ -209,19 +213,16 @@ export class Controller {
       model.saveLS();
     });
 
-    this.$audio = document.getElementById("preview-audio") as HTMLAudioElement;
-    this.$audio.addEventListener("play", () => {
-      this.model.previewPlaying = true;
-      this._refreshHoverUi();
+    this.audio = new AudioPreviewContext({
+      audio: document.getElementById("preview-audio") as HTMLAudioElement,
+      getStructure: (path) => this.model.trackStructure.get(path),
+      getSearchSection: (path) => this.model.searchSections.get(path),
     });
-    this.$audio.addEventListener("pause", () => {
-      this.model.previewPlaying = false;
-      this._refreshHoverUi();
-    });
-    this.$audio.addEventListener("ended", () => {
-      this.model.previewPlaying = false;
-      this._refreshHoverUi();
-    });
+    this.audio.setVolume(previewGain(this.model.previewVolume));
+    this.audio.subscribe((state) => this._onPlaybackState(state));
+    // The focused track's BPM pulse follows the live audio clock, so it stays
+    // beat-locked to the playing preview (including seeks and section jumps).
+    canvasView.previewClock = () => this.audio.currentTime;
 
     this.head = new HeadCoordinator({
       model,
@@ -265,6 +266,8 @@ export class Controller {
       // A drained run adds embeddings, so the folder tree's colour anchors
       // (and the map's folder colours) must be recomputed.
       refreshFolderTree: () => void this.folders.refresh(),
+      // The selected-tracks overlay's Clusters tab mirrors the active level.
+      refreshSelectionOverlay: () => this.folders.refreshSelectionOverlay(),
     });
 
     this.embedding = new EmbeddingCoordinator({
@@ -324,7 +327,11 @@ export class Controller {
         if (!paths.length) return;
         void this.cmdMgr.run(new MoveTracksCommand(paths, dest), model);
       },
-      onHoverFolderChanged: () => this.folders.updateHighlights(),
+      onPrimaryTrack: (path) => this._setPrimaryTrack(path),
+      onHoverFolderChanged: () => {
+        this.folders.updateHighlights();
+        this.analysis.updateClusterHighlights();
+      },
       onHoverPreview: () => this._handlePreview(),
       stopPreview: () => this._stopPreview(),
       togglePreview: () => this._togglePreview(),
@@ -364,9 +371,9 @@ export class Controller {
       model,
       view: searchView,
       viewMods: this.viewMods,
-      fetchResults: (query, limit) =>
+      fetchResults: (query, offset, limit) =>
         api<SearchResponse>(
-          `/api/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+          `/api/search?q=${encodeURIComponent(query)}&offset=${offset}&limit=${limit}`,
           undefined,
           true,
         ),
@@ -403,6 +410,20 @@ export class Controller {
           undefined,
           true,
         ),
+      fetchSteer: (path, toward, away, alpha) => {
+        const params = new URLSearchParams({
+          path,
+          alpha: String(alpha),
+          k: "5",
+        });
+        if (toward) params.set("toward", toward);
+        if (away) params.set("away", away);
+        return api<SteerResponse>(
+          `/api/tracks/steer?${params.toString()}`,
+          undefined,
+          true,
+        );
+      },
       fitToPaths: (paths) => this.interaction.fitViewToPaths(paths),
       preview: (path) => {
         if (!model.hoverPreview) return;
@@ -420,6 +441,7 @@ export class Controller {
       }
       // Leaving a result-row hover resumes the selected track's preview.
       if (action === "leave") {
+        this.audio.endPreview();
         this._handlePreview();
         return;
       }
@@ -446,6 +468,9 @@ export class Controller {
     };
     // Clicking or dragging the inspector seekbar seeks the audition and resumes it.
     inspectorView.onSeek = (path, fraction) => this._seekPreview(path, fraction);
+    inspectorView.onSteer = (path, toward, away, alpha) => {
+      void this.inspect.steer(path, toward, away, alpha);
+    };
 
     this.folders = new FolderTreeCoordinator({
       model,
@@ -467,13 +492,18 @@ export class Controller {
         this.leftPanel.setTab("search");
         this.searchView.setQuery(term);
       },
+      // The overlay's Clusters-tab slider drives the same granularity level as
+      // the sidebar cluster panel.
+      onClusterResolution: (index) =>
+        this.analysis.setClusterResolutionByIndex(index),
+      onClusterResolutionEnd: () => this.analysis.finishClusterResolutionDrag(),
     });
 
     this.options = new OptionsPanelBinder({
       model,
       stopPreview: () => this._stopPreview(),
       applyPreviewGain: (gain) => {
-        this.$audio.volume = gain;
+        this.audio.setVolume(gain);
       },
       applyMotionBlur: (exposureMs, maxPx) => {
         canvasView.setMotionBlur(exposureMs, maxPx);
@@ -498,7 +528,7 @@ export class Controller {
       panel: document.getElementById("selection-playlist")!,
       list: document.getElementById("playlist-list")!,
       playBtn: document.getElementById("playlist-play") as HTMLButtonElement,
-      audio: document.getElementById("playlist-audio") as HTMLAudioElement,
+      playback: this.audio,
       card: document.getElementById("tooltip") ?? undefined,
       trackColor: (track) => canvasView.trackColor(track, model.colorMode),
       highlightLevel: (track) => canvasView.hoverHighlightLevel(track),
@@ -546,6 +576,7 @@ export class Controller {
       this.options.sync();
       this.playlist.render();
       this.folders.updateHighlights();
+      this.analysis.updateClusterHighlights();
       this.folders.syncActiveLabels();
       this.folders.syncExternalVisibility();
       this._syncViewModifierChips();
@@ -584,18 +615,8 @@ export class Controller {
     };
     this.searchView.onHoverTrack = onHoverTrack;
     this.searchView.onHoverEnd = onHoverEnd;
-    this.playlist.onHoverTrack = (path) => {
-      const audition = m.hoverPreview
-        ? this.playlist.beginHoverPreview(path)
-        : false;
-      if (m.hoverPreview && !audition) this._stopPreview();
-      setHoverTrack(path, true, audition);
-    };
-    this.playlist.onHoverEnd = () => {
-      this.playlist.endHoverPreview();
-      onHoverEnd();
-    };
-    this.playlist.onPlaybackStart = () => this._stopPreview();
+    this.playlist.onHoverTrack = (path) => setHoverTrack(path, true, true);
+    this.playlist.onHoverEnd = () => onHoverEnd();
     this.playlist.onPrimaryTrack = (path) => this._setPrimaryTrack(path);
 
     this.searchView.onSearch = (query) => {
@@ -905,8 +926,44 @@ export class Controller {
   private _adjustPreviewVolume(factor: number): void {
     const m = this.model;
     m.previewVolume = clamp01(m.previewVolume * factor);
-    this.$audio.volume = previewGain(m.previewVolume);
+    this.audio.setVolume(previewGain(m.previewVolume));
     this.options.syncPreviewVolume();
+  }
+
+  /** Mirror the single audio context into the model and repaint the cards. */
+  private _onPlaybackState(state: AudioPreviewState): void {
+    const m = this.model;
+    const prevPath = m.previewTrackPath;
+    const onlyTimeChanged =
+      state.path === prevPath &&
+      state.playing === m.previewPlaying &&
+      state.section === m.previewSection &&
+      state.duration === m.previewDuration;
+    m.previewTrackPath = state.path;
+    m.previewPlaying = state.playing;
+    m.previewSection = state.section;
+    m.previewTime = state.time;
+    m.previewDuration = state.duration;
+    if (state.path && state.path !== this._lastPlaybackPath) {
+      this._fetchStructure(state.path);
+    }
+    this._lastPlaybackPath = state.path;
+    if (onlyTimeChanged) {
+      // timeupdate fires ~4×/s while auditioning. Move the seekbars in place
+      // instead of rebuilding the hover card and the whole inspector card.
+      this.canvas.refreshTooltip();
+      this.inspector.refreshPreviewProgress?.();
+      return;
+    }
+    this.canvas.refreshTooltip();
+    // The focused track's glow pulses while its preview plays, so a start/stop
+    // change repaints the map (time ticks are driven by the pulse loop itself).
+    this.canvas.scheduleDraw();
+    // The inspector card only depends on playback when it shows the auditioned
+    // track (or just stopped showing it); hovering another row must not rebuild it.
+    if (state.path === this._inspectorPath || prevPath === this._inspectorPath) {
+      this.inspector.render();
+    }
   }
 
   /** **D + scroll**: widen/narrow the cursor variable's bloom range and redraw. */
@@ -949,108 +1006,23 @@ export class Controller {
     let target: Track | undefined;
     if (cv.hoveredPath) target = m.trackByPath(cv.hoveredPath) ?? undefined;
     if (!target && cv.hoveredIdx >= 0) target = m.tracks[cv.hoveredIdx];
-    if (!target) {
-      if (this.playlist?.blocksPreview()) {
-        this._stopPreview();
-        return;
-      }
-      target = this._selectedPreviewTrack() ?? undefined;
-    }
-    if (!target) {
-      this._stopPreview();
+    if (target) {
+      this._startPreview(target);
       return;
     }
-    this._startPreview(target);
+    // No hovered track: end a transient audition (restoring what it suspended),
+    // then fall back to the selected track unless the playlist owns playback.
+    this.audio.endPreview();
+    if (this.audio.baseOwner === "playlist") return;
+    const selected = this._selectedPreviewTrack();
+    if (selected) this.audio.playSelection(selected.path);
+    else if (this.audio.state.owner === "selection") this.audio.stopPreview();
   }
 
+  /** Audition *track* as a transient hover preview through the shared context. */
   private _startPreview(track: Track): void {
-    if (!track || this.previewPath === track.path) return;
-    // Remember where the selected track was when a hover takes over, so it
-    // resumes from that point instead of restarting.
-    const selected = this._selectedPreviewTrack();
-    if (
-      selected &&
-      this.previewPath === selected.path &&
-      selected.path !== track.path
-    ) {
-      const t = this.$audio.currentTime;
-      if (Number.isFinite(t) && t > 0) {
-        this._selectedPreviewResume = {
-          path: selected.path,
-          time: t,
-          section: this.model.previewSection,
-        };
-      }
-    }
-    const resume =
-      this._selectedPreviewResume?.path === track.path
-        ? this._selectedPreviewResume
-        : null;
-    if (resume) this._selectedPreviewResume = null;
-    this.previewPath = track.path;
-    this.model.previewTrackPath = track.path;
-    this.model.previewPlaying = false;
-    this.model.previewSection = resume?.section ?? null;
-    this.model.previewTime = resume?.time ?? 0;
-    this.model.previewDuration = 0;
-    // A search hit auditions the section that matched the query; otherwise the
-    // preview seeks to the detected drop (structure lands asynchronously).
-    const matchSection = this.model.searchSections.get(track.path);
-    this.$audio.volume = previewGain(this.model.previewVolume);
-    this.$audio.src = `/api/audio/${encodeURIComponent(track.path)}`;
-    this.$audio.onloadedmetadata = () => {
-      if (this.previewPath !== track.path) return;
-      const s = this.model.trackStructure.get(track.path);
-      const duration = Number.isFinite(this.$audio.duration)
-        ? this.$audio.duration
-        : 0;
-      this.model.previewDuration = duration;
-      // A seekbar click seeks to its fraction; a resumed selected preview keeps
-      // its saved position; otherwise seek to the detected drop (or search hit).
-      const pending = this.pendingSeekFraction;
-      this.pendingSeekFraction = null;
-      if (pending != null) {
-        this.model.previewSection = null;
-        this.model.previewTime = pending * duration;
-        this.$audio.currentTime = this.model.previewTime;
-      } else if (resume && resume.time < duration - 0.15) {
-        this.model.previewSection = resume.section;
-        this.model.previewTime = resume.time;
-        this.$audio.currentTime = resume.time;
-      } else {
-        this.model.previewSection = s?.peak_start != null ? "drop" : null;
-        this.$audio.currentTime = previewStartSeconds(
-          s,
-          duration,
-          matchSection,
-        );
-      }
-      this._refreshHoverUi();
-    };
-    // The seekbar fill follows playback; update only the card, never the map.
-    this.$audio.ontimeupdate = () => {
-      if (this.previewPath !== track.path) return;
-      this.model.previewTime = this.$audio.currentTime;
-      this._refreshHoverUi();
-    };
-    const played = this.$audio.play();
-    if (played && typeof played.then === "function") {
-      void played
-        .then(() => {
-          if (this.previewPath !== track.path) return;
-          this.model.previewPlaying = true;
-          this._refreshHoverUi();
-        })
-        .catch(() => {
-          if (this.previewPath !== track.path) return;
-          this.model.previewPlaying = false;
-          this._refreshHoverUi();
-        });
-    }
-    this._refreshHoverUi();
-    if (!this.model.trackStructure.has(track.path)) {
-      this._fetchStructure(track.path);
-    }
+    if (!track) return;
+    this.audio.preview(track.path);
   }
 
   /** Play/pause the preview; starts the selected track if nothing is auditioning. */
@@ -1059,31 +1031,15 @@ export class Controller {
     const targetPath =
       path ||
       this._selectedPreviewTrack()?.path ||
-      this.previewPath;
+      this.audio.state.path;
     if (!targetPath) return;
+    if (!m.trackByPath(targetPath)) return;
     if (!m.hoverPreview) {
       m.hoverPreview = true;
       this.options.sync();
       m.saveLS();
     }
-    if (this.previewPath !== targetPath) {
-      const track = m.trackByPath(targetPath);
-      if (track) this._startPreview(track);
-      return;
-    }
-    if (this.$audio.paused) {
-      m.previewPlaying = true;
-      const p = this.$audio.play();
-      if (p && typeof p.catch === "function") {
-        void p.catch(() => {
-          m.previewPlaying = false;
-          this._refreshHoverUi();
-        });
-      }
-    } else {
-      this.$audio.pause();
-      m.previewPlaying = false;
-    }
+    this.audio.toggleTrack(targetPath);
     this._refreshHoverUi();
   }
 
@@ -1124,20 +1080,8 @@ export class Controller {
       this.options.sync();
       m.saveLS();
     }
-    if (this.previewPath !== path) {
-      const track = m.trackByPath(path);
-      if (!track) return;
-      this.pendingSeekFraction = fraction;
-      this._startPreview(track);
-      return;
-    }
-    const dur = this.$audio.duration;
-    if (!Number.isFinite(dur) || dur <= 0) return;
-    const t = Math.max(0, Math.min(dur - 0.05, fraction * dur));
-    this.$audio.currentTime = t;
-    m.previewTime = t;
-    if (this.$audio.paused) this.$audio.play().catch(() => {});
-    this._refreshHoverUi();
+    if (!m.trackByPath(path)) return;
+    this.audio.seek(path, fraction);
   }
 
   /**
@@ -1147,7 +1091,8 @@ export class Controller {
    */
   private _cyclePreviewSection(dir: 1 | -1 = 1): void {
     const m = this.model;
-    const path = this.previewPath;
+    const state = this.audio.state;
+    const path = state.path;
     if (!path) return;
     const structure = m.trackStructure.get(path);
     const order: PreviewSection[] = ["drop", "break", "intro"];
@@ -1158,15 +1103,10 @@ export class Controller {
     }
     // Forward from nothing starts at the first section, backward at the last.
     const fallback = dir > 0 ? present[0] : present[present.length - 1];
-    const next = cycle(present, m.previewSection ?? fallback, dir);
+    const next = cycle(present, state.section ?? fallback, dir);
     const start = sectionStartSeconds(structure, next);
     if (start == null) return;
-    m.previewSection = next;
-    if (this.$audio.duration > 0) {
-      this.$audio.currentTime = start;
-      m.previewTime = start;
-    }
-    this._refreshHoverUi();
+    this.audio.seekToSection(next, start);
   }
 
   /**
@@ -1220,22 +1160,12 @@ export class Controller {
   }
 
   private _applyStructureEffect(path: string): void {
-    const s = this.model.trackStructure.get(path);
-    if (
-      this.previewPath === path &&
-      s?.peak_start != null &&
-      this.$audio.duration > 0 &&
-      !this.model.searchSections.has(path) &&
-      (this.model.previewSection == null || this.model.previewSection === "drop")
-    ) {
-      this.model.previewSection = "drop";
-      this.$audio.currentTime = previewStartSeconds(s, this.$audio.duration);
-    }
+    this.audio.applyStructure(path);
     // Chips appear as soon as the structure lands, without moving the mouse.
     // A stale fetch for a track that is no longer hovered/inspected must not
     // rebuild the current card.
     if (
-      this.previewPath === path ||
+      this.audio.state.path === path ||
       this._inspectorPath === path ||
       this.canvas.hoveredPath === path
     ) {
@@ -1244,19 +1174,7 @@ export class Controller {
   }
 
   private _stopPreview(): void {
-    if (!this.previewPath) return;
-    this.previewPath = null;
-    this._selectedPreviewResume = null;
-    this.model.previewTrackPath = null;
-    this.model.previewPlaying = false;
-    this.model.previewSection = null;
-    this.model.previewTime = 0;
-    this.model.previewDuration = 0;
-    this.pendingSeekFraction = null;
-    this.$audio.pause();
-    this.$audio.removeAttribute("src");
-    this.$audio.load();
-    this._refreshHoverUi();
+    this.audio.stopPreview();
   }
 
   /** Refresh both the hover preview and the right-panel inspector. */
@@ -1278,22 +1196,44 @@ export class Controller {
     this.canvas.scheduleDraw();
   }
 
-  /** Choose which selected track the inspector shows (playlist clicks force it). */
+  /**
+   * Choose which selected track the inspector shows. An explicit choice (playlist
+   * row, click inside the selection) wins while it remains selected; otherwise a
+   * changed selection focuses its most central track, so batch selection opens the
+   * inspector and preview on the selection centroid's nearest member.
+   */
   private _syncInspectorSelection(): void {
     const m = this.model;
+    const selectionKey = [...m.selected].sort().join("\u0000");
+    const selectionChanged = selectionKey !== this._selectionKey;
+    this._selectionKey = selectionKey;
     let path = this._primaryPath;
-    if (path && (!m.selected.has(path) || !m.trackByPath(path))) path = null;
+    if (path && (!m.selected.has(path) || !m.trackByPath(path))) {
+      path = null;
+      this._primaryExplicit = false;
+    }
+    if (selectionChanged && !this._primaryExplicit) path = null;
     if (!path && m.selected.size) {
-      path =
-        [...m.selected].find((p) => Boolean(m.trackByPath(p))) ?? null;
+      path = sortedSelectedTracks(m)[0]?.path ?? null;
     }
     this._primaryPath = path;
+    if (this.canvas.focusedPath !== path) {
+      this.canvas.focusedPath = path;
+      this.canvas.scheduleDraw();
+    }
+    // Focusing/clicking the already hovered track promotes the audition to the
+    // persistent selected preview, so leaving the dot continues from that spot.
+    if (
+      path &&
+      this.audio.state.path === path &&
+      this.audio.state.owner === "hover"
+    ) {
+      this.audio.playSelection(path);
+    }
     if (path === this._inspectorPath) return;
     const prev = this._inspectorPath;
     this._inspectorPath = path;
-    if (this._selectedPreviewResume?.path !== path) {
-      this._selectedPreviewResume = null;
-    }
+    this.audio.discardSuspended("selection");
     if (!path) {
       if (prev) void this.inspect.action("close", prev);
       this._handlePreview();
@@ -1310,6 +1250,7 @@ export class Controller {
   private _setPrimaryTrack(path: string): void {
     if (!this.model.selected.has(path) || !this.model.trackByPath(path)) return;
     this._primaryPath = path;
+    this._primaryExplicit = true;
     this._syncInspectorSelection();
   }
 

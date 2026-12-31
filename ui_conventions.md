@@ -139,10 +139,18 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   is compact (`HOVER_GLOW_R`) and covers the background (fogged) group too,
   faded in step with each dot's fog. Every selected crisp dot carries a slight SDF halo in
   the selection colour (`SELECTION_GLOW_R` / `SELECTION_GLOW_ALPHA`) so the selection set stays
-  legible as a group. A glowing **non-selected** dot grows by `GLOW_DOT_GROW`
+  legible as a group; the focused selected track (`CanvasView.focusedPath`) is excluded from
+  that uniform pass and instead gets a much stronger halo (`FOCUSED_GLOW_*`), a slightly larger
+  dot and a persistent accent ring (`FOCUSED_RING_GAP`). While that track's audio preview plays
+  its halo pulses at the track's BPM (`bpmPulse`, driven by `previewTrackPath` / `previewPlaying`
+  and the live audio clock via `CanvasView.previewClock`, kept animating by the canvas frame);
+  reduced motion uses the stronger static halo only.
+  A glowing **non-selected** dot grows by `GLOW_DOT_GROW`
   **screen** px (halo and dot stay one unit at any perspective scale) and rings itself in its own
-  colour mixed 50 % toward black (`_glowRingColor`); selection keeps its yellow fill,
-  `DOT_R_SEL` and white ring, and adds a separate outer target-glow ring (`HOVER_SELECTED_RING_GAP`)
+  colour mixed 50 % toward black (`_glowRingColor`). Selection keeps `DOT_R_SEL`, but its fill is
+  the track's own colour lifted slightly in OKLCH lightness (`SELECTION_FILL_LIFT` /
+  `liftOklchLightness`) rather than a solid selection fill, ringed by a selection-colour stroke
+  (`SELECTION_RING_WIDTH`); it adds a separate outer target-glow ring (`HOVER_SELECTED_RING_GAP`)
   when hovered (canvas dot, playlist row, search hit or Properties row) so the hover stays legible
   without mixing the two looks.
 - **Scopes are spheres** (`Scope.shape === "sphere"`, centre `cx,cy,cz`, radius `r`), the one
@@ -228,6 +236,24 @@ This is what makes "scale/translate the whole selection" possible.
 Always use `model.trackByPath(path)` to resolve paths back to track objects.
 The path is `folder/filename.mp3` relative to `MUSIC_ROOT`; an empty-string folder
 means the track sits directly at the root.
+
+On the canvas a **plain drag always box-selects**, from empty background or from
+directly on (or snapped to) a dot; a plain click on an unselected dot selects just
+that dot, while a plain click on a dot already in the selection keeps the whole
+selection and only focuses that track in the inspector. Modified drags keep their
+meanings (Shift lasso, Ctrl/Cmd box-intersect, Alt pan/orbit); **Mod+drag** over a
+selection starts the legacy tag/folder drag.
+`CanvasInteractionController` treats a pending dot/selection press as a click until
+the pointer moves past `DRAG_THRESH`, then becomes a box selection (plain drag) or a
+lasso (Shift+drag) from any start point. → *Hotkey system* (`MOUSE_HINTS`).
+
+One selected track is **focused** — the one the inspector shows, the map rings/glows more
+strongly, and the selection preview auditions. It is the explicitly chosen track (playlist row
+click/playback, or a plain click on a selected dot) while that track stays selected; otherwise
+it is the **most central selected track** (nearest the selection centroid, `sortedSelectedTracks`)
+and is recomputed whenever the selection set changes. Batch selection therefore focuses and
+previews the centroid-nearest member. The controller mirrors this path to
+`CanvasView.focusedPath` for the visual treatment.
 
 ---
 
@@ -371,8 +397,10 @@ re-measures its top-tabber reserve when the inspector toggles:
   shown whenever any track is selected. There is no separate multi-selection list in
   the inspector — the selected-tracks panel / playlist own selection management.
   `Controller._syncInspectorSelection` tracks `_primaryPath`: it is forced by a
-  playlist row click/playback (or preserved while still selected) and otherwise
-  falls back to the first selected track. The inspector `×` deselects the primary
+  playlist row click/playback or a canvas click within the current selection (or
+  preserved while still selected) and otherwise falls back to the most central
+  selected track (`sortedSelectedTracks`), recomputed when the selection set changes,
+  and mirrored to `CanvasView.focusedPath`. The inspector `×` deselects the primary
   track only, handing the inspector to the next selected track (or collapsing the
   right panel when the selection empties). The rich content is **flattened** (no tabs/folds):
   header with title/artist, BPM/key chips and close; a transport seekbar (play/pause
@@ -385,8 +413,13 @@ re-measures its top-tabber reserve when the inspector toggles:
   bars); right is a single **Similar tracks** group holding the quiet segmented
   `Nearest | Farthest` ranking control, the `Show nearest/farthest` slider and a
   labelled ranked result list (`Top N nearest/farthest` + `similarity` column). A
-  full-width **Coordinates** gauge grid closes the panel. Selecting another track starts a fresh inspection; clearing or
-  multi-selecting hides the section.
+  full-width **Coordinates** gauge grid and then a full-width **Steer** block close
+  the panel. Steer shows track-specific suggestion chips (the opposite pole of the
+  track's strongest calibrated axes, one per category), a free-text direction input
+  (placeholder *more guitary*), a `Strength` 0–1 slider (default 0.5) and ranked
+  steered results; suggestions load on selection, and typing/strength changes never
+  rebuild the card until a steer is submitted. Selecting another track starts a fresh
+  inspection; clearing or multi-selecting hides the section.
 - **Analysis** is no longer a right-panel section. A tiny **Analysis** button in the
   status bar (`#analysis-toggle`, outside the inspector) opens the floating
   `#analysis-popout` above the status bar; its close button or **Esc** closes it
@@ -805,7 +838,13 @@ the right panel):
   by earlier siblings are stripped, falling back to the raw top style when that
   would otherwise leave an empty name. The API carries per-level assignments so
   hovering any tree node glows and selects its members at that depth; clicking a
-  node switches the active granularity to its level and selects its tracks. Cluster colors follow the tree like folder colours: each
+  node switches the active granularity to its level and selects its tracks. Like
+  the folder tree, rows whose clusters contain selected or canvas-hovered tracks
+  glow, and selected branches auto-open and close again when deselected. Folder
+  and cluster rows both use the shared count pill: the selected count alone
+  (emphasis on the number), revealing `/total` on hover; classes with no
+  selected tracks show the total alone. The selected-tracks overlay uses the
+  same row and count component. Cluster colors follow the tree like folder colours: each
   parent's hue band is subdivided among its children, so related clusters share a
   nearby hue region while siblings stay distinct. Subfolders get a matching hue
   deviation inside their anchor family; folder anchor hues keep their original
@@ -1193,3 +1232,13 @@ Results are shown as title/artist/folder + similarity score, resolved against th
 loaded library (the endpoint returns only `path` + `score`). The inspector shows a
 "Searching…" note while a ranking is in flight and an inline error note when the
 endpoint fails (e.g. no analysed tracks yet).
+- **Steer** — directional search seeded by the selected track:
+  `GET /api/tracks/steer?path=…&toward=…&away=…&alpha=…&k=5`. The backend encodes
+  the text direction (contrast `unit(toward − away)` when both are given, otherwise
+  the unit `toward` embedding), computes `unit(seed + alpha * direction)` in
+  AllMusicCaps space and ranks with the same best-segment search index as `/api/search`,
+  excluding the seed. The response also carries track-specific `suggestions`
+  (`More bright`, …) derived from the calibrated coordinate axes' opposite pole;
+  selecting a suggestion sends its `toward`/`away` prompts. `InspectCoordinator`
+  owns the async patches (`patchSteer`, stale-sequence guarded) and `InspectorView`
+  handles the input/Enter/suggestion/slider interactions.

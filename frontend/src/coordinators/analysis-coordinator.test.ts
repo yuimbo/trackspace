@@ -5,6 +5,7 @@ import {
   type HoverTarget,
   type QueueKindStatus,
   type QueueStatus,
+  type Track,
 } from "../model";
 import { AnalysisCoordinator } from "./analysis-coordinator";
 import type { ProjectionSettings } from "../lib/projection-settings";
@@ -129,14 +130,20 @@ interface Harness {
   scheduleDraw: ReturnType<typeof vi.fn>;
   syncViewOptions: ReturnType<typeof vi.fn>;
   refreshProjection: ReturnType<typeof vi.fn>;
+  refreshSelectionOverlay: ReturnType<typeof vi.fn>;
   applyApproximateWeights: ReturnType<typeof vi.fn>;
   invalidateWeightJacobian: ReturnType<typeof vi.fn>;
   restoreExactWeightBaseline: ReturnType<typeof vi.fn>;
   canvas: {
     hoverTarget: HoverTarget | null;
+    hoveredIdx: number;
   };
   coord: AnalysisCoordinator;
   fetchSpy: ReturnType<typeof vi.fn>;
+}
+
+function makeTrack(path: string): Track {
+  return { path, filename: path, folder: "", tags: {}, artist: "", title: "" };
 }
 
 /** Route a URL to its response body (default: `{}`). */
@@ -149,11 +156,13 @@ function makeHarness(
   const scheduleDraw = vi.fn();
   const syncViewOptions = vi.fn();
   const refreshProjection = vi.fn();
+  const refreshSelectionOverlay = vi.fn();
   const applyApproximateWeights = vi.fn(() => true);
   const invalidateWeightJacobian = vi.fn();
   const restoreExactWeightBaseline = vi.fn(() => true);
   const canvas = {
     hoverTarget: null as HoverTarget | null,
+    hoveredIdx: -1,
   };
   const coord = new AnalysisCoordinator({
     model,
@@ -162,6 +171,7 @@ function makeHarness(
     canvas,
     syncViewOptions,
     refreshProjection,
+    refreshSelectionOverlay,
     applyApproximateWeights,
     invalidateWeightJacobian,
     restoreExactWeightBaseline,
@@ -177,6 +187,7 @@ function makeHarness(
     scheduleDraw,
     syncViewOptions,
     refreshProjection,
+    refreshSelectionOverlay,
     applyApproximateWeights,
     invalidateWeightJacobian,
     canvas,
@@ -921,6 +932,198 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(canvas.hoverTarget).toBeNull();
     expect(scheduleDraw).toHaveBeenCalled();
   });
+
+  it("highlights selected tracks' clusters at every tree level", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Broad",
+        size: 3,
+        overlap: 3,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 7,
+            name: "Micro",
+            size: 2,
+            overlap: 2,
+            children: [],
+          },
+          {
+            resolution: 1.5,
+            cluster: 3,
+            name: "Other",
+            size: 1,
+            overlap: 1,
+            children: [],
+          },
+        ],
+      },
+    ];
+    const { model, coord } = makeHarness((url) =>
+      url.startsWith("/api/clusters")
+        ? {
+            available: true,
+            revision: "r",
+            resolution: 1.5,
+            resolutions: [0.4, 1.5],
+            assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 3 },
+            names: { "7": "Micro", "3": "Other" },
+            sizes: { "7": 2, "3": 1 },
+            paths: ["a.mp3", "b.mp3", "c.mp3"],
+            levels: [
+              { resolution: 0.4, names: { "1": "Broad" }, sizes: { "1": 3 } },
+              {
+                resolution: 1.5,
+                names: { "7": "Micro", "3": "Other" },
+                sizes: { "7": 2, "3": 1 },
+              },
+            ],
+            level_labels: [
+              { resolution: 0.4, labels: [1, 1, 1] },
+              { resolution: 1.5, labels: [7, 7, 3] },
+            ],
+            tree,
+          }
+        : {},
+    );
+    model.setAllTracks([makeTrack("a.mp3"), makeTrack("b.mp3"), makeTrack("c.mp3")]);
+    model.selected.add("b.mp3");
+    await coord.fetchClusters();
+
+    const row = (res: number, id: number) =>
+      document.querySelector<HTMLElement>(
+        `#cluster-list .cluster-item[data-resolution="${res}"][data-cluster="${id}"]`,
+      )!;
+    expect(row(0.4, 1).classList.contains("folder-sel")).toBe(true);
+    expect(row(1.5, 7).classList.contains("folder-sel")).toBe(true);
+    expect(row(1.5, 3).classList.contains("folder-sel")).toBe(false);
+    const count = (res: number, id: number) =>
+      row(res, id).querySelector(".selected-row-count")?.textContent;
+    expect(count(0.4, 1)).toBe("1/3");
+    expect(count(1.5, 7)).toBe("1/2");
+    expect(count(1.5, 3)).toBe("1");
+    expect(
+      row(1.5, 7).querySelector(".count-selected")?.textContent,
+    ).toBe("1");
+    expect(row(1.5, 3).querySelector(".count-selected")).toBeNull();
+
+    // Collapsing a branch then selecting a track inside it auto-expands it;
+    // clearing the selection closes it again.
+    row(0.4, 1).querySelector<HTMLElement>(".cluster-toggle")!.click();
+    const branch = () =>
+      row(0.4, 1).closest("li")!.querySelector<HTMLElement>(".cluster-children")!;
+    expect(branch().hidden).toBe(true);
+    coord.updateClusterHighlights();
+    expect(branch().hidden).toBe(false);
+    model.selected.clear();
+    coord.updateClusterHighlights();
+    expect(branch().hidden).toBe(true);
+  });
+
+  it("glows the hovered track's clusters without auto-expanding branches", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Broad",
+        size: 3,
+        overlap: 3,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 7,
+            name: "Micro",
+            size: 2,
+            overlap: 2,
+            children: [],
+          },
+          {
+            resolution: 1.5,
+            cluster: 3,
+            name: "Other",
+            size: 1,
+            overlap: 1,
+            children: [],
+          },
+        ],
+      },
+    ];
+    const { model, coord, canvas } = makeHarness((url) =>
+      url.startsWith("/api/clusters")
+        ? {
+            available: true,
+            revision: "r",
+            resolution: 1.5,
+            resolutions: [0.4, 1.5],
+            assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 3 },
+            names: { "7": "Micro", "3": "Other" },
+            sizes: { "7": 2, "3": 1 },
+            paths: ["a.mp3", "b.mp3", "c.mp3"],
+            levels: [
+              { resolution: 0.4, names: { "1": "Broad" }, sizes: { "1": 3 } },
+              {
+                resolution: 1.5,
+                names: { "7": "Micro", "3": "Other" },
+                sizes: { "7": 2, "3": 1 },
+              },
+            ],
+            level_labels: [
+              { resolution: 0.4, labels: [1, 1, 1] },
+              { resolution: 1.5, labels: [7, 7, 3] },
+            ],
+            tree,
+          }
+        : {},
+    );
+    model.setAllTracks([makeTrack("a.mp3"), makeTrack("b.mp3"), makeTrack("c.mp3")]);
+    await coord.fetchClusters();
+    const row = (res: number, id: number) =>
+      document.querySelector<HTMLElement>(
+        `#cluster-list .cluster-item[data-resolution="${res}"][data-cluster="${id}"]`,
+      )!;
+
+    row(0.4, 1).querySelector<HTMLElement>(".cluster-toggle")!.click();
+    canvas.hoveredIdx = 2;
+    coord.updateClusterHighlights();
+    expect(row(1.5, 3).classList.contains("folder-sel")).toBe(true);
+    expect(row(1.5, 7).classList.contains("folder-sel")).toBe(false);
+    expect(
+      row(0.4, 1).closest("li")!.querySelector<HTMLElement>(".cluster-children")!
+        .hidden,
+    ).toBe(true);
+
+    canvas.hoveredIdx = 0;
+    coord.updateClusterHighlights();
+    expect(row(1.5, 7).classList.contains("folder-sel")).toBe(true);
+    expect(row(1.5, 3).classList.contains("folder-sel")).toBe(false);
+  });
+
+  it("activates a cluster from the keyboard", async () => {
+    const { model, coord } = makeHarness((url) =>
+      url.startsWith("/api/clusters")
+        ? {
+            available: true,
+            revision: "r",
+            resolution: 1.5,
+            resolutions: [1.5],
+            assignments: { "a.mp3": 7, "b.mp3": 7 },
+            names: { "7": "Techno" },
+            sizes: { "7": 2 },
+          }
+        : {},
+    );
+    await coord.fetchClusters();
+    const label = document.querySelector<HTMLElement>(
+      "#cluster-list .cluster-item .folder-label",
+    )!;
+    label.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await flush();
+    expect([...model.selected].sort()).toEqual(["a.mp3", "b.mp3"]);
+  });
 });
 
 // ─── Panel bindings ─────────────────────────────────────────
@@ -1161,7 +1364,41 @@ describe("AnalysisCoordinator panel bindings", () => {
 
     expect(model.clusterResolution).toBe(3.0);
     expect(fetchSpy).toHaveBeenCalled();
-    // Adjusting granularity switches to cluster colouring so the change is visible.
+    // The drag previews cluster colouring, then reverts on release.
+    expect(model.colorMode).toBe("cluster");
+    $cr.dispatchEvent(new Event("change"));
+    expect(model.colorMode).toBe("folder");
+  });
+
+  it("applies a cached granularity level and refreshes the selection overlay", () => {
+    const { model, coord, refreshSelectionOverlay } = makeHarness();
+    model.clusterResolutions = [0.4, 1.5, 3.0];
+    model.clusterResolution = 1.5;
+    model.clustersAvailable = true;
+    coord.bindPanel();
+    model.clusterLevelAssignments.set(3.0, new Map([["House/a.mp3", 7]]));
+    model.clusterLevelNames.set(3.0, new Map([[7, "Micro"]]));
+    model.clusterLevelSizes.set(3.0, new Map([[7, 1]]));
+
+    model.colorMode = "folder";
+    coord.setClusterResolutionByIndex(2);
+
+    expect(model.clusterResolution).toBe(3.0);
+    expect(model.clusterAssignments.get("House/a.mp3")).toBe(7);
+    expect(refreshSelectionOverlay).toHaveBeenCalled();
+    expect(model.colorMode).toBe("cluster");
+    coord.finishClusterResolutionDrag();
+    expect(model.colorMode).toBe("folder");
+  });
+
+  it("keeps cluster colouring when the user already chose it before dragging", () => {
+    const { model, coord } = makeHarness();
+    model.clusterResolutions = [0.4, 1.5, 3.0];
+    model.clusterResolution = 1.5;
+    model.clustersAvailable = true;
+    model.colorMode = "cluster";
+    coord.setClusterResolutionByIndex(2);
+    coord.finishClusterResolutionDrag();
     expect(model.colorMode).toBe("cluster");
   });
 

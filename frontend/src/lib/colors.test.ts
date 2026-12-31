@@ -6,6 +6,8 @@ import {
   dirColor,
   dirTagColors,
   keyColor,
+  liftOklchLightness,
+  oklchToHex,
   parseColor,
   setClusterTree,
   setColorContrast,
@@ -66,6 +68,23 @@ describe("parseColor", () => {
     expect(r).toBeCloseTo(1);
     expect(g).toBeCloseTo(0);
     expect(b).toBeCloseTo(0);
+  });
+});
+
+describe("liftOklchLightness", () => {
+  it("lifts OKLCH lightness while preserving hue", () => {
+    const base = oklchToHex(0.5, 0.12, 40);
+    const before = toOklch(base);
+    const after = toOklch(liftOklchLightness(base, 0.12));
+    expect(after.l).toBeGreaterThan(before.l + 0.1);
+    expect(hueDistance(after.h, before.h)).toBeLessThan(2);
+    expect(after.c).toBeGreaterThan(0.05);
+  });
+
+  it("stops lifting below pure white", () => {
+    const base = oklchToHex(0.9, 0.05, 100);
+    const lifted = liftOklchLightness(base, 0.3);
+    expect(toOklch(lifted).l).toBeLessThanOrEqual(0.93);
   });
 });
 

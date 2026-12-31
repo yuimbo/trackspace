@@ -290,9 +290,11 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   against its cached AllMusicCaps audio vector; POST `paths` list: the same against the
   selection's unit-mean AllMusicCaps centroid, partial over tracks without embeddings),
   `/api/tracks/structure` (cached intro/drop/break + genre-spanning flag, plus the
-  header-probed duration), and `/api/tracks/similar` (nearest/anti-track over the
-  composite vectors) never re-encode a track's *audio* on a request thread. `/api/search`
-  and `/api/tracks/describe` run only the AllMusicCaps text tower, under
+  header-probed duration), `/api/tracks/steer` (directional `unit(seed + alpha *
+  direction)` ranking + track-specific suggestion axes), and `/api/tracks/similar`
+  (nearest/anti-track over the composite vectors) never re-encode a track's *audio*
+  on a request thread. `/api/search`, `/api/tracks/describe` and `/api/tracks/steer`
+  run only the AllMusicCaps text tower, under
   `allmusiccaps.inference_lock`; describe's phrase bank/axis directions are encoded once
   per process (`embeddings/clap_describe.PromptBank` / `AxisDirections`) and its
   coordinates are z-scored against a reference baked into `AXES`. `/api/search` ranks

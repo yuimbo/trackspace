@@ -1,14 +1,19 @@
-"""Semantic text search over the cached CLAP audio embeddings.
+"""Semantic text search and directional steering over cached AllMusicCaps vectors.
 
-A free-text query is encoded with CLAP's text tower and ranked by cosine similarity
-against the cached per-segment CLAP audio vectors — the same 512-D space the layout's
-semantic weighting already projects tag/folder text into. Each track scores on its
-best-matching segment, and the hit carries that segment's centre as a ``section``
-fraction so the preview can audition the relevant part of the track. Tracks analysed
-before per-segment vectors existed fall back to the pooled mean (no section).
+A free-text query is encoded with AllMusicCaps' text tower and ranked by cosine
+similarity against the cached per-segment audio vectors — the same 512-D space the
+layout's semantic weighting already projects tag/folder text into. Each track scores
+on its best-matching segment, and the hit carries that segment's centre as a
+``section`` fraction so the preview can audition the relevant part of the track.
+Tracks analysed before per-segment vectors existed fall back to the pooled mean (no
+section).
+
+`/api/tracks/steer` reuses the same index: it nudges a seed track's audio embedding
+along a text direction (`unit(seed + alpha * direction)`) and also returns a few
+track-specific contrastive-axis suggestions.
 
 This is **read-only over `FeatureCache`**: nothing re-runs an encoder over the
-library. The text forward pass runs on the request thread, guarded by
+library. Text forward passes run on the request thread, guarded by
 `clap.inference_lock` inside `generate_text_embeddings` — the exact path semantic
 weighting already uses during a projection request, so it adds no new concurrency
 risk.
@@ -23,15 +28,34 @@ from typing import Any
 import numpy as np
 from flask import Blueprint, jsonify, request
 
+from backend.embeddings.clap_describe import AxisDirections
 from backend.embeddings.linalg_utils import l2_normalize
-from backend.services.request_validation import opt_int, require_str
+from backend.embeddings.semantic_steering import (
+    DEFAULT_STEER_ALPHA,
+    MAX_STEER_ALPHA,
+    MAX_STEER_SUGGESTIONS,
+    suggest_steers,
+    steer_vector,
+    text_direction,
+)
+from backend.services.request_validation import (
+    ApiValidationError,
+    opt_float,
+    opt_int,
+    opt_str,
+    require_str,
+)
 from backend.services.search_index import SearchIndex, track_set_token
 
 log = logging.getLogger(__name__)
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
+DEFAULT_OFFSET = 0
 MAX_QUERY_LEN = 200
+DEFAULT_STEER_K = 5
+MAX_STEER_K = 25
+MAX_STEER_PATH_LEN = 1024
 
 
 def _score_entries(
@@ -104,9 +128,14 @@ def create_api_search_blueprint(
     track_infos_cached: Callable[[str, bool, str], list[dict[str, Any]]] | None = None,
     library_mtime_signature: Callable[[str, bool], str] | None = None,
     search_index: SearchIndex | None = None,
+    axis_directions: AxisDirections | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_search", __name__)
     index = search_index if search_index is not None else SearchIndex()
+    steer_axes = axis_directions or AxisDirections()
+    # Last ranked query, so paging through one search does not re-encode the
+    # text or re-score the whole library on every page request.
+    ranked_cache: dict[str, Any] = {}
 
     def _infos_and_token() -> tuple[list[dict[str, Any]], str]:
         if track_infos_cached is not None and library_mtime_signature is not None:
@@ -161,32 +190,68 @@ def create_api_search_blueprint(
                 )
         return tracks
 
+    def _seed_vector(fingerprint: str) -> np.ndarray | None:
+        """Pooled AllMusicCaps row for one track, falling back to segment mean."""
+        rows = feature_cache.get_all("clap", [fingerprint], version=embedding_version)
+        row = rows.get(fingerprint)
+        if row is not None and getattr(row, "size", 0):
+            return np.asarray(row, dtype=np.float32).reshape(-1)
+        segments = feature_cache.get_all(
+            "clap_segments", [fingerprint], version=embedding_version
+        )
+        seg = segments.get(fingerprint)
+        if seg is None or not getattr(seg, "size", 0):
+            return None
+        mat = np.asarray(seg, dtype=np.float32)
+        return mat.reshape(-1) if mat.ndim == 1 else mat.mean(axis=0)
+
     @bp.route("/api/search")
     def api_search():
         query = require_str(request.args, "q", max_len=MAX_QUERY_LEN).strip()
         limit = opt_int(request.args, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
+        offset = opt_int(request.args, "offset", DEFAULT_OFFSET, lo=0)
         assert limit is not None  # a default was supplied
+        assert offset is not None
         # Never load the model from a request: ``--no-clap`` must stay a no-op.
         if not clap_mod.is_model_ready():
             error = clap_mod.load_error() or "AllMusicCaps model is still loading — try again shortly"
             return jsonify({"ok": False, "error": error}), 503
 
-        text_vecs = clap_mod.generate_text_embeddings([query])
-        if text_vecs is None or len(text_vecs) == 0:
-            return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
-
         infos, key_track = _infos_and_token()
-        dim = int(np.asarray(text_vecs[0]).reshape(-1).size)
         key = (embedding_version, _write_epoch(), key_track)
-        data = index.lookup(key)
-        if data is None:
-            tracks = _build_entries(infos, dim)
-            data = index.build(key, tracks)
+        hit = ranked_cache.get("entry")
+        if (
+            hit is not None
+            and hit["key"] == key
+            and hit["query"] == query
+        ):
+            data = hit["data"]
+            scores = hit["scores"]
+            sections = hit["sections"]
+            order = hit["order"]
+        else:
+            text_vecs = clap_mod.generate_text_embeddings([query])
+            if text_vecs is None or len(text_vecs) == 0:
+                return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
 
-        scores, sections = data.score_tracks(text_vecs[0])
-        order = np.argsort(-scores, kind="stable")
+            dim = int(np.asarray(text_vecs[0]).reshape(-1).size)
+            data = index.lookup(key)
+            if data is None:
+                tracks = _build_entries(infos, dim)
+                data = index.build(key, tracks)
+
+            scores, sections = data.score_tracks(text_vecs[0])
+            order = np.argsort(-scores, kind="stable")
+            ranked_cache["entry"] = {
+                "key": key,
+                "query": query,
+                "data": data,
+                "scores": scores,
+                "sections": sections,
+                "order": order,
+            }
         results = []
-        for i in order[:limit]:
+        for i in order[offset : offset + limit]:
             idx = int(i)
             sec = sections[idx]
             results.append(
@@ -200,8 +265,148 @@ def create_api_search_blueprint(
             "ok": True,
             "query": query,
             "results": results,
+            "offset": offset,
+            "limit": limit,
+            "total": data.n_tracks,
             "searched": data.n_tracks,
             "total_tracks": len(infos),
         })
+
+    @bp.route("/api/tracks/steer")
+    def api_tracks_steer():
+        path = require_str(
+            request.args, "path", max_len=MAX_STEER_PATH_LEN
+        ).strip()
+        toward = opt_str(
+            request.args, "toward", "", max_len=MAX_QUERY_LEN
+        ).strip()
+        away = opt_str(
+            request.args, "away", "", max_len=MAX_QUERY_LEN
+        ).strip() or None
+        if away and not toward:
+            raise ApiValidationError(
+                "field 'toward' must not be empty when 'away' is set"
+            )
+        alpha = opt_float(
+            request.args,
+            "alpha",
+            DEFAULT_STEER_ALPHA,
+            lo=0.0,
+            hi=MAX_STEER_ALPHA,
+        )
+        assert alpha is not None  # a default was supplied
+        k = opt_int(request.args, "k", DEFAULT_STEER_K, lo=1, hi=MAX_STEER_K)
+        assert k is not None  # a default was supplied
+
+        # Never load the model from a request: ``--no-clap`` must stay a no-op.
+        if not clap_mod.is_model_ready():
+            error = (
+                clap_mod.load_error()
+                or "AllMusicCaps model is still loading — try again shortly"
+            )
+            return jsonify({"ok": False, "error": error}), 503
+
+        infos, key_track = _infos_and_token()
+        seed_info = next((t for t in infos if t.get("path") == path), None)
+        if seed_info is None:
+            return jsonify({"ok": False, "error": "Unknown track"}), 404
+        fp = seed_info.get("fingerprint")
+        if not isinstance(fp, str) or not fp:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "This track has no cached AllMusicCaps embedding",
+                    }
+                ),
+                404,
+            )
+        seed_vec = _seed_vector(fp)
+        if seed_vec is None:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "This track has no cached AllMusicCaps embedding",
+                    }
+                ),
+                404,
+            )
+
+        dirs = steer_axes.directions(clap_mod.generate_text_embeddings)
+        if dirs is None:
+            return (
+                jsonify(
+                    {"ok": False, "error": "AllMusicCaps text encoder unavailable"}
+                ),
+                503,
+            )
+        suggestions = suggest_steers(
+            seed_vec, dirs, steer_axes.axes, MAX_STEER_SUGGESTIONS
+        )
+
+        results: list[dict[str, Any]] = []
+        n_tracks = 0
+        if toward:
+            direction = text_direction(
+                clap_mod.generate_text_embeddings, toward, away
+            )
+            if direction is None:
+                return (
+                    jsonify(
+                        {
+                            "ok": False,
+                            "error": "AllMusicCaps text encoder unavailable",
+                        }
+                    ),
+                    503,
+                )
+            query_vec = steer_vector(seed_vec, direction, alpha)
+            if query_vec is None:
+                return (
+                    jsonify(
+                        {
+                            "ok": False,
+                            "error": "AllMusicCaps embeddings are incompatible",
+                        }
+                    ),
+                    503,
+                )
+            dim = int(seed_vec.size)
+            key = (embedding_version, _write_epoch(), key_track)
+            data = index.lookup(key)
+            if data is None:
+                tracks = _build_entries(infos, dim)
+                data = index.build(key, tracks)
+            n_tracks = data.n_tracks
+            scores, sections = data.score_tracks(query_vec)
+            order = np.argsort(-scores, kind="stable")
+            for i in order:
+                idx = int(i)
+                if data.paths[idx] == path:
+                    continue
+                sec = sections[idx]
+                results.append(
+                    {
+                        "path": data.paths[idx],
+                        "score": float(scores[idx]),
+                        "section": float(sec) if np.isfinite(sec) else None,
+                    }
+                )
+                if len(results) >= k:
+                    break
+
+        return jsonify(
+            {
+                "ok": True,
+                "path": path,
+                "toward": toward,
+                "away": away,
+                "alpha": alpha,
+                "suggestions": suggestions,
+                "results": results,
+                "n_tracks": n_tracks,
+            }
+        )
 
     return bp

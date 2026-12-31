@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Model, type Track, type ViewModifier } from "../model";
-import { type InspectState } from "../lib/tooltip";
+import { emptySteer, type InspectState } from "../lib/tooltip";
 import {
   ANTI_K,
   DESCRIBE_K,
@@ -10,6 +10,7 @@ import {
   type DescribeResponse,
   type InspectViewLike,
   type SimilarResponse,
+  type SteerResponse,
 } from "./inspect-coordinator";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 
@@ -63,6 +64,7 @@ function makeTrack(over: Partial<Track> = {}): Track {
 interface FakeView {
   startInspect: ReturnType<typeof vi.fn>;
   setInspect: ReturnType<typeof vi.fn>;
+  patchSteer: ReturnType<typeof vi.fn>;
   clearInspect: ReturnType<typeof vi.fn>;
   /** The merged inspect state, as the real view merges every patch. */
   state: Partial<InspectState>;
@@ -76,6 +78,7 @@ interface Harness {
   stopPreview: ReturnType<typeof vi.fn>;
   fetchSimilar: ReturnType<typeof vi.fn>;
   fetchDescribe: ReturnType<typeof vi.fn>;
+  fetchSteer: ReturnType<typeof vi.fn>;
   viewMods: ReturnType<typeof makeViewMods>;
   coord: InspectCoordinator;
 }
@@ -83,6 +86,7 @@ interface Harness {
 function makeHarness(
   response: SimilarResponse = { ok: true, results: [] },
   describe: DescribeResponse = { ok: true, results: [], coordinates: [] },
+  steer: SteerResponse = { ok: true, suggestions: [], results: [] },
 ): Harness {
   const model = new Model();
   // The real `CanvasView.setInspect` merges each patch into the pinned card's
@@ -90,10 +94,14 @@ function makeHarness(
   const state: Partial<InspectState> = {};
   const view: FakeView = {
     startInspect: vi.fn((path: string) => {
-      Object.assign(state, { path });
+      Object.assign(state, { path, steer: emptySteer(path) });
     }),
     setInspect: vi.fn((patch: Partial<InspectState>) => {
       Object.assign(state, patch);
+    }),
+    patchSteer: vi.fn((path: string, patch: Partial<InspectState["steer"]>) => {
+      if (state.path !== path || !state.steer) return;
+      state.steer = { ...state.steer, ...patch };
     }),
     clearInspect: vi.fn(),
     state,
@@ -103,6 +111,7 @@ function makeHarness(
   const stopPreview = vi.fn();
   const fetchSimilar = vi.fn(async () => response);
   const fetchDescribe = vi.fn(async () => describe);
+  const fetchSteer = vi.fn(async () => steer);
   const viewMods = makeViewMods();
   const coord = new InspectCoordinator({
     model,
@@ -110,6 +119,7 @@ function makeHarness(
     viewMods: viewMods.sink,
     fetchSimilar,
     fetchDescribe,
+    fetchSteer,
     fitToPaths,
     preview,
     stopPreview,
@@ -122,6 +132,7 @@ function makeHarness(
     stopPreview,
     fetchSimilar,
     fetchDescribe,
+    fetchSteer,
     viewMods,
     coord,
   };
@@ -459,6 +470,68 @@ describe("InspectCoordinator", () => {
     expect(lastInspect(h.view)).toMatchObject({
       describe: { path: "a.mp3", busy: false, message: "Failed to fetch", results: [] },
     });
+  });
+
+  it("loads track-specific steering suggestions when a track is selected", async () => {
+    const h = makeHarness(
+      { ok: true, results: [] },
+      { ok: true, results: [], coordinates: [] },
+      {
+        ok: true,
+        suggestions: [
+          {
+            id: "dark <-> bright",
+            label: "More bright",
+            toward: "bright music",
+            away: "dark music",
+          },
+        ],
+        results: [],
+      },
+    );
+    await h.coord.action("open", "a.mp3");
+    await Promise.resolve();
+    expect(h.fetchSteer).toHaveBeenCalledWith("a.mp3", "", null, 0.5);
+    expect(lastInspect(h.view).steer?.suggestions).toEqual([
+      {
+        id: "dark <-> bright",
+        label: "More bright",
+        toward: "bright music",
+        away: "dark music",
+      },
+    ]);
+  });
+
+  it("steers the library and patches busy/results state", async () => {
+    const h = makeHarness(
+      { ok: true, results: [] },
+      { ok: true, results: [], coordinates: [] },
+      {
+        ok: true,
+        results: [{ path: "b.mp3", score: 0.91 }],
+        suggestions: [],
+      },
+    );
+    (
+      h.view as unknown as { startInspect(path: string): void }
+    ).startInspect("a.mp3");
+    await h.coord.steer("a.mp3", " more guitary ", null, 0.75);
+    expect(h.fetchSteer).toHaveBeenCalledWith(
+      "a.mp3",
+      "more guitary",
+      null,
+      0.75,
+    );
+    expect(lastInspect(h.view).steer).toMatchObject({
+      busy: false,
+      message: null,
+      results: [{ path: "b.mp3", score: 0.91 }],
+    });
+    // An empty direction clears results without another request.
+    h.fetchSteer.mockClear();
+    await h.coord.steer("a.mp3", "   ", null, 0.75);
+    expect(h.fetchSteer).not.toHaveBeenCalled();
+    expect(lastInspect(h.view).steer?.results).toEqual([]);
   });
 
   it("loads descriptions and coordinates when a track is selected", async () => {

@@ -868,6 +868,55 @@ function pinned(path = "a.mp3"): InspectState {
   };
 }
 
+describe("steering block", () => {
+  it("renders suggestions, input, strength and steered results", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3", title: "Seed" }),
+      makeTrack({ path: "b.mp3", title: "Guitar track" }),
+    ]);
+    const state = {
+      ...pinned(),
+      steer: {
+        path: "a.mp3",
+        toward: "more guitary",
+        away: null,
+        alpha: 0.5,
+        busy: false,
+        message: null,
+        suggestions: [
+          {
+            id: "dark <-> bright",
+            label: "More bright",
+            toward: "bright music",
+            away: "dark music",
+          },
+        ],
+        results: [{ path: "b.mp3", score: 0.88 }],
+      },
+    };
+    const host = document.createElement("div");
+    renderTooltip(host, buildTooltip(makeTrack({ path: "a.mp3" }), m, state));
+    expect(host.querySelector(".tt-steer-chip")?.textContent).toBe("More bright");
+    expect(host.querySelector<HTMLInputElement>("[data-steer-toward]")?.value).toBe(
+      "more guitary",
+    );
+    expect(host.querySelector<HTMLInputElement>("[data-steer-alpha]")?.value).toBe(
+      "0.5",
+    );
+    expect(host.querySelector("[data-steer-alpha-value]")?.textContent).toBe("0.50");
+    expect(host.querySelector(".tt-steer .tt-results-title")?.textContent).toBe(
+      "Steered · top 1",
+    );
+    expect(host.querySelector("[data-inspect-focus]")?.textContent).toContain(
+      "Guitar track",
+    );
+    // Interactive steer controls carry aria labels, not native title tooltips.
+    expect(host.querySelector(".tt-steer-chip")?.hasAttribute("title")).toBe(false);
+    expect(host.querySelector(".tt-steer-input")?.hasAttribute("title")).toBe(false);
+  });
+});
+
 describe("placement actions", () => {
   it("offers Move here when the predicted folder differs and marks in-place matches", () => {
     const m = new Model();

@@ -76,6 +76,8 @@ interface Harness {
   fetchSpy: ReturnType<typeof vi.fn>;
   refreshProjection: ReturnType<typeof vi.fn>;
   onSearchTerm: ReturnType<typeof vi.fn>;
+  onClusterResolution: ReturnType<typeof vi.fn>;
+  onClusterResolutionEnd: ReturnType<typeof vi.fn>;
 }
 
 function makeCanvas() {
@@ -105,6 +107,11 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
   const refreshProjection = vi.fn();
   const runCanvasAction = vi.fn();
   const onSearchTerm = vi.fn();
+  const onClusterResolution = vi.fn((idx: number) => {
+    const list = model.clusterResolutions;
+    if (list.length) model.clusterResolution = list[Math.min(idx, list.length - 1)];
+  });
+  const onClusterResolutionEnd = vi.fn();
   const coord = new FolderTreeCoordinator({
     model,
     canvas,
@@ -116,6 +123,8 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     refreshProjection,
     runCanvasAction,
     onSearchTerm,
+    onClusterResolution,
+    onClusterResolutionEnd,
   });
   coord.bind();
   const fetchSpy = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
@@ -135,6 +144,8 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     fetchSpy,
     refreshProjection,
     onSearchTerm,
+    onClusterResolution,
+    onClusterResolutionEnd,
   };
 }
 
@@ -521,6 +532,30 @@ describe("FolderTreeCoordinator highlights", () => {
     expect(row("House").classList.contains("folder-sel")).toBe(false);
   });
 
+  it("shows selected/total counts on folder rows", () => {
+    const { model, coord } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "House/b.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/c.mp3", folder: "Techno" }),
+    ]);
+    model.selected.add("House/a.mp3");
+    coord.updateHighlights();
+    const count = (path: string) =>
+      row(path).querySelector(".selected-row-count")?.textContent;
+    expect(count(".")).toBe("1/3");
+    expect(count("House")).toBe("1/2");
+    expect(count("Techno")).toBe("1");
+    expect(
+      row("House").querySelector(".count-total")?.textContent,
+    ).toBe("2");
+    expect(
+      row("House").querySelector(".count-selected")?.textContent,
+    ).toBe("1");
+    expect(row("House").querySelector(".count-sep")?.textContent).toBe("/");
+    expect(row("Techno").querySelector(".count-selected")).toBeNull();
+  });
+
   it("marks a fully excluded folder", () => {
     const { model, coord } = makeHarness();
     model.setAllTracks([
@@ -573,8 +608,10 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     expect($overlay().classList.contains("hidden")).toBe(false);
     const labels = $overlay().querySelectorAll(".folder-label");
     expect(labels).toHaveLength(2);
-    expect(labels[0].textContent).toContain("(2)");
-    expect(labels[1].textContent).toContain("(1)");
+    const counts = $overlay().querySelectorAll(".selected-row-count");
+    expect(counts).toHaveLength(2);
+    expect(counts[0].textContent).toBe("2");
+    expect(counts[1].textContent).toBe("1");
   });
 
   it("renders folders hierarchically, sorting siblings by prevalence", () => {
@@ -597,7 +634,8 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     coord.syncActiveLabels();
     const rows = [...$overlay().querySelectorAll<HTMLElement>(".folder-row")];
     const labels = rows.map(
-      (r) => `${r.querySelector(".folder-label")?.textContent} @${r.style.paddingLeft || "0px"}`,
+      (r) =>
+        `${r.querySelector(".folder-label")?.textContent} (${r.querySelector(".selected-row-count")?.textContent}) @${r.style.paddingLeft || "0px"}`,
     );
     expect(labels).toEqual([
       "House (3) @0px",
@@ -637,7 +675,7 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     const labels = $overlay().querySelectorAll(".folder-label");
     expect(labels).toHaveLength(2);
     expect(labels[0].textContent).toContain("128 BPM");
-    expect(labels[0].textContent).toContain("(2)");
+    expect($overlay().querySelectorAll(".selected-row-count")[0].textContent).toBe("2");
     expect(labels[1].textContent).toContain("140 BPM");
   });
 
@@ -703,7 +741,7 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     const labels = $overlay().querySelectorAll(".folder-label");
     expect(labels).toHaveLength(1);
     expect(labels[0].textContent).toContain("127–129 BPM");
-    expect(labels[0].textContent).toContain("(2)");
+    expect($overlay().querySelector(".selected-row-count")?.textContent).toBe("2");
     expect(
       ($overlay().querySelector(".folder-swatch") as HTMLElement).style.background,
     ).toContain("linear-gradient");
@@ -798,7 +836,35 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     const labels = $overlay().querySelectorAll(".folder-label");
     expect(labels).toHaveLength(1);
     expect(labels[0].textContent).toContain("Deep House");
-    expect(labels[0].textContent).toContain("(2)");
+    expect($overlay().querySelector(".selected-row-count")?.textContent).toBe("2");
+  });
+
+  it("drives cluster granularity from the overlay Clusters tab slider", () => {
+    const { model, coord, onClusterResolution, onClusterResolutionEnd } =
+      makeHarness();
+    model.clustersAvailable = true;
+    model.clusterResolutions = [0.4, 1.5, 3.0];
+    model.clusterResolution = 1.5;
+    model.clusterAssignments.set("House/a.mp3", 1);
+    model.clusterNames.set(1, "Deep House");
+    model.setAllTracks([makeTrack({ path: "House/a.mp3", folder: "House" })]);
+    model.selected.add("House/a.mp3");
+    coord.syncActiveLabels();
+    (
+      $overlay().querySelector("[data-overlay-tab='clusters']") as HTMLElement
+    ).click();
+    const slider = $overlay().querySelector<HTMLInputElement>(
+      ".selected-overlay-granularity input[type='range']",
+    )!;
+    expect(slider).not.toBeNull();
+    expect(slider.value).toBe("1");
+    expect(slider.max).toBe("2");
+    slider.value = "2";
+    slider.dispatchEvent(new Event("input"));
+    expect(onClusterResolution).toHaveBeenCalledWith(2);
+    expect(model.clusterResolution).toBe(3.0);
+    slider.dispatchEvent(new Event("change"));
+    expect(onClusterResolutionEnd).toHaveBeenCalled();
   });
 });
 

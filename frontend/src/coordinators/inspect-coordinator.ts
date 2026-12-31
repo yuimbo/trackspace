@@ -11,6 +11,9 @@ import {
   type CoordinateResult,
   type DescribeResult,
   type InspectState,
+  type SteerResult,
+  type SteerState,
+  type SteerSuggestion,
   type TooltipResult,
   emptyDescribe,
 } from "../lib/tooltip";
@@ -52,10 +55,19 @@ export interface DescribeResponse {
   coordinates?: CoordinateResult[];
 }
 
+/** Shape of ``GET /api/tracks/steer``. */
+export interface SteerResponse {
+  ok: boolean;
+  error?: string;
+  suggestions?: SteerSuggestion[];
+  results?: SteerResult[];
+}
+
 /** The parts of `InspectorView` this coordinator drives (structural for tests). */
 export interface InspectViewLike {
   startInspect(path: string): void;
   setInspect(patch: Partial<InspectState>): void;
+  patchSteer(path: string, patch: Partial<SteerState>): void;
   clearInspect(): void;
 }
 
@@ -72,6 +84,13 @@ export interface InspectCoordinatorDeps {
   ): Promise<SimilarResponse>;
   /** Fetch the zero-shot AllMusicCaps descriptions (injectable so tests avoid `fetch`). */
   fetchDescribe(path: string, limit: number): Promise<DescribeResponse>;
+  /** Fetch a steered ranking + track-specific suggestions. */
+  fetchSteer(
+    path: string,
+    toward: string,
+    away: string | null,
+    alpha: number,
+  ): Promise<SteerResponse>;
   /** Fit the canvas viewport to the given paths. */
   fitToPaths(paths: Iterable<string>): void;
   /** Start the hover preview for a path (no-op when hover preview is off). */
@@ -109,6 +128,8 @@ export class InspectCoordinator {
   private _proximityPath: string | null = null;
   /** Last applied proximity percent, so a direction flip can refresh the chip. */
   private _proximityPercent = 100;
+  /** Monotonic steering request id: stale responses never overwrite newer ones. */
+  private _steerSeq = latestSeq();
 
   constructor(private deps: InspectCoordinatorDeps) {}
 
@@ -121,6 +142,7 @@ export class InspectCoordinator {
       // Deselecting/closing the inspector ends any audition it owned.
       this.deps.stopPreview(path);
       this._describePath = null;
+      this._steerSeq.next();
       // A proximity filter outlives the inspector as a view modifier, so its
       // direction must survive; only an unfiltered inspector resets to nearest.
       if (!this._proximityModifierId) this._rankMode = "near";
@@ -143,6 +165,7 @@ export class InspectCoordinator {
       void this.ensureDescribe(path);
       void this.rankedFor(path);
       void this.rank(path, "near");
+      void this.loadSteerSuggestions(path);
       return;
     }
     if (
@@ -186,6 +209,88 @@ export class InspectCoordinator {
     if (action === "proximity") {
       await this._scheduleProximity(path, value ?? 100);
     }
+  }
+
+  /** Load the initial track-specific steering suggestions for *path*. */
+  private async loadSteerSuggestions(path: string): Promise<void> {
+    const seq = this._steerSeq.next();
+    let res: SteerResponse;
+    try {
+      res = await this.deps.fetchSteer(path, "", null, 0.5);
+    } catch (err) {
+      res = {
+        ok: false,
+        error: err instanceof Error ? err.message : "Steering lookup failed",
+      };
+    }
+    if (!this._steerSeq.isCurrent(seq)) return;
+    if (res.ok) {
+      this.deps.view.patchSteer(path, {
+        suggestions: res.suggestions ?? [],
+      });
+    } else {
+      this.deps.view.patchSteer(path, {
+        suggestions: [],
+        message: res.error ?? "Steering lookup failed",
+      });
+    }
+  }
+
+  /** Rank the library along a free-text direction from the selected track. */
+  async steer(
+    path: string,
+    toward: string,
+    away: string | null,
+    alpha: number,
+  ): Promise<void> {
+    const trimmed = toward.trim();
+    const awayValue = away?.trim() || null;
+    if (!trimmed) {
+      this._steerSeq.next();
+      this.deps.view.patchSteer(path, {
+        toward: "",
+        away: null,
+        alpha,
+        busy: false,
+        message: null,
+        results: [],
+      });
+      return;
+    }
+    const seq = this._steerSeq.next();
+    this.deps.view.patchSteer(path, {
+      toward: trimmed,
+      away: awayValue,
+      alpha,
+      busy: true,
+      message: null,
+      results: [],
+    });
+    let res: SteerResponse;
+    try {
+      res = await this.deps.fetchSteer(path, trimmed, awayValue, alpha);
+    } catch (err) {
+      res = {
+        ok: false,
+        error: err instanceof Error ? err.message : "Steering lookup failed",
+      };
+    }
+    if (!this._steerSeq.isCurrent(seq)) return;
+    if (!res.ok) {
+      this.deps.view.patchSteer(path, {
+        busy: false,
+        message: res.error ?? "Steering lookup failed",
+        results: [],
+      });
+      return;
+    }
+    const patch: Partial<SteerState> = {
+      busy: false,
+      message: null,
+      results: res.results ?? [],
+    };
+    if (res.suggestions) patch.suggestions = res.suggestions;
+    this.deps.view.patchSteer(path, patch);
   }
 
   /** Select one result alone, fit the view to it, and audition it. */

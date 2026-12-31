@@ -32,7 +32,7 @@ import type { ProjectionSettings } from "../lib/projection-settings";
 import { api, postJSON } from "../lib/api";
 import { clamp, confirmAction } from "../lib/util";
 import { CoalescedTask, SseSubscription, throttle } from "../lib/async";
-import { actionButton } from "../lib/dom";
+import { actionButton, renderSelectedTotalCount } from "../lib/dom";
 
 export interface AnalysisDeps {
   model: Model;
@@ -43,6 +43,8 @@ export interface AnalysisDeps {
   /** Canvas hover state — hovering a cluster row glows its member points. */
   canvas: {
     hoverTarget: HoverTarget | null;
+    /** Index of the track currently hovered on the canvas. */
+    hoveredIdx?: number;
     /** Clickable colour-mode tabs, for centring the head-confident fold-out. */
     colorTabs?: { id: string; x0: number; x1: number }[];
   };
@@ -74,6 +76,8 @@ export interface AnalysisDeps {
    * the server embeds follow newly analysed tracks (optional in tests).
    */
   refreshFolderTree?(): void;
+  /** Re-render the selected-tracks overlay after the cluster level changes. */
+  refreshSelectionOverlay?(): void;
 }
 
 /** Shape of ``GET /api/clusters``. */
@@ -200,6 +204,8 @@ export class AnalysisCoordinator {
   private _prevSuperviseOutstanding: number | null = null;
   /** Collapsed cluster-tree nodes (keyed resolution:cluster), kept across renders. */
   private _collapsedClusterNodes = new Set<string>();
+  /** Nodes auto-expanded to reveal selected tracks, collapsed again when deselected. */
+  private _autoExpandedClusterNodes = new Set<string>();
   /** Guard so missing-level prefetch runs once at a time. */
   private _fillingClusterLevels = false;
   /** True while the on-screen positions are an approximate genre-draft preview.
@@ -207,6 +213,8 @@ export class AnalysisCoordinator {
    *  draft note truthful: when a preview is already held, a later failed
    *  approximation must not claim the positions are exact. */
   private _genrePreviewHeld = false;
+  /** Colour mode saved before a granularity drag previews cluster colouring. */
+  private _colorModeBeforeDrag: ColorMode | null = null;
   /** True while a genre Apply's cluster rebuild is in flight. Disables the genre
    *  controls for the duration so no second Apply can race it (the queue's single
    *  ``"library"`` dedupe key would coalesce, and a late response could otherwise
@@ -280,17 +288,12 @@ export class AnalysisCoordinator {
       const applyResolution = () => {
         const list = m.clusterResolutions;
         if (!list.length) return;
-        const idx = clamp(parseInt($cr.value, 10) || 0, 0, list.length - 1);
-        const target = list[idx];
-        // Adjusting granularity is a cluster-colouring act: show the result.
-        if (m.colorMode !== "cluster") this.applyColorMode("cluster", false);
-        if (!this._applyClusterLevel(target)) {
-          m.clusterResolution = target;
-          void this.fetchClusters();
-        }
+        this.setClusterResolutionByIndex(parseInt($cr.value, 10) || 0);
       };
       $cr.addEventListener("input", applyResolution);
-      $cr.addEventListener("change", () => m.saveLS());
+      $cr.addEventListener("change", () =>
+        this.finishClusterResolutionDrag(),
+      );
     }
 
     const $rebuild = document.getElementById("btn-rebuild-clusters");
@@ -1505,7 +1508,9 @@ export class AnalysisCoordinator {
     if ($hc) $hc.checked = this.deps.model.headColorConfident;
   }
 
-  /** Switch the active cluster level from cached per-resolution snapshots. */
+  /**
+   * Switch the active cluster level from cached per-resolution snapshots.
+   */
   private _applyClusterLevel(resolution: number): boolean {
     const m = this.deps.model;
     const assignments = m.clusterLevelAssignments.get(resolution);
@@ -1519,8 +1524,51 @@ export class AnalysisCoordinator {
     this._syncResolutionSlider();
     this._renderClusterPanel();
     this._syncClusterControls();
+    this.deps.refreshSelectionOverlay?.();
     this.deps.scheduleDraw();
     return true;
+  }
+
+  /**
+   * Set cluster granularity from a slider index (0-based into
+   * `model.clusterResolutions`). Shared by the sidebar slider and the
+   * selected-tracks overlay's Clusters tab so both drive the same level.
+   * While dragging, previews cluster colouring without changing the user's
+   * chosen colour mode; `finishClusterResolutionDrag` restores it on release.
+   */
+  setClusterResolutionByIndex(index: number): void {
+    const m = this.deps.model;
+    const list = m.clusterResolutions;
+    if (!list.length) return;
+    const target = list[clamp(index, 0, list.length - 1)];
+    this._previewClusterColoring();
+    if (!this._applyClusterLevel(target)) {
+      m.clusterResolution = target;
+      this._syncResolutionSlider();
+      void this.fetchClusters();
+    }
+  }
+
+  /** Commit a granularity drag and revert any temporary cluster-colour preview. */
+  finishClusterResolutionDrag(): void {
+    const m = this.deps.model;
+    if (this._colorModeBeforeDrag !== null) {
+      m.colorMode = this._colorModeBeforeDrag;
+      this._colorModeBeforeDrag = null;
+      this.deps.scheduleDraw();
+      this._syncColorControls();
+    }
+    m.saveLS();
+  }
+
+  /** Show cluster colours during a granularity drag without persisting the mode. */
+  private _previewClusterColoring(): void {
+    const m = this.deps.model;
+    if (m.colorMode === "cluster") return;
+    if (this._colorModeBeforeDrag === null) this._colorModeBeforeDrag = m.colorMode;
+    m.colorMode = "cluster";
+    this.deps.scheduleDraw();
+    this._syncColorControls();
   }
 
   /** Mirror model.clusterResolution onto the granularity slider index. */
@@ -1786,8 +1834,10 @@ export class AnalysisCoordinator {
         m.clusterTree = [];
         setClusterTree(null);
         this._collapsedClusterNodes.clear();
+        this._autoExpandedClusterNodes.clear();
         this._renderWeightsNote(null);
         this._renderClusterPanel();
+        this.deps.refreshSelectionOverlay?.();
         if (fellBack) this._syncColorControls();
         else this._syncClusterControls();
         return;
@@ -1843,7 +1893,9 @@ export class AnalysisCoordinator {
       setClusterTree(m.clusterTree);
       this._renderWeightsNote(d);
       this._renderClusterPanel();
+      this.updateClusterHighlights();
       this._syncClusterControls();
+      this.deps.refreshSelectionOverlay?.();
       this.deps.scheduleDraw();
       if (m.clusterTree.length) void this._fillMissingClusterLevels();
     } catch {
@@ -1984,6 +2036,95 @@ export class AnalysisCoordinator {
     $list.replaceChildren();
     const view = this._clusterTreeView(m);
     this._renderClusterNodes($list, this._visibleClusterTree(m.clusterTree, view));
+    this._applyClusterHighlights();
+  }
+
+  /** Counts of *paths* per tree-node key (resolution:cluster) at every level. */
+  private _clusterCountsForPaths(paths: Iterable<string>): Map<string, number> {
+    const m = this.deps.model;
+    const levels = new Map(m.clusterLevelAssignments);
+    if (!levels.has(m.clusterResolution)) {
+      levels.set(m.clusterResolution, m.clusterAssignments);
+    }
+    const counts = new Map<string, number>();
+    for (const path of paths) {
+      for (const [res, assignments] of levels) {
+        const id = assignments.get(path);
+        if (id === undefined) continue;
+        const key = `${res}:${id}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  /** Keys of nodes that actually have children and can be expanded. */
+  private _expandableClusterKeys(): Set<string> {
+    const keys = new Set<string>();
+    const walk = (nodes: ClusterTreeNode[]): void => {
+      for (const node of nodes) {
+        if (node.children.length) keys.add(`${node.resolution}:${node.cluster}`);
+        walk(node.children);
+      }
+    };
+    walk(this.deps.model.clusterTree);
+    return keys;
+  }
+
+  /** Apply the folder-tree selection glow and selected/total counts to cluster rows. */
+  private _applyClusterHighlights(): void {
+    const m = this.deps.model;
+    const selectedCounts = this._clusterCountsForPaths(m.selected);
+    const keys = new Set(selectedCounts.keys());
+    const hoveredIdx = this.deps.canvas.hoveredIdx ?? -1;
+    const hovered = hoveredIdx >= 0 ? m.tracks[hoveredIdx] : undefined;
+    if (hovered) {
+      for (const key of this._clusterCountsForPaths([hovered.path]).keys()) {
+        keys.add(key);
+      }
+    }
+    for (const row of document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item",
+    )) {
+      const key = `${row.dataset.resolution}:${row.dataset.cluster}`;
+      row.classList.toggle("folder-sel", keys.has(key));
+      const count = row.querySelector<HTMLElement>(".selected-row-count");
+      if (count) {
+        const selected = selectedCounts.get(key) ?? 0;
+        const total = Number(count.dataset.total ?? 0);
+        renderSelectedTotalCount(count, selected, total);
+        count.title = `${selected} selected of ${total} tracks`;
+      }
+    }
+  }
+
+  /**
+   * Mirror the folder tree's selection behaviour: glow rows containing selected
+   * or hovered tracks, and auto-expand selected branches (closing them again
+   * once deselected unless the user opened them manually).
+   */
+  updateClusterHighlights(): void {
+    const m = this.deps.model;
+    const selectedKeys = new Set(this._clusterCountsForPaths(m.selected).keys());
+    const expandable = this._expandableClusterKeys();
+    let changed = false;
+    for (const key of [...this._autoExpandedClusterNodes]) {
+      if (selectedKeys.has(key)) continue;
+      this._autoExpandedClusterNodes.delete(key);
+      if (expandable.has(key)) this._collapsedClusterNodes.add(key);
+      changed = true;
+    }
+    for (const key of selectedKeys) {
+      if (!expandable.has(key) || !this._collapsedClusterNodes.has(key)) continue;
+      this._collapsedClusterNodes.delete(key);
+      this._autoExpandedClusterNodes.add(key);
+      changed = true;
+    }
+    if (changed) {
+      this._renderClusterPanel();
+      return;
+    }
+    this._applyClusterHighlights();
   }
 
   /**
@@ -2064,12 +2205,9 @@ export class AnalysisCoordinator {
     for (const node of nodes) {
       const li = document.createElement("li");
       li.className = "cluster-node";
-      if (node.resolution === m.clusterResolution) {
-        li.classList.add("cluster-node-current");
-      }
 
       const row = document.createElement("div");
-      row.className = "cluster-item";
+      row.className = "folder-row cluster-item";
       row.dataset.cluster = String(node.cluster);
       row.dataset.resolution = String(node.resolution);
       const shared =
@@ -2084,7 +2222,7 @@ export class AnalysisCoordinator {
       if (node.children.length) {
         const toggle = document.createElement("button");
         toggle.type = "button";
-        toggle.className = "cluster-toggle";
+        toggle.className = "folder-arrow cluster-toggle";
         toggle.textContent = collapsed ? "▸" : "▾";
         toggle.setAttribute("aria-expanded", String(!collapsed));
         toggle.setAttribute(
@@ -2098,26 +2236,37 @@ export class AnalysisCoordinator {
           } else {
             this._collapsedClusterNodes.add(key);
           }
+          this._autoExpandedClusterNodes.delete(key);
           this._renderClusterPanel();
         });
         row.appendChild(toggle);
       } else {
         const spacer = document.createElement("span");
-        spacer.className = "cluster-caret-spacer";
+        spacer.className = "folder-arrow";
+        spacer.textContent = "\u2003";
         row.appendChild(spacer);
       }
 
       const sw = document.createElement("span");
-      sw.className = "cluster-swatch";
+      sw.className = "folder-swatch";
       sw.style.background = clusterColor(node.cluster, node.resolution);
 
       const label = document.createElement("span");
-      label.className = "cluster-name";
+      label.className = "folder-label";
+      label.setAttribute("role", "button");
+      label.tabIndex = 0;
       label.textContent = node.name || `Cluster ${node.cluster}`;
+      label.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        e.stopPropagation();
+        void this._activateClusterNode(node);
+      });
 
       const count = document.createElement("span");
-      count.className = "cluster-count";
-      count.textContent = String(node.size);
+      count.className = "selected-row-count cluster-count";
+      count.dataset.total = String(node.size);
+      renderSelectedTotalCount(count, 0, node.size);
 
       row.append(sw, label, count);
 

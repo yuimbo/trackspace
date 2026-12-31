@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model } from "../model";
-import { SearchView, SEARCH_DEBOUNCE_MS } from "./search-view";
+import { SearchView, SEARCH_DEBOUNCE_MS, SEARCH_ROW_HEIGHT } from "./search-view";
 
 const views: SearchView[] = [];
 
@@ -82,6 +82,26 @@ describe("SearchView live search", () => {
     expect(onActiveChange).toHaveBeenLastCalledWith(false);
   });
 
+  it("reports an empty dismiss on Esc and on empty blur, but not with a term", () => {
+    const { view, input } = makeView();
+    const onEmptyDismiss = vi.fn();
+    view.onEmptyDismiss = onEmptyDismiss;
+
+    view.open();
+    input.value = "techno";
+    input.dispatchEvent(new FocusEvent("blur"));
+    expect(onEmptyDismiss).not.toHaveBeenCalled();
+
+    view.open();
+    input.value = "";
+    input.dispatchEvent(new FocusEvent("blur"));
+    expect(onEmptyDismiss).toHaveBeenCalledTimes(1);
+
+    view.open();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(onEmptyDismiss).toHaveBeenCalledTimes(2);
+  });
+
   it("opens the popup and closes it on Esc, clearing the query", () => {
     const { view, input } = makeView();
     const onSearch = vi.fn();
@@ -113,10 +133,7 @@ describe("SearchView live search", () => {
     const onCommit = vi.fn();
     view.onFocusResult = onFocusResult;
     view.onCommit = onCommit;
-    view.renderResults([{ path: "a.mp3", score: 0.5 }], {
-      searched: 1,
-      totalTracks: 1,
-    });
+    view.renderResults([{ path: "a.mp3", score: 0.5 }], { total: 1 });
     const row = document.querySelector<HTMLElement>(".search-result-row")!;
     row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(onFocusResult).toHaveBeenCalledWith("a.mp3");
@@ -127,10 +144,7 @@ describe("SearchView live search", () => {
     const { view } = makeView();
     const onHoverEnd = vi.fn();
     view.onHoverEnd = onHoverEnd;
-    view.renderResults([{ path: "a.mp3", score: 0.5 }], {
-      searched: 1,
-      totalTracks: 1,
-    });
+    view.renderResults([{ path: "a.mp3", score: 0.5 }], { total: 1 });
     expect(onHoverEnd).toHaveBeenCalledTimes(1);
   });
 
@@ -138,10 +152,7 @@ describe("SearchView live search", () => {
     const { view } = makeView();
     view.setBusy(true);
     expect(view.$el.querySelector(".search-busy")).not.toBeNull();
-    view.renderResults([{ path: "a.mp3", score: 0.5 }], {
-      searched: 1,
-      totalTracks: 1,
-    });
+    view.renderResults([{ path: "a.mp3", score: 0.5 }], { total: 1 });
     expect(view.$el.querySelector(".search-busy")?.textContent).toBe(
       "Searching…",
     );
@@ -195,7 +206,7 @@ describe("SearchView live search", () => {
         { path: "b.mp3", score: 0.6 },
         { path: "c.mp3", score: 0.8, source: "both" },
       ],
-      { searched: 3, totalTracks: 3 },
+      { total: 3 },
     );
     const head = view.$el.querySelector(".search-results-head");
     expect(head?.textContent?.toLowerCase()).toContain("source");
@@ -250,7 +261,7 @@ describe("SearchView live search", () => {
           match: { field: "folder", value: "GENRES/Deep House" },
         },
       ],
-      { searched: 2, totalTracks: 2 },
+      { total: 2 },
     );
     const rows = [...document.querySelectorAll<HTMLElement>(".search-result-row")];
     expect(rows.every((r) => r.querySelector("[title]") === null)).toBe(true);
@@ -274,7 +285,7 @@ describe("SearchView live search", () => {
         { path: "a.mp3", score: 0.9 },
         { path: "b.mp3", score: 0.5 },
       ],
-      { searched: 2, totalTracks: 2 },
+      { total: 2 },
     );
     const rows = [...document.querySelectorAll<HTMLElement>(".search-result-row")];
     expect(rows.every((r) => r.getAttribute("aria-selected") === "false")).toBe(
@@ -299,4 +310,44 @@ describe("SearchView live search", () => {
     expect(onFocusResult).toHaveBeenCalledWith("b.mp3");
     expect(onCommit).toHaveBeenCalledTimes(1);
   });
+
+  it("shows only the result count in the summary", () => {
+    const { view } = makeView();
+    view.renderResults(
+      [
+        { path: "a.mp3", score: 0.9 },
+        { path: "b.mp3", score: 0.5 },
+      ],
+      { total: 15544 },
+    );
+    const summary = view.$el.querySelector(".search-summary");
+    expect(summary?.textContent).toBe("15544 results");
+    expect(summary?.textContent).not.toContain("tracks");
+    expect(summary?.textContent).not.toContain("AllMusicCaps");
+  });
+
+  it("virtualizes long lists and requests the next page near the end", () => {
+    const { view } = makeView();
+    const onLoadMore = vi.fn();
+    view.onLoadMore = onLoadMore;
+    const results = Array.from({ length: 100 }, (_, i) => ({
+      path: `track-${i}.mp3`,
+      score: 1 - i / 200,
+    }));
+    view.renderResults(results, { total: 1000 });
+    const initialRows = view.$el.querySelectorAll(".search-result-row");
+    expect(initialRows.length).toBeGreaterThan(0);
+    expect(initialRows.length).toBeLessThan(100);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    const list = view.$el.querySelector<HTMLElement>("#search-results")!;
+    list.scrollTop = 100 * SEARCH_ROW_HEIGHT;
+    list.dispatchEvent(new Event("scroll"));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    const ids = [...view.$el.querySelectorAll(".search-result-row")].map(
+      (r) => r.id,
+    );
+    expect(ids).toContain("search-result-99");
+  });
+
 });

@@ -9,10 +9,12 @@ import {
   clusterColor,
   dirColor,
   keyColor,
+  liftOklchLightness,
   parseColor,
   tempoColor,
 } from "../lib/colors";
 import {
+  bpmPulse,
   CanvasView,
   CONFIDENT_MISS_COLOR,
   depthShade,
@@ -28,8 +30,7 @@ import {
   wormhole,
   type DotPosition,
 } from "./canvas-view";
-import type { GlowOccluder, GlowPoint } from "../lib/glow-layer";
-import { cssToken, tokenAlpha } from "../lib/tokens";
+import { cssToken } from "../lib/tokens";
 import { POINT_RADIUS, type PointSpec } from "../lib/point-layer";
 
 function makeTrack(over: Partial<Track> = {}): Track {
@@ -471,42 +472,6 @@ describe("CanvasView 3-D glow compositing", () => {
     return { cv, glow, points };
   }
 
-  it("occludes the 3-D glow with the blobs and the crisp dots", () => {
-    const { cv, glow } = make3dCanvas();
-    // a.mp3 is selected → crisp dot; b.mp3 stays in the merged field. Both get
-    // a hover halo, so the pass actually draws something.
-    cv.model.clusterAssignments = new Map([
-      ["a.mp3", 2],
-      ["b.mp3", 2],
-    ]);
-    cv.hoverTarget = { kind: "cluster", id: 2 };
-    cv.model.selected.add("a.mp3");
-    // Move b.mp3 to the near half: a fogged dot is background and never occludes
-    // a halo (the DoF layer sits under the sharp field).
-    cv.model.embeddingPositions.set("b.mp3", { x: 0.6, y: 0.5, z: 0.6 });
-    cv.draw();
-
-    expect(glow.render).toHaveBeenCalledTimes(1);
-    const [glowPoints, occluders] = glow.render.mock.calls[0] as [
-      GlowPoint[],
-      GlowOccluder[] | undefined,
-    ];
-    expect(glowPoints.length).toBeGreaterThan(0);
-    expect(occluders).toBeDefined();
-    const ts = trackScreen(cv);
-    const pa = ts({ wx: 0.3, wy: 0.4, wz: 0.8 });
-    const pb = ts({ wx: 0.6, wy: 0.5, wz: 0.6 });
-    const crisp = occluders!.find((o) => o.depth === pa.depth)!;
-    const splat = occluders!.find((o) => o.depth === pb.depth)!;
-    // The crisp dot is a perspective-scaled DOT_R_SEL disc at its own depth; the
-    // field splat keeps its own perspective-scaled radius, so both occlusion
-    // footprints match what is drawn.
-    expect(crisp.radius).toBeCloseTo(6 * pa.scale, 5);
-    expect(crisp.depth).toBe(pa.depth);
-    expect(splat.radius).toBeCloseTo(POINT_RADIUS * pb.scale, 5);
-    expect(splat.depth).toBe(pb.depth);
-  });
-
   it("still haloes a background dot, faded with its fog", () => {
     const { cv } = make3dCanvas();
     cv.model.clusterAssignments = new Map([
@@ -526,7 +491,7 @@ describe("CanvasView 3-D glow compositing", () => {
     expect(Math.min(...alphas)).toBeLessThan(Math.max(...alphas));
   });
 
-  it("keeps a far selected dot crisp and yellow (selection fog immunity)", () => {
+  it("keeps a far selected dot crisp with its lifted colour (selection fog immunity)", () => {
     const { cv, points } = make3dCanvas();
     cv.model.selected.add("b.mp3");
     cv.draw();
@@ -572,135 +537,28 @@ describe("CanvasView 3-D glow compositing", () => {
     expect(evalSpecs.some((s) => s.external)).toBe(false);
   });
 
-  it("blits the fog layer, the sharp blobs, then the glow in 3-D", () => {
+  it("blits the glow before the fog and sharp layers in 3-D", () => {
     const { cv, glow, points } = make3dCanvas();
     cv.model.selected.add("a.mp3");
     cv.draw();
-    // b.mp3 is in the fog window, so the composition gains a blurred background
-    // layer first: fog under the sharp field under the glow.
-    expect(drawImages[0]).toBe(points.canvas);
+    // The glow is composited first so every dot stays on top of it; then the
+    // fogged background layer and the sharp field.
+    expect(drawImages[0]).toBe(glow.canvas);
     expect(drawImages[1]).toBe(points.canvas);
-    expect(drawImages[2]).toBe(glow.canvas);
+    expect(drawImages[2]).toBe(points.canvas);
+    expect(glow.render).toHaveBeenCalledTimes(1);
+    expect(glow.render.mock.calls[0]).toHaveLength(1);
   });
 
-  it("passes no occluders and keeps the DOM stack in 2-D", () => {
+  it("blits the glow before the dots in 2-D", () => {
     const { cv, glow, points } = make3dCanvas();
+    cv.model.selected.add("a.mp3");
     cv.model.view3d.on = false;
     cv.model.view3dBlend = 0;
     cv.draw();
     expect(glow.render).toHaveBeenCalledTimes(1);
-    // One argument — the glow points — with no occluders.
     expect(glow.render.mock.calls[0]).toHaveLength(1);
-    // Only the metaball canvas is blitted; the glow stays on its stacked canvas.
-    expect(drawImages).toEqual([points.canvas]);
-    expect(glow.canvas.style.visibility).toBe("");
-  });
-
-  it("hides the glow canvas in 3-D and restores it in 2-D", () => {
-    const { cv, glow } = make3dCanvas();
-    cv.draw();
-    expect(glow.canvas.style.visibility).toBe("hidden");
-    cv.model.view3d.on = false;
-    cv.model.view3dBlend = 0;
-    cv.draw();
-    expect(glow.canvas.style.visibility).toBe("");
-  });
-});
-
-// ─── Glow depth (halo occlusion input) ──────────────────────
-
-describe("CanvasView glow depth", () => {
-  let origGetContext: typeof HTMLCanvasElement.prototype.getContext;
-
-  beforeEach(() => {
-    vi.stubGlobal("devicePixelRatio", 1);
-    document.body.innerHTML =
-      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div>';
-    origGetContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = (() =>
-      makeFakeCtx().ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  });
-
-  afterEach(() => {
-    HTMLCanvasElement.prototype.getContext = origGetContext;
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  function make3dCanvas(): CanvasView {
-    const m = new Model();
-    m.setAllTracks([
-      makeTrack({ path: "a.mp3" }),
-      makeTrack({ path: "b.mp3", folder: "House" }),
-    ]);
-    m.lensId = "combined";
-    m.view3d.on = true;
-    m.view3dBlend = 1;
-    m.embeddingPositions = new Map([
-      ["a.mp3", { x: 0.3, y: 0.4, z: 0.8 }],
-      ["b.mp3", { x: 0.6, y: 0.5, z: 0.2 }],
-    ]);
-    return new CanvasView(m);
-  }
-
-  it("carries the dots' depth in the hover halo", () => {
-    const cv = make3dCanvas();
-    cv.model.clusterAssignments = new Map([["a.mp3", 2]]);
-    cv.hoverTarget = { kind: "cluster", id: 2 };
-    cv.draw();
-    const pts = cv.collectHoverGlowPoints(cv.model.tracks);
-    expect(pts).toHaveLength(1);
-    const pos = cv.positions.find((p) => p.idx === 0)!;
-    expect(pts[0].depth).toBe(pos.depth);
-    expect(pts[0].depth).toBeGreaterThanOrEqual(0.05);
-  });
-
-  it("keeps the hover halo at depth 1 in 2-D", () => {
-    const cv = make3dCanvas();
-    cv.model.view3d.on = false;
-    cv.model.view3dBlend = 0;
-    cv.model.clusterAssignments = new Map([["a.mp3", 2]]);
-    cv.hoverTarget = { kind: "cluster", id: 2 };
-    cv.draw();
-    const pts = cv.collectHoverGlowPoints(cv.model.tracks);
-    expect(pts[0].depth).toBe(1);
-  });
-
-  it("carries the camera depth in the search-field glow", () => {
-    const m = new Model();
-    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
-    m.lensId = "clap";
-    m.view3d.on = true;
-    m.view3dBlend = 1;
-    m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5, z: 0.5 }]]);
-    const cv = new CanvasView(m);
-    cv.searchField = [{ path: "a.mp3", score: 0.5 }];
-    cv.searchActive = true;
-    cv.draw();
-    const pts = cv.collectSearchGlowPoints();
-    expect(pts).toHaveLength(1);
-    const ts = (cv as unknown as {
-      _trackScreen(pos: {
-        wx: number;
-        wy: number;
-        wz?: number;
-      }): { sx: number; sy: number; depth: number; scale: number };
-    })._trackScreen.bind(cv);
-    // The glow carries the same depth the camera projects for that track.
-    expect(pts[0].depth).toBe(ts({ wx: 0.5, wy: 0.5, wz: 0.5 }).depth);
-  });
-
-  it("keeps the search-field glow at depth 1 in 2-D", () => {
-    const m = new Model();
-    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
-    m.lensId = "clap";
-    m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
-    const cv = new CanvasView(m);
-    cv.searchField = [{ path: "a.mp3", score: 0.5 }];
-    cv.searchActive = true;
-    cv.draw();
-    const pts = cv.collectSearchGlowPoints();
-    expect(pts[0].depth).toBe(1);
+    expect(drawImages).toEqual([glow.canvas, points.canvas]);
   });
 });
 
@@ -919,6 +777,57 @@ describe("CanvasView glow dot", () => {
     }
   });
 
+  it("gives the focused selected track a stronger glow and pulses it at its BPM during preview", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3", bpm: 120 }),
+      makeTrack({ path: "b.mp3", bpm: 120 }),
+    ]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.3, y: 0.4 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
+    ]);
+    const cv = new CanvasView(m);
+    m.selected.add("a.mp3");
+    m.selected.add("b.mp3");
+    cv.focusedPath = "a.mp3";
+    cv.draw();
+
+    const selected = cv.collectSelectionGlowPoints(m.tracks);
+    expect(selected).toHaveLength(1); // the focused track has its own halo
+    const focused = cv.collectFocusedGlowPoints(m.tracks);
+    expect(focused).toHaveLength(1);
+    expect(focused[0].radius).toBeGreaterThan(selected[0].radius);
+    expect(focused[0].alpha).toBeGreaterThan(selected[0].alpha);
+
+    // With the preview playing, the halo swells on the beat and dips half a beat
+    // later, following the live audio clock.
+    m.previewTrackPath = "a.mp3";
+    m.previewPlaying = true;
+    cv.previewClock = () => 0;
+    const onBeat = cv.collectFocusedGlowPoints(m.tracks)[0];
+    cv.previewClock = () => 0.25; // 120 BPM = 0.5 s per beat
+    const offBeat = cv.collectFocusedGlowPoints(m.tracks)[0];
+    expect(onBeat.radius).toBeGreaterThan(offBeat.radius);
+    expect(onBeat.alpha).toBeGreaterThan(offBeat.alpha);
+  });
+
+  it("keeps the focused track's BPM pulse animating while its preview runs", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3", bpm: 120 })]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([["a.mp3", { x: 0.3, y: 0.4 }]]);
+    const cv = new CanvasView(m);
+    m.selected.add("a.mp3");
+    cv.focusedPath = "a.mp3";
+    m.previewTrackPath = "a.mp3";
+    m.previewPlaying = true;
+    const schedule = vi.spyOn(cv, "scheduleDraw").mockImplementation(() => {});
+    cv.draw();
+    expect(schedule).toHaveBeenCalled();
+  });
+
   it("matches hover highlight for hovered dots and category targets", () => {
     const m = new Model();
     m.setAllTracks([
@@ -944,7 +853,7 @@ describe("CanvasView glow dot", () => {
     expect(cv.hoverHighlightLevel(a)).toBe("full");
   });
 
-  it("keeps a selected dot's fill but adds a hover ring around it", () => {
+  it("keeps the track colour in a selected dot's fill, rings it and adds a hover ring", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);
     m.lensId = "combined";
@@ -980,7 +889,9 @@ describe("CanvasView glow dot", () => {
     // The hover state is a separate outer ring around the unchanged dot.
     const ring = near.find((a) => a.r > dot.r)!;
     expect(ring.r).toBeCloseTo(dot.r + 3.5, 5);
-    // …and the white ring is unchanged (drawn directly, so it is the last stroke).
+    // …the fill is the track's own colour lifted in OKLCH, and the dot is
+    // ringed in the selection colour (the last stroke).
+    const track = m.trackByPath("a.mp3")!;
     (
       cv as unknown as {
         _dot(
@@ -991,9 +902,11 @@ describe("CanvasView glow dot", () => {
           scale: number,
         ): void;
       }
-    )._dot(sx, sy, m.trackByPath("a.mp3")!, 0, scale);
-    expect((cv.ctx as unknown as { strokeStyle: string }).strokeStyle).toBe(
-      tokenAlpha("--canvas-dot-ring", 0.67),
+    )._dot(sx, sy, track, 0, scale);
+    const ctx = cv.ctx as unknown as { strokeStyle: string; fillStyle: string };
+    expect(ctx.strokeStyle).toBe(cssToken("--canvas-selection"));
+    expect(ctx.fillStyle).toBe(
+      liftOklchLightness(cv.trackColor(track), 0.12),
     );
 
     // Row/target hover (playlist, search, Properties) gets the same ring.
@@ -1307,6 +1220,15 @@ describe("fogAmount", () => {
 });
 
 // ─── Sphere-scope glass blur reader (pure) ───────────────────
+
+describe("bpmPulse", () => {
+  it("peaks on the beat and decays to zero half a beat later", () => {
+    expect(bpmPulse(0, 120)).toBeCloseTo(1, 6);
+    expect(bpmPulse(250, 120)).toBeCloseTo(0, 6);
+    expect(bpmPulse(500, 120)).toBeCloseTo(1, 6);
+    expect(bpmPulse(0, 0)).toBe(0);
+  });
+});
 
 describe("readGlassBlur", () => {
   it("defaults to the blur preset and reads the glass param", () => {

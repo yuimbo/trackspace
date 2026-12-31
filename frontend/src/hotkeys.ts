@@ -142,6 +142,7 @@ export interface MouseHint {
 const gesture = (g: Gesture, ...mods: Modifier[]): Chord => ({ mods, gesture: g });
 
 export const MOUSE_HINTS: MouseHint[] = [
+  { id: "box-select",         chords: [gesture("drag")],                   title: "Box select",       description: "Select every track inside the box" },
   { id: "lasso-union",        chords: [gesture("drag", "shift")],          title: "Lasso select",     description: "Add the lassoed tracks to the selection" },
   { id: "lasso-intersect",    chords: [gesture("drag", "ctrl", "shift")],  title: "Lasso intersect",  description: "Keep only tracks inside every lasso" },
   { id: "box-intersect",      chords: [gesture("drag", "ctrl")],           title: "Box intersect",    description: "Keep only tracks inside the box" },
@@ -153,7 +154,7 @@ export const MOUSE_HINTS: MouseHint[] = [
   { id: "shift-click-folder", chords: [gesture("click", "shift")],         title: "Select range",     description: "Add every folder between the anchor and this row; a plain click sets the anchor" },
   { id: "alt-click-folder",   chords: [gesture("click", "alt")],           title: "Exclude folder",   description: "Hide this folder from the view" },
   { id: "click-away",         chords: [gesture("click")],                  title: "Close scope",      description: "Click far from the open scope" },
-  { id: "drag-to-folder",     chords: [gesture("drag")],                   title: "Move to folder",   description: "Move dragged files into a folder" },
+  { id: "drag-to-folder",     chords: [gesture("drag", "mod")],            title: "Move to folder",   description: "Move dragged files into a folder" },
   { id: "dblclick-tag",       chords: [gesture("dblclick")],               title: "Rename tag",       description: "Edit the tag’s name in place" },
 ];
 
@@ -274,6 +275,7 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
     groups: [
       {
         items: [
+          mouse("box-select"),
           mouse("lasso-union"),
           mouse("lasso-intersect"),
           mouse("box-intersect"),

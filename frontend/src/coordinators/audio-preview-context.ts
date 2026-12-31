@@ -1,0 +1,558 @@
+// ─── AudioPreviewContext ─────────────────────────────────────
+//
+// The single owner of every audio preview in the app. All playback —
+// hover auditions, the selected-track preview, playlist playback and the
+// inspector's seekbar — goes through one audio element and one state machine,
+// so two tracks can never play at once.
+//
+// Ownership layers:
+//   • a *primary* track (playlist or selected-track preview), and
+//   • a transient *hover* audition, which suspends the primary and restores it
+//     (at the same position, preserving play/pause) when the hover ends.
+//
+// Promoting a hover audition into playlist playback keeps the same audio
+// position, so hovering a playlist row and clicking it continues seamlessly.
+
+import type { PreviewSection, TrackStructure } from "../model";
+import { previewStartSeconds } from "../lib/structure";
+
+export type PlaybackOwner = "playlist" | "selection";
+export type PlaybackSource = PlaybackOwner | "hover";
+
+/** Immutable snapshot of what the single audio element is doing. */
+export interface AudioPreviewState {
+  path: string | null;
+  owner: PlaybackSource | null;
+  playing: boolean;
+  time: number;
+  duration: number;
+  section: PreviewSection | null;
+}
+
+/** Where a suspended primary track resumes from. */
+interface SuspendedPrimary {
+  path: string;
+  owner: PlaybackOwner;
+  time: number;
+  section: PreviewSection | null;
+  playing: boolean;
+}
+
+/** The audio-element surface the context needs; keeps unit tests audio-free. */
+export interface AudioElementLike {
+  src: string;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  paused: boolean;
+  play(): Promise<void> | void;
+  pause(): void;
+  load(): void;
+  removeAttribute(name: string): void;
+  addEventListener(type: string, listener: () => void): void;
+}
+
+export interface AudioPreviewDeps {
+  audio: AudioElementLike;
+  getStructure(path: string): TrackStructure | undefined;
+  /** Best-matching search segment centre as a fraction of the duration. */
+  getSearchSection(path: string): number | undefined;
+}
+
+interface StartOptions {
+  autoDrop: boolean;
+  play: boolean;
+  resume?: { time: number; section: PreviewSection | null };
+  seekFraction?: number;
+  /** Keep an already suspended primary (used when replacing a hover audition). */
+  preserveSuspended?: boolean;
+}
+
+interface PendingLoad {
+  resume?: { time: number; section: PreviewSection | null };
+  seekFraction?: number;
+}
+
+export class AudioPreviewContext {
+  private _audio: AudioElementLike;
+  private _path: string | null = null;
+  private _owner: PlaybackSource | null = null;
+  private _playing = false;
+  private _time = 0;
+  private _duration = 0;
+  private _section: PreviewSection | null = null;
+  /** Auto-seek previews to the detected drop once metadata (and structure) lands. */
+  private _autoDrop = false;
+  private _suspended: SuspendedPrimary | null = null;
+  private _pending: PendingLoad | null = null;
+  /** Incremented on every load so stale play-load promise rejections are ignored. */
+  private _generation = 0;
+  private _listeners = new Set<(state: AudioPreviewState) => void>();
+  private _endedListeners = new Set<(state: AudioPreviewState) => void>();
+
+  constructor(private deps: AudioPreviewDeps) {
+    this._audio = deps.audio;
+    this._audio.addEventListener("loadedmetadata", () => this._onLoadedMetadata());
+    this._audio.addEventListener("timeupdate", () => this._onTimeUpdate());
+    this._audio.addEventListener("ended", () => this._onEnded());
+  }
+
+  get state(): AudioPreviewState {
+    return {
+      path: this._path,
+      owner: this._owner,
+      playing: this._playing,
+      time: this._time,
+      duration: this._duration,
+      section: this._section,
+    };
+  }
+
+  /**
+   * Live playback position in seconds, read straight from the audio element so
+   * per-frame consumers (the focus BPM pulse) follow the music instead of
+   * wall-clock time or the coarse `timeupdate` events.
+   */
+  get currentTime(): number {
+    const raw = this._audio.currentTime;
+    return Number.isFinite(raw) ? raw : this._time;
+  }
+
+  /**
+   * The persistent (non-hover) owner, even while a hover audition is suspending
+   * it. Lets the controller yield the selection fallback to an active playlist.
+   */
+  get baseOwner(): PlaybackOwner | null {
+    if (this._suspended) return this._suspended.owner;
+    return this._owner === "playlist" || this._owner === "selection"
+      ? this._owner
+      : null;
+  }
+
+  subscribe(listener: (state: AudioPreviewState) => void): () => void {
+    this._listeners.add(listener);
+    return () => this._listeners.delete(listener);
+  }
+
+  onEnded(listener: (state: AudioPreviewState) => void): () => void {
+    this._endedListeners.add(listener);
+    return () => this._endedListeners.delete(listener);
+  }
+
+  setVolume(gain: number): void {
+    this._audio.volume = gain;
+  }
+
+  /* ── Transient hover audition ───────────────────────────── */
+
+  /**
+   * Audition *path* while the pointer is over it. Starting a new hover while a
+   * primary plays suspends that primary first; hovering the suspended track
+   * itself restores it instead of starting a duplicate.
+   */
+  preview(path: string): void {
+    if (!path) return;
+    if (this._path === path) return;
+    if (this._suspended?.path === path) {
+      this._restoreSuspended({ playing: this._suspended.playing });
+      return;
+    }
+    if (!this._owner || this._owner === "hover") {
+      this._start(path, "hover", {
+        autoDrop: true,
+        play: true,
+        preserveSuspended: true,
+      });
+      return;
+    }
+    const snapshot = this._snapshot();
+    if (snapshot) this._suspended = snapshot;
+    this._start(path, "hover", {
+      autoDrop: true,
+      play: true,
+      preserveSuspended: true,
+    });
+  }
+
+  /** Pointer left the hovered track: restore the suspended primary, if any. */
+  endPreview(): void {
+    if (this._owner !== "hover") return;
+    if (this._suspended) this._restoreSuspended();
+    else this._stopCurrent();
+  }
+
+  /**
+   * Stop preview playback (hover toggle off, inspector close): stops the
+   * transient and a selection preview, but leaves playlist playback untouched.
+   * A hover that only suspended the playlist restores it.
+   */
+  stopPreview(): void {
+    if (this._owner === "hover") {
+      const base = this._suspended;
+      this._suspended = null;
+      if (base && base.owner === "playlist") {
+        this._start(base.path, "playlist", {
+          autoDrop: false,
+          play: base.playing,
+          resume: { time: base.time, section: base.section },
+        });
+      } else {
+        this._stopCurrent();
+      }
+      return;
+    }
+    if (this._owner === "selection") this._stopCurrent();
+  }
+
+  /** Forget a suspended resume token (selection changed while a hover ran). */
+  discardSuspended(owner: PlaybackOwner): void {
+    if (this._suspended?.owner === owner) this._suspended = null;
+  }
+
+  /* ── Primary playback: selected track ───────────────────── */
+
+  /** Default preview of the selected/primary track. */
+  playSelection(path: string): void {
+    if (!path) return;
+    if (this._path === path) {
+      if (this._owner === "selection" || this._owner === "playlist") return;
+      if (this._owner === "hover") {
+        // Focusing/clicking the track already being hover-auditioned promotes
+        // it to the persistent selection preview without restarting playback.
+        this._suspended = null;
+        this._owner = "selection";
+        this._resume();
+        return;
+      }
+    }
+    if (this._suspended?.path === path && this._suspended.owner === "selection") {
+      this._restoreSuspended({ playing: true });
+      return;
+    }
+    this._start(path, "selection", { autoDrop: true, play: true });
+  }
+
+  /* ── Primary playback: playlist ─────────────────────────── */
+
+  /**
+   * Start, resume or adopt *path* as playlist playback.
+   *
+   * If the same track is currently the hover audition (or the selected-track
+   * preview), ownership is promoted without reloading the audio, so clicking a
+   * hovered playlist row continues from where it was instead of restarting.
+   */
+  playPlaylist(
+    path: string,
+    opts: { resume?: { time: number; section: PreviewSection | null } } = {},
+  ): void {
+    if (!path) return;
+    if (this._path === path) {
+      if (this._owner === "playlist") {
+        this._suspended = null;
+        this._resume();
+        return;
+      }
+      if (this._owner === "hover" || this._owner === "selection") {
+        this._suspended = null;
+        this._owner = "playlist";
+        this._autoDrop = false;
+        this._resume();
+        return;
+      }
+    }
+    if (
+      this._suspended &&
+      this._suspended.path === path &&
+      this._suspended.owner === "playlist"
+    ) {
+      this._restoreSuspended({ playing: true });
+      return;
+    }
+    const resume = opts.resume
+      ? { time: opts.resume.time, section: opts.resume.section }
+      : undefined;
+    this._start(path, "playlist", { autoDrop: false, play: true, resume });
+  }
+
+  /** Pause the current playback, preserving its position and owner. */
+  pause(): void {
+    if (!this._path || !this._playing) return;
+    this._audio.pause();
+    this._playing = false;
+    this._emit();
+  }
+
+  /** Resume the current (or suspended primary) playback from its position. */
+  resume(): void {
+    if (this._suspended && (!this._path || this._owner === "hover")) {
+      this._restoreSuspended({ playing: true });
+      return;
+    }
+    this._resume();
+  }
+
+  toggle(): void {
+    if (this._playing) this.pause();
+    else this.resume();
+  }
+
+  /** Stop playlist playback (track removed from selection, or list ended). */
+  stopPlaylist(): void {
+    if (this._owner === "playlist") {
+      this._stopCurrent();
+      return;
+    }
+    if (this._suspended?.owner === "playlist") this._suspended = null;
+  }
+
+  /* ── Inspector transport ────────────────────────────────── */
+
+  /** Play/pause a specific track from the inspector's play button. */
+  toggleTrack(path: string): void {
+    if (!path) return;
+    if (this._path === path) {
+      this.toggle();
+      return;
+    }
+    if (this._suspended?.path === path) {
+      this._restoreSuspended({ playing: true });
+      return;
+    }
+    this._start(path, "selection", { autoDrop: true, play: true });
+  }
+
+  /** Seek the inspector/hover timeline to *fraction* of *path* and play. */
+  seek(path: string, fraction: number): void {
+    if (!path) return;
+    const f = Math.max(0, Math.min(1, fraction));
+    if (this._path === path) {
+      if (!(this._duration > 0)) return;
+      const t = Math.max(0, Math.min(this._duration - 0.05, f * this._duration));
+      this._audio.currentTime = t;
+      this._time = t;
+      this._section = null;
+      if (!this._playing) this._resume();
+      else this._emit();
+      return;
+    }
+    if (this._suspended?.path === path) {
+      this._restoreSuspended({ playing: true, seekFraction: f });
+      return;
+    }
+    this._start(path, "selection", {
+      autoDrop: true,
+      play: true,
+      seekFraction: f,
+    });
+  }
+
+  /** Jump to a named section of the current track (W / Shift+W). */
+  seekToSection(section: PreviewSection, seconds: number): void {
+    if (!this._path) return;
+    this._section = section;
+    if (this._duration > 0) {
+      this._audio.currentTime = seconds;
+      this._time = seconds;
+    }
+    this._emit();
+  }
+
+  /**
+   * Structure arrived for *path*: if it is still the auto-drop preview, jump
+   * from the provisional start to the detected drop.
+   */
+  applyStructure(path: string): void {
+    if (this._path !== path || !this._autoDrop || !(this._duration > 0)) return;
+    if (this.deps.getSearchSection(path) != null) return;
+    if (this._section != null && this._section !== "drop") return;
+    const structure = this.deps.getStructure(path);
+    if (structure?.peak_start == null) return;
+    const start = previewStartSeconds(structure, this._duration);
+    this._section = "drop";
+    this._time = start;
+    this._audio.currentTime = start;
+    this._emit();
+  }
+
+  /* ── Internals ──────────────────────────────────────────── */
+
+  private _start(
+    path: string,
+    owner: PlaybackSource,
+    opts: StartOptions,
+  ): void {
+    if (!opts.preserveSuspended) this._suspended = null;
+    this._generation++;
+    const gen = this._generation;
+    this._path = path;
+    this._owner = owner;
+    this._autoDrop = opts.autoDrop;
+    this._playing = opts.play;
+    this._time = opts.resume?.time ?? 0;
+    this._duration = 0;
+    this._section = opts.resume?.section ?? null;
+    this._pending = {
+      resume: opts.resume,
+      seekFraction: opts.seekFraction,
+    };
+
+    const audio = this._audio;
+    try {
+      audio.pause();
+    } catch {
+      /* an unloaded element can throw on pause in some engines */
+    }
+    audio.removeAttribute("src");
+    audio.src = `/api/audio/${encodeURIComponent(path)}`;
+    try {
+      audio.currentTime = 0;
+    } catch {
+      /* no media loaded yet */
+    }
+    this._emit();
+    if (opts.play) this._playAudio(gen);
+  }
+
+  private _resume(): void {
+    if (!this._path) return;
+    if (this._playing) {
+      this._emit();
+      return;
+    }
+    this._playing = true;
+    this._emit();
+    this._playAudio(this._generation);
+  }
+
+  private _playAudio(gen: number): void {
+    try {
+      const played = this._audio.play();
+      if (played && typeof played.then === "function") {
+        void played.then(
+          () => {},
+          () => {
+            if (gen !== this._generation || !this._playing) return;
+            this._playing = false;
+            this._emit();
+          },
+        );
+      }
+    } catch {
+      if (gen !== this._generation) return;
+      this._playing = false;
+      this._emit();
+    }
+  }
+
+  private _stopCurrent(): void {
+    this._generation++;
+    this._pending = null;
+    this._path = null;
+    this._owner = null;
+    this._playing = false;
+    this._time = 0;
+    this._duration = 0;
+    this._section = null;
+    this._autoDrop = false;
+    const audio = this._audio;
+    audio.pause();
+    audio.removeAttribute("src");
+    try {
+      audio.currentTime = 0;
+    } catch {
+      /* no media loaded */
+    }
+    audio.load();
+    this._emit();
+  }
+
+  private _snapshot(): SuspendedPrimary | null {
+    if (
+      !this._path ||
+      (this._owner !== "playlist" && this._owner !== "selection")
+    ) {
+      return null;
+    }
+    const raw = this._audio.currentTime;
+    const time =
+      Number.isFinite(raw) && raw > 0 ? raw : this._time;
+    return {
+      path: this._path,
+      owner: this._owner,
+      time,
+      section: this._section,
+      playing: this._playing,
+    };
+  }
+
+  private _restoreSuspended(
+    opts: {
+      playing?: boolean;
+      seekFraction?: number;
+    } = {},
+  ): void {
+    const snap = this._suspended;
+    if (!snap) return;
+    this._suspended = null;
+    this._start(snap.path, snap.owner, {
+      autoDrop: snap.owner !== "playlist",
+      play: opts.playing ?? snap.playing,
+      resume: { time: snap.time, section: snap.section },
+      seekFraction: opts.seekFraction,
+    });
+  }
+
+  private _onLoadedMetadata(): void {
+    const pending = this._pending;
+    if (!pending || !this._path) return;
+    this._pending = null;
+    const duration = Number.isFinite(this._audio.duration)
+      ? this._audio.duration
+      : 0;
+    this._duration = duration;
+    const resume = pending.resume;
+    if (pending.seekFraction != null) {
+      this._section = null;
+      this._time = pending.seekFraction * duration;
+      this._audio.currentTime = this._time;
+    } else if (resume && duration > 0 && resume.time < duration - 0.15) {
+      this._section = resume.section;
+      this._time = resume.time;
+      this._audio.currentTime = resume.time;
+    } else if (this._autoDrop) {
+      const structure = this.deps.getStructure(this._path);
+      const matchSection = this.deps.getSearchSection(this._path);
+      this._section = structure?.peak_start != null ? "drop" : null;
+      this._time = previewStartSeconds(structure, duration, matchSection);
+      this._audio.currentTime = this._time;
+    } else {
+      this._section = null;
+      this._time = 0;
+      this._audio.currentTime = 0;
+    }
+    this._emit();
+  }
+
+  private _onTimeUpdate(): void {
+    if (!this._path) return;
+    const t = this._audio.currentTime;
+    if (!Number.isFinite(t)) return;
+    this._time = t;
+    this._emit();
+  }
+
+  private _onEnded(): void {
+    if (!this._path) return;
+    this._pending = null;
+    this._playing = false;
+    if (this._duration > 0) this._time = this._duration;
+    const state = this.state;
+    this._emit();
+    for (const listener of [...this._endedListeners]) listener(state);
+  }
+
+  private _emit(): void {
+    const state = this.state;
+    for (const listener of [...this._listeners]) listener(state);
+  }
+}

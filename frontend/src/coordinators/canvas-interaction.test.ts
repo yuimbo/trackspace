@@ -135,6 +135,7 @@ function makeHarness(): Harness {
     queueTagWrite: vi.fn(),
     flushTagWrites: vi.fn(),
     moveSelectionToFolder: vi.fn(),
+    onPrimaryTrack: vi.fn(),
     onHoverFolderChanged: vi.fn(),
     onHoverPreview: vi.fn(),
     stopPreview: vi.fn(),
@@ -254,6 +255,18 @@ describe("CanvasInteractionController selection", () => {
     expect(model.selected.size).toBe(0);
   });
 
+  it("keeps the selection and focuses the inspector on a plain click within it", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" }), makeTrack({ path: "b.mp3" })]);
+    model.selected.add("a.mp3");
+    model.selected.add("b.mp3");
+    canvas.hitTest.mockReturnValue(1);
+    down(canvas, 10, 10);
+    up(canvas, 10, 10);
+    expect([...model.selected]).toEqual(["a.mp3", "b.mp3"]);
+    expect(deps.onPrimaryTrack).toHaveBeenCalledWith("b.mp3");
+  });
+
   it("toggles an already-selected track off with ctrl", () => {
     const { model, canvas } = makeHarness();
     model.setAllTracks([makeTrack({ path: "a.mp3" })]);
@@ -293,7 +306,7 @@ describe("CanvasInteractionController tag drag", () => {
     model.axisX = "tagA";
     canvas.hitTest.mockReturnValue(0);
 
-    down(canvas, 10, 10);
+    down(canvas, 10, 10, { ctrlKey: true });
     move(canvas, 30, 30); // beyond DRAG_THRESH
     expect(coord.isPointerBusy()).toBe(true);
     move(canvas, 40, 40);
@@ -307,7 +320,7 @@ describe("CanvasInteractionController tag drag", () => {
     model.axisX = "tagA";
     canvas.hitTest.mockReturnValue(0);
 
-    down(canvas, 10, 10);
+    down(canvas, 10, 10, { ctrlKey: true });
     move(canvas, 30, 30);
     move(canvas, 40, 40);
     document.dispatchEvent(mouseEvent("mouseup", { x: 900, y: 900 }));
@@ -383,7 +396,7 @@ describe("CanvasInteractionController folder drop", () => {
     model.axisX = "tagA";
     canvas.hitTest.mockReturnValue(0);
 
-    down(canvas, 10, 10);
+    down(canvas, 10, 10, { ctrlKey: true });
     move(canvas, 30, 30);
     move(canvas, 40, 40);
 
@@ -410,9 +423,61 @@ describe("CanvasInteractionController gesture state", () => {
     model.axisX = "tagA";
     canvas.hitTest.mockReturnValue(0);
     expect(coord.isPointerBusy()).toBe(false);
-    down(canvas, 10, 10);
+    down(canvas, 10, 10, { ctrlKey: true });
     move(canvas, 30, 30);
     expect(coord.isPointerBusy()).toBe(true);
+  });
+
+  it("box-selects on a plain drag even when starting on a dot", () => {
+    const { model, canvas, deps, coord } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } }),
+      makeTrack({ path: "b.mp3", tags: { tagA: 0.6 } }),
+    ]);
+    model.axisX = "tagA";
+    canvas.hitTest.mockReturnValue(0);
+    // Cursor snapped to dot 0 even though it starts slightly off the dot centre.
+    canvas.positions = [
+      { sx: 12, sy: 10, idx: 0 },
+      { sx: 30, sy: 30, idx: 1 },
+    ];
+
+    down(canvas, 10, 10);
+    move(canvas, 40, 40);
+    expect(canvas.boxSel).not.toBeNull();
+    expect(coord.isPointerBusy()).toBe(false);
+    up(canvas, 40, 40);
+
+    expect(canvas.boxSel).toBeNull();
+    expect([...model.selected].sort()).toEqual(["a.mp3", "b.mp3"]);
+    expect(model.trackByPath("a.mp3")!.tags.tagA).toBe(0.5);
+    expect(deps.moveSelectionToFolder).not.toHaveBeenCalled();
+  });
+
+  it("lassos on Shift+drag even when starting on a snapped dot", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } }),
+      makeTrack({ path: "b.mp3", tags: { tagA: 0.6 } }),
+    ]);
+    model.axisX = "tagA";
+    // Snapped to dot a, which sits far outside the lasso polygon around b.
+    canvas.hitTest.mockReturnValue(0);
+    canvas.positions = [
+      { sx: 300, sy: 300, idx: 0 },
+      { sx: 50, sy: 50, idx: 1 },
+    ];
+
+    down(canvas, 10, 10, { shiftKey: true });
+    move(canvas, 80, 10, { shiftKey: true });
+    move(canvas, 80, 80, { shiftKey: true });
+    move(canvas, 10, 80, { shiftKey: true });
+    expect(canvas.boxSel).toBeNull();
+    up(canvas, 10, 80, { shiftKey: true });
+
+    expect([...model.selected]).toEqual(["b.mp3"]);
+    expect(model.trackByPath("a.mp3")!.tags.tagA).toBe(0.5);
+    expect(deps.moveSelectionToFolder).not.toHaveBeenCalled();
   });
 
   it("cancels an active box selection and reports it", () => {

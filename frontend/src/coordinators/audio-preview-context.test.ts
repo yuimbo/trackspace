@@ -1,0 +1,249 @@
+import { describe, expect, it, vi } from "vitest";
+import type { TrackStructure } from "../model";
+import {
+  AudioPreviewContext,
+  type AudioElementLike,
+  type AudioPreviewState,
+} from "./audio-preview-context";
+
+class FakeAudio implements AudioElementLike {
+  src = "";
+  currentTime = 0;
+  duration = 0;
+  volume = 1;
+  paused = true;
+  private listeners = new Map<string, (() => void)[]>();
+  play = vi.fn(() => {
+    this.paused = false;
+    return Promise.resolve();
+  });
+  pause = vi.fn(() => {
+    this.paused = true;
+  });
+  load = vi.fn(() => {});
+  removeAttribute = vi.fn((name: string) => {
+    if (name === "src") this.src = "";
+  });
+  addEventListener(type: string, listener: () => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(listener);
+    this.listeners.set(type, arr);
+  }
+  emit(type: string): void {
+    for (const l of this.listeners.get(type) ?? []) l();
+  }
+  loadMetadata(duration: number): void {
+    this.duration = duration;
+    this.emit("loadedmetadata");
+  }
+}
+
+function makeContext(opts: {
+  structures?: Map<string, TrackStructure>;
+  searchSections?: Map<string, number>;
+} = {}) {
+  const audio = new FakeAudio();
+  const states: AudioPreviewState[] = [];
+  const ended: AudioPreviewState[] = [];
+  const structures = opts.structures ?? new Map<string, TrackStructure>();
+  const searchSections = opts.searchSections ?? new Map<string, number>();
+  const ctx = new AudioPreviewContext({
+    audio,
+    getStructure: (path) => structures.get(path),
+    getSearchSection: (path) => searchSections.get(path),
+  });
+  ctx.subscribe((s) => states.push(s));
+  ctx.onEnded((s) => ended.push(s));
+  return { audio, ctx, states, ended, structures, searchSections };
+}
+
+describe("AudioPreviewContext", () => {
+  it("uses one audio element, suspends playlist playback for a hover and restores it", () => {
+    const { audio, ctx, ended } = makeContext();
+    ctx.playPlaylist("a.mp3");
+    audio.loadMetadata(120);
+    audio.currentTime = 30;
+    audio.emit("timeupdate");
+    expect(ctx.state).toMatchObject({
+      path: "a.mp3",
+      owner: "playlist",
+      playing: true,
+      time: 30,
+    });
+
+    ctx.preview("b.mp3");
+    expect(ctx.state).toMatchObject({
+      path: "b.mp3",
+      owner: "hover",
+      playing: true,
+    });
+    expect(audio.src).toBe("/api/audio/b.mp3");
+
+    ctx.endPreview();
+    expect(ctx.state).toMatchObject({
+      path: "a.mp3",
+      owner: "playlist",
+      playing: true,
+      time: 30,
+    });
+    expect(audio.src).toBe("/api/audio/a.mp3");
+    audio.loadMetadata(120);
+    expect(audio.currentTime).toBe(30);
+    expect(ended).toHaveLength(0);
+  });
+
+  it("promotes a hovered playlist row to playlist playback without restarting", () => {
+    const { audio, ctx } = makeContext();
+    ctx.preview("b.mp3");
+    audio.loadMetadata(120);
+    audio.currentTime = 42;
+    audio.emit("timeupdate");
+    const playsBefore = audio.play.mock.calls.length;
+    const srcBefore = audio.src;
+
+    ctx.playPlaylist("b.mp3");
+    expect(ctx.state).toMatchObject({
+      path: "b.mp3",
+      owner: "playlist",
+      playing: true,
+      time: 42,
+    });
+    expect(audio.src).toBe(srcBefore);
+    expect(audio.play).toHaveBeenCalledTimes(playsBefore);
+
+    // Leaving the row no longer stops the now-persistent playlist track.
+    ctx.endPreview();
+    expect(ctx.state).toMatchObject({ path: "b.mp3", owner: "playlist" });
+  });
+
+  it("restores the suspended primary when hovering it directly", () => {
+    const { audio, ctx } = makeContext();
+    ctx.playPlaylist("a.mp3");
+    audio.loadMetadata(100);
+    audio.currentTime = 15;
+    audio.emit("timeupdate");
+    ctx.preview("b.mp3");
+    ctx.preview("a.mp3");
+    expect(ctx.state).toMatchObject({
+      path: "a.mp3",
+      owner: "playlist",
+      playing: true,
+      time: 15,
+    });
+    expect(ctx.baseOwner).toBe("playlist");
+  });
+
+  it("promotes a hovered dot to selection playback without restarting when focused", () => {
+    const { audio, ctx } = makeContext();
+    ctx.playSelection("a.mp3");
+    ctx.preview("b.mp3");
+    audio.loadMetadata(120);
+    audio.currentTime = 37;
+    audio.emit("timeupdate");
+    const playsBefore = audio.play.mock.calls.length;
+    const srcBefore = audio.src;
+
+    ctx.playSelection("b.mp3");
+    expect(ctx.state).toMatchObject({
+      path: "b.mp3",
+      owner: "selection",
+      playing: true,
+      time: 37,
+    });
+    expect(audio.src).toBe(srcBefore);
+    expect(audio.play).toHaveBeenCalledTimes(playsBefore);
+
+    // Leaving the dot no longer stops/restarts the now-persistent selected track.
+    ctx.endPreview();
+    expect(ctx.state).toMatchObject({
+      path: "b.mp3",
+      owner: "selection",
+      playing: true,
+      time: 37,
+    });
+  });
+
+  it("never lets a hover preview overlap the selected-track preview and resumes its section", () => {
+    const { audio, ctx } = makeContext();
+    ctx.playSelection("a.mp3");
+    audio.loadMetadata(100);
+    audio.currentTime = 64;
+    ctx.seekToSection("drop", 64);
+    ctx.preview("b.mp3");
+    expect(ctx.state.path).toBe("b.mp3");
+    expect(ctx.state.owner).toBe("hover");
+
+    ctx.endPreview();
+    expect(ctx.state).toMatchObject({
+      path: "a.mp3",
+      owner: "selection",
+      playing: true,
+      section: "drop",
+    });
+    audio.loadMetadata(100);
+    expect(audio.currentTime).toBe(64);
+  });
+
+  it("pauses and resumes the current owner, and stops playlist without touching selection", () => {
+    const { audio, ctx } = makeContext();
+    ctx.playPlaylist("a.mp3");
+    ctx.toggle();
+    expect(ctx.state.playing).toBe(false);
+    expect(audio.paused).toBe(true);
+    ctx.toggle();
+    expect(ctx.state.playing).toBe(true);
+
+    ctx.stopPlaylist();
+    expect(ctx.state.path).toBeNull();
+
+    ctx.playSelection("a.mp3");
+    ctx.stopPreview();
+    expect(ctx.state.path).toBeNull();
+    ctx.playPlaylist("c.mp3");
+    ctx.stopPreview();
+    expect(ctx.state).toMatchObject({ path: "c.mp3", owner: "playlist" });
+  });
+
+  it("starts previews at the detected drop and applies structure that arrives later", () => {
+    const structures = new Map<string, TrackStructure>();
+    const { audio, ctx } = makeContext({ structures });
+    ctx.preview("a.mp3");
+    audio.loadMetadata(100);
+    expect(ctx.state.section).toBeNull();
+    expect(audio.currentTime).toBe(0);
+
+    structures.set("a.mp3", {
+      duration: 100,
+      peak_start: 50,
+      peak_end: 60,
+      intro_start: 0,
+      intro_end: 10,
+      break_start: 70,
+      break_end: 80,
+    });
+    ctx.applyStructure("a.mp3");
+    expect(ctx.state.section).toBe("drop");
+    expect(ctx.state.time).toBe(50);
+    expect(audio.currentTime).toBe(50);
+  });
+
+  it("seeks a new or current track and emits ended", () => {
+    const { audio, ctx, ended } = makeContext();
+    ctx.seek("a.mp3", 0.25);
+    expect(ctx.state).toMatchObject({
+      path: "a.mp3",
+      owner: "selection",
+      playing: true,
+    });
+    audio.loadMetadata(100);
+    expect(ctx.state.time).toBe(25);
+    expect(audio.currentTime).toBe(25);
+
+    ctx.seek("a.mp3", 0.5);
+    expect(ctx.state.time).toBe(50);
+
+    audio.emit("ended");
+    expect(ctx.state.playing).toBe(false);
+    expect(ended.at(-1)).toMatchObject({ path: "a.mp3", owner: "selection" });
+  });
+});
