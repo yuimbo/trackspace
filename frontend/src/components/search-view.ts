@@ -262,6 +262,9 @@ export class SearchView {
   }
 
   renderResults(results: SearchResult[], meta: SearchMeta): void {
+    // Rebuilding the rows drops the hovered row without firing mouseleave, so
+    // clear the canvas hover/preview here instead of letting it linger.
+    this.onHoverEnd?.();
     this.$results.innerHTML = "";
     this._rows = [];
     this._activeIdx = -1;

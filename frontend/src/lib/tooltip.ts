@@ -792,7 +792,9 @@ function navigateBody(inspect: InspectState, results: ResultRow[]): HTMLElement 
       el(
         "div",
         "tt-section-title",
-        inspect.mode === "far" ? "Anti-track" : "Nearest",
+        inspect.mode === "far"
+          ? "Anti-track · cosine similarity"
+          : "Nearest · cosine similarity",
       ),
     );
     for (const r of results) body.appendChild(resultRow(r));
@@ -874,6 +876,8 @@ function resultRow(result: ResultRow): HTMLElement {
   text.appendChild(el("div", "tt-result-folder", result.folder));
   row.appendChild(text);
 
-  row.appendChild(el("span", "tt-result-score", result.score.toFixed(2)));
+  const score = el("span", "tt-result-score", result.score.toFixed(2));
+  score.title = "Cosine similarity";
+  row.appendChild(score);
   return row;
 }

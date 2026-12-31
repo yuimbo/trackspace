@@ -1715,6 +1715,50 @@ describe("EmbeddingCoordinator lens switching", () => {
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(0);
   });
 
+  it("keeps Mood waiting on 503 and retries instead of settling ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const { model, coord } = makeHarness();
+      vi.spyOn(model, "saveLS").mockImplementation(() => {});
+      let moodCalls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.startsWith("/api/lenses/mood")) {
+            moodCalls++;
+            if (moodCalls === 1) {
+              return Promise.resolve(
+                jsonResponse(
+                  { ok: false, error: "Mood needs the semantic model to be ready" },
+                  false,
+                ),
+              );
+            }
+            return Promise.resolve(
+              jsonResponse({ positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }] }),
+            );
+          }
+          return Promise.resolve(jsonResponse({}));
+        }),
+      );
+
+      await coord.switchToLens("mood_axes");
+      expect(moodCalls).toBe(1);
+      expect(model.projectionPending).toBe(true);
+      expect(model.embeddingsReady).toBe(false);
+      expect(model.embeddingPositions.has("a.mp3")).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(moodCalls).toBe(2);
+      expect(model.projectionPending).toBe(false);
+      expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.3, y: 0.6 });
+      coord.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("discards a late Mood response after switching to Camelot wheel", async () => {
     const { model, coord } = makeHarness();
     vi.spyOn(model, "saveLS").mockImplementation(() => {});

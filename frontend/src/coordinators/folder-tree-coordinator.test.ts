@@ -70,6 +70,7 @@ interface Harness {
   renderTagPanels: ReturnType<typeof vi.fn>;
   onRootsChanged: ReturnType<typeof vi.fn>;
   onImprintRoot: ReturnType<typeof vi.fn>;
+  onFolderExclusionToggle: ReturnType<typeof vi.fn>;
   isPointerBusy: ReturnType<typeof vi.fn>;
   runCanvasAction: ReturnType<typeof vi.fn>;
   coord: FolderTreeCoordinator;
@@ -94,6 +95,14 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
   const renderTagPanels = vi.fn();
   const onRootsChanged = vi.fn(async () => {});
   const onImprintRoot = vi.fn();
+  const onFolderExclusionToggle = vi.fn((prefix: string) => {
+    if (model.folderSubtreeFullyExcluded(prefix)) {
+      model.revealFolderSubtree(prefix);
+    } else {
+      model.hideFolderTree(prefix);
+    }
+    model.saveLS();
+  });
   const isPointerBusy = vi.fn(() => false);
   const refreshProjection = vi.fn();
   const runCanvasAction = vi.fn();
@@ -106,6 +115,7 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     renderTagPanels,
     onRootsChanged,
     onImprintRoot,
+    onFolderExclusionToggle,
     refreshProjection,
     runCanvasAction,
     onSearchTerm,
@@ -122,6 +132,7 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     renderTagPanels,
     onRootsChanged,
     onImprintRoot,
+    onFolderExclusionToggle,
     isPointerBusy,
     runCanvasAction,
     coord,
@@ -287,14 +298,15 @@ describe("FolderTreeCoordinator label activation", () => {
     expect(model.folder).toBe("Techno");
   });
 
-  it("alt click excludes the folder subtree", () => {
-    const { model } = makeHarness();
+  it("alt click excludes the folder subtree through the chip-pushing callback", () => {
+    const { model, onFolderExclusionToggle } = makeHarness();
     model.setAllTracks([
       makeTrack({ path: "House/a.mp3", folder: "House" }),
       makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
     ]);
     click(label("House"), { altKey: true });
     expect(model.hiddenFolderPrefixes.has("House")).toBe(true);
+    expect(onFolderExclusionToggle).toHaveBeenCalledWith("House");
   });
 
   it("alt click toggles a fully excluded folder subtree back into view", () => {
@@ -1033,6 +1045,29 @@ describe("FolderTreeCoordinator roots", () => {
     await vi.waitFor(() => expect(onRootsChanged).toHaveBeenCalled());
     const urls = fetchSpy.mock.calls.map(([u]) => String(u));
     expect(urls).toContain("/api/roots/remove");
+  });
+
+  it("refreshes the library when toggling a root's role", async () => {
+    const { onRootsChanged, fetchSpy, coord } = makeHarness(() => ({ ok: true }));
+    $tree().innerHTML = `
+      <div class="folder-row" data-folder-path="r1" data-root-id="r1"
+           data-root-abs="/music/lib" data-root-role="library">
+        <span class="folder-label" data-path="r1">lib</span>
+      </div>`;
+    await coord.refresh();
+    mouseenter(row("r1"));
+    const btn = document.querySelector(
+      "#folder-actions [data-folder-action='role']",
+    ) as HTMLElement;
+    btn.click();
+    await vi.waitFor(() => expect(onRootsChanged).toHaveBeenCalled());
+    const call = fetchSpy.mock.calls.find(
+      ([u]) => String(u) === "/api/roots/role",
+    );
+    expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({
+      root_id: "r1",
+      role: "external",
+    });
   });
 
   it("prefills the imprint target from an external root's action popout", async () => {

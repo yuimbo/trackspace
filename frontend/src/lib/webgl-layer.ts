@@ -25,6 +25,15 @@ export const WEBGL_OPTS: WebGLContextAttributes = {
   stencil: false,
 };
 
+/** DPR cap for WebGL targets: DPR-3 displays draw 2.25× the pixels for no
+ *  visible gain in a point scatter. */
+export const MAX_WEBGL_DPR = 2;
+
+/** Effective device pixel ratio for WebGL targets. */
+export function webglPixelRatio(): number {
+  return Math.min(devicePixelRatio || 1, MAX_WEBGL_DPR);
+}
+
 /** CSS size and DPR-pixel size of *reference*, each floored at 1 px. */
 export function deviceSize(reference: HTMLCanvasElement): {
   cssW: number;
@@ -34,7 +43,7 @@ export function deviceSize(reference: HTMLCanvasElement): {
 } {
   const cssW = reference.clientWidth;
   const cssH = reference.clientHeight;
-  const dpr = devicePixelRatio || 1;
+  const dpr = webglPixelRatio();
   return {
     cssW,
     cssH,

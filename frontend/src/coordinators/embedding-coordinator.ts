@@ -29,7 +29,7 @@ import { api, postJSON } from "../lib/api";
 import { clamp } from "../lib/util";
 import type { EvalDims } from "../lib/layout-eval";
 import type { ProjectionSettings } from "../lib/projection-settings";
-import { SseSubscription, keyedInFlight, latestSeq } from "../lib/async";
+import { SseSubscription, keyedInFlight, latestSeq, throttle } from "../lib/async";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 import {
   approximatePositions,
@@ -309,7 +309,7 @@ export class EmbeddingCoordinator {
   private _toggleTarget: 0 | 1 | null = null;
   /** Monotonic request id; a slow projection must not overwrite a newer one. */
   private _projectionSeq = latestSeq();
-  private _fixedMaps = new Map<string, Promise<Map<string, MapPos>>>();
+  private _fixedMaps = new Map<string, Promise<Map<string, MapPos> | null>>();
   /** Monotonic request id for scope recomputes (lens switch / resize). */
   private _scopeSeq = latestSeq();
   /** Id of the active `scope` modifier chip, or null when no scope is open. */
@@ -341,6 +341,16 @@ export class EmbeddingCoordinator {
   private _scopeRefineTimer: ReturnType<typeof setTimeout> | null = null;
   private _scopeResizeIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private _scopeRefinePending: Scope | null = null;
+  /** Retry timer for deterministic lenses whose server fetch is not ready yet. */
+  private _fixedRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Lens/source pairs already warned about a server-disabled source. */
+  private _warnedDisabledSources = new Set<string>();
+  /** Coalesce per-job SSE progress into one status/DOM tick per 100 ms. */
+  private _progressFlush = throttle(() => {
+    const m = this.deps.model;
+    this.deps.status.update(m);
+    this.deps.canvas.scheduleDraw();
+  }, 100);
 
   /** Toggle the scope-refining state; the canvas draws the in-scope progress pill. */
   private _setScopeRefining(active: boolean): void {
@@ -493,6 +503,11 @@ export class EmbeddingCoordinator {
   stop(): void {
     clearTimeout(this._embedPollTimer);
     this._embedPollTimer = 0;
+    if (this._fixedRetryTimer !== null) {
+      clearTimeout(this._fixedRetryTimer);
+      this._fixedRetryTimer = null;
+    }
+    this._progressFlush.cancel();
     this._closeEmbeddingStream();
     cancelAnimationFrame(this._blendFrame);
     this.cancelAnimation();
@@ -1120,7 +1135,19 @@ export class EmbeddingCoordinator {
       const pending = new Map<string, { pending: number; label: string }>();
       for (const s of waitSources) {
         const row = this._coverageSource(status, s);
-        if (!row) continue;
+        if (!row) {
+          if (COVERAGE_SOURCE[s]) {
+            const warnKey = `${lens.id}:${s}`;
+            if (!this._warnedDisabledSources.has(warnKey)) {
+              this._warnedDisabledSources.add(warnKey);
+              toast(
+                `${lens.label} needs ${s}, which is disabled on this server`,
+                "warn",
+              );
+            }
+          }
+          continue;
+        }
         const cur = pending.get(row.id);
         pending.set(row.id, {
           pending: (cur?.pending ?? 0) + row.pending,
@@ -1194,15 +1221,17 @@ export class EmbeddingCoordinator {
     return out;
   }
 
-  /** A full map and any scopes share one fixed coordinate system per library. */
-  private _fixedMap(url: string): Promise<Map<string, MapPos>> {
+  /** A full map and any scopes share one fixed coordinate system per library.
+   *  Returns ``null`` when the fetch failed, so callers can keep a wait/retry
+   *  state instead of settling an empty map as ready. */
+  private _fixedMap(url: string): Promise<Map<string, MapPos> | null> {
     const cached = this._fixedMaps.get(url);
     if (cached) return cached;
-    const pending = api<{ positions: ProjectionPos[] }>(url)
+    const pending = api<{ positions: ProjectionPos[] }>(url, undefined, true)
       .then(({ positions }) => toPositionMap(positions))
       .catch(() => {
         if (this._fixedMaps.get(url) === pending) this._fixedMaps.delete(url);
-        return new Map<string, MapPos>(); // api has surfaced the error
+        return null;
       });
     this._fixedMaps.set(url, pending);
     return pending;
@@ -1212,6 +1241,10 @@ export class EmbeddingCoordinator {
     const m = this.deps.model;
     const seq = this._projectionSeq.next();
     this._projectionFetchPending = false;
+    if (this._fixedRetryTimer !== null) {
+      clearTimeout(this._fixedRetryTimer);
+      this._fixedRetryTimer = null;
+    }
     if (lens.positionsUrl) {
       m.projectionPending = true;
       m.pendingProjectionQuery = lens.positionsUrl;
@@ -1226,6 +1259,20 @@ export class EmbeddingCoordinator {
       ? await this._fixedMap(lens.positionsUrl)
       : new Map<string, MapPos>();
     if (!this._projectionSeq.isCurrent(seq) || m.lens() !== lens) return;
+    if (positions === null) {
+      // e.g. Mood axes 503 while AllMusicCaps is loading/disabled: leave the
+      // lens in its visible wait state and retry instead of marking it ready.
+      m.layoutProgress = { phase: "waiting for semantic model", done: 0, total: 0 };
+      this.deps.status.update(m);
+      this.deps.canvas.scheduleDraw();
+      this._fixedRetryTimer = setTimeout(() => {
+        this._fixedRetryTimer = null;
+        if (this._projectionSeq.isCurrent(seq) && m.lens() === lens) {
+          void this._applyDeterministic(lens);
+        }
+      }, 3000);
+      return;
+    }
     this._settleProjection(seq);
     if (lens.compute) {
       for (const t of m.allTracks) {
@@ -1305,8 +1352,7 @@ export class EmbeddingCoordinator {
     es.addEventListener("progress", ((e: MessageEvent) => {
       const data = JSON.parse(e.data) as { done: number; total: number };
       const m = this.deps.model;
-      this.deps.status.update(m);
-      this.deps.canvas.scheduleDraw();
+      void this._progressFlush.call();
 
       this._embedBatchCount++;
       const interval = Math.max(5, Math.floor(data.total / 10));
@@ -2380,9 +2426,11 @@ export class EmbeddingCoordinator {
         const all = lens.positionsUrl
           ? await this._fixedMap(lens.positionsUrl)
           : await this._fetchLensPositions(lens);
-        for (const t of inScope) {
-          const p = all.get(t.path);
-          if (p) raw.set(t.path, p);
+        if (all) {
+          for (const t of inScope) {
+            const p = all.get(t.path);
+            if (p) raw.set(t.path, p);
+          }
         }
       }
     } finally {

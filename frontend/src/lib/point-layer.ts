@@ -23,7 +23,13 @@
 // stays CPU-side on `CanvasView.positions`; overlapping discs never affect a
 // click.
 
-import { CORNERS, WEBGL_OPTS, deviceSize, link } from "./webgl-layer";
+import {
+  CORNERS,
+  WEBGL_OPTS,
+  deviceSize,
+  link,
+  webglPixelRatio,
+} from "./webgl-layer";
 
 /** One projected point, in CSS pixels. */
 export interface PointSpec {
@@ -762,7 +768,7 @@ export class PointLayer {
     shading: Shading | null,
   ): void {
     const gl = this.gl!;
-    const dpr = devicePixelRatio || 1;
+    const dpr = webglPixelRatio();
     const pw = Math.max(1, Math.round(this.width * dpr));
     const ph = Math.max(1, Math.round(this.height * dpr));
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerFramebuffer);
@@ -787,7 +793,7 @@ export class PointLayer {
   /** Composite the external layer behind the library points at *opacity*. */
   private _compositeLayer(opacity: number): void {
     const gl = this.gl!;
-    const dpr = devicePixelRatio || 1;
+    const dpr = webglPixelRatio();
     const pw = Math.max(1, Math.round(this.width * dpr));
     const ph = Math.max(1, Math.round(this.height * dpr));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -829,7 +835,7 @@ export class PointLayer {
   private _depthPrepass(totalPoints: number): void {
     const gl = this.gl;
     if (!gl || !this.depthProgram || !this.depthFramebuffer) return;
-    const dpr = devicePixelRatio || 1;
+    const dpr = webglPixelRatio();
     const pw = Math.max(1, Math.round(this.width * dpr));
     const ph = Math.max(1, Math.round(this.height * dpr));
     const count = totalPoints * VERTICES_PER_POINT;
@@ -858,7 +864,7 @@ export class PointLayer {
     shading: Shading | null = null,
   ): void {
     const gl = this.gl!;
-    const dpr = devicePixelRatio || 1;
+    const dpr = webglPixelRatio();
     const pw = Math.max(1, Math.round(this.width * dpr));
     const ph = Math.max(1, Math.round(this.height * dpr));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

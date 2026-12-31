@@ -265,6 +265,22 @@ export class CanvasInteractionController {
     $c.addEventListener("wheel", (e) => this._onWheel(e), {
       passive: false,
     });
+    // M + scroll adjusts preview volume anywhere, including over the sidebar.
+    document.addEventListener(
+      "wheel",
+      (e) => {
+        if (!this._previewArmed) return;
+        if (this.deps.canvas.$canvas.contains(e.target as Node)) return;
+        e.preventDefault();
+        this._previewGestureUsed = true;
+        const norm = e.deltaMode === 1 ? 16 : 1;
+        const dy = e.deltaY * norm;
+        const factor = Math.exp(clamp(-dy / 600, -0.4, 0.4));
+        this.deps.adjustPreviewVolume(factor);
+        this.deps.canvas.showVolumeHud(e.clientX, e.clientY);
+      },
+      { passive: false },
+    );
     $c.addEventListener("contextmenu", (e) => e.preventDefault());
   }
 
@@ -363,6 +379,10 @@ export class CanvasInteractionController {
       this.deps.toggleView3D();
       return;
     }
+
+    // While a lens is fitting the old lens is still on screen; acting on its
+    // stale positions would select/drag the wrong tracks.
+    if (m.projectionPending) return;
 
     // X + drag draws a scope box (or a sphere in 3-D); it takes priority over
     // dot selection so a scope can be opened anywhere, including over a dense

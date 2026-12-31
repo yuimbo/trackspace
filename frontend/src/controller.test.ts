@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model, type Track } from "./model";
-import { Controller } from "./controller";
+import { Controller, parseLibraryProgressEvent } from "./controller";
 import { setEvalReadOnly } from "./lib/eval-readonly";
 import type {
   BatchView,
@@ -497,6 +497,20 @@ describe("Controller F select hotkey", () => {
       new KeyboardEvent("keydown", { key: "f", shiftKey: true, bubbles: true }),
     );
     expect(model.selected).toEqual(new Set(["a.mp3", "b.mp3", "c.mp3"]));
+  });
+
+  it("parses a batched progress event from the library stream", () => {
+    const parsed = parseLibraryProgressEvent(
+      JSON.stringify({
+        type: "progress",
+        done: 2,
+        total: 5,
+        tracks: [makeTrack({ path: "a.mp3" }), makeTrack({ path: "b.mp3" })],
+      }),
+    );
+    expect(parsed.done).toBe(2);
+    expect(parsed.total).toBe(5);
+    expect(parsed.tracks.map((t) => t.path)).toEqual(["a.mp3", "b.mp3"]);
   });
 
   it("opens a focused folder in the left browser", () => {

@@ -234,6 +234,16 @@ describe("CanvasInteractionController selection", () => {
     expect([...model.selected]).toEqual(["a.mp3"]);
   });
 
+  it("ignores selection while a lens layout is still pending", () => {
+    const { model, canvas } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    model.projectionPending = true;
+    canvas.hitTest.mockReturnValue(0);
+    down(canvas, 10, 10);
+    up(canvas, 10, 10);
+    expect(model.selected.size).toBe(0);
+  });
+
   it("clears the selection when clicking empty space", () => {
     const { model, canvas } = makeHarness();
     model.setAllTracks([makeTrack({ path: "a.mp3" })]);
@@ -855,6 +865,30 @@ describe("CanvasInteractionController gesture state", () => {
     // The scroll marked the gesture used, so the tap does not toggle the preview.
     expect(deps.togglePreview).not.toHaveBeenCalled();
     expect(deps.commitPreviewVolume).toHaveBeenCalledTimes(1);
+  });
+
+  it("adjusts the preview volume on M + scroll outside the canvas", () => {
+    const sidebar = document.createElement("div");
+    document.body.appendChild(sidebar);
+    const { deps, canvas } = makeHarness();
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyM", bubbles: true }),
+    );
+    const ev = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      deltaY: -100,
+    });
+    Object.defineProperty(ev, "clientX", { value: 50 });
+    Object.defineProperty(ev, "clientY", { value: 60 });
+    sidebar.dispatchEvent(ev);
+    expect(deps.adjustPreviewVolume).toHaveBeenCalledTimes(1);
+    expect(canvas.showVolumeHud).toHaveBeenCalledWith(50, 60);
+    document.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "KeyM", bubbles: true }),
+    );
+    expect(deps.togglePreview).not.toHaveBeenCalled();
+    sidebar.remove();
   });
 
   it("moves the selection-bloom cursor on a bare D tap", () => {

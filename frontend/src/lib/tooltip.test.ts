@@ -740,7 +740,7 @@ describe("renderTooltip", () => {
     ).toEqual(["Navigate", "Describe"]);
     expect(
       [...host.querySelectorAll(".tt-section-title")].some(
-        (t) => t.textContent === "Anti-track",
+        (t) => t.textContent === "Anti-track · cosine similarity",
       ),
     ).toBe(true);
 

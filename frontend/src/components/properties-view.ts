@@ -20,7 +20,7 @@ export class PropertiesView {
   onFocusRange: ((paths: Set<string>) => void) | null = null;
   onHoverTrack: ((path: string) => void) | null = null;
   onHoverEnd: (() => void) | null = null;
-  onFindSimilar: ((path: string) => void) | null = null;
+  onFindSimilar: ((path: string, k?: number) => void) | null = null;
 
   constructor(model: Model, container: HTMLElement) {
     this.model = model;
@@ -169,10 +169,29 @@ export class PropertiesView {
     if (sorted.length === 1) {
       const actions = document.createElement("div");
       actions.className = "props-actions ds-actions";
+      const kLabel = document.createElement("label");
+      kLabel.className = "props-similar-k";
+      kLabel.textContent = "k";
+      const kInput = document.createElement("input");
+      kInput.type = "number";
+      kInput.min = "1";
+      kInput.max = "200";
+      kInput.step = "1";
+      kInput.value = "25";
+      kInput.title = "Number of nearest neighbours to select";
+      kInput.setAttribute("aria-label", "Neighbours to select");
+      kLabel.appendChild(kInput);
+      actions.appendChild(kLabel);
       actions.appendChild(
         actionButton("Find similar", {
           title: "Select the tracks nearest to this one in the embedding space",
-          onClick: () => this.onFindSimilar?.(sorted[0]),
+          onClick: () => {
+            const k = Number.parseInt(kInput.value, 10);
+            this.onFindSimilar?.(
+              sorted[0],
+              Number.isFinite(k) ? k : undefined,
+            );
+          },
         }),
       );
       this.$el.appendChild(actions);

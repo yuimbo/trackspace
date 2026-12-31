@@ -1,4 +1,11 @@
-import type { Billboard, HoverTarget, MapPos, Model, Track } from "../model";
+import type {
+  Billboard,
+  HoverTarget,
+  MapPos,
+  Model,
+  PreviewSection,
+  Track,
+} from "../model";
 import { clamp01 } from "../lib/util";
 import {
   blendCamera,
@@ -66,6 +73,7 @@ import {
   updateSeekbar,
   updateSeekProgress,
   type InspectState,
+  type TooltipCard,
 } from "../lib/tooltip";
 
 
@@ -448,12 +456,35 @@ export class CanvasView {
   private _lastHoverTargetKey = "";
   /** Identity of the rendered tooltip card, so pan/zoom frames do not rebuild it. */
   private _tipKey = "";
+  /** Memoized buildTooltip result; rebuilt only when its model inputs change. */
+  private _tipCardCache: {
+    track: Track;
+    revision: number;
+    inspect: InspectState | null;
+    structure: unknown;
+    previewTrackPath: string | null;
+    previewSection: PreviewSection | null;
+    previewDuration: number;
+    clusterAssignments: Map<string, number>;
+    clusterNames: Map<number, string>;
+    clusterRevision: string | null;
+    folderPredictions: Map<string, string>;
+    folderPredictionsLoaded: boolean;
+    folderPredictionsAvailable: boolean;
+    card: TooltipCard;
+  } | null = null;
   /** Identity of the rendered seekbar portion (metadata / preview state). */
   private _seekKey = "";
   /** Identity of the rendered Describe panel (``""`` while hidden). */
   private _describeKey = "";
   /** Anchor of the hovered/pinned track captured during this frame's scatter. */
   private _frameAnchor: { path: string; sx: number; sy: number } | null = null;
+  /** Memoized tempo/key dot colours (OKLCH conversion is expensive per frame). */
+  private _tempoColorCache = new Map<string, { tnorm: number; color: string }>();
+  private _keyColorCache = new Map<
+    string,
+    { key: number; mode: number; color: string }
+  >();
   /** Cached hover-bloom membership for the current hover/selection state. */
   private _frameBloomPaths: Set<string> | null = null;
   private _bloomCacheKey = "";
@@ -2181,12 +2212,28 @@ export class CanvasView {
       }
       case "tempo": {
         const tnorm = trackTempoNorm(track);
-        if (tnorm != null) return tempoColor(tnorm);
+        if (tnorm != null) {
+          const hit = this._tempoColorCache.get(track.path);
+          if (hit && hit.tnorm === tnorm) return hit.color;
+          const color = tempoColor(tnorm);
+          this._tempoColorCache.set(track.path, { tnorm, color });
+          return color;
+        }
         break;
       }
       case "key": {
         const af = track.audio_features;
-        if (af) return keyColor(af.key, af.mode);
+        if (af) {
+          const hit = this._keyColorCache.get(track.path);
+          if (hit && hit.key === af.key && hit.mode === af.mode) return hit.color;
+          const color = keyColor(af.key, af.mode);
+          this._keyColorCache.set(track.path, {
+            key: af.key,
+            mode: af.mode,
+            color,
+          });
+          return color;
+        }
         break;
       }
     }
@@ -3281,7 +3328,46 @@ export class CanvasView {
     }
     this._cancelTooltipHide();
 
-    const card = buildTooltip(track, this.model, this.inspect);
+    const m = this.model;
+    const structure = m.trackStructure.get(track.path);
+    const c = this._tipCardCache;
+    let card: TooltipCard;
+    if (
+      c &&
+      c.track === track &&
+      c.revision === m.revision &&
+      c.inspect === this.inspect &&
+      c.structure === structure &&
+      c.previewTrackPath === m.previewTrackPath &&
+      c.previewSection === m.previewSection &&
+      c.previewDuration === m.previewDuration &&
+      c.clusterAssignments === m.clusterAssignments &&
+      c.clusterNames === m.clusterNames &&
+      c.clusterRevision === m.clusterRevision &&
+      c.folderPredictions === m.folderPredictions &&
+      c.folderPredictionsLoaded === m.folderPredictionsLoaded &&
+      c.folderPredictionsAvailable === m.folderPredictionsAvailable
+    ) {
+      card = c.card;
+    } else {
+      card = buildTooltip(track, m, this.inspect);
+      this._tipCardCache = {
+        track,
+        revision: m.revision,
+        inspect: this.inspect,
+        structure,
+        previewTrackPath: m.previewTrackPath,
+        previewSection: m.previewSection,
+        previewDuration: m.previewDuration,
+        clusterAssignments: m.clusterAssignments,
+        clusterNames: m.clusterNames,
+        clusterRevision: m.clusterRevision,
+        folderPredictions: m.folderPredictions,
+        folderPredictionsLoaded: m.folderPredictionsLoaded,
+        folderPredictionsAvailable: m.folderPredictionsAvailable,
+        card,
+      };
+    }
     // On the Describe tab the content folds out into a wide two-column panel
     // beside the card (terms | coordinates), where it gets room the 300 px card
     // cannot give. `card.inspect` is the path-guarded effective state.

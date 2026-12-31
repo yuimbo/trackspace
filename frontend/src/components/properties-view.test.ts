@@ -56,11 +56,13 @@ describe("PropertiesView", () => {
     view.onFindSimilar = onFindSimilar;
     view.render();
 
+    const input = container.querySelector<HTMLInputElement>(".props-similar-k input")!;
+    input.value = "40";
     const btn = [...container.querySelectorAll("button")].find(
       (b) => b.textContent === "Find similar",
     )!;
     btn.click();
-    expect(onFindSimilar).toHaveBeenCalledWith("a.mp3");
+    expect(onFindSimilar).toHaveBeenCalledWith("a.mp3", 40);
 
     model.selected.add("b.mp3");
     view.render();

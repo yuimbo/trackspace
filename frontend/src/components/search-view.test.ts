@@ -123,6 +123,17 @@ describe("SearchView live search", () => {
     expect(onCommit).toHaveBeenCalledTimes(1);
   });
 
+  it("clears hover when a new results render rebuilds the rows", () => {
+    const { view } = makeView();
+    const onHoverEnd = vi.fn();
+    view.onHoverEnd = onHoverEnd;
+    view.renderResults([{ path: "a.mp3", score: 0.5 }], {
+      searched: 1,
+      totalTracks: 1,
+    });
+    expect(onHoverEnd).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the busy row across a results render while still searching", () => {
     const { view } = makeView();
     view.setBusy(true);

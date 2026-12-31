@@ -616,7 +616,14 @@ export function sanitizeExternalOpacity(value?: number): number {
 
 // ─── Model ───────────────────────────────────────────────────
 export class Model extends EventBus {
+  /** Bumped on every emitted model event, for cheap derived-state caches. */
+  revision = 0;
   allTracks: Track[] = [];
+
+  emit(e: string, ...a: unknown[]): void {
+    this.revision++;
+    super.emit(e, ...a);
+  }
   /**
    * True while the read-only layout-evaluation gallery is active
    * (``?layout_eval=1``). Session-only, never persisted. Forces the view into the
@@ -1640,10 +1647,29 @@ export class Model extends EventBus {
           title: name ? `Cluster ${target.id}` : undefined,
         };
       }
-      case "key":
-        return { value: `Key ${target.value}` };
-      case "bpm":
-        return { value: `${Math.round(target.value)} BPM ±${BPM_MATCH_TOLERANCE}` };
+      case "key": {
+        const t = this.allTracks.find(
+          (tr) => tr.musical_key === target.value && tr.audio_features,
+        );
+        const af = t?.audio_features;
+        return {
+          value: `Key ${target.value}`,
+          colors: af ? [keyColor(af.key, af.mode)] : [],
+        };
+      }
+      case "bpm": {
+        const t = this.allTracks.find(
+          (tr) =>
+            tr.bpm != null &&
+            Math.abs(tr.bpm - target.value) < 1e-6 &&
+            trackTempoNorm(tr) != null,
+        );
+        const tnorm = t ? trackTempoNorm(t) : null;
+        return {
+          value: `${Math.round(target.value)} BPM ±${BPM_MATCH_TOLERANCE}`,
+          colors: tnorm != null ? [tempoColor(tnorm)] : [],
+        };
+      }
       case "track": {
         const t = this.trackByPath(target.path);
         return { value: t ? (t.title || "").trim() || t.filename : target.path };

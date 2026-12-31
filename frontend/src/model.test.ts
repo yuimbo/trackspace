@@ -771,6 +771,15 @@ describe("Model rule readouts", () => {
     expect(m.hoverTargetRule({ kind: "key", value: "Am" })!.value).toBe("Key Am");
   });
 
+  it("colours BPM and key targets from a matching track's audio features", () => {
+    const m = new Model();
+    m.setAllTracks([featureTrack("a.mp3", "House")]);
+    expect(m.hoverTargetRule({ kind: "bpm", value: 128 })!.colors).toHaveLength(1);
+    expect(m.hoverTargetRule({ kind: "key", value: "Am" })!.colors).toHaveLength(1);
+    // No matching track → neutral, as before.
+    expect(m.hoverTargetRule({ kind: "key", value: "C" })!.colors).toEqual([]);
+  });
+
   it("names a track target by title, falling back to filename", () => {
     const m = new Model();
     m.setAllTracks([{ ...track("a.mp3", "x"), title: "Untitled" }]);

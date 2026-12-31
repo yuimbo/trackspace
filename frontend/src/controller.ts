@@ -22,8 +22,8 @@ import { toast, showLoad, hideLoad, setLoadBar, clearLoadBar } from "./lib/toast
 import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
 import { previewStartSeconds, sectionStartSeconds } from "./lib/structure";
-import { cycle, clamp01 } from "./lib/util";
-import { debounce, keyedInFlight } from "./lib/async";
+import { cycle, clamp, clamp01 } from "./lib/util";
+import { debounce, throttle } from "./lib/async";
 import { bloomRangeLabel } from "./lib/bloom";
 import {
   CommandManager,
@@ -72,6 +72,27 @@ interface PendingUpdate {
 // ═════════════════════════════════════════════════════════════
 //  Controller
 // ═════════════════════════════════════════════════════════════
+/** Parse a `/api/library/stream` progress payload; pins the `tracks` batch shape. */
+export function parseLibraryProgressEvent(raw: string): {
+  done: number;
+  total: number;
+  tracks: Track[];
+} {
+  const data = JSON.parse(raw) as {
+    done: number;
+    total: number;
+    track?: Track;
+    tracks?: Track[];
+  };
+  // The server sends a `tracks` batch; still accept a single `track` from an
+  // older server during a rolling rebuild.
+  return {
+    done: data.done,
+    total: data.total,
+    tracks: data.tracks ?? (data.track ? [data.track] : []),
+  };
+}
+
 export class Controller {
   private model: Model;
   private canvas: CanvasView;
@@ -87,8 +108,17 @@ export class Controller {
   private previewPath: string | null = null;
   /** Fraction to seek to once a freshly-started preview's metadata lands. */
   private pendingSeekFraction: number | null = null;
-  /** Paths with an in-flight structure fetch, so a hover burst fetches once. */
-  private structurePending = keyedInFlight<string, void>();
+  /** Paths queued for one batched structure request across a hover burst. */
+  private structureQueue = new Set<string>();
+  private structureFlushTimer: number | null = null;
+  /** Slider drags apply at most once per 100 ms; persistence waits for quiet. */
+  private _filterRangeApply = throttle(
+    (tag: string, range: [number, number]) => {
+      this.model.setFilterRange(tag, range);
+    },
+    100,
+  );
+  private _filterSave = debounce(() => this.model.saveLS(), 250);
   /** Filter-tag → its chip id, so each active range filter has one chip. */
   private filterModifierIds = new Map<string, string>();
   private $audio: HTMLAudioElement;
@@ -393,6 +423,8 @@ export class Controller {
       onImprintRoot: (absPath) => this.head.prefillImprint(absPath),
       // The hover popout's buttons run the same canvas actions as the hotkeys.
       runCanvasAction: (action) => this._runCanvasAction(action),
+      // Alt+click on a folder label toggles the same exclusion and chip.
+      onFolderExclusionToggle: (prefix) => this._toggleFolderExclusion(prefix),
       // Selection-description rows run as semantic searches like Describe terms.
       onSearchTerm: (term) => this.searchView.setQuery(term),
     });
@@ -495,8 +527,8 @@ export class Controller {
     this.featuresPanel.onAxisChange = onTagAxis;
 
     const onTagFilter = (tag: string, range: [number, number]) => {
-      m.setFilterRange(tag, range);
-      m.saveLS();
+      void this._filterRangeApply.call(tag, range);
+      this._filterSave();
     };
     this.tagPanel.onFilterChange = onTagFilter;
     this.featuresPanel.onFilterChange = onTagFilter;
@@ -518,7 +550,7 @@ export class Controller {
         if (!keepPaths.has(p)) m.selected.delete(p);
       m.emit("change");
     };
-    this.props.onFindSimilar = (path) => void this._findSimilar(path);
+    this.props.onFindSimilar = (path, k) => void this._findSimilar(path, k);
     // Hovering a selected track (Properties), a search hit or a playlist row
     // behaves like a canvas hover: glow the dot, show the info card, and audition
     // it. Playlist rows dock the card as a nested panel to the right.
@@ -747,27 +779,19 @@ export class Controller {
       const es = new EventSource("/api/library/stream?folder=&recursive=1");
 
       es.addEventListener("progress", ((e: MessageEvent) => {
-        const data = JSON.parse(e.data) as {
-          done: number;
-          total: number;
-          track?: Track;
-          tracks?: Track[];
-        };
-        // The server chunks progress into batches of tracks; accept a single
-        // `track` too so an older server still works.
-        const batch = data.tracks ?? (data.track ? [data.track] : []);
+        const { done, total, tracks: batch } = parseLibraryProgressEvent(e.data);
         for (const t of batch) this._libPending.push(t);
         const tr = batch.length ? batch[batch.length - 1] : undefined;
         m.libraryLoadProgress = {
-          done: data.done,
-          total: data.total,
+          done,
+          total,
           lastPath: tr?.path,
           lastTitle: tr?.title?.trim() || undefined,
         };
         if ($progress) {
-          $progress.textContent = `Loading library… ${data.done} / ${data.total}`;
+          $progress.textContent = `Loading library… ${done} / ${total}`;
         }
-        setLoadBar(data.total > 0 ? data.done / data.total : null);
+        setLoadBar(total > 0 ? done / total : null);
       }) as EventListener);
 
       // One finish step for both endings: close the stream, flush the final
@@ -854,10 +878,11 @@ export class Controller {
   /* ── Related-track discovery ─────────────────────────────── */
 
   /** Select the nearest neighbours of *path* and fit the view to them. */
-  private async _findSimilar(path: string): Promise<void> {
+  private async _findSimilar(path: string, k = 25): Promise<void> {
+    const limit = clamp(Math.round(k), 1, 200);
     try {
       const res = await api<SimilarResponse>(
-        `/api/tracks/similar?path=${encodeURIComponent(path)}&mode=near&k=25`,
+        `/api/tracks/similar?path=${encodeURIComponent(path)}&mode=near&k=${limit}`,
         undefined,
         true,
       );
@@ -1029,7 +1054,7 @@ export class Controller {
     this.$audio.play().catch(() => {});
     this.canvas.refreshTooltip();
     if (!this.model.trackStructure.has(track.path)) {
-      void this._fetchStructure(track.path);
+      this._fetchStructure(track.path);
     }
   }
 
@@ -1099,46 +1124,70 @@ export class Controller {
    * When the fetch lands while the track is still being auditioned, seek it to the
    * detected drop (unless the user already cycled to another section).
    */
-  private async _fetchStructure(path: string): Promise<void> {
-    if (this.model.trackStructure.has(path) || this.structurePending.has(path)) {
+  private _fetchStructure(path: string): void {
+    if (this.model.trackStructure.has(path) || this.structureQueue.has(path)) {
       return;
     }
-    await this.structurePending.run(path, async () => {
+    this.structureQueue.add(path);
+    if (this.structureFlushTimer !== null) return;
+    this.structureFlushTimer = setTimeout(() => {
+      this.structureFlushTimer = null;
+      void this._flushStructureQueue();
+    }, 50) as unknown as number;
+  }
+
+  /** Fetch queued structure rows in one request (backend accepts repeated paths). */
+  private async _flushStructureQueue(): Promise<void> {
+    const queued = [...this.structureQueue]
+      .filter((p) => !this.model.trackStructure.has(p))
+      .slice(0, 64);
+    for (const p of queued) this.structureQueue.delete(p);
+    if (this.structureQueue.size > 0 && this.structureFlushTimer === null) {
+      this.structureFlushTimer = setTimeout(() => {
+        this.structureFlushTimer = null;
+        void this._flushStructureQueue();
+      }, 50) as unknown as number;
+    }
+    if (!queued.length) return;
+    try {
+      const query = queued
+        .map((p) => `paths=${encodeURIComponent(p)}`)
+        .join("&");
       const res = await api<{
         tracks?: (TrackStructure & { path: string })[];
-      }>(
-        `/api/tracks/structure?paths=${encodeURIComponent(path)}`,
-        undefined,
-        true,
-      );
+      }>(`/api/tracks/structure?${query}`, undefined, true);
       for (const entry of res?.tracks ?? []) {
         const { path: entryPath, ...structure } = entry;
         this.model.trackStructure.set(entryPath, structure);
       }
-      const s = this.model.trackStructure.get(path);
-      if (
-        this.previewPath === path &&
-        s?.peak_start != null &&
-        this.$audio.duration > 0 &&
-        !this.model.searchSections.has(path) &&
-        (this.model.previewSection == null || this.model.previewSection === "drop")
-      ) {
-        this.model.previewSection = "drop";
-        this.$audio.currentTime = previewStartSeconds(s, this.$audio.duration);
-      }
-      // Chips appear as soon as the structure lands, without moving the mouse.
-      // A stale fetch for a track that is no longer hovered/inspected must not
-      // rebuild the current card.
-      if (
-        this.previewPath === path ||
-        this.canvas.inspect?.path === path ||
-        this.canvas.hoveredPath === path
-      ) {
-        this.canvas.refreshTooltip();
-      }
-    }).catch(() => {
+      for (const path of queued) this._applyStructureEffect(path);
+    } catch {
       /* A missing row is the normal "not analysed yet" case; keep the fallback. */
-    });
+    }
+  }
+
+  private _applyStructureEffect(path: string): void {
+    const s = this.model.trackStructure.get(path);
+    if (
+      this.previewPath === path &&
+      s?.peak_start != null &&
+      this.$audio.duration > 0 &&
+      !this.model.searchSections.has(path) &&
+      (this.model.previewSection == null || this.model.previewSection === "drop")
+    ) {
+      this.model.previewSection = "drop";
+      this.$audio.currentTime = previewStartSeconds(s, this.$audio.duration);
+    }
+    // Chips appear as soon as the structure lands, without moving the mouse.
+    // A stale fetch for a track that is no longer hovered/inspected must not
+    // rebuild the current card.
+    if (
+      this.previewPath === path ||
+      this.canvas.inspect?.path === path ||
+      this.canvas.hoveredPath === path
+    ) {
+      this.canvas.refreshTooltip();
+    }
   }
 
   private _stopPreview(): void {
@@ -1254,18 +1303,7 @@ export class Controller {
     // A folder keeps its prefix-based exclusion so newly discovered files
     // under it are hidden too; the other kinds are path sets.
     if (target.kind === "folder") {
-      if (m.folderSubtreeFullyExcluded(target.prefix)) {
-        m.revealFolderSubtree(target.prefix);
-      } else {
-        m.hideFolderTree(target.prefix);
-        this._pushExclusionChip(
-          "Excluded",
-          "⊘",
-          m.hoverTargetRule(target),
-          this._countDetail(m.hoverTargetPaths(target).size),
-          () => m.revealFolderSubtree(target.prefix),
-        );
-      }
+      this._toggleFolderExclusion(target.prefix);
     } else {
       const paths = m.hoverTargetPaths(target);
       if (paths.size === 0) return;
@@ -1281,6 +1319,25 @@ export class Controller {
           () => m.revealPaths(paths),
         );
       }
+    }
+    m.saveLS();
+  }
+
+  /** Hide/reveal a folder subtree and push the matching exclusion chip. */
+  private _toggleFolderExclusion(prefix: string): void {
+    const m = this.model;
+    const target = { kind: "folder" as const, prefix };
+    if (m.folderSubtreeFullyExcluded(prefix)) {
+      m.revealFolderSubtree(prefix);
+    } else {
+      m.hideFolderTree(prefix);
+      this._pushExclusionChip(
+        "Excluded",
+        "⊘",
+        m.hoverTargetRule(target),
+        this._countDetail(m.hoverTargetPaths(target).size),
+        () => m.revealFolderSubtree(prefix),
+      );
     }
     m.saveLS();
   }

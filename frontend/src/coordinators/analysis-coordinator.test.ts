@@ -818,6 +818,28 @@ describe("AnalysisCoordinator panel bindings", () => {
     expect(model.selectionBloom).toBe("folder");
   });
 
+  it("warns when the bloom cursor points at an unavailable variable", async () => {
+    const { model, coord } = makeHarness(() => ({ available: false }));
+    coord.bindPanel();
+    vi.mocked(toast).mockClear();
+
+    model.clustersAvailable = false;
+    coord.applySelectionBloom("cluster");
+    expect(toast).toHaveBeenCalledWith(
+      expect.stringContaining("No clusters"),
+      "warn",
+    );
+
+    vi.mocked(toast).mockClear();
+    model.folderPredictionsLoaded = true;
+    model.folderPredictionsAvailable = false;
+    coord.applySelectionBloom("head");
+    expect(toast).toHaveBeenCalledWith(
+      expect.stringContaining("Train the folder head"),
+      "warn",
+    );
+  });
+
   it("fetches predicted folders when the bloom cursor reaches head", async () => {
     const { model, coord } = makeHarness((url) =>
       url.startsWith("/api/supervised/predictions")

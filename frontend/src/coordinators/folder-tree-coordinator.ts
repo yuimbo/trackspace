@@ -138,6 +138,8 @@ export interface FolderTreeDeps {
   onImprintRoot?(absPath: string): void;
   /** Run a hotkey-driven canvas action on the currently hovered folder. */
   runCanvasAction?(action: FolderCanvasAction): void;
+  /** Toggle a folder exclusion from the tree (Alt+click), pushing its chip. */
+  onFolderExclusionToggle?(prefix: string): void;
   /** Run a description phrase as a search (selection description row click). */
   onSearchTerm?(term: string): void;
 }
@@ -847,7 +849,7 @@ export class FolderTreeCoordinator {
       toast(res.error || "Failed to change root role", "error");
       return;
     }
-    await this.refresh();
+    await this.deps.onRootsChanged();
     toast(
       role === "external" ? "Root marked external" : "Root is in My library",
       "ok",
@@ -965,12 +967,16 @@ export class FolderTreeCoordinator {
 
     if (e.altKey) {
       e.preventDefault();
-      if (m.folderSubtreeFullyExcluded(norm)) {
-        m.revealFolderSubtree(norm);
+      if (this.deps.onFolderExclusionToggle) {
+        this.deps.onFolderExclusionToggle(norm);
       } else {
-        m.hideFolderTree(norm);
+        if (m.folderSubtreeFullyExcluded(norm)) {
+          m.revealFolderSubtree(norm);
+        } else {
+          m.hideFolderTree(norm);
+        }
+        m.saveLS();
       }
-      m.saveLS();
       return;
     }
 

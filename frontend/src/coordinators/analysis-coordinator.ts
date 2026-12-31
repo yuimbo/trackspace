@@ -30,7 +30,7 @@ import {
 import type { ProjectionSettings } from "../lib/projection-settings";
 import { api, postJSON } from "../lib/api";
 import { clamp, confirmAction } from "../lib/util";
-import { CoalescedTask, SseSubscription } from "../lib/async";
+import { CoalescedTask, SseSubscription, throttle } from "../lib/async";
 import { actionButton } from "../lib/dom";
 
 export interface AnalysisDeps {
@@ -197,6 +197,13 @@ export class AnalysisCoordinator {
   /** Whether the selection-change listener is currently attached. */
   private _selectionListenerBound = false;
   private readonly _onModelChange = () => this._renderSelectionAction();
+  /** Coalesce per-job SSE progress into one status/DOM tick per 100 ms. */
+  private _progressFlush = throttle(() => {
+    const m = this.deps.model;
+    this.deps.status.update(m);
+    this.deps.scheduleDraw();
+    this._syncApplyEnabled();
+  }, 100);
 
   constructor(private deps: AnalysisDeps) {}
 
@@ -211,6 +218,7 @@ export class AnalysisCoordinator {
   }
 
   stop(): void {
+    this._progressFlush.cancel();
     this._closeJobStream();
     if (this._selectionListenerBound) {
       this.deps.model.off("change", this._onModelChange);
@@ -1352,10 +1360,17 @@ export class AnalysisCoordinator {
     const m = this.deps.model;
     m.selectionBloom = mode;
     m.saveLS();
+    if (mode === "cluster" && !m.clustersAvailable) {
+      toast(this._clusterUnavailableReason(), "warn");
+    }
     // Predicted folders are only needed for the head colour/bloom, so a cursor
     // move onto "head" fetches them the same way the colour mode does.
-    if (mode === "head" && !m.folderPredictionsLoaded) {
-      void this.fetchFolderPredictions();
+    if (mode === "head") {
+      if (!m.folderPredictionsLoaded) {
+        void this.fetchFolderPredictions();
+      } else if (!m.folderPredictionsAvailable) {
+        toast("Train the folder head to bloom by predicted folder", "warn");
+      }
     }
     this.deps.scheduleDraw();
   }
@@ -1385,6 +1400,8 @@ export class AnalysisCoordinator {
       m.folderPredictionsLoaded = true;
       if (!d.available && m.colorMode === "head") {
         toast("Train the folder head to colour by predicted folder", "warn");
+      } else if (!d.available && m.selectionBloom === "head") {
+        toast("Train the folder head to bloom by predicted folder", "warn");
       }
       this.deps.scheduleDraw();
     } catch {
@@ -1577,9 +1594,7 @@ export class AnalysisCoordinator {
           detail: {},
           at: Date.now() / 1000,
         };
-        this.deps.status.update(m);
-        this.deps.scheduleDraw();
-        this._syncApplyEnabled();
+        void this._progressFlush.call();
       }
     }) as EventListener);
 

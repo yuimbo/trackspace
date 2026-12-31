@@ -727,6 +727,20 @@ input[type="range"] {
   padding-top: 4px;
 }
 
+.props-similar-k {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 6px;
+  font-size: 11px;
+  color: var(--text-dim, inherit);
+}
+.props-similar-k input {
+  width: 3.4em;
+  padding: 1px 3px;
+  font-size: 11px;
+}
+
 /* Ghost entries (recently deselected, click to restore) */
 .props-ghost-row {
   display: flex;
