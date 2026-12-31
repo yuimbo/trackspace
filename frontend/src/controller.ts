@@ -248,6 +248,7 @@ export class Controller {
       canvas: canvasView,
       scheduleDraw: () => this.canvas.scheduleDraw(),
       scheduleGlowDraw: () => this.canvas.scheduleGlowDraw(),
+      scheduleHoverDraw: () => this.canvas.scheduleHoverDraw(),
       // Deferred: `embedding` is constructed just below. View options folds and
       // panel visibility have one owner, the embedding coordinator.
       syncViewOptions: () => this.embedding.syncLensChrome(),
@@ -519,6 +520,7 @@ export class Controller {
 
     this.options = new OptionsPanelBinder({
       model,
+      preparePlayback: () => this.audio.preparePlayback(),
       stopPreview: () => this._stopPreview(),
       applyPreviewGain: (gain) => {
         this.audio.setVolume(gain);
@@ -631,7 +633,7 @@ export class Controller {
         this.canvas.hoveredPath = path;
         this.canvas.hoveredPathDock = docked;
         this.canvas.hoverTarget = { kind: "track", path };
-        this.canvas.scheduleDraw();
+        this.canvas.scheduleHoverDraw();
       }
       if (!audition || !m.hoverPreview) return;
       const t = m.trackByPath(path);
@@ -644,7 +646,7 @@ export class Controller {
       if (this.canvas.hoverTarget?.kind === "track") {
         this.canvas.hoverTarget = null;
       }
-      this.canvas.scheduleDraw();
+      this.canvas.scheduleHoverDraw();
       this._handlePreview();
     };
     this.searchView.onHoverTrack = onHoverTrack;
@@ -866,11 +868,15 @@ export class Controller {
   async init(): Promise<void> {
     showLoad();
     setLoadBar(null);
+
     const evalPromise = this._evalOn
       ? this.eval.start(this._params.get("layout") ?? undefined)
       : Promise.resolve();
     try {
-      await Promise.all([this.folders.refresh(), this._loadLibrary(), evalPromise]);
+      const loading = Promise.all([this.folders.refresh(), this._loadLibrary(), evalPromise]);
+      // Overlap cold device setup with the library and folder requests.
+      this.audio.preparePlayback();
+      await loading;
     } finally {
       hideLoad();
     }
@@ -950,8 +956,10 @@ export class Controller {
   private _togglePreview(): void {
     const m = this.model;
     m.hoverPreview = !m.hoverPreview;
-    if (m.hoverPreview) this._handlePreview();
-    else this._stopPreview();
+    if (m.hoverPreview) {
+      this.audio.preparePlayback();
+      this._handlePreview();
+    } else this._stopPreview();
     this.options.sync();
     m.saveLS();
   }
@@ -993,14 +1001,15 @@ export class Controller {
     // Only the focused track glows/pulses with playback; a transient preview of
     // another track (e.g. a hovered cluster's centroid) needs no map repaint.
     if (
-      state.path === this.canvas.focusedPath ||
-      prevPath === this.canvas.focusedPath
+      this.canvas.focusedPath &&
+      (state.path === this.canvas.focusedPath || prevPath === this.canvas.focusedPath)
     ) {
-      this.canvas.scheduleDraw();
+      this.canvas.scheduleHoverDraw();
     }
     // The inspector card only depends on playback when it shows the auditioned
     // track (or just stopped showing it); hovering another row must not rebuild it.
-    if (state.path === this._inspectorPath || prevPath === this._inspectorPath) {
+    if (this._inspectorPath &&
+        (state.path === this._inspectorPath || prevPath === this._inspectorPath)) {
       this.inspector.render();
     }
   }
@@ -1015,7 +1024,7 @@ export class Controller {
     m.setBloomRange(
       m.bloomRange() + (factor - 1) * BLOOM_RANGE_SCROLL_STEP,
     );
-    this.canvas.scheduleDraw();
+    this.canvas.scheduleHoverDraw();
   }
 
   /** The primary selected track, which owns the default preview. */
@@ -1209,16 +1218,12 @@ export class Controller {
 
   private _applyStructureEffect(path: string): void {
     this.audio.applyStructure(path);
-    // Chips appear as soon as the structure lands, without moving the mouse.
-    // A stale fetch for a track that is no longer hovered/inspected must not
-    // rebuild the current card.
-    if (
-      this.audio.state.path === path ||
-      this._inspectorPath === path ||
-      this.canvas.hoveredPath === path
-    ) {
-      this._refreshHoverUi();
-    }
+    // A hover audition can finish loading while another track owns the
+    // inspector. Refresh only the surfaces displaying this structure.
+    const hovered = this.canvas.hoveredPath ??
+      this.model.tracks[this.canvas.hoveredIdx]?.path;
+    if (hovered === path) this.canvas.refreshTooltip();
+    if (this._inspectorPath === path) this.inspector.render();
   }
 
   private _stopPreview(): void {

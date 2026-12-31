@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "alpinejs": "^3.17.6",
-    "htmx.org": "^2.0.11"
+    "htmx.org": "^2.0.11",
+    "mediabunny": "^1.66.8"
   }
 }

@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Trackspace hover benchmark</title>
+<style>
+  body { margin: 0; background: #222; color: white; font: 14px monospace }
+  #viewport { position: relative; z-index: 1; width: 1200px; height: 740px }
+  #tooltip { position: fixed; top: 0; left: 0; z-index: 2; background: #111; padding: 8px }
+  .hidden { display: none }
+</style>
+<canvas id="viewport"></canvas>
+<div id="tooltip" class="hidden"></div>
+<pre id="result"></pre>
+<script type="module">
+  import { Model } from "./src/model.ts";
+  import { CanvasView } from "./src/components/canvas-view.ts";
+
+  // Dev-only, synthetic data. No library, API, audio or saved preferences required.
+  async function benchmark() {
+    const model = new Model();
+    const tracks = Array.from({ length: 14000 }, (_, i) => ({
+      path: i + ".mp3", folder: "Genre/" + (i % 140), filename: "test.mp3",
+      tags: {}, artist: "", title: "Track " + i,
+    }));
+    model.setAllTracks(tracks);
+    model.lensId = "combined";
+    tracks.forEach((track, i) => model.embeddingPositions.set(track.path, {
+      x: (i % 140) / 140, y: Math.floor(i / 140) / 100, z: (i % 17) / 17,
+    }));
+    const view = new CanvasView(model);
+    view.resize();
+    if (!view.points.supported || !view.glow.supported) throw Error("WebGL2 required");
+    const rows = ["14k tracks, 100 per folder. Wide blooms all tracks. Times in ms. Keep this tab visible.",
+      "View   Path     Draw p50/p95    Frame interval p50/p95   Gaps >25ms"];
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const stats = values => {
+      values.sort((a, b) => a - b);
+      return [0.5, 0.95].map(q => values[Math.floor(q * values.length)].toFixed(2)).join("/");
+    };
+    for (const three of [false, true]) {
+      model.view3d.on = three;
+      model.view3dBlend = Number(three);
+      view.draw();
+      view.draw();
+      for (const mode of ["full", "hover", "wide"]) {
+        // "wide" climbs to the shared parent, blooming all 14,000 tracks.
+        model.setBloomRange(mode === "wide" ? 1 : 0);
+        const draws = [], intervals = [];
+        let previous = await frame();
+        for (let i = 0; i < 110; i++) {
+          const idx = view.positions[(i * 43) % view.positions.length].idx;
+          view.hoveredIdx = idx;
+          view.hoveredBloomTrack = tracks[idx];
+          const start = performance.now();
+          view.draw(mode !== "full");
+          const elapsed = performance.now() - start;
+          const now = await frame();
+          if (i >= 10) {
+            draws.push(elapsed);
+            intervals.push(now - previous);
+          }
+          previous = now;
+        }
+        for (const layer of [view.points, view.glow]) {
+          const gl = layer.canvas.getContext("webgl2");
+          if (gl.getError() !== gl.NO_ERROR) throw Error("WebGL drawing error");
+        }
+        rows.push([three ? "3D" : "2D", mode, stats(draws),
+          stats(intervals), intervals.filter(t => t > 25).length + "/100"].join("       "));
+      }
+    }
+    return rows.join("\n");
+  }
+  benchmark().then(text => document.querySelector("pre").textContent = text)
+    .catch(error => document.querySelector("pre").textContent = error.stack);
+</script>

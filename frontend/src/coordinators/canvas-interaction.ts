@@ -689,7 +689,7 @@ export class CanvasInteractionController {
       const cv = this.deps.canvas;
       if (cv.hoveredIdx < 0) return;
       cv.clearHover();
-      cv.scheduleDraw();
+      cv.scheduleHoverDraw();
       this.deps.onHoverPreview();
       this.deps.onHoverFolderChanged();
     }, 90);
@@ -730,7 +730,7 @@ export class CanvasInteractionController {
       this._cancelHoverClear();
       if (prevIdx >= 0) {
         cv.clearHover();
-        cv.scheduleDraw();
+        cv.scheduleHoverDraw();
         this.deps.onHoverPreview();
         this.deps.onHoverFolderChanged();
       }
@@ -751,7 +751,7 @@ export class CanvasInteractionController {
 
     if (cv.hoveredIdx === prevIdx && newPath === prevPath) return;
 
-    cv.scheduleDraw();
+    cv.scheduleHoverDraw();
     this.deps.onHoverPreview();
     this.deps.onHoverFolderChanged();
   }
@@ -1145,7 +1145,8 @@ export class CanvasInteractionController {
     // otherwise the selected track resumes as the default preview.
     const toTip = cv.$tip.contains((e?.relatedTarget as Node | null) ?? null);
     if (!toTip) this.deps.onHoverPreview();
-    cv.scheduleDraw();
+    if (hadBox) cv.scheduleDraw();
+    else cv.scheduleHoverDraw();
     this.deps.onHoverFolderChanged();
   }
 

@@ -65,6 +65,21 @@ describe("motion config", () => {
 });
 
 describe("createMotionTracker", () => {
+  it("streams vectors directly and forgets filtered tracks even when population size is stable", () => {
+    const tracker = createMotionTracker();
+    tracker.begin(0);
+    tracker.project("a", 0, 0, 4);
+    tracker.project("b", 3, 0, 4);
+    expect(tracker.end()).toBe(false);
+    tracker.begin(FRAME_60);
+    expect(tracker.project("a", 10, 0, 4)?.linear[0]).toBeCloseTo(7.2);
+    tracker.project("c", 1, 0, 4);
+    expect(tracker.end()).toBe(true);
+    tracker.begin(FRAME_60);
+    expect(tracker.project("b", 9, 0, 4)).toBeUndefined();
+    expect(tracker.end()).toBe(false);
+  });
+
   it("converts a projected step to a fixed exposure independently of frame rate", () => {
     const fast = createMotionTracker({ exposureMs: 12, maxPx: 100 });
     fast.update([sample("a", 0)], FRAME_60);

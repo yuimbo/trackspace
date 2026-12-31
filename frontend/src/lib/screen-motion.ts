@@ -112,6 +112,11 @@ export interface MotionUpdate<Key extends string | number = string> {
 
 export interface MotionTracker<Key extends string | number = string> {
   readonly config: MotionConfig;
+  /** Streaming form for the scatter loop. Feed every projected point, even
+   * outside the viewport. Returned vectors remain valid until the next frame. */
+  begin(dtSeconds: number, enabled?: boolean): void;
+  project(id: Key, x: number, y: number, radius: number): MotionVector | undefined;
+  end(): boolean;
   /**
    * Advance history by one completed draw with the already-projected samples.
    * Every visible population entry must be included, offscreen ones too, so a
@@ -165,74 +170,90 @@ export function createMotionTracker<Key extends string | number = string>(
     reset();
   }
 
+  let exposureScale = 0;
+  let seen = 0;
+  let tracking = false;
+
+  function begin(dtSeconds: number, enabled = true): void {
+    clearPublished();
+    seen = 0;
+    generation++;
+    tracking = enabled && exposureMs > 0 && maxPx > 0;
+    const dtMs = dtSeconds * 1000;
+    if (!tracking || !(dtMs > 0 && dtMs <= MOTION_IDLE_RESET_MS)) {
+      tracked.clear();
+      exposureScale = 0;
+    } else {
+      exposureScale = exposureMs / dtMs;
+    }
+  }
+
+  function project(id: Key, x: number, y: number, radius: number): MotionVector | undefined {
+    if (!tracking) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+      tracked.delete(id);
+      return;
+    }
+    const prior = tracked.get(id);
+    if (!prior) {
+      tracked.set(id, { x, y, radius, seen: generation });
+      seen++;
+      return;
+    }
+    if (prior.seen !== generation) seen++;
+    prior.seen = generation;
+    let dx = (x - prior.x) * exposureScale;
+    let dy = (y - prior.y) * exposureScale;
+    let dr = (radius - prior.radius) * exposureScale;
+    prior.x = x;
+    prior.y = y;
+    prior.radius = radius;
+    const sweep = Math.sqrt(dx * dx + dy * dy) + Math.abs(dr);
+    if (!Number.isFinite(sweep) || Math.min(sweep, maxPx) <= MOTION_EPSILON_PX) return;
+    if (sweep > maxPx) {
+      const scale = maxPx / sweep;
+      dx *= scale;
+      dy *= scale;
+      dr *= scale;
+    }
+    const vector = vectorPool[published] ??= { linear: [0, 0, 0] };
+    published++;
+    vector.linear[0] = dx;
+    vector.linear[1] = dy;
+    vector.linear[2] = dr;
+    return vector;
+  }
+
+  function end(): boolean {
+    // Camera moves normally keep every track. Prune only on population changes.
+    if (seen !== tracked.size) {
+      for (const [id, entry] of tracked) {
+        if (entry.seen !== generation) tracked.delete(id);
+      }
+    }
+    return published > 0;
+  }
+
   function update(
     samples: Iterable<MotionSample<Key>>,
     dtSeconds: number,
     enabled = true,
   ): MotionUpdate<Key> {
-    clearPublished();
-    if (!enabled || !(exposureMs > 0) || !(maxPx > 0)) {
-      reset();
-      return { vectors, active: false };
+    begin(dtSeconds, enabled);
+    for (const { id, x, y, radius } of samples) {
+      const vector = project(id, x, y, radius);
+      if (vector) vectors.set(id, vector);
     }
-
-    const dtMs = Number.isFinite(dtSeconds) ? Math.max(0, dtSeconds) * 1000 : 0;
-    if (!(dtMs > 0) || dtMs > MOTION_IDLE_RESET_MS) reset();
-    // Pixels of screen travel per millisecond of wall time, scaled to the shutter.
-    const exposureScale = dtMs > 0 ? exposureMs / dtMs : 0;
-    generation += 1;
-
-    for (const sample of samples) {
-      const { id, x, y, radius } = sample;
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
-        tracked.delete(id);
-        continue;
-      }
-      const prior = tracked.get(id);
-      if (!prior) {
-        tracked.set(id, { x, y, radius, seen: generation });
-        continue;
-      }
-      prior.seen = generation;
-      let dx = (x - prior.x) * exposureScale;
-      let dy = (y - prior.y) * exposureScale;
-      let dr = (radius - prior.radius) * exposureScale;
-      prior.x = x;
-      prior.y = y;
-      prior.radius = radius;
-      if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dr)) continue;
-
-      // Cap the whole sweep, centre travel plus radial travel, so a fast zoom
-      // cannot smear a dot across the viewport.
-      const sweep = Math.hypot(dx, dy) + Math.abs(dr);
-      if (sweep > maxPx) {
-        const scale = maxPx / sweep;
-        dx *= scale;
-        dy *= scale;
-        dr *= scale;
-      }
-      if (Math.hypot(dx, dy) + Math.abs(dr) <= MOTION_EPSILON_PX) continue;
-
-      const vector =
-        vectorPool[published] ??
-        (vectorPool[published] = { linear: [0, 0, 0] });
-      vector.linear[0] = dx;
-      vector.linear[1] = dy;
-      vector.linear[2] = dr;
-      vectors.set(id, vector);
-      published += 1;
-    }
-    for (const [id, entry] of tracked) {
-      if (entry.seen !== generation) tracked.delete(id);
-    }
-
-    return { vectors, active: vectors.size > 0 };
+    return { vectors, active: end() };
   }
 
   return {
     get config() {
       return { exposureMs, maxPx };
     },
+    begin,
+    project,
+    end,
     update,
     setConfig,
     reset,

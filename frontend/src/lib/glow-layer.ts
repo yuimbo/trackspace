@@ -20,7 +20,8 @@
 // module only turns points into light.
 
 import {
-  CORNERS,
+  QuadIndices,
+  QUAD_GLSL,
   WEBGL_OPTS,
   deviceSize,
   link,
@@ -52,12 +53,11 @@ export interface GlowPulse {
   rate: number;
 }
 
-const FLOATS_PER_VERTEX = 13;
-const VERTICES_PER_POINT = 6;
+const FLOATS_PER_VERTEX = 11;
 
 const VERT_SRC = `#version 300 es
 in vec2 a_center;
-in vec2 a_corner;
+${QUAD_GLSL}
 in float a_radius;
 in float a_core;
 in vec4 a_color;
@@ -72,10 +72,10 @@ void main() {
   float beat = 0.5 + 0.5 * cos(u_audioTime * a_pulse.z);
   float radius = a_radius + a_pulse.x * beat;
   float maxRadius = a_radius + a_pulse.x;
-  vec2 px = a_center + a_corner * maxRadius;
+  vec2 px = a_center + corners[gl_VertexID & 3] * maxRadius;
   vec2 clip = px / u_resolution * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
-  v_local = a_corner * maxRadius;
+  v_local = corners[gl_VertexID & 3] * maxRadius;
   v_radius = radius;
   v_core = a_core;
   v_color = vec4(a_color.rgb, min(1.0, a_color.a + a_pulse.y * beat));
@@ -102,21 +102,19 @@ void main() {
  * Interleave the points into the vertex buffer the shader reads.
  *
  * Pass *out* to fill a reusable buffer (it must be at least ``points.length``
- * vertices long); the returned view is the exact slice to upload.
+ * quads long); the returned view is the exact slice to upload.
  */
 export function packGlowVertices(
   points: readonly GlowPoint[],
   out?: Float32Array,
 ): Float32Array {
-  const need = points.length * VERTICES_PER_POINT * FLOATS_PER_VERTEX;
+  const need = points.length * 4 * FLOATS_PER_VERTEX;
   const data = out ?? new Float32Array(need);
   let o = 0;
   for (const p of points) {
-    for (const [cx, cy] of CORNERS) {
+    for (let v = 0; v < 4; v++) {
       data[o++] = p.x;
       data[o++] = p.y;
-      data[o++] = cx;
-      data[o++] = cy;
       data[o++] = p.radius;
       data[o++] = p.core;
       data[o++] = p.color[0];
@@ -151,6 +149,7 @@ export class GlowLayer {
   private width = 0;
   private height = 0;
   /** Reused vertex buffer, so a frame does not allocate one per draw. */
+  private indices = new QuadIndices();
   private _vertexData = new Float32Array(0);
   private _audioTime = 0;
   private _drawCount = 0;
@@ -181,7 +180,6 @@ export class GlowLayer {
     this.timeLoc = gl.getUniformLocation(program, "u_audioTime");
     this.attribs = {
       a_center: gl.getAttribLocation(program, "a_center"),
-      a_corner: gl.getAttribLocation(program, "a_corner"),
       a_radius: gl.getAttribLocation(program, "a_radius"),
       a_core: gl.getAttribLocation(program, "a_core"),
       a_color: gl.getAttribLocation(program, "a_color"),
@@ -236,8 +234,11 @@ export class GlowLayer {
 
     gl.useProgram(this.program);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    const need = points.length * VERTICES_PER_POINT * FLOATS_PER_VERTEX;
-    if (this._vertexData.length < need) this._vertexData = new Float32Array(need);
+    const need = points.length * 4 * FLOATS_PER_VERTEX;
+    this.indices.ensure(gl, points.length);
+    if (this._vertexData.length < need) {
+      this._vertexData = new Float32Array(Math.max(need, this._vertexData.length * 2));
+    }
     gl.bufferData(
       gl.ARRAY_BUFFER,
       packGlowVertices(points, this._vertexData),
@@ -246,16 +247,15 @@ export class GlowLayer {
     const stride = FLOATS_PER_VERTEX * Float32Array.BYTES_PER_ELEMENT;
     this._bindAttribs(stride, {
       a_center: [2, 0],
-      a_corner: [2, 2],
-      a_radius: [1, 4],
-      a_core: [1, 5],
-      a_color: [4, 6],
-      a_pulse: [3, 10],
+      a_radius: [1, 2],
+      a_core: [1, 3],
+      a_color: [4, 4],
+      a_pulse: [3, 8],
     });
     gl.uniform2f(this.resolutionLoc, this.width, this.height);
     gl.uniform1f(this.timeLoc, this._audioTime);
-    gl.drawArrays(gl.TRIANGLES, 0, points.length * VERTICES_PER_POINT);
-    this._drawCount = points.length * VERTICES_PER_POINT;
+    gl.drawElements(gl.TRIANGLES, points.length * 6, gl.UNSIGNED_INT, 0);
+    this._drawCount = points.length;
     this._hasGeometry = true;
   }
 
@@ -270,7 +270,7 @@ export class GlowLayer {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(this.program);
     gl.uniform1f(this.timeLoc, seconds);
-    gl.drawArrays(gl.TRIANGLES, 0, this._drawCount);
+    gl.drawElements(gl.TRIANGLES, this._drawCount * 6, gl.UNSIGNED_INT, 0);
   }
 
   /** Enable and point the cached attribute locations at the current buffer. */

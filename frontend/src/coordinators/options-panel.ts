@@ -25,6 +25,7 @@ export interface OptionsPanelDeps {
   model: Model;
   /** Stop hover-preview playback (when the toggle is turned off). */
   stopPreview(): void;
+  preparePlayback?(): void;
   /** Apply a new preview gain (already tapered) to the audio element. */
   applyPreviewGain(gain: number): void;
   /** Apply live motion-blur settings to the canvas renderer. */
@@ -49,7 +50,8 @@ export class OptionsPanelBinder {
       $hov.checked = m.hoverPreview;
       $hov.addEventListener("change", () => {
         m.hoverPreview = $hov.checked;
-        if (!m.hoverPreview) this.deps.stopPreview();
+        if (m.hoverPreview) this.deps.preparePlayback?.();
+        else this.deps.stopPreview();
         m.saveLS();
       });
     }

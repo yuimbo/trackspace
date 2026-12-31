@@ -86,6 +86,52 @@ beforeEach(() => {
 });
 
 describe("AudioPreviewContext", () => {
+  it("shares the worker across fresh selection and playlist starts", () => {
+    const { audio, ctx } = makeContext();
+    const stream = Object.assign(new FakeAudio(), { ready: true, wake: vi.fn() });
+    Object.assign(ctx, { _stream: stream });
+    ctx.playSelection("a.mp3");
+    stream.loadMetadata(100);
+    expect(stream.src).toBe("/api/audio/a.mp3");
+    ctx.playPlaylist("b.mp3");
+    stream.loadMetadata(200);
+    expect(stream.src).toBe("/api/audio/b.mp3");
+    expect(stream.currentTime).toBe(0);
+    expect(ctx.state.owner).toBe("playlist");
+    expect(stream.play).toHaveBeenCalledTimes(2);
+    expect(audio.play).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending retarget when the pointer returns to the playing track", () => {
+    const { audio, ctx } = makeContext();
+    hover(ctx, "a.mp3");
+    audio.loadMetadata(100);
+    ctx.preview("b.mp3");
+    ctx.preview("a.mp3");
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
+    expect(ctx.state.path).toBe("a.mp3");
+    expect(audio.play).toHaveBeenCalledOnce();
+  });
+
+  it("falls back for a failed decode and retries the worker on the next track", () => {
+    const { audio, ctx } = makeContext();
+    const stream = Object.assign(new FakeAudio(), { ready: true, wake: vi.fn() });
+    const internal = ctx as unknown as {
+      _stream: typeof stream;
+      _fallback(fatal: boolean): void;
+    };
+    internal._stream = stream;
+    hover(ctx, "a.mp3");
+    expect(stream.play).toHaveBeenCalledOnce();
+    internal._fallback(false);
+    expect(audio.src).toBe("/api/audio/a.mp3");
+    expect(audio.play).toHaveBeenCalledOnce();
+    audio.loadMetadata(120);
+    hover(ctx, "b.mp3");
+    expect(stream.src).toBe("/api/audio/b.mp3");
+    expect(stream.play).toHaveBeenCalledTimes(2);
+  });
+
   it("uses one audio element, suspends playlist playback for a hover and restores it", () => {
     const { audio, ctx, ended } = makeContext();
     ctx.playPlaylist("a.mp3");

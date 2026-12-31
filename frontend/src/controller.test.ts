@@ -83,6 +83,8 @@ interface FakeCanvas {
   topLensTabAt: ReturnType<typeof vi.fn>;
   topColorTabAt: ReturnType<typeof vi.fn>;
   scheduleDraw: ReturnType<typeof vi.fn>;
+  scheduleHoverDraw: ReturnType<typeof vi.fn>;
+  refreshTooltip: ReturnType<typeof vi.fn>;
   resize: ReturnType<typeof vi.fn>;
   unpinInspect: ReturnType<typeof vi.fn>;
   toggleInspect: ReturnType<typeof vi.fn>;
@@ -123,6 +125,7 @@ function makeCanvas(): FakeCanvas {
     topLensTabAt: vi.fn(() => null),
     topColorTabAt: vi.fn(() => null),
     scheduleDraw: vi.fn(),
+    scheduleHoverDraw: vi.fn(),
     resize: vi.fn(),
     unpinInspect: vi.fn(() => false),
     toggleInspect: vi.fn(),
@@ -272,6 +275,16 @@ afterEach(() => {
 });
 
 describe("Controller playlist hover", () => {
+  it("keeps background structure responses out of the inspector", () => {
+    const h = makeHarness();
+    h.canvas.hoveredIdx = 1;
+    const ctrl = h.ctrl as unknown as { _applyStructureEffect(path: string): void };
+    h.inspector.render.mockClear();
+    ctrl._applyStructureEffect("b.mp3");
+    expect(h.canvas.refreshTooltip).toHaveBeenCalledOnce();
+    expect(h.inspector.render).not.toHaveBeenCalled();
+  });
+
   it("auditions the hovered playlist track in the docked card", () => {
     const h = makeHarness();
     h.model.hoverPreview = true;

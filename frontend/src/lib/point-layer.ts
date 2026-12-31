@@ -25,6 +25,8 @@
 
 import {
   CORNERS,
+  QuadIndices,
+  QUAD_GLSL,
   WEBGL_OPTS,
   deviceSize,
   link,
@@ -207,15 +209,14 @@ export function sunDirection(
   return [Math.cos(az) * flat, Math.sin(az) * flat, Math.sin(el)];
 }
 
-const FLOATS_PER_VERTEX = 13;
-const VERTICES_PER_POINT = 6;
+const FLOATS_PER_VERTEX = 11;
 
 // Shared vertex shader for the depth pre-pass and the main pass: both use the
 // same fixed attribute locations. The quad covers the union of the current and
 // trailing discs, padded for antialiasing.
 const POINT_VERT_SRC = `#version 300 es
 layout(location = 0) in vec2 a_center;
-layout(location = 1) in vec2 a_corner;
+${QUAD_GLSL}
 layout(location = 2) in float a_radius;
 layout(location = 3) in vec3 a_color;
 layout(location = 4) in float a_alpha;
@@ -233,7 +234,7 @@ void main() {
   float olderRadius = max(a_radius - a_motion.z, 0.5);
   vec2 lower = min(vec2(-a_radius), olderCenter - vec2(olderRadius)) - vec2(${AA_PAD.toFixed(1)});
   vec2 upper = max(vec2(a_radius), olderCenter + vec2(olderRadius)) + vec2(${AA_PAD.toFixed(1)});
-  vec2 rect = mix(lower, upper, a_corner * 0.5 + 0.5);
+  vec2 rect = mix(lower, upper, corners[gl_VertexID & 3] * 0.5 + 0.5);
   vec2 px = a_center + rect;
   vec2 clip = px / u_resolution * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
@@ -406,11 +407,9 @@ function writePointVertices(
 ): number {
   for (const p of points) {
     const m = p.motion;
-    for (const [cx, cy] of CORNERS) {
+    for (let v = 0; v < 4; v++) {
       data[o++] = p.x;
       data[o++] = p.y;
-      data[o++] = cx;
-      data[o++] = cy;
       data[o++] = p.radius;
       data[o++] = p.color[0];
       data[o++] = p.color[1];
@@ -429,13 +428,13 @@ function writePointVertices(
  * Interleave the points into the vertex buffer the point shaders read.
  *
  * Pass *out* to fill a reusable buffer (it must be at least ``points.length``
- * vertices long); the returned view is the exact slice to upload.
+ * quads long); the returned view is the exact slice to upload.
  */
 export function packPointVertices(
   points: readonly PointSpec[],
   out?: Float32Array,
 ): Float32Array {
-  const need = points.length * VERTICES_PER_POINT * FLOATS_PER_VERTEX;
+  const need = points.length * 4 * FLOATS_PER_VERTEX;
   const data = out ?? new Float32Array(need);
   writePointVertices(points, data, 0);
   return data.length === need ? data : data.subarray(0, need);
@@ -484,6 +483,7 @@ export class PointLayer {
   /** True once the external-layer colour target is usable. */
   private layerReady = false;
   /** Reused vertex buffer, so a frame does not allocate one per draw. */
+  private indices = new QuadIndices();
   private _vertexData = new Float32Array(0);
   /** Reused point groups per render call (external, under, normal). */
   private _externalGroup: PointSpec[] = [];
@@ -559,7 +559,6 @@ export class PointLayer {
     this.depthResolutionLoc = gl.getUniformLocation(depthProgram, "u_resolution");
     this.attribs = {
       a_center: gl.getAttribLocation(program, "a_center"),
-      a_corner: gl.getAttribLocation(program, "a_corner"),
       a_radius: gl.getAttribLocation(program, "a_radius"),
       a_color: gl.getAttribLocation(program, "a_color"),
       a_alpha: gl.getAttribLocation(program, "a_alpha"),
@@ -709,8 +708,8 @@ export class PointLayer {
     if (external.length) {
       if (this.layerReady && opacity > 0 && this.layerProgram) {
         this._drawLayerRange(
-          startPoint * VERTICES_PER_POINT,
-          external.length * VERTICES_PER_POINT,
+          startPoint,
+          external.length,
           useDepth,
           shading,
         );
@@ -722,8 +721,8 @@ export class PointLayer {
     const drawGroup = (count: number): void => {
       if (!count) return;
       this._passRange(
-        startPoint * VERTICES_PER_POINT,
-        count * VERTICES_PER_POINT,
+        startPoint,
+        count,
         !cleared,
         useDepth,
         shading,
@@ -744,25 +743,27 @@ export class PointLayer {
     total: number,
   ): void {
     const gl = this.gl!;
-    const need = total * VERTICES_PER_POINT * FLOATS_PER_VERTEX;
-    if (this._vertexData.length < need) this._vertexData = new Float32Array(need);
+    const need = total * 4 * FLOATS_PER_VERTEX;
+    this.indices.ensure(gl, total);
+    if (this._vertexData.length < need) {
+      this._vertexData = new Float32Array(Math.max(need, this._vertexData.length * 2));
+    }
     let offset = 0;
     offset = writePointVertices(external, this._vertexData, offset);
     offset = writePointVertices(under, this._vertexData, offset);
     offset = writePointVertices(over, this._vertexData, offset);
-    const stride = FLOATS_PER_VERTEX * Float32Array.BYTES_PER_ELEMENT;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(
       gl.ARRAY_BUFFER,
       this._vertexData.subarray(0, need),
       gl.DYNAMIC_DRAW,
     );
-    this._bindPointAttribs(stride);
+    this._bindPointAttribs();
   }
 
   /** Draw a range into the external layer target at full internal coverage. */
   private _drawLayerRange(
-    startVertex: number,
+    startPoint: number,
     count: number,
     depthAware: boolean,
     shading: Shading | null,
@@ -787,7 +788,7 @@ export class PointLayer {
     gl.bindTexture(gl.TEXTURE_2D, this.depthTexture);
     gl.uniform1i(this.frontLoc, 1);
     gl.activeTexture(gl.TEXTURE0);
-    gl.drawArrays(gl.TRIANGLES, startVertex, count);
+    this._drawQuads(startPoint, count);
   }
 
   /** Composite the external layer behind the library points at *opacity*. */
@@ -814,9 +815,7 @@ export class PointLayer {
     gl.uniform1i(this.layerSamplerLoc, 0);
     gl.uniform1f(this.layerAlphaLoc, opacity);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-    // Restore the point buffer/attribute pointers for the library passes.
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    this._bindPointAttribs(FLOATS_PER_VERTEX * Float32Array.BYTES_PER_ELEMENT);
+    this._bindPointAttribs();
   }
 
   /** Clear the visible canvas so a frame with no points is not stale. */
@@ -838,7 +837,6 @@ export class PointLayer {
     const dpr = webglPixelRatio();
     const pw = Math.max(1, Math.round(this.width * dpr));
     const ph = Math.max(1, Math.round(this.height * dpr));
-    const count = totalPoints * VERTICES_PER_POINT;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.depthFramebuffer);
     gl.viewport(0, 0, pw, ph);
     gl.clearColor(0, 0, 0, 0);
@@ -848,16 +846,16 @@ export class PointLayer {
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.useProgram(this.depthProgram);
     gl.uniform2f(this.depthResolutionLoc, this.width, this.height);
-    gl.drawArrays(gl.TRIANGLES, 0, count);
+    this._drawQuads(0, totalPoints);
     gl.blendEquation(gl.FUNC_ADD);
   }
 
   /**
-   * Draw a vertex range on the main canvas. With `depthAware` the caller has
+   * Draw a quad range on the main canvas. With `depthAware` the caller has
    * already run `_depthPrepass`, so points behind that front surface fade.
    */
   private _passRange(
-    startVertex: number,
+    startPoint: number,
     count: number,
     clearCanvas: boolean,
     depthAware = false,
@@ -887,7 +885,7 @@ export class PointLayer {
     gl.bindTexture(gl.TEXTURE_2D, this.depthTexture);
     gl.uniform1i(this.frontLoc, 1);
     gl.activeTexture(gl.TEXTURE0);
-    gl.drawArrays(gl.TRIANGLES, startVertex, count);
+    this._drawQuads(startPoint, count);
   }
 
   /**
@@ -906,15 +904,23 @@ export class PointLayer {
     gl.uniform1f(this.shadowGainLoc, shadingBrightnessGain(tune));
   }
 
-  /** Bind every point attribute on the current program's buffer. */
-  private _bindPointAttribs(stride: number): void {
+  private _drawQuads(start: number, count: number): void {
+    const gl = this.gl!;
+    const offset = start * 6 * Uint32Array.BYTES_PER_ELEMENT;
+    gl.drawElements(gl.TRIANGLES, count * 6, gl.UNSIGNED_INT, offset);
+  }
+
+  private _bindPointAttribs(): void {
+    const gl = this.gl!;
+    const bytes = Float32Array.BYTES_PER_ELEMENT;
+    const stride = FLOATS_PER_VERTEX * bytes;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     this._pointAttrib("a_center", 2, stride, 0);
-    this._pointAttrib("a_corner", 2, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
-    this._pointAttrib("a_radius", 1, stride, 4 * Float32Array.BYTES_PER_ELEMENT);
-    this._pointAttrib("a_color", 3, stride, 5 * Float32Array.BYTES_PER_ELEMENT);
-    this._pointAttrib("a_alpha", 1, stride, 8 * Float32Array.BYTES_PER_ELEMENT);
-    this._pointAttrib("a_depth", 1, stride, 9 * Float32Array.BYTES_PER_ELEMENT);
-    this._pointAttrib("a_motion", 3, stride, 10 * Float32Array.BYTES_PER_ELEMENT);
+    this._pointAttrib("a_radius", 1, stride, 2 * bytes);
+    this._pointAttrib("a_color", 3, stride, 3 * bytes);
+    this._pointAttrib("a_alpha", 1, stride, 6 * bytes);
+    this._pointAttrib("a_depth", 1, stride, 7 * bytes);
+    this._pointAttrib("a_motion", 3, stride, 8 * bytes);
   }
 
   private _pointAttrib(

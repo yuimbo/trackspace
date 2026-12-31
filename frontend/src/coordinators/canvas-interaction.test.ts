@@ -59,6 +59,7 @@ interface FakeCanvas {
   topViewTabAt: ReturnType<typeof vi.fn>;
   moodAxisLabelAt: ReturnType<typeof vi.fn>;
   tabTitleAt: ReturnType<typeof vi.fn>;
+  scheduleHoverDraw: ReturnType<typeof vi.fn>;
   scheduleDraw: ReturnType<typeof vi.fn>;
   unpinInspect: ReturnType<typeof vi.fn>;
   toggleInspect: ReturnType<typeof vi.fn>;
@@ -102,6 +103,7 @@ function makeCanvas(): FakeCanvas {
     moodAxisLabelAt: vi.fn(() => null),
     tabTitleAt: vi.fn(() => null),
     scheduleDraw: vi.fn(),
+    scheduleHoverDraw: vi.fn(),
     unpinInspect: vi.fn(() => false),
     toggleInspect: vi.fn(),
     showVolumeHud: vi.fn(),
@@ -504,7 +506,7 @@ describe("CanvasInteractionController gesture state", () => {
     canvas.$canvas.dispatchEvent(mouseEvent("mouseenter"));
     coord.resyncHoverFromLastPointer();
     expect(canvas.hoveredIdx).toBe(0);
-    expect(canvas.scheduleDraw).toHaveBeenCalled();
+    expect(canvas.scheduleHoverDraw).toHaveBeenCalled();
   });
 
   it("shows the hover card immediately without a debounce timer", () => {

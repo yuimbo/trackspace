@@ -106,3 +106,30 @@ export function bindAttrib(
   gl.enableVertexAttribArray(loc);
   gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset);
 }
+
+/** One static index buffer per context. The two triangles share four vertices.
+ * Each layer owns its context, so this binding survives between draws. */
+export class QuadIndices {
+  private capacity = 0;
+
+  ensure(gl: WebGL2RenderingContext, count: number): void {
+    if (count <= this.capacity) return;
+    if (!this.capacity) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    this.capacity = Math.max(count, this.capacity * 2, 256);
+    const indices = new Uint32Array(this.capacity * 6);
+    for (let i = 0, v = 0; i < indices.length; v += 4) {
+      indices[i++] = v;
+      indices[i++] = v + 1;
+      indices[i++] = v + 2;
+      indices[i++] = v;
+      indices[i++] = v + 2;
+      indices[i++] = v + 3;
+    }
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+  }
+}
+
+/** Indexed vertices are ordered bottom-left, bottom-right, top-right, top-left. */
+export const QUAD_GLSL = `
+const vec2 corners[4] = vec2[4](vec2(-1,-1), vec2(1,-1), vec2(1,1), vec2(-1,1));
+`;

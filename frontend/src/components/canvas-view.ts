@@ -27,6 +27,7 @@ import {
   bloomRangeKey,
   bloomRangeLabel,
   folderAncestor,
+  trackCamelotFifths,
 } from "../lib/bloom";
 import { displayFolderPath } from "../lib/path-presenter";
 import {
@@ -63,11 +64,9 @@ import {
   type Shading,
 } from "../lib/point-layer";
 import {
-  MOTION_IDLE_RESET_MS,
   createMotionTracker,
   motionConfigFromQuery,
   reducedMotionPreferred,
-  type MotionSample,
 } from "../lib/screen-motion";
 import {
   buildHoverPreview,
@@ -489,7 +488,21 @@ export class CanvasView {
   private _pulseRafId = 0;
   /** rAF id for glow-only hover redraws. */
   private _glowRafId = 0;
-  /** Crisp-dot hover signature baked into the last full scene draw. */
+  // The composited scatter survives hover frames, including fog and scope glass.
+  private _scatterCtx: CanvasRenderingContext2D | null = null;
+  private _retainedTracks: Track[] | null = null;
+  private _retainedSelection = -1;
+  private _hoverOnly = false;
+  // Track order is stable across camera frames. Keep one path index and write
+  // projections into dense slots instead of rebuilding a string map per frame.
+  private _indexedTracks: Track[] | null = null;
+  private _trackSlots = new Map<string, number>();
+  private _projected: (DotPosition & { scale: number; fog?: number } | undefined)[] = [];
+
+  private _projection(path: string) {
+    const slot = this._trackSlots.get(path);
+    return slot === undefined ? undefined : this._projected[slot];
+  }
   private _drawnCrispKey = "";
   /**
    * Live playback position in seconds, wired by Controller to the shared audio
@@ -526,7 +539,13 @@ export class CanvasView {
   >();
   /** Cached hover-bloom membership for the current hover/selection state. */
   private _frameBloomPaths: Set<string> | null = null;
-  private _bloomCacheKey = "";
+  private _bloomIndexKey = "";
+  private _bloomGroups = new Map<string | number, { sample: Track; paths: Set<string> }>();
+  private _bloomTolerance = -1;
+  private _bloomGroup: string | number | undefined;
+  private _staticGlows: GlowPoint[] = [];
+  private _drawnBloom: Set<string> | null = null;
+  private _drawnFocusPlaying = false;
   private _bloomTracksRef: Track[] | null = null;
   private _bloomPredictionsRef: Map<string, string> | null = null;
   private _bloomClustersRef: Map<string, number> | null = null;
@@ -620,10 +639,6 @@ export class CanvasView {
   private _motionLast = 0;
   /** Trailing redraw timer: draws the crisp settled frame once motion stops. */
   private _motionSettleTimer = 0;
-  private _motionSamples: MotionSample<string>[] = [];
-  private _motionSamplePool: MotionSample<string>[] = [];
-  private _motionTargetSpecs: PointSpec[] = [];
-  private _motionTargetIds: string[] = [];
   /** Reused per-frame PointSpec objects (cleared by count each frame). */
   private _specPool: PointSpec[] = [];
   private _specPoolUsed = 0;
@@ -640,14 +655,14 @@ export class CanvasView {
     depth: number;
     fog: number;
   }[] = [];
-  /** This frame's points (all except the crisp hover/selected ones). */
+  /** Base points. Hover can change without altering this list. */
   private _pointSpecs: PointSpec[] = [];
   /**
    * The open sphere scope's member points (3-D only), rendered in a second pass
    * above the scope's frosted glass; empty everywhere else.
    */
   private _scopeSpecs: PointSpec[] = [];
-  /** Hover/selected dots, excluded from the merge so they read as single tracks. */
+  /** Selected dots, plus hovered dots on the single-canvas path. */
   private _crispDots: {
     sx: number;
     sy: number;
@@ -664,6 +679,8 @@ export class CanvasView {
    * billboard anchor frames are constant across every track in one draw, so
    * computing them once avoids thousands of DOM reads / trig calls per frame.
    */
+  private _frame3d = false;
+  private _frameEmbeddings = false;
   private _frameW = 0;
   private _frameH = 0;
   /** Px side of the centred unit-world square at zoom 1 (aspect-preserving base scale). */
@@ -836,7 +853,7 @@ export class CanvasView {
     scale: number;
   } {
     let frame: { rx: number; ry: number; d: number; scale: number };
-    if (!this.model.shows3d) {
+    if (!(this._inDrawFrame ? this._frame3d : this.model.shows3d)) {
       frame = { rx: pos.wx, ry: pos.wy, d: 0, scale: 1 };
     } else if (pos.billboard) {
       const anchor = pos.billboard;
@@ -930,7 +947,7 @@ export class CanvasView {
   } {
     const { rx, ry, d, scale } = this._viewFrame(pos);
     const [sx, sy] = this.w2s(rx, ry);
-    if (!this.model.shows3d) {
+    if (!(this._inDrawFrame ? this._frame3d : this.model.shows3d)) {
       return { sx, sy, depth: 1, scale: 1 };
     }
     const depth =
@@ -974,6 +991,28 @@ export class CanvasView {
     }
     this.glow.sync();
     this.points.sync(this.$canvas);
+    if (this.points.supported) {
+      if (!this._scatterCtx) {
+        const layer = document.createElement("canvas");
+        layer.setAttribute("aria-hidden", "true");
+        layer.style.cssText = "position:absolute;pointer-events:none;z-index:0";
+        this._scatterCtx = layer.getContext("2d");
+        if (this._scatterCtx) this.$canvas.before(layer);
+      }
+      if (this._scatterCtx) {
+        const layer = this._scatterCtx.canvas;
+        layer.style.left = this.$canvas.offsetLeft + "px";
+        layer.style.top = this.$canvas.offsetTop + "px";
+        layer.style.width = this.$canvas.clientWidth + "px";
+        layer.style.height = this.$canvas.clientHeight + "px";
+        if (layer.width !== pw || layer.height !== ph) {
+          layer.width = pw;
+          layer.height = ph;
+        }
+        this._scatterCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        this._retainedTracks = null;
+      }
+    }
     if (changed) {
       // Screen coordinates jump on resize; never smear across the discontinuity.
       this._cancelMotionSettle();
@@ -982,17 +1021,28 @@ export class CanvasView {
     }
   }
 
-  /**
-   * Request one draw on the next frame. Requests coalesce: while a draw is pending
-   * further calls are no-ops. (Cancel-and-requeue would let two animation loops that
-   * each call this every frame cancel one another's draw — the canvas then freezes
-   * until they both stop.)
-   */
+  /** A full request always wins, regardless of which event arrived first. */
+  scheduleHoverDraw(): void {
+    this._queueDraw(true);
+  }
+
   scheduleDraw(): void {
-    if (this._rafId) return;
+    this._queueDraw(false);
+  }
+
+  private _queueDraw(hoverOnly: boolean): void {
+    if (this._rafId) {
+      this._hoverOnly &&= hoverOnly;
+      return;
+    }
+    this._hoverOnly = hoverOnly;
+    if (this._glowRafId) {
+      cancelAnimationFrame(this._glowRafId);
+      this._glowRafId = 0;
+    }
     this._rafId = requestAnimationFrame(() => {
       this._rafId = 0;
-      this.draw();
+      this.draw(this._hoverOnly);
     });
   }
 
@@ -1002,9 +1052,9 @@ export class CanvasView {
    * crisp hover dots changed or WebGL points are unavailable.
    */
   scheduleGlowDraw(): void {
-    if (!this.points.supported || this._rafId) return;
-    if (this._hoverCrispKey() !== this._drawnCrispKey) {
-      this.scheduleDraw();
+    if (this._rafId) return;
+    if (!this.points.supported || this._hoverCrispKey() !== this._drawnCrispKey) {
+      this.scheduleHoverDraw();
       return;
     }
     if (this._glowRafId) return;
@@ -1029,10 +1079,15 @@ export class CanvasView {
       this.scheduleDraw();
       return;
     }
-    this._prepareHoverTarget();
-    this._prepareHoverBloom();
-    this._renderGlow(this.model.tracks);
-    this._syncHoverHighlight();
+    this._beginDrawFrame();
+    try {
+      this._prepareHoverTarget();
+      this._prepareHoverBloom();
+      this._renderGlow(this.model.tracks, this._retainedTracks === this.model.tracks);
+      this._syncHoverHighlight();
+    } finally {
+      this._endDrawFrame();
+    }
     this._syncPulseLoop();
   }
 
@@ -1078,6 +1133,16 @@ export class CanvasView {
         best = p.idx;
       }
     };
+    // Build at most once per projection, and only if a pointer query needs it.
+    // Zoom, orbit and position tweens can skip many grids between pointer moves.
+    if (!this._hitGrid.size && this.points.supported) {
+      for (const dot of this.positions) {
+        const key = `${Math.round(dot.sx / HIT_CELL)},${Math.round(dot.sy / HIT_CELL)}`;
+        const cell = this._hitGrid.get(key);
+        if (cell) cell.push(dot);
+        else this._hitGrid.set(key, [dot]);
+      }
+    }
     if (this._hitGrid.size > 0) {
       // HIT_CELL > 2 × HIT_RADIUS, so the 3×3 cell neighbourhood around the
       // cursor holds every possible hit; pointer moves stay O(1) instead of
@@ -1141,6 +1206,8 @@ export class CanvasView {
   /** Capture frame-constant size / camera values at the start of a draw. */
   private _beginDrawFrame(): void {
     this._inDrawFrame = true;
+    this._frame3d = this.model.shows3d;
+    this._frameEmbeddings = this.model.viewMode === "embeddings";
     const w = this.$canvas.clientWidth;
     const h = this.$canvas.clientHeight;
     this._frameW = w;
@@ -1163,13 +1230,28 @@ export class CanvasView {
     this._frameScopeCircle = undefined;
   }
 
-  draw(): void {
+  draw(hoverOnly = false): void {
     if (this._glowRafId) {
       cancelAnimationFrame(this._glowRafId);
       this._glowRafId = 0;
     }
+    const reuse = hoverOnly && this._retainedTracks === this.model.tracks &&
+      this._retainedSelection === this.model.selectionVersion &&
+      !this.animPositions && this._motionSettled &&
+      (!this.hoveredPath || this.hoveredPathDock || this._projection(this.hoveredPath) !== undefined);
+    this._hoverOnly = false;
+    if (!reuse) this._retainedTracks = null;
     this._beginDrawFrame();
     try {
+      this._paintFrame(reuse);
+    } finally {
+      this._drawnCrispKey = this._hoverCrispKey();
+      this._endDrawFrame();
+      this._syncPulseLoop();
+    }
+  }
+
+  private _paintFrame(reuse: boolean): void {
     this._clampVP();
     const m = this.model;
     const tracks = m.tracks;
@@ -1177,17 +1259,29 @@ export class CanvasView {
       h = this._frameH;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
-    this.positions = [];
+    if (!reuse) this.positions = [];
     this.txHandles = [];
     this.scopeTabs = [];
     this.lensTabs = [];
     this.viewTabs = [];
     this.colorTabs = [];
-    this.moodAxisHits = [];
+    if (!reuse) this.moodAxisHits = [];
     this._txBox = null;
     this._txWorld = null;
     this._txAllowBoxDrag = false;
 
+    const base = this._scatterCtx;
+    if (!reuse) {
+      base?.clearRect(0, 0, w, h);
+      if (base && tracks !== this._indexedTracks) {
+        this._indexedTracks = tracks;
+        this._trackSlots.clear();
+        tracks.forEach((track, i) => this._trackSlots.set(track.path, i));
+        this._projected.length = tracks.length;
+      }
+      this._projected.fill(undefined);
+      this._hitGrid.clear();
+    }
     if (tracks.length === 0) {
       ctx.fillStyle = cssToken("--canvas-empty-text");
       ctx.font = "14px monospace";
@@ -1201,6 +1295,11 @@ export class CanvasView {
       this._motionLast = 0;
       this._hideTooltipElements();
       this._frameAnchor = null;
+      this._backgroundDots.length = 0;
+      this._staticGlows = [];
+      this._drawnBloom = null;
+      this._bloomGroups.clear();
+      this._bloomTracksRef = null;
       this.points.render([]);
       this.glow.render([]);
       this._focusedPulsing = false;
@@ -1208,17 +1307,49 @@ export class CanvasView {
       return;
     }
 
-    this._drawLensGuide();
-    this._drawDragGhosts();
-    this._drawScatter(tracks);
-    // Glow lives on its own WebGL canvas stacked beneath the transparent scatter
-    // canvas, so it reads as light behind the dots without a per-frame blit.
-    this._renderGlow(tracks);
-    if (this.model.shows3d) {
-      this._renderDiscs(true);
-      this._drawCrispDots(tracks);
+    if (reuse) {
+      this._prepareHoverTarget();
+      this._prepareHoverBloom();
+      const path = this.hoveredPath ?? tracks[this.hoveredIdx]?.path;
+      const p = this._projection(path);
+      this._frameAnchor = p ? { path, sx: p.sx, sy: p.sy } : null;
     } else {
-      this._renderPoints(tracks);
+      // Draw the map once beneath the transparent interaction canvas.
+      this.ctx = base ?? ctx;
+      try {
+        this._drawLensGuide();
+        this._drawDragGhosts();
+        this._drawScatter(tracks);
+        this._renderDiscs(m.shows3d);
+        if (base) this._drawCrispDots(tracks);
+      } finally {
+        this.ctx = ctx;
+      }
+      if (base) {
+        this._retainedTracks = tracks;
+        this._retainedSelection = m.selectionVersion;
+      }
+    }
+    this._renderGlow(tracks, reuse);
+    if (!base) this._drawCrispDots(tracks);
+    if (base && m.selected.size) {
+      const path = this.hoveredPath ?? (this.hoverTarget?.kind === "track"
+        ? this.hoverTarget.path : tracks[this.hoveredIdx]?.path);
+      const p = this._projection(path);
+      if (p && p.fog === undefined && m.selected.has(path) && path !== this.focusedPath) {
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, DOT_R_SEL * p.scale + HOVER_SELECTED_RING_GAP, 0, Math.PI * 2);
+        ctx.strokeStyle = TARGET_GLOW_COLOR;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+    if (base && this.hoveredIdx >= 0) {
+      const t = tracks[this.hoveredIdx];
+      const p = t && this._projection(t.path);
+      if (p && p.fog === undefined && !m.selected.has(t.path)) {
+        this._dot(p.sx, p.sy, t, p.idx, p.scale);
+      }
     }
     this._drawTransformBox();
     this._drawBoxSel();
@@ -1230,11 +1361,6 @@ export class CanvasView {
     this._drawModeBadge(w, h, this._topTabsBottom + 8);
     this._updateTooltip(tracks);
     this._syncHoverHighlight();
-    } finally {
-      this._drawnCrispKey = this._hoverCrispKey();
-      this._endDrawFrame();
-      this._syncPulseLoop();
-    }
   }
 
   /** Lens background guide (Camelot rings, Mood axes, or the tempo spiral). */
@@ -1602,18 +1728,43 @@ export class CanvasView {
       point.pulse = undefined;
       n++;
     };
-    for (const pos of this.positions) halo(pos, 1);
-    for (const pos of this._backgroundDots)
-      halo(pos, 1 - FOG_FADE * pos.fog);
+    const paths = this.hoverTarget ? this._frameHoverPaths : this._frameBloomPaths;
+    if (this._inDrawFrame && paths && this._scatterCtx) {
+      for (const path of paths) {
+        const pos = this._projection(path);
+        if (pos) halo(pos, 1 - FOG_FADE * (pos.fog ?? 0));
+      }
+    } else {
+      for (const pos of this.positions) halo(pos, 1);
+      for (const pos of this._backgroundDots) halo(pos, 1 - FOG_FADE * pos.fog);
+    }
     return this._hoverGlowPool.slice(0, n);
   }
 
   /** Splat every glow for this frame in one pass on the under-canvas layer. */
-  private _renderGlow(tracks: Track[]): void {
+  private _renderGlow(tracks: Track[], reuse = false): void {
+    // Moving inside one bloom family changes the crisp dot and the card,
+    // but even a library-wide bloom can stay resident on the GPU.
+    const focusPlaying = !!this.focusedPath && this.model.previewPlaying &&
+      this.model.previewTrackPath === this.focusedPath;
+    if (reuse && this._frameBloomPaths && this._frameBloomPaths === this._drawnBloom &&
+        focusPlaying === this._drawnFocusPlaying) {
+      if (this._focusedPulsing) {
+        this.glow.advanceTime(this.previewClock?.() ?? this.model.previewTime);
+      }
+      return;
+    }
+    this._drawnFocusPlaying = focusPlaying;
+    this._drawnBloom = this._frameBloomPaths;
+    if (!reuse) {
+      this._staticGlows = [
+        ...this.collectSelectionGlowPoints(tracks),
+        ...this.collectSearchGlowPoints(),
+      ];
+    }
     const points = [
-      ...this.collectSelectionGlowPoints(tracks),
+      ...this._staticGlows,
       ...this.collectFocusedGlowPoints(tracks),
-      ...this.collectSearchGlowPoints(),
       ...this.collectHoverGlowPoints(tracks),
     ];
     this.glow.setAudioTime?.(this.previewClock?.() ?? this.model.previewTime);
@@ -1638,6 +1789,7 @@ export class CanvasView {
   private _pulseFrame = (): void => {
     this._pulseRafId = 0;
     if (!this._focusedPulsing) return;
+    if (this._rafId || this._glowRafId) return; // the queued draw restarts the pulse
     const m = this.model;
     if (!m.previewPlaying) {
       this._focusedPulsing = false;
@@ -1772,7 +1924,7 @@ export class CanvasView {
   /** Position ignoring any scope: the embedding lens or the tag axes. */
   private _outerTrackWPos(t: Track): ResolvedTrackPos | null {
     const m = this.model;
-    if (m.viewMode === "embeddings") {
+    if (this._inDrawFrame ? this._frameEmbeddings : m.viewMode === "embeddings") {
       const ep = m.embeddingPositions.get(t.path);
       if (ep) {
         const spread = m.moodSpread
@@ -1797,7 +1949,6 @@ export class CanvasView {
     this._fogSpecs.length = 0;
     this._backgroundDots.length = 0;
     this._crispDots.length = 0;
-    this._hitGrid.clear();
     this._frameAnchor = null;
     this._frameFocusGlow = null;
     this._prepareHoverTarget();
@@ -1807,12 +1958,8 @@ export class CanvasView {
     const now = typeof performance !== "undefined" ? performance.now() : 0;
     const dt = this._motionLast > 0 ? (now - this._motionLast) / 1000 : 0;
     this._motionLast = now;
-    this._motionSamples.length = 0;
-    this._motionTargetSpecs.length = 0;
-    this._motionTargetIds.length = 0;
+    this._motion.begin(dt, !reducedMotionPreferred());
     this._specPoolUsed = 0;
-    let motionSampleCount = 0;
-    let motionDirty = this._motionLast === 0;
     const w = this._frameW;
     const h = this._frameH;
     let anyFiltered = false;
@@ -1850,28 +1997,8 @@ export class CanvasView {
       }
       // Feed motion history before the offscreen cull: every visible track
       // updates its previous projection so a dot entering the viewport has a
-      // fresh trail instead of a stale one. Samples are pooled across frames.
-      let sample = this._motionSamplePool[motionSampleCount];
-      if (!sample) {
-        sample = { id: "", x: 0, y: 0, radius: 0 };
-        this._motionSamplePool[motionSampleCount] = sample;
-      }
-      const radius = POINT_RADIUS * scale;
-      if (
-        !motionDirty &&
-        (sample.id !== t.path ||
-          sample.x !== sx ||
-          sample.y !== sy ||
-          sample.radius !== radius)
-      ) {
-        motionDirty = true;
-      }
-      sample.id = t.path;
-      sample.x = sx;
-      sample.y = sy;
-      sample.radius = radius;
-      this._motionSamples.push(sample);
-      motionSampleCount += 1;
+      // fresh trail. The shader receives the pooled vector directly.
+      const motion = this._motion.project(t.path, sx, sy, POINT_RADIUS * scale);
       // Anchor the hovered track's preview before fog/depth reachability decisions:
       // a dot fading into 3-D fog or a ghost must not make its card flash.
       if (
@@ -1899,14 +2026,17 @@ export class CanvasView {
         ? 0
         : fogAmount(depth, fogBias) * (selected ? SELECTION_FOG_SCALE : 1);
       const reachable = ghost < 0.5 && fog < FOG_BACKGROUND;
-      let dotPos: DotPosition | null = null;
       if (reachable) {
-        dotPos = { idx: i, sx, sy, depth };
-        this.positions.push(dotPos);
+        const projected = { idx: i, sx, sy, depth, scale };
+        if (this._scatterCtx) this._projected[i] = projected;
+        this.positions.push(projected);
       }
       // A background dot still carries its halo: the glow pass reads this list.
-      else if (ghost < 0.5)
-        this._backgroundDots.push({ idx: i, sx, sy, depth, fog });
+      else if (ghost < 0.5) {
+        const projected = { idx: i, sx, sy, depth, scale, fog };
+        this._backgroundDots.push(projected);
+        if (this._scatterCtx) this._projected[i] = projected;
+      }
       if (t.path === this.focusedPath) {
         if (reachable) this._frameFocusGlow = { x: sx, y: sy, fade: 1 };
         else if (ghost < 0.5) {
@@ -1917,21 +2047,14 @@ export class CanvasView {
         this._dot(sx, sy, t, i, scale, 1 - FOG_FADE * fog);
         return;
       }
-      if (reachable) {
-        const key = `${Math.round(sx / HIT_CELL)},${Math.round(sy / HIT_CELL)}`;
-        const cell = this._hitGrid.get(key);
-        if (cell) cell.push(dotPos!);
-        else this._hitGrid.set(key, [dotPos!]);
-      }
-      const crisp = selected || this.hoveredIdx === i;
+      const crisp = selected || (!this._scatterCtx && this.hoveredIdx === i);
       if (crisp && reachable) {
         this._crispDots.push({ sx, sy, idx: i, depth, scale });
       } else {
         // A ghosted or background-fogged crisp dot falls back to the normal
         // point pass as a dimmed silhouette.
         const spec = this._pointSpec(sx, sy, t, depth, scale, ghost, fog);
-        this._motionTargetSpecs.push(spec);
-        this._motionTargetIds.push(t.path);
+        spec.motion = motion?.linear;
         // A sphere scope's members render above its glass, so their points go
         // to the second pass (`_renderDiscs`); the fogged background is its own
         // blurred layer under everything sharp; everyone else draws with the
@@ -1945,23 +2068,9 @@ export class CanvasView {
         }
       }
     });
-    if (motionDirty || !this._motionSettled || dt > MOTION_IDLE_RESET_MS) {
-      const motion = this._motion.update(
-        this._motionSamples,
-        dt,
-        !reducedMotionPreferred(),
-      );
-      this._motionSettled = !motion.active;
-      for (let i = 0; i < this._motionTargetSpecs.length; i++) {
-        this._motionTargetSpecs[i].motion = motion.vectors.get(
-          this._motionTargetIds[i],
-        )?.linear;
-      }
-      if (motion.active) this._scheduleMotionSettle();
-      else this._cancelMotionSettle();
-    } else {
-      this._cancelMotionSettle();
-    }
+    this._motionSettled = !this._motion.end();
+    if (this._motionSettled) this._cancelMotionSettle();
+    else this._scheduleMotionSettle();
     if (anyFiltered) {
       const ctx = this.ctx;
       ctx.save();
@@ -1998,7 +2107,7 @@ export class CanvasView {
     const colour = this.model.selected.has(track.path)
       ? this._selectionFill(track)
       : this.trackColor(track);
-    const shows3d = this.model.shows3d;
+    const shows3d = this._frame3d;
     const external = !this.model.evalMode && this.model.isExternalTrack(track);
     const [r, g, b] = parseColor(colour);
     const shade = depthShade(depth, this.model.view3dBlend);
@@ -2033,7 +2142,6 @@ export class CanvasView {
     // A ghost sinks to the back, so the front-depth pre-pass can never
     // occlude the scope contents drawn behind it.
     spec.depth = depth * (1 - ghost) + DEPTH_FLOOR * ghost;
-    spec.motion = undefined;
     return spec;
   }
 
@@ -2219,7 +2327,7 @@ export class CanvasView {
       if (bw > 0 && bh > 0) {
         ctx.filter = `blur(${this.glassBlur * (devicePixelRatio || 1)}px)`;
         ctx.drawImage(
-          this.$canvas,
+          this._scatterCtx?.canvas ?? this.$canvas,
           bx * scale,
           by * scale,
           bw * scale,
@@ -2260,17 +2368,6 @@ export class CanvasView {
     ctx.restore();
   }
 
-  /**
-   * Blit the points, then draw the crisp hover/selected dots on top — they are
-   * excluded from the point pass so a single track stays legible above the
-   * rest. Falls through to nothing when the layer is unsupported, since
-   * `_drawScatter` already drew every dot.
-   */
-  private _renderPoints(tracks: Track[]): void {
-    this._renderDiscs(this.model.shows3d);
-    this._drawCrispDots(tracks);
-  }
-
   /** The crisp hover/selected dots on top of the point layer. */
   private _drawCrispDots(tracks: Track[]): void {
     if (!this.points.supported) return;
@@ -2307,7 +2404,7 @@ export class CanvasView {
       const entry = { sx: c.sx, sy: c.sy, r };
       selectedDots.push(entry);
       if (isFocused) focused.push(entry);
-      else if (isHovered) hovered.push(entry);
+      else if (!this._scatterCtx && isHovered) hovered.push(entry);
       const color = this._selectionFill(track);
       const group = fillGroups.get(color);
       if (group) group.push(entry);
@@ -2425,6 +2522,8 @@ export class CanvasView {
       this._lastHoverTargetKey,
       this.hoveredBloomTrack?.path ?? "",
       this.model.colorMode,
+      this.model.selectionBloom,
+      this.model.bloomRange(),
       this.model.folderPredictionsLoaded ? 1 : 0,
       this.model.headColorConfident ? 1 : 0,
       this.model.clusterAssignments.size,
@@ -2454,6 +2553,7 @@ export class CanvasView {
   private _hoverPathsForTarget(t: HoverTarget): Set<string> {
     const m = this.model;
     let key: string;
+    if (t.kind === "track") return new Set([t.path]);
     let mapRef: Map<string, number> | null = null;
     let tracksRef: Track[] | null = null;
     let listRef: string[] | null = null;
@@ -2496,7 +2596,7 @@ export class CanvasView {
       return set;
     }
     tracksRef = m.allTracks;
-    key = `${t.kind}|${t.kind === "folder" ? t.prefix : t.kind === "track" ? t.path : t.value}`;
+    key = `${t.kind}|${t.kind === "folder" ? t.prefix : t.value}`;
     if (
       this._hoverPathsTracksRef === tracksRef &&
       this._hoverPathsKey === key &&
@@ -2546,75 +2646,70 @@ export class CanvasView {
     }
   }
 
-  /** Build the hovered-bloom path set once per class instead of per point. */
+  /** Index only the active variable. Folder, prediction and cluster matches
+   * are exact. Tempo and key ranges can overlap, so test one representative
+   * per distinct BPM or Camelot position with the model's canonical rules. */
   private _prepareHoverBloom(): void {
     const hovered = this.hoveredBloomTrack;
     const m = this.model;
-    if (this.hoverTarget !== null || hovered === null) {
+    if (this.hoverTarget || !hovered) {
       this._frameBloomPaths = null;
-      this._bloomCacheKey = "";
+      this._bloomGroup = undefined;
       return;
     }
-    // Key by the hovered track's bloom *class value*, not its path: moving
-    // between two tracks in the same folder/cluster/key class reuses the set
-    // instead of rescanning the whole library on every hover change.
     const mode = m.selectionBloom;
-    let classKey = "";
-    switch (mode) {
-      case "folder": {
-        const levels = bloomFolderLevels(m.bloomRange());
-        classKey = `folder|${levels}|${folderAncestor(hovered.folder ?? "", levels)}`;
-        break;
-      }
-      case "head": {
-        const p = m.folderPredictions.get(hovered.path);
-        if (p === undefined) {
-          this._frameBloomPaths = new Set([hovered.path]);
-          this._bloomCacheKey = "";
-          return;
+    const levels = bloomFolderLevels(m.bloomRange());
+    const groupOf = (t: Track): string | number | undefined => {
+      switch (mode) {
+        case "folder": return folderAncestor(t.folder ?? "", levels);
+        case "head": {
+          const folder = m.folderPredictions.get(t.path);
+          return folder === undefined ? undefined : folderAncestor(folder, levels);
         }
-        const levels = bloomFolderLevels(m.bloomRange());
-        classKey = `head|${levels}|${folderAncestor(p, levels)}`;
-        break;
+        case "cluster": return m.clusterAssignments.get(t.path);
+        case "tempo": return Number.isFinite(t.bpm) ? t.bpm ?? undefined : undefined;
+        case "key": return trackCamelotFifths(t) ?? undefined;
       }
-      case "cluster": {
-        const cid = m.clusterAssignments.get(hovered.path);
-        if (cid === undefined) {
-          this._frameBloomPaths = new Set([hovered.path]);
-          this._bloomCacheKey = "";
-          return;
-        }
-        classKey = `cluster|${cid}`;
-        break;
-      }
-      case "tempo":
-        classKey = `tempo|${m.bloomRange()}|${hovered.bpm ?? ""}`;
-        break;
-      case "key": {
-        const af = hovered.audio_features;
-        classKey = af ? `key|${m.bloomRange()}|${af.key}|${af.mode}` : "key|none";
-        break;
-      }
-    }
-    const key = `${classKey}|${JSON.stringify(m.bloomRanges)}|${m.colorMode}`;
-    const tracks = m.tracks;
-    if (
-      key === this._bloomCacheKey &&
-      this._frameBloomPaths !== null &&
-      this._bloomTracksRef === tracks &&
-      this._bloomPredictionsRef === m.folderPredictions &&
-      this._bloomClustersRef === m.clusterAssignments
-    ) {
+    };
+    const group = groupOf(hovered);
+    if (group === undefined || (typeof group === "number" && !Number.isFinite(group))) {
+      this._bloomGroup = undefined;
+      this._frameBloomPaths = new Set([hovered.path]);
       return;
     }
-    this._bloomCacheKey = key;
-    this._bloomTracksRef = tracks;
-    this._bloomPredictionsRef = m.folderPredictions;
-    this._bloomClustersRef = m.clusterAssignments;
+    const key = mode + "|" + (mode === "folder" || mode === "head" ? levels : 0);
+    const tracks = m.tracks;
+    if (this._bloomIndexKey !== key || this._bloomTracksRef !== tracks ||
+        this._bloomPredictionsRef !== m.folderPredictions ||
+        this._bloomClustersRef !== m.clusterAssignments) {
+      this._bloomIndexKey = key;
+      this._bloomTracksRef = tracks;
+      this._bloomPredictionsRef = m.folderPredictions;
+      this._bloomClustersRef = m.clusterAssignments;
+      this._bloomGroup = undefined;
+      this._bloomGroups.clear();
+      for (const t of tracks) {
+        const id = groupOf(t);
+        if (id === undefined) continue;
+        let bucket = this._bloomGroups.get(id);
+        if (!bucket) {
+          bucket = { sample: t, paths: new Set() };
+          this._bloomGroups.set(id, bucket);
+        }
+        bucket.paths.add(t.path);
+      }
+    }
+    if (this._bloomGroup === group && this._bloomTolerance === m.bloomRange()) return;
+    this._bloomTolerance = m.bloomRange();
+    this._bloomGroup = group;
+    if (mode !== "tempo" && mode !== "key") {
+      this._frameBloomPaths = this._bloomGroups.get(group)?.paths ?? new Set();
+      return;
+    }
     const paths = new Set<string>();
-    for (const t of tracks) {
-      if (t === hovered || m.trackBloomsWith(t, hovered)) {
-        paths.add(t.path);
+    for (const bucket of this._bloomGroups.values()) {
+      if (m.trackBloomsWith(bucket.sample, hovered)) {
+        for (const path of bucket.paths) paths.add(path);
       }
     }
     this._frameBloomPaths = paths;
@@ -2954,7 +3049,7 @@ export class CanvasView {
   private _scheduleWaitRedraw(): void {
     clearTimeout(this._waitTimer);
     this._waitTimer = setTimeout(
-      () => this.scheduleDraw(),
+      () => this.scheduleHoverDraw(),
       500,
     ) as unknown as number;
   }
@@ -3097,7 +3192,7 @@ export class CanvasView {
       ctx.fill();
       ctx.restore();
       // Keep animating while the indeterminate phase is on screen.
-      this.scheduleDraw();
+      this.scheduleHoverDraw();
     }
 
     ctx.textAlign = "start";
@@ -3461,7 +3556,7 @@ export class CanvasView {
     ctx.fillText(label, x + padX + spinnerR * 2 + gap, y + 0.5);
     ctx.restore();
     // Keep the spinner animating while the refinement is visible.
-    this.scheduleDraw();
+    this.scheduleHoverDraw();
   }
 
   /**
@@ -3791,7 +3886,7 @@ export class CanvasView {
       if (!this._inDrawFrame) {
         // Refresh from playback state must not repaint the whole map just to
         // hide an already-absent tooltip; only a pending anchor needs a frame.
-        if (track) this.scheduleDraw();
+        if (track) this.scheduleHoverDraw();
         else this._hideTooltipElements();
         return;
       }
@@ -3864,16 +3959,16 @@ export class CanvasView {
       tipClass.toggle("docked", docked);
     }
     if (tipClass.contains("hidden")) tipClass.remove("hidden");
-    // Measure once per content/dock change instead of forcing layout every frame.
-    if (
+    // Docked cards use CSS layout and never need a synchronous measurement.
+    this._tipDocked = docked;
+    if (!docked && (
       cardChanged ||
       dockedChanged ||
       this._tipW === 0 ||
       this._tipH === 0
-    ) {
+    )) {
       this._tipW = this.$tip.offsetWidth;
       this._tipH = this.$tip.offsetHeight;
-      this._tipDocked = docked;
     }
 
     let tx: number;

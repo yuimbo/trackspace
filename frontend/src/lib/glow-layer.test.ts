@@ -11,25 +11,22 @@ describe("packGlowVertices", () => {
     alpha: 0.5,
   };
 
-  it("emits six vertices per point", () => {
-    expect(packGlowVertices([point]).length).toBe(78);
+  it("emits four eleven-float vertices per indexed quad", () => {
+    expect(packGlowVertices([point]).length).toBe(44);
   });
 
-  it("carries the centre, radius, core, colour and alpha on every vertex", () => {
+  it("carries the centre, radius, core, colour and alpha in the vertex data", () => {
     const data = packGlowVertices([point]);
-    for (let v = 0; v < 6; v++) {
-      const o = v * 13;
-      expect([data[o], data[o + 1]]).toEqual([10, 20]);
-      expect(data[o + 4]).toBe(30);
-      expect(data[o + 5]).toBeCloseTo(0.4);
-      expect(data[o + 6]).toBeCloseTo(0.1);
-      expect(data[o + 7]).toBeCloseTo(0.2);
-      expect(data[o + 8]).toBeCloseTo(0.3);
-      expect(data[o + 9]).toBeCloseTo(0.5);
-      expect(data[o + 10]).toBe(0);
-      expect(data[o + 11]).toBe(0);
-      expect(data[o + 12]).toBe(0);
-    }
+    expect([data[0], data[1]]).toEqual([10, 20]);
+    expect(data[2]).toBe(30);
+    expect(data[3]).toBeCloseTo(0.4);
+    expect(data[4]).toBeCloseTo(0.1);
+    expect(data[5]).toBeCloseTo(0.2);
+    expect(data[6]).toBeCloseTo(0.3);
+    expect(data[7]).toBeCloseTo(0.5);
+    expect(data[8]).toBe(0);
+    expect(data[9]).toBe(0);
+    expect(data[10]).toBe(0);
   });
 
   it("carries static pulse parameters in the vertex buffer", () => {
@@ -39,24 +36,8 @@ describe("packGlowVertices", () => {
     };
     const data = packGlowVertices([pulsing]);
     const o = 0;
-    expect(data[o + 10]).toBe(18);
-    expect(data[o + 11]).toBeCloseTo(0.28);
-    expect(data[o + 12]).toBeCloseTo(Math.PI * 4);
-  });
-
-  it("expands the quad corners across both triangles", () => {
-    const data = packGlowVertices([point]);
-    const corners = Array.from({ length: 6 }, (_, v) => [
-      data[v * 13 + 2],
-      data[v * 13 + 3],
-    ]);
-    expect(corners).toEqual([
-      [-1, -1],
-      [1, -1],
-      [1, 1],
-      [-1, -1],
-      [1, 1],
-      [-1, 1],
-    ]);
+    expect(data[o + 8]).toBe(18);
+    expect(data[o + 9]).toBeCloseTo(0.28);
+    expect(data[o + 10]).toBeCloseTo(Math.PI * 4);
   });
 });

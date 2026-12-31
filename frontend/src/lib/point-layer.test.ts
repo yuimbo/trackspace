@@ -18,33 +18,30 @@ describe("packPointVertices", () => {
     alpha: 0.5,
   };
 
-  it("emits thirteen floats per vertex across six vertices", () => {
-    expect(packPointVertices([point]).length).toBe(78);
+  it("emits four eleven-float vertices per indexed quad", () => {
+    expect(packPointVertices([point]).length).toBe(44);
   });
 
-  it("carries the centre, radius, colour, alpha, depth and motion on every vertex", () => {
+  it("carries the centre, radius, colour, alpha, depth and motion in the vertex data", () => {
     const data = packPointVertices([
       { ...point, depth: 0.8, motion: [1.5, -2.5, 0.25] },
     ]);
-    for (let v = 0; v < 6; v++) {
-      const o = v * 13;
-      expect([data[o], data[o + 1]]).toEqual([10, 20]);
-      expect(data[o + 4]).toBe(4);
-      expect(data[o + 5]).toBeCloseTo(0.1);
-      expect(data[o + 6]).toBeCloseTo(0.2);
-      expect(data[o + 7]).toBeCloseTo(0.3);
-      expect(data[o + 8]).toBeCloseTo(0.5);
-      expect(data[o + 9]).toBeCloseTo(0.8);
-      expect(data[o + 10]).toBeCloseTo(1.5);
-      expect(data[o + 11]).toBeCloseTo(-2.5);
-      expect(data[o + 12]).toBeCloseTo(0.25);
-    }
+    expect([data[0], data[1]]).toEqual([10, 20]);
+    expect(data[2]).toBe(4);
+    expect(data[3]).toBeCloseTo(0.1);
+    expect(data[4]).toBeCloseTo(0.2);
+    expect(data[5]).toBeCloseTo(0.3);
+    expect(data[6]).toBeCloseTo(0.5);
+    expect(data[7]).toBeCloseTo(0.8);
+    expect(data[8]).toBeCloseTo(1.5);
+    expect(data[9]).toBeCloseTo(-2.5);
+    expect(data[10]).toBeCloseTo(0.25);
   });
 
   it("defaults depth to mid and motion to zero", () => {
     const data = packPointVertices([point]);
-    expect(data[9]).toBe(0.5);
-    expect([data[10], data[11], data[12]]).toEqual([0, 0, 0]);
+    expect(data[7]).toBe(0.5);
+    expect([data[8], data[9], data[10]]).toEqual([0, 0, 0]);
   });
 
   it("keeps per-point depth and motion aligned when packing a mixed list", () => {
@@ -57,28 +54,10 @@ describe("packPointVertices", () => {
     const expectedDepth = [0.1, 0.5, 0.9];
     const expectedMotion = [1, 0, -1];
     for (let p = 0; p < points.length; p++) {
-      for (let v = 0; v < 6; v++) {
-        const o = (p * 6 + v) * 13;
-        expect(data[o + 9]).toBeCloseTo(expectedDepth[p]);
-        expect(data[o + 10]).toBeCloseTo(expectedMotion[p]);
-      }
+      const o = p * 44;
+      expect(data[o + 7]).toBeCloseTo(expectedDepth[p]);
+      expect(data[o + 8]).toBeCloseTo(expectedMotion[p]);
     }
-  });
-
-  it("expands the quad corners across both triangles", () => {
-    const data = packPointVertices([point]);
-    const corners = Array.from({ length: 6 }, (_, v) => [
-      data[v * 13 + 2],
-      data[v * 13 + 3],
-    ]);
-    expect(corners).toEqual([
-      [-1, -1],
-      [1, -1],
-      [1, 1],
-      [-1, -1],
-      [1, 1],
-      [-1, 1],
-    ]);
   });
 
   it("packs no vertices for no points", () => {

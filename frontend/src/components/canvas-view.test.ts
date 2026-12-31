@@ -150,6 +150,82 @@ describe("CanvasView cluster hover glow", () => {
     return new CanvasView(m);
   }
 
+  it("retains the scatter across hover, including synchronous preview refreshes", () => {
+    const cv = makeCanvas();
+    const render = vi.fn();
+    const glow = vi.fn();
+    cv.model.tracks[1].filename = "b.mp3";
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    Object.assign(cv, {
+      points: { supported: true, canvas: {}, render, sync: vi.fn() },
+      glow: { render: glow, sync: vi.fn() },
+    });
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    const ctx = makeFakeCtx().ctx;
+    Object.defineProperty(ctx, "canvas", { value: document.createElement("canvas") });
+    HTMLCanvasElement.prototype.getContext = (() => ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    cv.model.lensId = "combined";
+    cv.model.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.4, y: 0.5 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
+    ]);
+    cv.resize();
+    cv.draw();
+    const positions = cv.positions;
+    expect(positions).toHaveLength(2);
+    for (const idx of [0, 1]) {
+      cv.hoveredIdx = idx;
+      cv.hoveredBloomTrack = cv.model.tracks[idx];
+      cv.scheduleHoverDraw();
+      cv.refreshTooltip();
+      expect(frames).toHaveLength(1);
+      frames.shift()!(0);
+      expect(cv.positions).toBe(positions);
+      expect(glow.mock.lastCall![0]).toMatchObject([{ x: positions[idx].sx }]);
+      expect(cv.$tip.textContent).toContain(cv.model.tracks[idx].path);
+    }
+    expect(render).toHaveBeenCalledTimes(1);
+    // Both callback orders must upgrade to a full frame.
+    cv.scheduleHoverDraw();
+    cv.scheduleDraw();
+    frames.shift()!(0);
+    cv.scheduleDraw();
+    cv.scheduleHoverDraw();
+    frames.shift()!(0);
+    expect(render).toHaveBeenCalledTimes(3);
+    cv.model.selected.add("a.mp3");
+    cv.draw(true);
+    expect(render).toHaveBeenCalledTimes(4);
+  });
+
+  it("matches the model for indexed blooms, missing features and changing ranges", () => {
+    const cv = makeCanvas();
+    const m = cv.model;
+    const tracks = [0, 1, 2, 3].map(i => makeTrack({
+      path: String(i), folder: "House/" + i,
+      bpm: i === 3 ? null : 120 + i * 5,
+      audio_features: i === 3 ? null : {
+        key: i / 12, mode: 1, tempo: 0, energy: 0, danceability: 0,
+      },
+    }));
+    m.setAllTracks(tracks);
+    m.folderPredictions = new Map([["0", "A/B"], ["1", "A/C"]]);
+    m.clusterAssignments = new Map([["0", 0], ["1", 0], ["2", 1]]);
+    for (const mode of ["folder", "head", "tempo", "key", "cluster"] as const) {
+      m.selectionBloom = mode;
+      for (const range of [0, 0.5, 1, 0]) {
+        m.setBloomRange(range);
+        for (const hovered of tracks) {
+          cv.hoveredBloomTrack = hovered;
+          const expected = tracks.filter(t => t === hovered || m.trackBloomsWith(t, hovered));
+          expect(cv.hoverHighlightSets().weakPaths).toEqual(new Set(expected.map(t => t.path)));
+        }
+      }
+    }
+  });
+
   it("coalesces scheduleDraw, so concurrent animation loops cannot cancel each other's draw", () => {
     const callbacks: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {

@@ -2,7 +2,7 @@
 //
 // The single owner of every audio preview in the app. All playback —
 // hover auditions, the selected-track preview, playlist playback and the
-// inspector's seekbar — goes through one audio element and one state machine,
+// inspector's seekbar — goes through one active transport and one state machine,
 // so two tracks can never play at once.
 //
 // Ownership layers:
@@ -13,6 +13,7 @@
 // Promoting a hover audition into playlist playback keeps the same audio
 // position, so hovering a playlist row and clicking it continues seamlessly.
 
+import { PreviewStream } from "../lib/preview-stream";
 import type { PreviewSection, TrackStructure } from "../model";
 import { previewStartSeconds } from "../lib/structure";
 
@@ -99,6 +100,8 @@ interface PendingLoad {
 
 export class AudioPreviewContext {
   private _audio: AudioElementLike;
+  private _stream?: PreviewStream;
+  private _streamFailed = false;
   private _path: string | null = null;
   private _owner: PlaybackSource | null = null;
   private _playing = false;
@@ -122,9 +125,58 @@ export class AudioPreviewContext {
   constructor(private deps: AudioPreviewDeps) {
     this._audio = deps.audio;
     this._createPreload = deps.createPreload ?? createAudioPreload;
-    this._audio.addEventListener("loadedmetadata", () => this._onLoadedMetadata());
-    this._audio.addEventListener("timeupdate", () => this._onTimeUpdate());
-    this._audio.addEventListener("ended", () => this._onEnded());
+    this._listen(this._audio);
+  }
+
+  private _listen(audio: AudioElementLike): void {
+    audio.addEventListener("loadedmetadata", () => {
+      if (audio === this._audio) this._onLoadedMetadata();
+    });
+    audio.addEventListener("timeupdate", () => {
+      if (audio === this._audio) this._onTimeUpdate();
+    });
+    audio.addEventListener("ended", () => {
+      if (audio === this._audio) this._onEnded();
+    });
+  }
+
+  /** Opening the system audio device can block the UI for hundreds of ms.
+   * Prepare once during library loading and reuse for every playback owner. */
+  preparePlayback(): void {
+    if (this._stream || this._streamFailed || typeof HTMLAudioElement === "undefined" ||
+        !(this.deps.audio instanceof HTMLAudioElement) ||
+        typeof AudioContext === "undefined" || typeof Worker === "undefined" ||
+        typeof AudioDecoder === "undefined") return;
+    let context: AudioContext | undefined;
+    try {
+      context = new AudioContext();
+      this._stream = new PreviewStream(context, fatal => this._fallback(fatal));
+      this._listen(this._stream);
+    } catch {
+      this._streamFailed = true;
+      void context?.close();
+    }
+  }
+
+  private _fallback(fatal: boolean): void {
+    const stream = this._stream;
+    if (!stream) return;
+    const time = stream.currentTime;
+    if (fatal) {
+      this._streamFailed = true;
+      this._stream = undefined;
+      stream.dispose();
+    } else {
+      // A damaged or unsupported file must not disable later auditions.
+      stream.removeAttribute("src");
+    }
+    if (this._audio !== stream) return;
+    this._audio = this.deps.audio;
+    if (!this._path) return;
+    this._pending ??= { resume: { time, section: this._section } };
+    this._audio.src = audioSrc(this._path);
+    if (this._playing) this._playAudio(this._generation);
+    else this._audio.load();
   }
 
   get state(): AudioPreviewState {
@@ -170,21 +222,26 @@ export class AudioPreviewContext {
   }
 
   setVolume(gain: number): void {
-    this._audio.volume = gain;
+    this.deps.audio.volume = gain;
+    if (this._stream) this._stream.volume = gain;
   }
 
   /* ── Transient hover audition ───────────────────────────── */
 
   /**
-   * Audition *path* while the pointer is over it. The audio bytes start
-   * preloading immediately so a graze is cheap and a settle is instant, while
-   * the actual playback switch waits out a short dwell so crossing tracks never
-   * interrupts what is already playing.
+   * Warm the worker (or native preload element) immediately. Only open a
+   * decoder after the dwell so grazing dots never interrupts playback.
    */
   preview(path: string): void {
     if (!path) return;
-    if (this._path === path && this._owner) return;
-    this._preload(path);
+    if (this._path === path && this._owner) {
+      this._cancelHoverTimer();
+      this._releasePreload();
+      return;
+    }
+    this.preparePlayback();
+    if (this._stream) this._stream.wake();
+    else this._preload(path);
     this._cancelHoverTimer();
     this._hoverTimer = setTimeout(() => {
       this._hoverTimer = null;
@@ -441,7 +498,11 @@ export class AudioPreviewContext {
    * stacks concurrent audio connections against live playback.
    */
   private _preload(path: string): void {
-    if (this._path === path && this._owner) return;
+    if (this._path === path && this._owner) {
+      this._cancelHoverTimer();
+      this._releasePreload();
+      return;
+    }
     if (this._preloadedPath === path) return;
     try {
       let el = this._preloadAudio;
@@ -497,13 +558,18 @@ export class AudioPreviewContext {
       seekFraction: opts.seekFraction,
     };
 
-    const audio = this._audio;
+    const previous = this._audio;
     try {
-      audio.pause();
+      previous.pause();
     } catch {
       /* an unloaded element can throw on pause in some engines */
     }
-    audio.removeAttribute("src");
+    previous.removeAttribute("src");
+    this.preparePlayback();
+    const audio = this._stream && (this._stream.ready || navigator.userActivation?.hasBeenActive)
+      ? this._stream : this.deps.audio;
+    this._audio = audio;
+    audio.volume = this.deps.audio.volume;
     audio.src = audioSrc(path);
     try {
       audio.currentTime = 0;
