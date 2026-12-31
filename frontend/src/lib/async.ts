@@ -168,6 +168,7 @@ export function keyedInFlight<K, V>(): KeyedInFlight<K, V> {
 export class CoalescedTask {
   private _running = false;
   private _again = false;
+  private _idleWaiters: Array<() => void> = [];
 
   constructor(private readonly _task: () => Promise<void>) {}
 
@@ -187,8 +188,18 @@ export class CoalescedTask {
       if (this._again) {
         this._again = false;
         void this.run();
+      } else {
+        const waiters = this._idleWaiters;
+        this._idleWaiters = [];
+        for (const resolve of waiters) resolve();
       }
     });
+  }
+
+  /** Resolve once the in-flight run and any queued trailing run have settled. */
+  whenIdle(): Promise<void> {
+    if (!this._running) return Promise.resolve();
+    return new Promise((resolve) => this._idleWaiters.push(resolve));
   }
 }
 

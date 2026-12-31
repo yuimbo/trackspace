@@ -37,6 +37,23 @@ export function renderSelectedTotalCount(
   }
 }
 
+/**
+ * Render a cluster name, splitting at the first ``" / "`` so a contrastive
+ * secondary term can take a weaker font weight without changing textContent.
+ */
+export function renderClusterName(node: HTMLElement, name: string): void {
+  node.replaceChildren();
+  const idx = name.indexOf(" / ");
+  if (idx < 0) {
+    node.append(el("span", "cluster-name-primary", name));
+    return;
+  }
+  node.append(
+    el("span", "cluster-name-primary", name.slice(0, idx)),
+    el("span", "cluster-name-secondary", name.slice(idx)),
+  );
+}
+
 /** A `<kbd>` hotkey badge. */
 export function createKbd(label: string, className = "hotkey"): HTMLElement {
   return el("kbd", className, label);

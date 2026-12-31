@@ -54,11 +54,13 @@ function makeFakeCtx(): {
   ellipses: { x: number; y: number; rx: number; ry: number }[];
   rects: { x: number; y: number; w: number; h: number }[];
   arcs: { x: number; y: number; r: number; alpha: number }[];
+  strokes: string[];
 } {
   const alphas: number[] = [];
   const ellipses: { x: number; y: number; rx: number; ry: number }[] = [];
   const rects: { x: number; y: number; w: number; h: number }[] = [];
   const arcs: { x: number; y: number; r: number; alpha: number }[] = [];
+  const strokes: string[] = [];
   let currentAlpha = 1;
   const target: Record<string, unknown> = {
     measureText: () => ({ width: 10 }),
@@ -73,6 +75,9 @@ function makeFakeCtx(): {
     },
     arc: (x: number, y: number, r: number) => {
       arcs.push({ x, y, r, alpha: currentAlpha });
+    },
+    stroke: () => {
+      strokes.push(String(target.strokeStyle ?? ""));
     },
   };
   const ctx = new Proxy(target, {
@@ -94,6 +99,7 @@ function makeFakeCtx(): {
     ellipses,
     rects,
     arcs,
+    strokes,
   };
 }
 
@@ -753,6 +759,7 @@ describe("CanvasView scope positions", () => {
 
 describe("CanvasView glow dot", () => {
   let arcs: { x: number; y: number; r: number; alpha: number }[];
+  let strokes: string[];
   let origGetContext: typeof HTMLCanvasElement.prototype.getContext;
 
   beforeEach(() => {
@@ -761,6 +768,7 @@ describe("CanvasView glow dot", () => {
       '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div>';
     const fake = makeFakeCtx();
     arcs = fake.arcs;
+    strokes = fake.strokes;
     origGetContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = (() =>
       fake.ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
@@ -1020,13 +1028,20 @@ describe("CanvasView glow dot", () => {
     cv.draw();
     const near = arcs.filter((a) => Math.hypot(a.x - sx, a.y - sy) < 1);
     // Selection wins over glow: DOT_R_SEL at its own scale, no growth.
-    const dot = near.find((a) => a.r < 10)!;
-    expect(dot.r).toBeCloseTo(6 * scale, 5);
+    const dot = near.find((a) => Math.abs(a.r - 6 * scale) < 1e-6)!;
+    expect(dot).toBeTruthy();
+    // The iso-outline is the expanded silhouette behind the selected fill.
+    expect(
+      near.some((a) => Math.abs(a.r - (6 * scale + 1)) < 1e-6),
+    ).toBe(true);
     // The hover state is a separate outer ring around the unchanged dot.
-    const ring = near.find((a) => a.r > dot.r)!;
-    expect(ring.r).toBeCloseTo(dot.r + 3.5, 5);
-    // …the fill is the track's own colour lifted in OKLCH, and the dot is
-    // ringed in the selection colour (the last stroke).
+    const ring = near.find(
+      (a) => Math.abs(a.r - (6 * scale + 3.5)) < 1e-6,
+    )!;
+    expect(ring).toBeTruthy();
+    // Selected dots are no longer stroke-ringed individually.
+    expect(strokes).not.toContain(cssToken("--canvas-selection"));
+    // …the fill is the track's own colour lifted in OKLCH.
     const track = m.trackByPath("a.mp3")!;
     (
       cv as unknown as {
@@ -1039,8 +1054,7 @@ describe("CanvasView glow dot", () => {
         ): void;
       }
     )._dot(sx, sy, track, 0, scale);
-    const ctx = cv.ctx as unknown as { strokeStyle: string; fillStyle: string };
-    expect(ctx.strokeStyle).toBe(cssToken("--canvas-selection"));
+    const ctx = cv.ctx as unknown as { fillStyle: string };
     expect(ctx.fillStyle).toBe(
       liftOklchLightness(cv.trackColor(track), 0.12),
     );
@@ -1056,6 +1070,37 @@ describe("CanvasView glow dot", () => {
           Math.hypot(a.x - sx, a.y - sy) < 1 && a.r > 6 * scale + 1,
       ),
     ).toBe(true);
+  });
+
+  it("draws one iso-selection silhouette rather than per-dot selection strokes", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+    ]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.4, y: 0.5 }],
+      ["b.mp3", { x: 0.43, y: 0.5 }],
+    ]);
+    const cv = new CanvasView(m);
+    const points = { supported: true as const, render: vi.fn(), canvas: {} };
+    (cv as unknown as { points: unknown }).points = points;
+    (cv as unknown as { glow: unknown }).glow = {
+      render: vi.fn(),
+      canvas: { style: { visibility: "" } },
+    };
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    m.selected.add("a.mp3");
+    m.selected.add("b.mp3");
+    cv.draw();
+    const selection = cssToken("--canvas-selection");
+    expect(strokes).not.toContain(selection);
+    const outlines = arcs.filter((a) => Math.abs(a.r - 7) < 1e-6);
+    expect(outlines).toHaveLength(2);
+    const fills = arcs.filter((a) => Math.abs(a.r - 6) < 1e-6);
+    expect(fills).toHaveLength(2);
   });
 });
 

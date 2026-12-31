@@ -1218,7 +1218,7 @@ graph
 multi-resolution cluster hierarchy
 ```
 
-`CLUSTERING_VERSION = 1` is part of the clustering revision and invalidates cached runs
+`CLUSTERING_VERSION = 2` is part of the clustering revision and invalidates cached runs
 when bumped. The `genre_full` clustering recipe mirrors the projection recipe
 (`CLUSTER_GENRE_FULL_WEIGHTS` aliases `GENRE_FULL_RECIPE_WEIGHTS`): MAEST logits .40 /
 maest .20 / maest_layer7 .25 / mert_l19 .075 / mert_l23 .075, rhythm/clap/supervised
@@ -1309,10 +1309,20 @@ make the sweep look broken.
 
 `name_clusters` names a cluster by the *mode* of its members' predictions: each
 track votes for its argmax style, styles rank by vote share (mean logit breaks ties),
-and the name takes the top voted leaf styles. Names are the library's real predicted
-labels — no library-mean subtraction. `dedupe_cluster_names` still drops words already
-used by parents/siblings, falling back through the voted styles so names stay unique
-and non-empty.
+and the name takes the leading style plus a secondary one only if it clears both
+`CLUSTER_NAME_MIN_SHARE` (5%) and `CLUSTER_NAME_SECOND_RELATIVE` × the leading share
+(20%). Names are the library's real predicted labels — no library-mean subtraction —
+and style phrases are atomic (`Deep House` is never truncated to `Deep`). Duplicate
+names within a level are disambiguated with contrastive sibling terms: single-name
+duplicates get ` / <term>`, while double-name duplicates keep the strongest name and
+flip the second label of the weaker ones; the `(2)` suffix is only the no-evidence
+fallback.
+
+Hierarchy display is separate from naming: `build_cluster_tree` keeps each node's
+intrinsic, level-unique `name` and adds `display_name`, which omits whole labels already
+shown on an ancestor. The tree renders `display_name` (full `name` in the row title),
+avoiding repetition without ever replacing a cluster's real label with a low-support
+tail style just to satisfy dedupe.
 
 ### Validated behaviour
 

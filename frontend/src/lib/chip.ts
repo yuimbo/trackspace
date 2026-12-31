@@ -6,7 +6,7 @@
 // full path, a weak projection, a multi-folder list — belongs in the hover
 // ``title`` so the pill itself stays short.
 
-import { el } from "./dom";
+import { el, renderClusterName } from "./dom";
 import { parseColor } from "./colors";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -25,6 +25,8 @@ export interface ChipParts {
   colors?: string[];
   /** Hover elaboration, so the pill itself stays short. */
   title?: string | null;
+  /** Render a slash-separated cluster term in a weaker font weight. */
+  splitValue?: boolean;
 }
 
 /** Folder or tag glyph, stroked in `currentColor` so the chip sets the contrast. */
@@ -87,7 +89,10 @@ export function chip(parts: ChipParts): HTMLElement {
   }
   if (parts.icon) node.appendChild(chipIcon(parts.icon));
   if (parts.label) node.appendChild(el("span", "chip-label", parts.label));
-  node.appendChild(el("span", "chip-value", parts.value));
+  const value = el("span", "chip-value");
+  if (parts.splitValue) renderClusterName(value, parts.value);
+  else value.textContent = parts.value;
+  node.appendChild(value);
   if (parts.title) node.title = parts.title;
   return node;
 }

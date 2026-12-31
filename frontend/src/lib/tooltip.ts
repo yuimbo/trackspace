@@ -575,6 +575,7 @@ function clusterTag(genre: TooltipGenre): HTMLElement {
     value: genre.name ?? "",
     colors: genre.color ? [genre.color] : [],
     target: genre.target,
+    splitValue: true,
   });
 }
 
@@ -586,10 +587,11 @@ function genreRow(
   target: HoverTarget | null,
   icon?: "folder" | "tag",
   extra?: HTMLElement,
+  splitValue?: boolean,
 ): HTMLElement {
   const row = el("div", "tt-genre-row");
   row.appendChild(el("div", "tt-genre-label", label));
-  row.appendChild(chip({ icon, value, colors, target }));
+  row.appendChild(chip({ icon, value, colors, target, splitValue }));
   if (extra) row.appendChild(extra);
   return row;
 }
@@ -653,6 +655,8 @@ function genreList(card: TooltipCard): HTMLElement {
       genre?.color ? [genre.color] : [],
       genre?.target ?? null,
       "tag",
+      undefined,
+      true,
     ),
   );
   return list;

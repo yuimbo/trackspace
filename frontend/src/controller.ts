@@ -302,6 +302,10 @@ export class Controller {
       // labels; this coordinator only supplies the backend's effective config.
       renderProjectionSettings: (settings, error) =>
         this.analysis.renderProjectionSettings(settings, error),
+      // A lens preset restores its captured granularity; apply it to the
+      // cluster panel and both sliders.
+      syncClusterResolution: () =>
+        this.analysis.syncClusterResolutionFromModel(),
     });
 
     // Read-only layout-evaluation gallery (`?layout_eval=1`). It reuses the

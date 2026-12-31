@@ -145,6 +145,28 @@ describe("CoalescedTask", () => {
     expect(task).toHaveBeenCalledTimes(2);
     expect(coalesced.running).toBe(false);
   });
+
+  it("whenIdle waits for a queued trailing run", async () => {
+    const resolvers: Array<() => void> = [];
+    const task = vi.fn(
+      () => new Promise<void>((resolve) => resolvers.push(resolve)),
+    );
+    const coalesced = new CoalescedTask(task);
+    void coalesced.run();
+    void coalesced.run();
+    let idle = false;
+    const wait = coalesced.whenIdle().then(() => {
+      idle = true;
+    });
+    resolvers[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(task).toHaveBeenCalledTimes(2);
+    expect(idle).toBe(false);
+    resolvers[1]();
+    await wait;
+    expect(idle).toBe(true);
+  });
 });
 
 describe("Poller", () => {

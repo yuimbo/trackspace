@@ -204,6 +204,42 @@ def _best_parents(
     return best
 
 
+def _name_label_parts(name: str) -> list[str]:
+    """Split a ``"A / B"`` cluster name into its atomic style labels."""
+    return [part.strip() for part in str(name).split(" / ") if part.strip()]
+
+
+def _attach_relative_display_names(
+    nodes: list[dict[str, Any]], ancestor_labels: frozenset[str]
+) -> None:
+    """Add ``display_name`` = the part of ``name`` not already in its ancestry.
+
+    Names stay intrinsic and honest; the tree only shortens the *displayed*
+    label by dropping whole labels already shown by an ancestor. Never strips
+    words inside a style (e.g. "Hard Trance" cannot become "Hard") — that was
+    how deeper clusters drifted into unrelated genres. If every label is
+    already in the ancestor path, or two siblings would display identically,
+    fall back to the full ``name`` (unique within its level).
+    """
+    displays: list[str] = []
+    for node in nodes:
+        parts = _name_label_parts(node.get("name", ""))
+        relative = [p for p in parts if p.lower() not in ancestor_labels]
+        displays.append(" / ".join(relative) if relative else node.get("name", ""))
+    counts: dict[str, int] = {}
+    for display in displays:
+        key = display.lower()
+        counts[key] = counts.get(key, 0) + 1
+    for node, display in zip(nodes, displays):
+        if counts[display.lower()] > 1:
+            display = node.get("name", display)
+        node["display_name"] = display
+        child_ancestors = ancestor_labels | frozenset(
+            p.lower() for p in _name_label_parts(node.get("name", ""))
+        )
+        _attach_relative_display_names(node.get("children", []), child_ancestors)
+
+
 def build_cluster_tree(levels: Sequence[ClusterLevel]) -> list[dict[str, Any]]:
     """Nest adjacent resolutions by maximum overlap (coarse roots → fine leaves).
 
@@ -211,6 +247,10 @@ def build_cluster_tree(levels: Sequence[ClusterLevel]) -> list[dict[str, Any]]:
     so this is a best-overlap parent assignment: each finer cluster points to
     the coarser cluster sharing the most tracks with it. ``overlap`` is that
     shared-track count (smaller than ``size`` when membership is not nested).
+
+    Each node carries its intrinsic ``name`` plus a tree-local ``display_name``
+    with labels already present on an ancestor omitted (see
+    :func:`_attach_relative_display_names`).
     """
     ordered = sorted(levels, key=lambda lv: (lv.resolution, lv.n_clusters))
     if not ordered:
@@ -261,6 +301,7 @@ def build_cluster_tree(levels: Sequence[ClusterLevel]) -> list[dict[str, Any]]:
             _sort(node["children"])
 
     _sort(roots)
+    _attach_relative_display_names(roots, frozenset())
     return roots
 
 
@@ -571,16 +612,18 @@ def name_clusters(
 
     n_labels = min(len(label_names), lg.shape[1])
     member_styles = lg[:, :n_labels].argmax(axis=1)
+    sizes: dict[int, int] = {}
 
     for cid in sorted({int(c) for c in labels}):
         member_mask = labels == cid
         if not member_mask.any():
             continue
         n_members = int(member_mask.sum())
+        sizes[cid] = n_members
         votes = np.bincount(member_styles[member_mask], minlength=n_labels)
         mean_logit = lg[member_mask, :n_labels].mean(axis=0)
         # Ranked by votes, then mean logit; styles nobody voted for stay out of
-        # the evidence pool so dedupe only falls back to predicted styles.
+        # the evidence pool.
         order = [
             int(i)
             for i in np.lexsort((-mean_logit, -votes))
@@ -590,131 +633,197 @@ def name_clusters(
             (str(label_names[i]), float(votes[i]) / n_members) for i in order
         ]
         evidence[cid] = ranked
-        # "Electronic---Drum n Bass" → "Drum n Bass"; keep the leaf style only.
-        leaves = [nm.split("---")[-1] for nm, _ in ranked[: max(1, top_k - 1)]]
-        names[cid] = " / ".join(dict.fromkeys(leaves))
+        names[cid] = " / ".join(
+            _name_labels(ranked, max_parts=max(1, top_k - 1))
+        )
+    _disambiguate_cluster_names(names, sizes, evidence)
     return names, evidence
 
 
-_NAME_STOPWORDS = frozenset(
-    {"", "n", "and", "&", "the", "of", "a", "an", "in", "on", "with"}
-)
+#: A style must account for at least this share of a cluster's top-1 votes to
+#: appear in the name. Tail predictions (a few percent) used to become cluster
+#: names when every stronger style was already used by an ancestor or sibling.
+CLUSTER_NAME_MIN_SHARE = 0.05
+
+#: A secondary style must also be at least this fraction of the leading style's
+#: vote share. Prevents a 6% style from naming a 40%-dominant cluster just to
+#: avoid repeating a parent label.
+CLUSTER_NAME_SECOND_RELATIVE = 0.2
 
 
-def _name_word(token: str) -> str:
-    return token.strip(".,;:()[]{}\"'").lower()
+def _style_leaf(style: str) -> str:
+    """``"Electronic---Drum n Bass"`` → ``"Drum n Bass"``."""
+    return str(style).split("---")[-1].strip()
 
 
-def _meaningful_words(phrase: str) -> set[str]:
-    out: set[str] = set()
-    for token in phrase.split():
-        w = _name_word(token)
-        if w and w not in _NAME_STOPWORDS:
-            out.add(w)
+def _name_labels(
+    evidence: Sequence[tuple[str, float]],
+    *,
+    max_parts: int,
+) -> list[str]:
+    """Pick up to *max_parts* supported style leaves from ranked evidence.
+
+    The leading style is always kept; later candidates must clear an absolute
+    and relative support floor. Labels are atomic phrases (never token-stripped)
+    and deduplicated case-insensitively within the name.
+    """
+    if not evidence or max_parts <= 0:
+        return []
+    top_share = float(evidence[0][1])
+    floor = max(CLUSTER_NAME_MIN_SHARE, CLUSTER_NAME_SECOND_RELATIVE * top_share)
+    parts: list[str] = []
+    seen: set[str] = set()
+    for index, (style, share) in enumerate(evidence):
+        leaf = _style_leaf(style)
+        key = leaf.lower()
+        if not key or key in seen:
+            continue
+        if index > 0 and float(share) < floor:
+            continue
+        parts.append(leaf)
+        seen.add(key)
+        if len(parts) >= max_parts:
+            break
+    return parts
+
+
+def _leaf_shares(
+    evidence: Sequence[tuple[str, float]],
+) -> dict[str, tuple[str, float]]:
+    """Lower-cased leaf style → ``(leaf, vote share)`` for one cluster."""
+    out: dict[str, tuple[str, float]] = {}
+    for style, share in evidence:
+        leaf = _style_leaf(style)
+        key = leaf.lower()
+        if key and key not in out:
+            out[key] = (leaf, float(share))
     return out
 
 
-def _clean_phrase(phrase: str, forbidden: set[str]) -> str:
-    """Strip repeated/forbidden words while keeping internal connectors."""
-    kept: list[str] = []
-    seen: set[str] = set()
-    for token in phrase.split():
-        word = _name_word(token)
-        if word and word not in _NAME_STOPWORDS:
-            if word in forbidden or word in seen:
-                continue
-            seen.add(word)
-        kept.append(token)
-    while kept and _name_word(kept[0]) in _NAME_STOPWORDS:
-        kept.pop(0)
-    while kept and _name_word(kept[-1]) in _NAME_STOPWORDS:
-        kept.pop()
-    if not any(_name_word(t) not in _NAME_STOPWORDS for t in kept):
-        return ""
-    return " ".join(kept)
+def _name_confidence(name: str, evidence: Sequence[tuple[str, float]]) -> float:
+    """Weakest-link support of an existing name's parts (0 when unavailable)."""
+    parts = {p.lower() for p in _name_label_parts(name)}
+    if not parts:
+        return 0.0
+    shares = [
+        share
+        for key, (_leaf, share) in _leaf_shares(evidence).items()
+        if key in parts
+    ]
+    return min(shares) if shares else 0.0
 
 
-def _choose_cluster_name(
-    candidates: Sequence[str],
-    forbidden: set[str],
-    fallback: str,
-) -> str:
-    used = set(forbidden)
-    parts: list[str] = []
-    for candidate in candidates:
-        if len(parts) >= 2:
-            break
-        cleaned = _clean_phrase(candidate, used)
-        if not cleaned:
-            continue
-        parts.append(cleaned)
-        used |= _meaningful_words(cleaned)
-    if parts:
-        return " / ".join(parts)
-    # Never collapse to an empty name: fall back to the raw top candidate (or
-    # the existing name) even if that repeats a word.
-    for candidate in candidates:
-        raw = candidate.strip()
-        if raw:
-            return raw
-    return fallback.strip()
+def _ranked_contrastive_labels(
+    cid: int,
+    evidence_by_cid: dict[int, Sequence[tuple[str, float]]],
+    group: Sequence[int],
+) -> list[str]:
+    """Style leaves that best distinguish *cid* from its same-named siblings.
 
-
-def dedupe_cluster_names(levels: Sequence[ClusterLevel]) -> None:
-    """Reduce repeated words within names, across parents and across siblings.
-
-    Works coarse → fine over the maximum-overlap hierarchy; each cluster picks
-    up to two style candidates, dropping words already used by an ancestor or
-    an earlier sibling at the same parent, and collapsing duplicates inside a
-    phrase. A raw top candidate is kept when everything would otherwise be
-    stripped, so names never become empty.
+    Ranked by own vote share plus a bonus for exceeding the strongest sibling
+    share for that style, so a well-supported distinguishing term wins over a
+    high-share style shared by the whole group.
     """
-    ordered = sorted(levels, key=lambda lv: (lv.resolution, lv.n_clusters))
-    prev_ancestors: dict[int, set[str]] = {}
-    prev_labels: np.ndarray | None = None
-    for depth, lv in enumerate(ordered):
-        parent_map: dict[int, int] = {}
-        if depth > 0 and prev_labels is not None:
-            parent_map = {
-                fine: coarse
-                for fine, (_count, coarse) in _best_parents(
-                    prev_labels, lv.labels
-                ).items()
-            }
-        groups: dict[int | None, list[int]] = {}
-        for cid in sorted(lv.sizes):
-            cid_int = int(cid)
-            groups.setdefault(parent_map.get(cid_int), []).append(cid_int)
+    own = _leaf_shares(evidence_by_cid.get(cid, ()))
+    others = [
+        _leaf_shares(evidence_by_cid.get(other, ()))
+        for other in group
+        if other != cid
+    ]
+    scored: list[tuple[float, float, str, str]] = []
+    for key, (leaf, share) in own.items():
+        other_max = max(
+            (m[key][1] for m in others if key in m),
+            default=0.0,
+        )
+        contrast = max(0.0, share - other_max)
+        score = share + 2.0 * contrast
+        scored.append((-score, -share, key, leaf))
+    scored.sort()
+    return [leaf for _s, _sh, _key, leaf in scored]
 
-        next_ancestors: dict[int, set[str]] = {}
-        for parent, cids in groups.items():
-            base = prev_ancestors.get(parent, set()) if parent is not None else set()
-            sibling_used: set[str] = set()
-            for cid in sorted(cids, key=lambda c: (-lv.sizes.get(c, 0), c)):
-                evidence = lv.style_evidence.get(cid, [])
-                candidates: list[str] = []
-                seen_leaves: set[str] = set()
-                for style, _score in evidence:
-                    leaf = str(style).split("---")[-1].strip()
-                    key = leaf.lower()
-                    if leaf and key not in seen_leaves:
-                        seen_leaves.add(key)
-                        candidates.append(leaf)
-                existing = lv.names.get(cid, "")
-                if not candidates and existing:
-                    candidates = [
-                        p.strip() for p in existing.split("/") if p.strip()
-                    ]
-                name = _choose_cluster_name(
-                    candidates, base | sibling_used, existing
-                )
-                if name:
-                    lv.names[cid] = name
-                words = _meaningful_words(lv.names.get(cid, ""))
-                sibling_used |= words
-                next_ancestors[cid] = base | words
-        prev_ancestors = next_ancestors
-        prev_labels = lv.labels
+
+def _unique_fallback_name(base: str, used: set[str]) -> str:
+    name = base
+    n = 2
+    while name.lower() in used:
+        name = f"{base} ({n})"
+        n += 1
+    used.add(name.lower())
+    return name
+
+
+def _disambiguate_cluster_names(
+    names: dict[int, str],
+    sizes: dict[int, int],
+    evidence_by_cid: dict[int, Sequence[tuple[str, float]]],
+) -> None:
+    """Make names unique within a level using contrastive terms, not suffixes.
+
+    Single-label duplicates gain `` / <contrastive term>`` each. Double-label
+    duplicates keep the most-confident cluster's name and flip the second label
+    of the weaker ones to contrastive terms. The old deterministic ``(2)``
+    suffix remains only when no alternative style exists.
+    """
+    groups: dict[str, list[int]] = {}
+    for cid, raw in names.items():
+        key = str(raw).strip().lower()
+        if key:
+            groups.setdefault(key, []).append(cid)
+
+    # Names that stay untouched are reserved immediately so a new contrastive
+    # name cannot collide with them or with a later level's kept strongest name.
+    duplicate_groups = {
+        key: cids for key, cids in groups.items() if len(cids) > 1
+    }
+    used: set[str] = {
+        str(names[cid]).strip().lower()
+        for key, cids in groups.items()
+        if key not in duplicate_groups
+        for cid in cids
+    }
+
+    ready: list[tuple[bool, list[int]]] = []
+    for _key, cids in sorted(duplicate_groups.items()):
+        ordered = sorted(
+            cids,
+            key=lambda c: (
+                -_name_confidence(names[c], evidence_by_cid.get(c, ())),
+                -sizes.get(c, 0),
+                c,
+            ),
+        )
+        single = len(_name_label_parts(names[ordered[0]])) <= 1
+        if not single:
+            # Most-confident cluster keeps its double name.
+            used.add(str(names[ordered[0]]).strip().lower())
+        ready.append((single, ordered))
+
+    for single, ordered in ready:
+        targets = ordered if single else ordered[1:]
+        for cid in targets:
+            original = str(names[cid]).strip()
+            parts = _name_label_parts(original)
+            existing = {p.lower() for p in parts}
+            labels = _ranked_contrastive_labels(cid, evidence_by_cid, ordered)
+            chosen: str | None = None
+            for label in labels:
+                if label.lower() in existing:
+                    continue
+                if single:
+                    candidate = f"{original} / {label}"
+                else:
+                    if len(parts) < 2:
+                        continue
+                    candidate = " / ".join([*parts[:-1], label])
+                if candidate.lower() not in used:
+                    chosen = candidate
+                    break
+            if chosen is None:
+                chosen = _unique_fallback_name(original, used)
+            else:
+                used.add(chosen.lower())
+            names[cid] = chosen
 
 
 # ──────────────────────────────────────────────────────────────
@@ -853,8 +962,6 @@ def cluster_tracks(
 
     if not levels:
         return None
-
-    dedupe_cluster_names(levels)
 
     log.info(
         "Clustered %d tracks over %d resolution(s): %s",

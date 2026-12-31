@@ -31,9 +31,10 @@ import {
 } from "../lib/lenses";
 import type { ProjectionSettings } from "../lib/projection-settings";
 import { api, postJSON } from "../lib/api";
+import { visibleClusterTree } from "../lib/cluster-tree";
 import { clamp, confirmAction } from "../lib/util";
 import { CoalescedTask, SseSubscription, throttle } from "../lib/async";
-import { actionButton, renderSelectedTotalCount } from "../lib/dom";
+import { actionButton, renderClusterName, renderSelectedTotalCount } from "../lib/dom";
 
 export interface AnalysisDeps {
   model: Model;
@@ -174,9 +175,6 @@ interface CoverageRow {
 /** Grace before clearing a cluster-row hover so moving between rows is seamless. */
 const CLUSTER_HOVER_LEAVE_GRACE_MS = 60;
 
-const CLUSTER_TREE_MIN_SPLIT_RATIO = 0.1;
-const CLUSTER_RES_EPS = 1e-6;
-
 /**
  * Per-source job kind to retrigger. The status payload carries the cache sources;
  * the retriggerable stage and its job kind are a UI concern, so they live here.
@@ -249,6 +247,16 @@ export class AnalysisCoordinator {
     resolution: number;
     columnCount: number;
     counts: Map<string, number>;
+  } | null = null;
+  /** Visible cluster-key cache, invalidated by view/cluster changes. */
+  private _visibleClusterKeysCache: {
+    tracks: Track[];
+    levelRef: Map<number, Map<string, number>>;
+    resolution: number;
+    columnCount: number;
+    activeRef: Map<string, number>;
+    levelCount: number;
+    keys: Set<string>;
   } | null = null;
   /** Last selection/cluster state reflected on cluster rows. */
   private _highlightKey = "";
@@ -328,7 +336,7 @@ export class AnalysisCoordinator {
     if ($cr) {
       // The slider indexes the server's resolution list rather than carrying
       // raw values — the set of resolutions is a server-side decision.
-      this._syncResolutionSlider();
+      this._syncResolutionSliders();
       // `input` fires continuously while the handle moves, `change` only on release.
       // Apply live so the map recolours under the drag; coalesce overlapping fetches
       // and refetch the final position once the in-flight one settles.
@@ -1570,7 +1578,7 @@ export class AnalysisCoordinator {
     m.clusterSizes = sizes;
     m.clusterCentroidPaths =
       m.clusterLevelCentroidPaths.get(resolution) ?? new Map();
-    this._syncResolutionSlider();
+    this._syncResolutionSliders();
     this._renderClusterPanel();
     this._syncClusterControls();
     this.deps.refreshSelectionOverlay?.();
@@ -1593,7 +1601,25 @@ export class AnalysisCoordinator {
     this._previewClusterColoring();
     if (!this._applyClusterLevel(target)) {
       m.clusterResolution = target;
-      this._syncResolutionSlider();
+      this._syncResolutionSliders();
+      this.deps.refreshSelectionOverlay?.();
+      void this.fetchClusters();
+    }
+  }
+
+  /** Apply model.clusterResolution to the active level and both sliders. */
+  syncClusterResolutionFromModel(): void {
+    const m = this.deps.model;
+    const list = m.clusterResolutions;
+    if (!list.length) {
+      this._syncResolutionSliders();
+      return;
+    }
+    const target = this._nearestResolution(list, m.clusterResolution);
+    if (target !== m.clusterResolution) m.clusterResolution = target;
+    if (!this._applyClusterLevel(target)) {
+      this._syncResolutionSliders();
+      this.deps.refreshSelectionOverlay?.();
       void this.fetchClusters();
     }
   }
@@ -1620,17 +1646,48 @@ export class AnalysisCoordinator {
     this._syncColorControls();
   }
 
-  /** Mirror model.clusterResolution onto the granularity slider index. */
-  private _syncResolutionSlider(): void {
+  /** Index of the resolution in *list* closest to *resolution*. */
+  private _resolutionIndex(list: number[], resolution: number): number {
+    let best = 0;
+    for (let i = 1; i < list.length; i++) {
+      if (
+        Math.abs(list[i] - resolution) <
+        Math.abs(list[best] - resolution)
+      ) {
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** Nearest available resolution to *resolution* (or *resolution* if none). */
+  private _nearestResolution(list: number[], resolution: number): number {
+    if (!list.length) return resolution;
+    return list[this._resolutionIndex(list, resolution)];
+  }
+
+  /** Mirror model.clusterResolution onto both granularity sliders. */
+  private _syncResolutionSliders(): void {
+    const list = this.deps.model.clusterResolutions;
+    if (!list.length) return;
+    const max = String(list.length - 1);
+    const idx = String(
+      this._resolutionIndex(list, this.deps.model.clusterResolution),
+    );
     const $cr = document.getElementById(
       "cluster-resolution-range",
     ) as HTMLInputElement | null;
-    if (!$cr) return;
-    const list = this.deps.model.clusterResolutions;
-    if (!list.length) return;
-    $cr.max = String(list.length - 1);
-    const idx = list.indexOf(this.deps.model.clusterResolution);
-    $cr.value = String(idx >= 0 ? idx : Math.floor(list.length / 2));
+    if ($cr) {
+      $cr.max = max;
+      $cr.value = idx;
+    }
+    const $overlay = document.querySelector<HTMLInputElement>(
+      "#selected-folders-overlay .selected-overlay-granularity input[type='range']",
+    );
+    if ($overlay) {
+      $overlay.max = max;
+      $overlay.value = idx;
+    }
   }
 
   /** Availability plus the View options folds a *colour* change repaints.
@@ -1864,9 +1921,10 @@ export class AnalysisCoordinator {
 
   private async _fetchClusters(): Promise<void> {
     const m = this.deps.model;
+    const requestedResolution = m.clusterResolution;
     try {
       const d = await api<ClusterResponse>(
-        `/api/clusters?resolution=${m.clusterResolution}`,
+        `/api/clusters?resolution=${requestedResolution}`,
       );
 
       if (!d.available) {
@@ -1897,19 +1955,34 @@ export class AnalysisCoordinator {
       m.clustersAvailable = true;
       m.clusterRevision = d.revision ?? null;
       m.clusterResolutions = d.resolutions ?? [];
-      if (typeof d.resolution === "number") m.clusterResolution = d.resolution;
+      const availability = m.clusterResolutions.length
+        ? m.clusterResolutions
+        : typeof d.resolution === "number"
+          ? [d.resolution]
+          : [requestedResolution];
+      const responseResolution =
+        typeof d.resolution === "number" ? d.resolution : requestedResolution;
+      // A late response must never snap a newer granularity choice back to
+      // the level requested when it was issued.
+      const desired =
+        m.clusterResolution !== requestedResolution
+          ? m.clusterResolution
+          : responseResolution;
+      const activeResolution = this._nearestResolution(availability, desired);
+      m.clusterResolution = activeResolution;
+
       const fallbackAssignments = d.assignments
         ? new Map(
             Object.entries(d.assignments).map(([p, id]) => [p, Number(id)]),
           )
         : null;
-      m.clusterNames = new Map(
+      const responseNames = new Map(
         Object.entries(d.names ?? {}).map(([k, v]) => [Number(k), v]),
       );
-      m.clusterSizes = new Map(
-        Object.entries(d.sizes ?? {}).map(([k, v]) => [Number(k), v]),
+      const responseSizes = new Map(
+        Object.entries(d.sizes ?? {}).map(([k, v]) => [Number(k), Number(v)]),
       );
-      m.clusterCentroidPaths = new Map(
+      const responseCentroids = new Map(
         Object.entries(d.centroid_paths ?? {}).map(([k, v]) => [Number(k), v]),
       );
       const levelNames = new Map<number, Map<number, string>>();
@@ -1941,13 +2014,15 @@ export class AnalysisCoordinator {
           );
         }
       }
-      levelNames.set(m.clusterResolution, m.clusterNames);
-      levelSizes.set(m.clusterResolution, m.clusterSizes);
-      if (!m.clusterCentroidPaths.size) {
-        m.clusterCentroidPaths =
-          levelCentroids.get(m.clusterResolution) ?? new Map();
+      if (d.names || !levelNames.has(responseResolution)) {
+        levelNames.set(responseResolution, responseNames);
       }
-      levelCentroids.set(m.clusterResolution, m.clusterCentroidPaths);
+      if (d.sizes || !levelSizes.has(responseResolution)) {
+        levelSizes.set(responseResolution, responseSizes);
+      }
+      if (d.centroid_paths || !levelCentroids.has(responseResolution)) {
+        levelCentroids.set(responseResolution, responseCentroids);
+      }
       const levelAssignments = new Map<number, Map<string, number>>();
       const paths = d.paths ?? [];
       for (const lv of d.level_labels ?? []) {
@@ -1958,12 +2033,27 @@ export class AnalysisCoordinator {
         for (let i = 0; i < len; i++) map.set(paths[i], Number(labels[i]));
         levelAssignments.set(res, map);
       }
-      if (!levelAssignments.has(m.clusterResolution) && fallbackAssignments) {
-        levelAssignments.set(m.clusterResolution, fallbackAssignments);
+      if (!levelAssignments.has(responseResolution) && fallbackAssignments) {
+        levelAssignments.set(responseResolution, fallbackAssignments);
+      }
+      if (!levelAssignments.has(activeResolution)) {
+        if (activeResolution !== requestedResolution) {
+          // The level moved mid-flight and this response lacks its labels:
+          // keep the user's choice and fetch the level they moved to.
+          this._syncResolutionSliders();
+          void this.fetchClusters();
+          return;
+        }
       }
       // The active level shares the per-level map instead of duplicating it.
+      m.clusterNames = levelNames.get(activeResolution) ?? new Map();
+      m.clusterSizes = levelSizes.get(activeResolution) ?? new Map();
+      m.clusterCentroidPaths =
+        levelCentroids.get(activeResolution) ?? new Map();
       m.clusterAssignments =
-        levelAssignments.get(m.clusterResolution) ?? new Map();
+        levelAssignments.get(activeResolution) ??
+        fallbackAssignments ??
+        new Map();
       m.clusterLevelAssignments = levelAssignments;
       m.clusterLevelNames = levelNames;
       m.clusterLevelSizes = levelSizes;
@@ -1971,6 +2061,7 @@ export class AnalysisCoordinator {
       m.clusterTree = d.tree?.length ? d.tree : this._fallbackClusterTree(m);
       setClusterTree(m.clusterTree);
       this._renderWeightsNote(d);
+      this._syncResolutionSliders();
       this._renderClusterPanel();
       this.updateClusterHighlights();
       this._syncClusterControls();
@@ -2138,8 +2229,7 @@ export class AnalysisCoordinator {
     $meta.textContent = `${n} clusters at resolution ${m.clusterResolution}`;
     $list.replaceChildren();
     this._clusterRows.clear();
-    const view = this._clusterTreeView(m);
-    this._renderClusterNodes($list, this._visibleClusterTree(m.clusterTree, view));
+    this._renderClusterNodes($list, visibleClusterTree(m));
     this._applyClusterHighlights();
   }
 
@@ -2238,7 +2328,46 @@ export class AnalysisCoordinator {
     return keys;
   }
 
-  /** Apply the folder-tree selection glow and selected/total counts to cluster rows. */
+  /** Cluster keys (`resolution:id`) with at least one visible track, per view. */
+  private _visibleClusterKeys(): Set<string> {
+    const m = this.deps.model;
+    const tracks = m.tracks;
+    const cache = this._visibleClusterKeysCache;
+    if (
+      cache &&
+      cache.tracks === tracks &&
+      cache.levelRef === m.clusterLevelAssignments &&
+      cache.resolution === m.clusterResolution &&
+      cache.columnCount === m.clusterAssignments.size &&
+      cache.activeRef === m.clusterAssignments &&
+      cache.levelCount === m.clusterLevelAssignments.size
+    ) {
+      return cache.keys;
+    }
+    const levels = [...m.clusterLevelAssignments.entries()];
+    if (!m.clusterLevelAssignments.has(m.clusterResolution)) {
+      levels.push([m.clusterResolution, m.clusterAssignments]);
+    }
+    const keys = new Set<string>();
+    for (const t of tracks) {
+      for (const [res, assignments] of levels) {
+        const id = assignments.get(t.path);
+        if (id !== undefined) keys.add(`${res}:${id}`);
+      }
+    }
+    this._visibleClusterKeysCache = {
+      tracks,
+      levelRef: m.clusterLevelAssignments,
+      resolution: m.clusterResolution,
+      columnCount: m.clusterAssignments.size,
+      activeRef: m.clusterAssignments,
+      levelCount: m.clusterLevelAssignments.size,
+      keys,
+    };
+    return keys;
+  }
+
+  /** Apply the folder-tree selection glow, counts and exclusion dimming to cluster rows. */
   private _applyClusterHighlights(
     selectedCounts = this._selectedClusterCounts(),
   ): void {
@@ -2248,10 +2377,15 @@ export class AnalysisCoordinator {
     const hovered = hoveredIdx >= 0 ? m.tracks[hoveredIdx] : undefined;
     this._hoveredClusterKeys = this._clusterKeysForHovered(hovered);
     for (const key of this._hoveredClusterKeys) keys.add(key);
+    const visibleKeys = this._visibleClusterKeys();
     for (const [key, { row, count }] of this._clusterRows) {
       const on = keys.has(key);
       if (row.classList.contains("folder-sel") !== on) {
         row.classList.toggle("folder-sel", on);
+      }
+      const fullyExcluded = m.hasExclusions && !visibleKeys.has(key);
+      if (row.classList.contains("folder-fully-excluded") !== fullyExcluded) {
+        row.classList.toggle("folder-fully-excluded", fullyExcluded);
       }
       const selected = selectedCounts.get(key) ?? 0;
       const total = Number(count.dataset.total ?? 0);
@@ -2287,6 +2421,7 @@ export class AnalysisCoordinator {
     const m = this.deps.model;
     const key = [
       m.selectionVersion,
+      m.viewVersion,
       m.clusterRevision ?? "",
       m.clusterResolution,
       m.clusterAssignments.size,
@@ -2336,76 +2471,6 @@ export class AnalysisCoordinator {
     }
     if (changed) this._syncClusterCollapseState();
     this._applyClusterHighlights(selectedCounts);
-  }
-
-  /**
-   * Resolve the visible portion of the cluster tree: cut below the active
-   * granularity, and skip intermediate levels whose splits are too lopsided to
-   * distinguish meaningful subgroups.
-   */
-  private _clusterTreeView(m: Model): {
-    activeResolution: number;
-    skip: Set<number>;
-  } {
-    const resolutions = [...m.clusterResolutions].sort((a, b) => a - b);
-    let activeResolution = m.clusterResolution;
-    if (resolutions.length && !resolutions.includes(activeResolution)) {
-      activeResolution = resolutions.reduce((best, res) =>
-        Math.abs(res - activeResolution) < Math.abs(best - activeResolution)
-          ? res
-          : best,
-      );
-    }
-    const scores = new Map<number, number>();
-    const walk = (nodes: ClusterTreeNode[]): void => {
-      for (const node of nodes) {
-        if (!node.children.length) continue;
-        const childRes = node.children[0].resolution;
-        const overlaps = node.children.map((c) => c.overlap);
-        const total = overlaps.reduce((a, b) => a + b, 0);
-        const max = Math.max(...overlaps);
-        const ratio = node.size > 0 ? Math.max(0, total - max) / node.size : 0;
-        scores.set(childRes, Math.max(scores.get(childRes) ?? 0, ratio));
-        walk(node.children);
-      }
-    };
-    walk(m.clusterTree);
-    const coarsest = resolutions.length
-      ? resolutions[0]
-      : m.clusterTree.length
-        ? Math.min(...m.clusterTree.map((n) => n.resolution))
-        : activeResolution;
-    const skip = new Set<number>();
-    for (const [res, score] of scores) {
-      if (
-        res < activeResolution - CLUSTER_RES_EPS &&
-        res > coarsest + CLUSTER_RES_EPS &&
-        score < CLUSTER_TREE_MIN_SPLIT_RATIO
-      ) {
-        skip.add(res);
-      }
-    }
-    return { activeResolution, skip };
-  }
-
-  /** Trim below the active level and flatten skipped intermediate levels. */
-  private _visibleClusterTree(
-    nodes: ClusterTreeNode[],
-    view: { activeResolution: number; skip: Set<number> },
-  ): ClusterTreeNode[] {
-    const out: ClusterTreeNode[] = [];
-    for (const node of nodes) {
-      if (node.resolution > view.activeResolution + CLUSTER_RES_EPS) continue;
-      if (view.skip.has(node.resolution)) {
-        out.push(...this._visibleClusterTree(node.children, view));
-        continue;
-      }
-      out.push({
-        ...node,
-        children: this._visibleClusterTree(node.children, view),
-      });
-    }
-    return out;
   }
 
   private _renderClusterNodes(
@@ -2466,12 +2531,15 @@ export class AnalysisCoordinator {
       label.className = "folder-label";
       label.setAttribute("role", "button");
       label.tabIndex = 0;
-      label.textContent = node.name || `Cluster ${node.cluster}`;
+      renderClusterName(
+        label,
+        node.display_name || node.name || `Cluster ${node.cluster}`,
+      );
       label.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
         e.stopPropagation();
-        void this._activateClusterNode(node);
+        this._selectCluster(node.cluster, node.resolution);
       });
 
       const count = document.createElement("span");
@@ -2488,8 +2556,8 @@ export class AnalysisCoordinator {
         name: node.name,
       });
 
-      // Hover glows this node's members at any depth; click selects the cluster
-      // (switching granularity to its level first when needed).
+      // Hover glows this node's members at any depth; click selects its members
+      // at that depth without changing the active granularity.
       const target: HoverTarget = {
         kind: "cluster",
         id: node.cluster,
@@ -2544,7 +2612,9 @@ export class AnalysisCoordinator {
           }
         }, CLUSTER_HOVER_LEAVE_GRACE_MS);
       });
-      row.addEventListener("click", () => void this._activateClusterNode(node));
+      row.addEventListener("click", () =>
+        this._selectCluster(node.cluster, node.resolution),
+      );
       li.appendChild(row);
 
       if (node.children.length) {
@@ -2558,37 +2628,23 @@ export class AnalysisCoordinator {
     }
   }
 
-  /** Jump to a node's granularity if needed, then select its tracks. */
-  private async _activateClusterNode(node: ClusterTreeNode): Promise<void> {
-    const m = this.deps.model;
-    if (m.clusterResolution !== node.resolution) {
-      if (m.colorMode !== "cluster") this.applyColorMode("cluster", false);
-      if (!this._applyClusterLevel(node.resolution)) {
-        m.clusterResolution = node.resolution;
-        this._syncResolutionSlider();
-        await this.fetchClusters();
-        if (m.clusterResolution !== node.resolution) return;
-      }
-    }
-    this._selectCluster(node.cluster);
-  }
-
-  private _selectCluster(cid: number): void {
+  /** Select a cluster's members at its own resolution, leaving the active level alone. */
+  private _selectCluster(cid: number, resolution: number): void {
     const m = this.deps.model;
     m.selected.clear();
-    for (const [path, id] of m.clusterAssignments) {
+    for (const [path, id] of m.clusterAssignmentsAt(resolution)) {
       if (id === cid) m.selected.add(path);
     }
     // Use the cluster's canonical centroid so the selection auditions the same
     // track that hovering the cluster row previews.
-    const centroid = m.clusterCentroidPathAt(m.clusterResolution, cid);
+    const centroid = m.clusterCentroidPathAt(resolution, cid);
     if (centroid && m.selected.has(centroid)) {
       this.deps.onPrimaryTrack?.(centroid);
     }
     m.emit("change");
     toast(
       `Selected ${m.selected.size} tracks in ${
-        m.clusterNames.get(cid) || `cluster ${cid}`
+        m.clusterNameAt(resolution, cid) || `cluster ${cid}`
       }`,
       "ok",
     );

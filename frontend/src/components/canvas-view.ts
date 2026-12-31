@@ -267,20 +267,21 @@ const SELECTION_GLOW_ALPHA = 0.3;
  * The focused (inspected) selected track and the currently audible track get a
  * much stronger, track-coloured halo; the audible track pulses it at its BPM.
  */
-const FOCUSED_GLOW_R = DOT_R_SEL + 22;
-const FOCUSED_GLOW_CORE = 0.32;
-const FOCUSED_GLOW_ALPHA = 0.72;
-const FOCUSED_PULSE_R = 18;
-const FOCUSED_PULSE_ALPHA = 0.28;
+const FOCUSED_GLOW_R = (DOT_R_SEL + 22) * 3;
+const FOCUSED_GLOW_CORE = 0.11;
+const FOCUSED_GLOW_ALPHA = 0.36;
+const FOCUSED_PULSE_R = 10;
+const FOCUSED_PULSE_ALPHA = 0.08;
 const FOCUSED_DOT_R = DOT_R_SEL + 1;
 /** Gap outside a focused selected dot before its accent ring, in screen px. */
 const FOCUSED_RING_GAP = 4.5;
 /**
  * Selected dots keep the track's own colour as their fill, lifted slightly in
- * OKLCH lightness, and carry a selection-colour stroke instead of a solid fill.
+ * OKLCH lightness, with one selection-colour iso-outline around the whole set.
  */
 const SELECTION_FILL_LIFT = 0.12;
-const SELECTION_RING_WIDTH = 2;
+const SELECTION_RING_WIDTH = 1;
+const SELECTION_OUTLINE_ALPHA = 0.8;
 /** A glowing dot draws this much larger, in screen px (not perspective-scaled). */
 const GLOW_DOT_GROW = 1.5;
 /** Gap outside a hovered selected dot before its hover ring, in screen px. */
@@ -1997,6 +1998,15 @@ export class CanvasView {
     const scopePositions = m.scopePositions;
     // Distance fog is a 3-D-only cue; the pan bias is one value for the frame.
     const fogBias = m.shows3d ? this._panBias() : 0;
+    const deferredSelected: Array<{
+      sx: number;
+      sy: number;
+      track: Track;
+      idx: number;
+      scale: number;
+      fade: number;
+      r: number;
+    }> = [];
     tracks.forEach((t, i) => {
       // `m.tracks` already applied the view-union/hidden filters; only the
       // active view rules remain to check per frame.
@@ -2073,7 +2083,21 @@ export class CanvasView {
         }
       }
       if (!supported) {
-        this._dot(sx, sy, t, i, scale, 1 - FOG_FADE * fog);
+        const fade = 1 - FOG_FADE * fog;
+        if (selected) {
+          const baseR = t.path === this.focusedPath ? FOCUSED_DOT_R : DOT_R_SEL;
+          deferredSelected.push({
+            sx,
+            sy,
+            track: t,
+            idx: i,
+            scale,
+            fade,
+            r: baseR * scale,
+          });
+        } else {
+          this._dot(sx, sy, t, i, scale, fade);
+        }
         return;
       }
       const crisp = selected || (!this._scatterCtx && this.hoveredIdx === i);
@@ -2097,6 +2121,11 @@ export class CanvasView {
         }
       }
     });
+    if (deferredSelected.length) {
+      this._drawSelectionOutline(deferredSelected);
+      for (const d of deferredSelected)
+        this._dot(d.sx, d.sy, d.track, d.idx, d.scale, d.fade);
+    }
     this._motionSettled = !this._motion.end();
     if (this._motionSettled) this._cancelMotionSettle();
     else this._scheduleMotionSettle();
@@ -2397,6 +2426,27 @@ export class CanvasView {
     ctx.restore();
   }
 
+  /**
+   * The outer contour of the whole selected set: expanded silhouettes painted
+   * before the selected fills. The fills cut away every interior overlap, so
+   * adjacent selected dots share one iso-outline instead of drawing a stroke
+   * around each circle.
+   */
+  private _drawSelectionOutline(
+    dots: ReadonlyArray<{ sx: number; sy: number; r: number }>,
+  ): void {
+    if (!dots.length) return;
+    const ctx = this.ctx;
+    ctx.beginPath();
+    for (const d of dots) {
+      const r = d.r + SELECTION_RING_WIDTH;
+      ctx.moveTo(d.sx + r, d.sy);
+      ctx.arc(d.sx, d.sy, r, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = tokenAlpha("--canvas-selection", SELECTION_OUTLINE_ALPHA);
+    ctx.fill();
+  }
+
   /** The crisp hover/selected dots on top of the point layer. */
   private _drawCrispDots(tracks: Track[]): void {
     if (!this.points.supported) return;
@@ -2407,8 +2457,8 @@ export class CanvasView {
       return;
     }
     const ctx = this.ctx;
-    // Batch selected dots: one fill path per colour plus one shared selection
-    // ring path, instead of three Canvas2D calls per selected track.
+    // Batch selected dots: one fill path per colour, cut out of a single
+    // expanded selection silhouette that forms the iso-outline of the set.
     const fillGroups = new Map<
       string,
       Array<{ sx: number; sy: number; r: number }>
@@ -2439,6 +2489,7 @@ export class CanvasView {
       if (group) group.push(entry);
       else fillGroups.set(color, [entry]);
     }
+    this._drawSelectionOutline(selectedDots);
     for (const [fill, group] of fillGroups) {
       ctx.beginPath();
       for (const d of group) {
@@ -2468,14 +2519,6 @@ export class CanvasView {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
-    ctx.beginPath();
-    for (const d of selectedDots) {
-      ctx.moveTo(d.sx + d.r, d.sy);
-      ctx.arc(d.sx, d.sy, d.r, 0, Math.PI * 2);
-    }
-    ctx.strokeStyle = SELECTED_COLOR;
-    ctx.lineWidth = SELECTION_RING_WIDTH;
-    ctx.stroke();
   }
 
   /* ── Hover glow pass (navigation targets + selection bloom) ── */
@@ -2865,8 +2908,8 @@ export class CanvasView {
     // Glow mode: a NON-selected dot carrying a halo — the hovered dot, or a bloom
     // family member drawn crisp. It grows in *screen* px so the small halo and the
     // dot stay one unit at any perspective scale. Selection keeps the track's own
-    // (slightly lifted) colour with a selection-colour stroke and no growth, with
-    // a separate hover ring so a hovered selected dot is still legible.
+    // (slightly lifted) colour and no growth, with a separate hover ring so a
+    // hovered selected dot is still legible; its outline is drawn around the union.
     const glowing = !sel && (hov || this._inHoverGlow(track));
     const baseR = sel ? (focused ? FOCUSED_DOT_R : DOT_R_SEL) : DOT_R;
     const r = baseR * scale + (glowing ? GLOW_DOT_GROW : 0);
@@ -2920,16 +2963,15 @@ export class CanvasView {
       ctx.stroke();
     }
 
-    // Selected dots carry a selection-colour border around their lifted track
-    // fill, so the colour stays visible while the dot still reads as selected
-    // against a merged blob. A glowing (non-selected) dot rings itself in a
-    // milder version of its own colour — half-way to black — so the halo reads
-    // as part of the dot without a bright badge over it.
-    if (sel || glowing) {
+    // A glowing (non-selected) dot rings itself in a milder version of its own
+    // colour — half-way to black — so the halo reads as part of the dot without
+    // a bright badge over it. The selected set's outline is drawn once as an
+    // iso-contour around the whole union (see _drawSelectionOutline).
+    if (glowing) {
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      ctx.strokeStyle = sel ? SELECTED_COLOR : this._glowRingColor(track);
-      ctx.lineWidth = sel ? SELECTION_RING_WIDTH : 1.5;
+      ctx.strokeStyle = this._glowRingColor(track);
+      ctx.lineWidth = 1.5;
       ctx.stroke();
     }
   }

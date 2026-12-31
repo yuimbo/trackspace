@@ -25,10 +25,11 @@ import {
   trackCamelotFifths,
 } from "../lib/bloom";
 import { postJSON } from "../lib/api";
+import { visibleClusterTree } from "../lib/cluster-tree";
 import { confirmAction } from "../lib/util";
 import { clearOnNewTimer, latestSeq } from "../lib/async";
 import type { DescribeResult } from "../lib/tooltip";
-import { Modal, buildTabStrip, createKbd, placeAt, renderSelectedTotalCount } from "../lib/dom";
+import { Modal, buildTabStrip, createKbd, placeAt, renderClusterName, renderSelectedTotalCount } from "../lib/dom";
 import { displayFolderLeaf, displayFolderPath } from "../lib/path-presenter";
 import { hotkeyLabel } from "../hotkeys";
 import htmx from "htmx.org";
@@ -73,6 +74,9 @@ export type OverlayTab = (typeof OVERLAY_TABS)[number];
 
 /** Phrase count requested for the selected-tracks description tab. */
 export const SELECTION_DESCRIBE_LIMIT = 8;
+
+/** A cluster must cover at least this share of clustered selected tracks to appear. */
+const SELECTION_CLUSTER_MIN_SHARE = 0.1;
 
 interface SelectionDescribeState {
   key: string;
@@ -1017,6 +1021,8 @@ export class FolderTreeCoordinator {
       m.clusterRevision ?? "",
       m.clusterResolution,
       m.clusterAssignments.size,
+      m.clusterLevelAssignments.size,
+      m.clusterTree.length,
       m.bloomRange("tempo"),
       m.bloomRange("key"),
     ].join("|");
@@ -1769,15 +1775,39 @@ export class FolderTreeCoordinator {
           (t) => trackCamelotFifths(t) ?? 0,
         ).map((cluster) => this._keyItem(cluster));
       }
-      case "clusters": {
-        const clusterCounts = new Map<number, number>();
-        for (const t of selectedTracks) {
-          const cid = m.clusterAssignments.get(t.path);
-          if (cid !== undefined) {
-            clusterCounts.set(cid, (clusterCounts.get(cid) ?? 0) + 1);
-          }
-        }
-        return this._sortedCounts(clusterCounts).map(([cid, count]) => {
+      case "clusters":
+        return this._clusterOverlayItems(selectedTracks);
+      case "descriptions":
+        return [];
+    }
+  }
+
+  /**
+   * Selected clusters in the shared nested tree shape, filtered to the current
+   * granularity and to clusters covering a meaningful share of the selection.
+   * Non-prevalent wrappers are skipped while their prevalent descendants lift up.
+   */
+  private _clusterOverlayItems(selectedTracks: Track[]): OverlayItem[] {
+    const m = this.deps.model;
+    const paths: string[] = [];
+    for (const t of selectedTracks) {
+      if (m.clusterAssignments.has(t.path)) paths.push(t.path);
+    }
+    if (!paths.length) return [];
+    const minCount = Math.max(
+      1,
+      Math.ceil(paths.length * SELECTION_CLUSTER_MIN_SHARE),
+    );
+    const tree = visibleClusterTree(m);
+    if (!tree.length) {
+      const counts = new Map<number, number>();
+      for (const path of paths) {
+        const cid = m.clusterAssignments.get(path);
+        if (cid !== undefined) counts.set(cid, (counts.get(cid) ?? 0) + 1);
+      }
+      return this._sortedCounts(counts)
+        .filter(([, count]) => count >= minCount)
+        .map(([cid, count]) => {
           const name = m.clusterNames.get(cid) || `Cluster ${cid}`;
           return {
             text: name,
@@ -1787,10 +1817,54 @@ export class FolderTreeCoordinator {
             hover: { kind: "cluster", id: cid },
           };
         });
-      }
-      case "descriptions":
-        return [];
     }
+    const countFor = (node: { resolution: number; cluster: number }): number => {
+      const assignments = m.clusterAssignmentsAt(node.resolution);
+      let count = 0;
+      for (const path of paths) {
+        if (assignments.get(path) === node.cluster) count += 1;
+      }
+      return count;
+    };
+    const build = (nodes: typeof tree, depth: number): OverlayItem[] => {
+      const ranked = nodes
+        .map((node) => ({ node, count: countFor(node) }))
+        .sort((a, b) =>
+          b.count !== a.count
+            ? b.count - a.count
+            : a.node.cluster - b.node.cluster,
+        );
+      const out: OverlayItem[] = [];
+      for (const { node, count } of ranked) {
+        const childItems = build(node.children, depth + 1);
+        if (count >= minCount) {
+          const name =
+            node.display_name || node.name || `Cluster ${node.cluster}`;
+          out.push({
+            text: name,
+            ariaLabel: node.name || name,
+            count,
+            swatch: clusterColor(node.cluster, node.resolution),
+            hover: {
+              kind: "cluster",
+              id: node.cluster,
+              resolution: node.resolution,
+            },
+            depth,
+          });
+          out.push(...childItems);
+        } else {
+          out.push(
+            ...childItems.map((item) => ({
+              ...item,
+              depth: Math.max(0, (item.depth ?? depth + 1) - 1),
+            })),
+          );
+        }
+      }
+      return out;
+    };
+    return build(tree, 0);
   }
 
   /**
@@ -1986,7 +2060,7 @@ export class FolderTreeCoordinator {
         this.deps.model.selectOnlyHoverTarget(item.hover);
       });
     }
-    if (isFolder && item.depth) row.style.paddingLeft = `${item.depth * 12}px`;
+    if (item.depth) row.style.paddingLeft = `${item.depth * 12}px`;
     const arrow = document.createElement("span");
     arrow.className = "folder-arrow";
     arrow.textContent = "\u2003";
@@ -2006,7 +2080,8 @@ export class FolderTreeCoordinator {
       label.setAttribute("role", "button");
       label.tabIndex = 0;
     }
-    label.textContent = item.text;
+    if (tab === "clusters") renderClusterName(label, item.text);
+    else label.textContent = item.text;
     label.setAttribute("aria-label", `${item.ariaLabel} (${item.count})`);
     row.appendChild(label);
     const count = document.createElement("span");

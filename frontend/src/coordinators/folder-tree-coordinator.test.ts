@@ -887,6 +887,84 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     expect($overlay().querySelector(".selected-row-count")?.textContent).toBe("2");
   });
 
+  it("shows a nested cluster tree filtered to prevalent selection clusters", () => {
+    const { model, coord, canvas } = makeHarness();
+    const tracks = Array.from({ length: 20 }, (_, i) =>
+      makeTrack({ path: `t${i}.mp3`, folder: "House" }),
+    );
+    model.setAllTracks(tracks);
+    model.clusterResolutions = [0.4, 1.5];
+    model.clusterResolution = 1.5;
+    model.clusterTree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Root",
+        size: 20,
+        overlap: 20,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 3,
+            name: "Deep House / House",
+            size: 12,
+            overlap: 12,
+            children: [],
+          },
+          {
+            resolution: 1.5,
+            cluster: 4,
+            name: "Techno",
+            size: 7,
+            overlap: 7,
+            children: [],
+          },
+          {
+            resolution: 1.5,
+            cluster: 5,
+            name: "Hidden",
+            size: 1,
+            overlap: 1,
+            children: [],
+          },
+        ],
+      },
+    ];
+    const coarse = new Map<string, number>();
+    const fine = new Map<string, number>();
+    for (let i = 0; i < 20; i++) {
+      coarse.set(`t${i}.mp3`, 1);
+      fine.set(`t${i}.mp3`, i < 12 ? 3 : i < 19 ? 4 : 5);
+      model.selected.add(`t${i}.mp3`);
+    }
+    model.clusterLevelAssignments.set(0.4, coarse);
+    model.clusterLevelAssignments.set(1.5, fine);
+    model.clusterAssignments = fine;
+    model.clusterNames.set(3, "Deep House / House");
+    model.clusterNames.set(4, "Techno");
+    model.clusterNames.set(5, "Hidden");
+    coord.syncActiveLabels();
+    (
+      $overlay().querySelector("[data-overlay-tab='clusters']") as HTMLElement
+    ).click();
+    const rows = [...$overlay().querySelectorAll<HTMLElement>(".folder-row")];
+    const labels = rows.map(
+      (r) =>
+        `${r.querySelector(".folder-label")?.textContent} (${r.querySelector(".selected-row-count")?.textContent}) @${r.style.paddingLeft || "0px"}`,
+    );
+    expect(labels).toEqual([
+      "Root (20) @0px",
+      "Deep House / House (12) @12px",
+      "Techno (7) @12px",
+    ]);
+    rows[1].dispatchEvent(new MouseEvent("mouseenter"));
+    expect(canvas.hoverTarget).toEqual({
+      kind: "cluster",
+      id: 3,
+      resolution: 1.5,
+    });
+  });
+
   it("drives cluster granularity from the overlay Clusters tab slider", () => {
     const { model, coord, onClusterResolution, onClusterResolutionEnd } =
       makeHarness();

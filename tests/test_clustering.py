@@ -319,54 +319,148 @@ def test_name_clusters_tolerates_missing_logits() -> None:
     assert cl.name_clusters(labels, np.zeros((4, 2), np.float32), None) == ({}, {})
 
 
-def test_dedupe_cluster_names_avoids_parent_sibling_and_internal_repeats() -> None:
+def _logits_from_top_styles(
+    rows: list[list[int]], n_styles: int = 8
+) -> np.ndarray:
+    """One-hot-ish logits whose argmax per row is the requested style index."""
+    out = np.zeros((len(rows), n_styles), dtype=np.float32)
+    for i, choices in enumerate(rows):
+        for style in choices:
+            out[i, style] = 1.0
+    return out
+
+
+def test_name_clusters_ignores_unsupported_tail_styles() -> None:
+    """A 2% tail style must never name a cluster when stronger styles exist."""
+    # Cluster 0: Hardcore 56%, Happy Hardcore 12%, Hard Trance 10%, then tails.
+    # Cluster 1: unanimous Dubstep.
+    rows = (
+        [[0]] * 28
+        + [[1]] * 6
+        + [[2]] * 5
+        + [[3]] * 4
+        + [[4]] * 3
+        + [[5]] * 2
+        + [[6]] * 1
+        + [[7]] * 1
+        + [[6]] * 5
+    )
+    labels = np.array([0] * 50 + [1] * 5, dtype=np.int32)
+    style_names = [
+        "Electronic---Hardcore",
+        "Electronic---Happy Hardcore",
+        "Electronic---Hard Trance",
+        "Electronic---Drum n Bass",
+        "Electronic---Techno",
+        "Electronic---Psy-Trance",
+        "Electronic---Dubstep",
+        "Electronic---Trap",
+    ]
+    names, _evidence = cl.name_clusters(
+        labels, _logits_from_top_styles(rows), style_names
+    )
+    assert names[0] == "Hardcore / Happy Hardcore"
+    assert names[1] == "Dubstep"
+
+
+def test_name_clusters_keeps_style_phrases_atomic() -> None:
+    """Do not token-strip a multi-word style to avoid repeating a prefix."""
+    rows = [[0]] * 30 + [[1]] * 10
+    labels = np.zeros(40, dtype=np.int32)
+    names, _ = cl.name_clusters(
+        labels,
+        _logits_from_top_styles(rows, n_styles=2),
+        ["Electronic---House", "Electronic---Deep House"],
+    )
+    assert names[0] == "House / Deep House"
+
+
+def test_name_clusters_adds_contrastive_terms_to_single_name_duplicates() -> None:
+    """Two single-name siblings both get a slash + the style that differentiates them."""
+    rows = (
+        [[0]] * 16 + [[1]] * 3 + [[2]] * 1
+        + [[0]] * 16 + [[3]] * 3 + [[4]] * 1
+    )
+    labels = np.array([0] * 20 + [1] * 20, dtype=np.int32)
+    styles = [
+        "Electronic---Dubstep",
+        "Electronic---Drum n Bass",
+        "Electronic---Techno",
+        "Electronic---Trap",
+        "Electronic---Halftime",
+    ]
+    names, _ = cl.name_clusters(
+        labels, _logits_from_top_styles(rows, n_styles=5), styles
+    )
+    assert names[0] == "Dubstep / Drum n Bass"
+    assert names[1] == "Dubstep / Trap"
+
+
+def test_name_clusters_flips_weakest_confidence_double_name_to_contrastive() -> None:
+    """Only the weaker double-named sibling has its second label flipped."""
+    rows = (
+        [[0]] * 12 + [[1]] * 8
+        + [[0]] * 8 + [[1]] * 6 + [[2]] * 4 + [[3]] * 2
+    )
+    labels = np.array([0] * 20 + [1] * 20, dtype=np.int32)
+    styles = [
+        "Electronic---Deep House",
+        "Electronic---House",
+        "Electronic---Tech House",
+        "Electronic---Disco",
+    ]
+    names, _ = cl.name_clusters(
+        labels, _logits_from_top_styles(rows, n_styles=4), styles
+    )
+    assert names[0] == "Deep House / House"
+    assert names[1] == "Deep House / Tech House"
+
+
+def test_name_clusters_suffixes_duplicate_names_within_a_level() -> None:
+    rows = [[0]] * 20
+    labels = np.array([0] * 10 + [1] * 5 + [2] * 5, dtype=np.int32)
+    names, evidence = cl.name_clusters(
+        labels,
+        _logits_from_top_styles(rows, n_styles=1),
+        ["Electronic---Dubstep"],
+    )
+    assert names == {0: "Dubstep", 1: "Dubstep (2)", 2: "Dubstep (3)"}
+    # Evidence stays un-suffixed style data.
+    assert evidence[1] == [("Electronic---Dubstep", 1.0)]
+
+
+def test_build_cluster_tree_adds_relative_display_names() -> None:
     coarse = cl.ClusterLevel(
         resolution=0.4,
         labels=np.array([0, 0, 0, 1, 1, 1], dtype=np.int32),
         n_clusters=2,
         sizes={0: 3, 1: 3},
-        names={0: "House / Deep House", 1: "Techno / Minimal Techno"},
-        style_evidence={
-            0: [
-                ("Electronic---House", 5.0),
-                ("Electronic---Deep House", 4.0),
-            ],
-            1: [
-                ("Electronic---Techno", 5.0),
-                ("Electronic---Minimal Techno", 4.0),
-            ],
-        },
+        names={0: "Deep House / Tech House", 1: "Dub / Dancehall"},
     )
     fine = cl.ClusterLevel(
         resolution=1.5,
         labels=np.array([2, 2, 3, 3, 4, 4], dtype=np.int32),
         n_clusters=3,
         sizes={2: 2, 3: 2, 4: 2},
-        names={2: "", 3: "", 4: ""},
-        style_evidence={
-            2: [
-                ("Electronic---Deep House", 5.0),
-                ("Electronic---House", 4.0),
-                ("Electronic---Garage", 3.0),
-            ],
-            3: [
-                ("Electronic---Deep House", 5.0),
-                ("Electronic---Tech House", 4.0),
-            ],
-            4: [("Electronic---Techno", 5.0)],
-        },
+        names={2: "Deep House / House", 3: "Tech House / Trance", 4: "Dub / Dancehall"},
     )
-    cl.dedupe_cluster_names([fine, coarse])
-
-    # Repeated words inside a name collapse, not the name itself.
-    assert coarse.names[0] == "House / Deep"
-    assert coarse.names[1] == "Techno / Minimal"
-    # Children avoid words used by their parent and earlier siblings.
-    assert fine.names[2] == "Garage"
-    assert fine.names[3] == "Tech"
-    # Unavoidable repetition falls back to the raw candidate instead of empty.
-    assert fine.names[4] == "Techno"
-    assert all(name.strip() for name in {**coarse.names, **fine.names}.values())
+    tree = cl.build_cluster_tree([fine, coarse])
+    by_name = {n["name"]: n for n in tree}
+    # Ancestor labels are hidden in the displayed label, but the intrinsic
+    # name stays intact.
+    assert by_name["Deep House / Tech House"]["display_name"] == "Deep House / Tech House"
+    children = {
+        n["name"]: n["display_name"]
+        for n in by_name["Deep House / Tech House"]["children"]
+    }
+    assert children == {
+        "Deep House / House": "House",
+        "Tech House / Trance": "Trance",
+    }
+    # No distinct label left once the parent already said everything.
+    fine_root = by_name["Dub / Dancehall"]["children"][0]
+    assert fine_root["name"] == "Dub / Dancehall"
+    assert fine_root["display_name"] == "Dub / Dancehall"
 
 
 def test_cluster_result_level_picks_nearest_resolution() -> None:

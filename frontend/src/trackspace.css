@@ -2042,6 +2042,9 @@ kbd {
   text-overflow: ellipsis;
 }
 
+/* Contrastive half of a "Primary / Secondary" cluster label. */
+.cluster-name-secondary { opacity: 0.65; }
+
 /* Preview seekbar: the timeline is always rendered for a track. The fill tracks
    playback, the playhead sits at the leading edge, and the cached sections are
    markers along the same timeline; only the auditioned section's marker expands to

@@ -105,6 +105,9 @@ const PANEL_HTML = `
     </div>
   </div>
   <input id="cluster-resolution-range" type="range" />
+  <div id="selected-folders-overlay">
+    <label class="selected-overlay-granularity"><input type="range" /></label>
+  </div>
   <div id="analysis-coverage"></div>
   <div id="analysis-selection"></div>
   <div id="analysis-retrigger"></div>
@@ -585,7 +588,34 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(document.querySelectorAll("#cluster-list .cluster-item")).toHaveLength(2);
   });
 
-  it("renders only down to the active granularity, hovers all shown depths and selects on click", async () => {
+  it("renders the slash-separated cluster term in a secondary span", async () => {
+    const { coord } = makeHarness((url) =>
+      url.startsWith("/api/clusters")
+        ? {
+            available: true,
+            revision: "r",
+            resolution: 0.4,
+            resolutions: [0.4],
+            assignments: { "a.mp3": 1 },
+            names: { "1": "House / Deep House" },
+            sizes: { "1": 1 },
+          }
+        : {},
+    );
+    await coord.fetchClusters();
+    const label = document.querySelector<HTMLElement>(
+      "#cluster-list .cluster-item .folder-label",
+    )!;
+    expect(label.textContent).toBe("House / Deep House");
+    expect(label.querySelector(".cluster-name-primary")?.textContent).toBe(
+      "House",
+    );
+    expect(label.querySelector(".cluster-name-secondary")?.textContent).toBe(
+      " / Deep House",
+    );
+  });
+
+  it("renders only down to the active granularity, hovers all shown depths and selects at node depth on click", async () => {
     const tree = [
       {
         resolution: 0.4,
@@ -597,7 +627,8 @@ describe("AnalysisCoordinator cluster fetch", () => {
           {
             resolution: 1.5,
             cluster: 7,
-            name: "Micro",
+            name: "Broad / Micro",
+            display_name: "Micro",
             size: 2,
             overlap: 2,
             children: [],
@@ -644,6 +675,9 @@ describe("AnalysisCoordinator cluster fetch", () => {
     );
     expect(rows).toHaveLength(3);
     expect(rows[1].dataset.resolution).toBe("1.5");
+    // The row shows the compact relative label; the full label stays in title.
+    expect(rows[1].querySelector(".folder-label")?.textContent).toBe("Micro");
+    expect(rows[1].title).toContain("Broad / Micro");
 
     rows[1].dispatchEvent(new Event("mouseenter"));
     expect(canvas.hoverTarget).toEqual({
@@ -652,15 +686,15 @@ describe("AnalysisCoordinator cluster fetch", () => {
       resolution: 1.5,
     });
 
-    // Clicking the coarse root switches granularity; the tree then cuts off
-    // below the newly active 0.4 level.
+    // Clicking the coarse root selects its members at that depth while the
+    // active granularity (and rendered tree) stay at 1.5.
     rows[0].click();
     await flush();
-    expect(model.clusterResolution).toBe(0.4);
+    expect(model.clusterResolution).toBe(1.5);
     expect([...model.selected].sort()).toEqual(["a.mp3", "b.mp3", "c.mp3"]);
     expect(
       document.querySelectorAll("#cluster-list .cluster-item"),
-    ).toHaveLength(1);
+    ).toHaveLength(3);
   });
 
   it("skips intermediate tree levels whose splits barely distinguish clusters", async () => {
@@ -736,6 +770,171 @@ describe("AnalysisCoordinator cluster fetch", () => {
       "0.4",
       "3",
       "3",
+    ]);
+  });
+
+  it("lifts duplicate-name internal children when siblings are only leaves", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Root",
+        size: 8,
+        overlap: 8,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 5,
+            name: "Root",
+            size: 4,
+            overlap: 4,
+            children: [
+              {
+                resolution: 3.0,
+                cluster: 7,
+                name: "Leaf A",
+                size: 2,
+                overlap: 2,
+                children: [],
+              },
+              {
+                resolution: 3.0,
+                cluster: 8,
+                name: "Leaf B",
+                size: 2,
+                overlap: 2,
+                children: [],
+              },
+            ],
+          },
+          {
+            resolution: 1.5,
+            cluster: 6,
+            name: "Pass-through",
+            size: 3,
+            overlap: 3,
+            children: [
+              {
+                resolution: 3.0,
+                cluster: 9,
+                name: "Leaf C",
+                size: 3,
+                overlap: 3,
+                children: [],
+              },
+            ],
+          },
+          {
+            resolution: 1.5,
+            cluster: 10,
+            name: "Other",
+            size: 1,
+            overlap: 1,
+            children: [],
+          },
+        ],
+      },
+    ];
+    const { model, coord } = makeHarness(() => ({
+      available: true,
+      revision: "r",
+      resolution: 3.0,
+      resolutions: [0.4, 1.5, 3.0],
+      assignments: {
+        "a.mp3": 7,
+        "b.mp3": 7,
+        "c.mp3": 8,
+        "d.mp3": 8,
+        "e.mp3": 9,
+        "f.mp3": 9,
+        "g.mp3": 9,
+        "h.mp3": 10,
+      },
+      names: { "7": "Leaf A", "8": "Leaf B", "9": "Leaf C", "10": "Other" },
+      sizes: { "7": 2, "8": 2, "9": 3, "10": 1 },
+      paths: ["a.mp3", "b.mp3", "c.mp3", "d.mp3", "e.mp3", "f.mp3", "g.mp3", "h.mp3"],
+      levels: [
+        { resolution: 0.4, names: { "1": "Root" }, sizes: { "1": 8 } },
+        { resolution: 1.5, names: { "5": "Root", "6": "Pass-through", "10": "Other" }, sizes: { "5": 4, "6": 3, "10": 1 } },
+        { resolution: 3.0, names: { "7": "Leaf A", "8": "Leaf B", "9": "Leaf C" }, sizes: { "7": 2, "8": 2, "9": 3 } },
+      ],
+      level_labels: [
+        { resolution: 0.4, labels: [1, 1, 1, 1, 1, 1, 1, 1] },
+        { resolution: 1.5, labels: [5, 5, 5, 5, 6, 6, 6, 10] },
+        { resolution: 3.0, labels: [7, 7, 8, 8, 9, 9, 9, 10] },
+      ],
+      tree,
+    }));
+    model.clusterResolution = 3.0;
+    await coord.fetchClusters();
+
+    const labels = [...document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item .folder-label",
+    )].map((el) => el.textContent);
+    expect(labels).toEqual(["Root", "Leaf A", "Leaf B", "Leaf C", "Other"]);
+    const resolutions = [...document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item",
+    )].map((r) => r.dataset.resolution);
+    expect(resolutions).toEqual(["0.4", "3", "3", "3", "1.5"]);
+  });
+
+  it("keeps a duplicate-name child when it has a branching sibling", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Root",
+        size: 6,
+        overlap: 6,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 5,
+            name: "Root",
+            size: 3,
+            overlap: 3,
+            children: [
+              { resolution: 3.0, cluster: 7, name: "Leaf A", size: 2, overlap: 2, children: [] },
+              { resolution: 3.0, cluster: 8, name: "Leaf B", size: 1, overlap: 1, children: [] },
+            ],
+          },
+          {
+            resolution: 1.5,
+            cluster: 6,
+            name: "Other",
+            size: 3,
+            overlap: 3,
+            children: [
+              { resolution: 3.0, cluster: 9, name: "Other A", size: 2, overlap: 2, children: [] },
+              { resolution: 3.0, cluster: 10, name: "Other B", size: 1, overlap: 1, children: [] },
+            ],
+          },
+        ],
+      },
+    ];
+    const { model, coord } = makeHarness(() => ({
+      available: true,
+      revision: "r",
+      resolution: 3.0,
+      resolutions: [0.4, 1.5, 3.0],
+      assignments: {},
+      names: {},
+      sizes: {},
+      tree,
+    }));
+    model.clusterResolution = 3.0;
+    await coord.fetchClusters();
+    const labels = [...document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item .folder-label",
+    )].map((el) => el.textContent);
+    expect(labels).toEqual([
+      "Root",
+      "Root",
+      "Leaf A",
+      "Leaf B",
+      "Other",
+      "Other A",
+      "Other B",
     ]);
   });
 
@@ -1022,6 +1221,79 @@ describe("AnalysisCoordinator cluster fetch", () => {
     await coord.fetchClusters();
     expect(canvas.hoverTarget).toBeNull();
     expect(scheduleDraw).toHaveBeenCalled();
+  });
+
+  it("greys cluster rows whose tracks are all excluded", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Broad",
+        size: 3,
+        overlap: 3,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 7,
+            name: "Micro",
+            size: 2,
+            overlap: 2,
+            children: [],
+          },
+          {
+            resolution: 1.5,
+            cluster: 3,
+            name: "Other",
+            size: 1,
+            overlap: 1,
+            children: [],
+          },
+        ],
+      },
+    ];
+    const { model, coord } = makeHarness((url) =>
+      url.startsWith("/api/clusters")
+        ? {
+            available: true,
+            revision: "r",
+            resolution: 1.5,
+            resolutions: [0.4, 1.5],
+            assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 3 },
+            names: { "7": "Micro", "3": "Other" },
+            sizes: { "7": 2, "3": 1 },
+            paths: ["a.mp3", "b.mp3", "c.mp3"],
+            levels: [
+              { resolution: 0.4, names: { "1": "Broad" }, sizes: { "1": 3 } },
+              {
+                resolution: 1.5,
+                names: { "7": "Micro", "3": "Other" },
+                sizes: { "7": 2, "3": 1 },
+              },
+            ],
+            level_labels: [
+              { resolution: 0.4, labels: [1, 1, 1] },
+              { resolution: 1.5, labels: [7, 7, 3] },
+            ],
+            tree,
+          }
+        : {},
+    );
+    model.setAllTracks([makeTrack("a.mp3"), makeTrack("b.mp3"), makeTrack("c.mp3")]);
+    await coord.fetchClusters();
+    const row = (res: number, id: number) =>
+      document.querySelector<HTMLElement>(
+        `#cluster-list .cluster-item[data-resolution="${res}"][data-cluster="${id}"]`,
+      )!;
+
+    model.hidePaths(["a.mp3", "b.mp3"]);
+    coord.updateClusterHighlights();
+    expect(row(1.5, 7).classList.contains("folder-fully-excluded")).toBe(true);
+    expect(row(1.5, 3).classList.contains("folder-fully-excluded")).toBe(false);
+    expect(row(0.4, 1).classList.contains("folder-fully-excluded")).toBe(false);
+
+    model.clearExclusions();
+    coord.updateClusterHighlights();
+    expect(row(1.5, 7).classList.contains("folder-fully-excluded")).toBe(false);
   });
 
   it("highlights selected tracks' clusters at every tree level", async () => {
@@ -1520,6 +1792,94 @@ describe("AnalysisCoordinator panel bindings", () => {
     // The trailing fetch picks up the resolution the drag ended on.
     expect(calls).toHaveLength(2);
     expect(calls[1]).toContain("resolution=0.4");
+  });
+
+  it("keeps a newer granularity choice when an in-flight response lands", async () => {
+    const { model, coord } = makeHarness();
+    let resolveFetch!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFetch = () =>
+              resolve(
+                jsonResponse({
+                  available: true,
+                  revision: "r",
+                  resolution: 1.5,
+                  resolutions: [0.4, 1.5, 3.0],
+                  assignments: { "a.mp3": 1 },
+                  names: { "1": "Mid" },
+                  sizes: { "1": 1 },
+                  paths: ["a.mp3"],
+                  levels: [
+                    { resolution: 0.4, names: { "5": "Broad" }, sizes: { "5": 1 } },
+                    { resolution: 1.5, names: { "1": "Mid" }, sizes: { "1": 1 } },
+                    { resolution: 3.0, names: { "1": "Fine" }, sizes: { "1": 1 } },
+                  ],
+                  level_labels: [
+                    { resolution: 0.4, labels: [5] },
+                    { resolution: 1.5, labels: [1] },
+                    { resolution: 3.0, labels: [1] },
+                  ],
+                }),
+              );
+          }),
+      ),
+    );
+    model.clusterResolutions = [0.4, 1.5, 3.0];
+    model.clustersAvailable = true;
+    model.clusterResolution = 1.5;
+    model.clusterLevelAssignments.set(0.4, new Map([["a.mp3", 5]]));
+    model.clusterLevelNames.set(0.4, new Map([[5, "Broad"]]));
+    model.clusterLevelSizes.set(0.4, new Map([[5, 1]]));
+    coord.bindPanel();
+
+    const pending = coord.fetchClusters();
+    coord.setClusterResolutionByIndex(0);
+    expect(model.clusterResolution).toBe(0.4);
+
+    resolveFetch();
+    await pending;
+    await flush();
+
+    expect(model.clusterResolution).toBe(0.4);
+    expect(model.clusterAssignments.get("a.mp3")).toBe(5);
+    const $cr = document.getElementById(
+      "cluster-resolution-range",
+    ) as HTMLInputElement;
+    expect($cr.value).toBe("0");
+    const $overlay = document.querySelector<HTMLInputElement>(
+      "#selected-folders-overlay .selected-overlay-granularity input[type='range']",
+    )!;
+    expect($overlay.value).toBe("0");
+  });
+
+  it("syncs both granularity sliders after a response normalizes the resolution", async () => {
+    const { model, coord } = makeHarness(() => ({
+      available: true,
+      revision: "r",
+      resolution: 1.5,
+      resolutions: [0.4, 1.5, 3.0],
+      assignments: {},
+      names: {},
+      sizes: {},
+    }));
+    model.clusterResolution = 1.2;
+    coord.bindPanel();
+    await coord.fetchClusters();
+    expect(model.clusterResolution).toBe(1.5);
+    const $cr = document.getElementById(
+      "cluster-resolution-range",
+    ) as HTMLInputElement;
+    expect($cr.max).toBe("2");
+    expect($cr.value).toBe("1");
+    const $overlay = document.querySelector<HTMLInputElement>(
+      "#selected-folders-overlay .selected-overlay-granularity input[type='range']",
+    )!;
+    expect($overlay.max).toBe("2");
+    expect($overlay.value).toBe("1");
   });
 
   it("queues a cluster rebuild from the panel button", async () => {

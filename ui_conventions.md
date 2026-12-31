@@ -169,8 +169,11 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   **screen** px (halo and dot stay one unit at any perspective scale) and rings itself in its own
   colour mixed 50 % toward black (`_glowRingColor`). Selection keeps `DOT_R_SEL`, but its fill is
   the track's own colour lifted slightly in OKLCH lightness (`SELECTION_FILL_LIFT` /
-  `liftOklchLightness`) rather than a solid selection fill, ringed by a selection-colour stroke
-  (`SELECTION_RING_WIDTH`); it adds a separate outer target-glow ring (`HOVER_SELECTED_RING_GAP`)
+  `liftOklchLightness`) rather than a solid selection fill. The selection colour trace is one
+  iso-outline around the union of all selected dots (1 px, 80 % opacity; `SELECTION_RING_WIDTH` /
+  `SELECTION_OUTLINE_ALPHA`, expanded silhouette behind the fills) so overlapping selections never
+  draw internal strokes; each adds a separate
+  outer target-glow ring (`HOVER_SELECTED_RING_GAP`)
   when hovered (canvas dot, playlist row, search hit or Properties row) so the hover stays legible
   without mixing the two looks.
 - **Scopes are spheres** (`Scope.shape === "sphere"`, centre `cx,cy,cz`, radius `r`), the one
@@ -870,7 +873,7 @@ the right panel):
   by earlier siblings are stripped, falling back to the raw top style when that
   would otherwise leave an empty name. The API carries per-level assignments so
   hovering any tree node glows and selects its members at that depth; clicking a
-  node switches the active granularity to its level and selects its tracks. Like
+  node selects its members at that depth without changing the active granularity. Like
   the folder tree, rows whose clusters contain selected or canvas-hovered tracks
   glow, and selected branches auto-open and close again when deselected. Folder
   and cluster rows both use the shared count pill: the selected count alone

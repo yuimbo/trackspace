@@ -262,6 +262,8 @@ export interface EmbeddingDeps {
     settings: ProjectionSettings | null,
     error?: string,
   ): void;
+  /** Apply a preset-restored cluster granularity to the cluster panel/sliders. */
+  syncClusterResolution?(): void;
 }
 
 /** Smallest scope half-extent, in world units. */
@@ -2440,7 +2442,10 @@ export class EmbeddingCoordinator {
     // A preset carries the display options it was saved with; applying them here
     // keeps the select and the weights panel consistent with the canvas.
     const preset = m.lensPresets.find((p) => p.id === target);
-    if (preset) m.applyLensPreset(preset);
+    if (preset) {
+      m.applyLensPreset(preset);
+      this.deps.syncClusterResolution?.();
+    }
     const lens = m.lens();
     m.embeddingModelsLoading = false;
 

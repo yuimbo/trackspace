@@ -375,7 +375,10 @@ export type SidebarTab = (typeof SIDEBAR_TABS)[number];
 export interface ClusterTreeNode {
   resolution: number;
   cluster: number;
+  /** Full, unique label for this cluster at its resolution. */
   name: string;
+  /** Tree-local label with ancestor labels omitted; falls back to ``name``. */
+  display_name?: string;
   size: number;
   overlap: number;
   children: ClusterTreeNode[];
@@ -417,6 +420,8 @@ export interface RuleChip {
   icon?: "folder" | "tag";
   colors?: string[];
   title?: string;
+  /** Render a slash-separated cluster term in a weaker font weight. */
+  splitValue?: boolean;
 }
 
 /**
@@ -1425,6 +1430,12 @@ export class Model extends EventBus {
     return this._libraryVersion;
   }
 
+  /** Bumped whenever the visible track set changes (hides, view scope, reload). */
+  private _viewVersion = 0;
+  get viewVersion(): number {
+    return this._viewVersion;
+  }
+
   private _dirty(): void {
     this._libraryVersion++;
     this._invalidateView();
@@ -1433,6 +1444,7 @@ export class Model extends EventBus {
 
   /** Drop the view-derived caches (visible track list + visible folder prefixes). */
   private _invalidateView(): void {
+    this._viewVersion++;
     this._cache = null;
     this._visibleTreePrefixes = null;
   }
@@ -1812,6 +1824,7 @@ export class Model extends EventBus {
           icon: "tag",
           colors: [clusterColor(target.id, res)],
           title: name ? `Cluster ${target.id}` : undefined,
+          splitValue: true,
         };
       }
       case "key": {
@@ -1893,6 +1906,7 @@ export class Model extends EventBus {
           icon: "tag",
           colors: [clusterColor(id, this.clusterResolution)],
           title: name ? `Cluster ${id}` : undefined,
+          splitValue: true,
         };
       }
       case "tempo": {
