@@ -10,7 +10,6 @@ _PUBLIC = frozenset({
     "ALLMUSIC_SR",
     "EMBEDDING_VERSION",
     "_load_audio_segments",
-    "batch_ensure_embeddings",
     "compute_projection",
     "generate_embedding",
     "generate_text_embeddings",

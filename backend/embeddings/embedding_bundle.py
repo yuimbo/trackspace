@@ -108,16 +108,20 @@ class BundleError(ValueError):
 def current_source_versions(feature_cache=None) -> dict[str, int]:
     """Current cache version constants per source, plus supervised run id.
 
-    Imports are lazy so importing this module stays light (the encoder modules
-    pull torch/transformers). ``supervised`` needs *feature_cache* to resolve its
-    training-run id; without it ``0`` (no head) is reported.
+    Version constants come from the lightweight :mod:`.versions` module, so the
+    bundle CLI never imports torch/librosa just to read them. ``supervised`` needs
+    *feature_cache* to resolve its training-run id; without it ``0`` (no head) is
+    reported.
     """
-    from .allmusiccaps import EMBEDDING_VERSION
-    from .librosa_audio_features import FEATURES_VERSION
-    from .maest import MAEST_LAYER7_VERSION, MAEST_VERSION
-    from .mert import MERT_VERSION
-    from .rhythm_features import RHYTHM_VERSION
-    from .structure import STRUCTURE_VERSION
+    from .versions import (
+        EMBEDDING_VERSION,
+        FEATURES_VERSION,
+        MAEST_LAYER7_VERSION,
+        MAEST_VERSION,
+        MERT_VERSION,
+        RHYTHM_VERSION,
+        STRUCTURE_VERSION,
+    )
     from .supervised import cache_version
 
     versions = {

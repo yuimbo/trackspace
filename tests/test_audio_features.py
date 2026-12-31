@@ -166,6 +166,34 @@ def test_audio_features_ranges_harmonic():
     assert 0.0 <= danceability <= 1.0
 
 
+def test_tempo_calls_pass_the_feature_hop_length(monkeypatch):
+    import backend.embeddings.librosa_audio_features as laf
+
+    calls: list[int | None] = []
+
+    def fake_tempo(*args, **kwargs):
+        calls.append(kwargs.get("hop_length"))
+        return np.array([120.0])
+
+    monkeypatch.setattr(laf.librosa.feature, "tempo", fake_tempo)
+    monkeypatch.setattr(laf.madmom_tempo, "estimate_tempo_bpm", lambda *a, **k: None)
+
+    feat = laf.extract_audio_features(TEST_TRACK)
+    assert feat is not None
+    assert calls == [laf._FEATURE_HOP]
+
+    # The direct danceability fallback also aligns tempo with its hop.
+    calls.clear()
+    laf._compute_danceability(
+        np.zeros(1024, dtype=np.float32),
+        laf._FEATURE_SR,
+        onset_env=np.ones(32, dtype=np.float32),
+        tempo_bpm=None,
+        hop_length=laf._FEATURE_HOP,
+    )
+    assert calls == [laf._FEATURE_HOP]
+
+
 def test_audio_features_deterministic():
     from backend.embeddings.librosa_audio_features import extract_audio_features
 

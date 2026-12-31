@@ -71,7 +71,9 @@ serialise the features process pool).
 decode. libsndfile's full read can raise on valid MP3s whose metadata lies about frame
 count while a windowed read succeeds; `audio_decode.load_resilient_full_mono` tries the
 full read then falls back to fixed windows concatenated up to the metadata duration
-(used by `structure`).
+(used by `structure`). The features stage decodes one 30 s excerpt per track and feeds
+both the 14-D rhythm extractor and the 6-D features extractor (central 20 s crop),
+instead of decoding the same file twice (`features_worker.compute_track_features_with_modules`).
 
 ---
 
@@ -118,11 +120,11 @@ omits it. Each source set derives its own required sources and is part of
 | Source | Current version constant | Cache columns | Storage |
 |--------|-----------------|---------------|---------|
 | AllMusicCaps | `EMBEDDING_VERSION = 6` | `clap_embedding` + `clap_segments` + `clap_segment_pos`, `version` (legacy names) | float16 |
-| Audio features | `FEATURES_VERSION = 8` | `features`, `features_version` | float32 |
+| Audio features | `FEATURES_VERSION = 9` | `features`, `features_version` | float32 |
 | MAEST | `MAEST_VERSION = 2` | `maest_embedding` + `maest_logits` + `maest_excerpts` + `maest_excerpts_logits`, `maest_version` | float32 |
 | MAEST layer-7 | `MAEST_LAYER7_VERSION = 2` | `maest_layer7` + `maest_excerpts_layer7`, `maest_layer7_version` | float16 |
 | MERT layers | `MERT_VERSION = 7` | `mert_l1` … `mert_l24` + `mert_excerpts`, `mert_version` | float16 |
-| Rhythm | `RHYTHM_VERSION = 1` | `rhythm`, `rhythm_version` | float32 |
+| Rhythm | `RHYTHM_VERSION = 2` | `rhythm`, `rhythm_version` | float32 |
 | Supervised | training-run id | `supervised_embedding`, `supervised_version` | float32 |
 | Structure | `STRUCTURE_VERSION = 2` | `structure`, `structure_version` | float32 |
 
@@ -394,10 +396,9 @@ danceability]`
 track tempos (10 s adds non-octave gross errors) and `reconcile_tempo_octave()` only
 fixes exact half/double locks; tempo also feeds `_compute_danceability`, so adoption needs
 a `FEATURES_VERSION` bump plus features+rhythm backfill for a stage cheaper than
-MAEST/AllMusicCaps. **Caveat:** `librosa.feature.tempo()` is called without `hop_length`
-(onset envelope uses 1024, tempo assumes 512), distorting the librosa fallback and
-octave-reconcile reference; fixing it is tracked separately and does not change the
-verdict.
+MAEST/AllMusicCaps. `librosa.feature.tempo()` now receives the feature hop length
+(`1024`, matching the onset envelope) in `FEATURES_VERSION` 9, fixing the fallback and
+octave-reconcile reference.
 
 Key is encoded on the **circle of fifths as a unit circle** (`key_cos`/`key_sin` =
 cos/sin of `2π · fifths_pos / 12`), preserving harmonic topology and seamless wrap;

@@ -122,6 +122,40 @@ def cache_version(feature_cache) -> int:
         return 0
 
 
+def reconcile_run_id(
+    feature_cache, data_dir: str, current_versions: dict[str, int]
+) -> bool:
+    """Drop the cached run id when the installed head's encoders changed.
+
+    Cached ``supervised`` rows are keyed only by the run id, so leaving the id
+    in place after an encoder-version bump lets gather/cluster/layout read stale
+    rows even though new projections skip the stale head. Zeroing the id makes
+    the source absent to every reader without deleting old rows; a retrain or
+    matching import writes a fresh run id and rows.
+    """
+    meta = read_meta(data_dir)
+    if meta is None:
+        return False
+    mismatches = bundle_version_mismatches({"meta": meta}, current_versions)
+    if not mismatches:
+        return False
+    previous = cache_version(feature_cache)
+    if previous:
+        try:
+            feature_cache.set_meta(RUN_ID_META_KEY, 0)
+        except Exception:
+            log.exception("supervised: failed to invalidate stale run id")
+    detail = ", ".join(
+        f"{source} trained {v['trained']} now {v['current']}"
+        for source, v in sorted(mismatches.items())
+    )
+    log.warning(
+        "Supervised cache invalidated: head encoder versions changed (%s) — retrain the folder head",
+        detail,
+    )
+    return bool(previous)
+
+
 # ──────────────────────────────────────────────────────────────
 # Labels
 # ──────────────────────────────────────────────────────────────

@@ -8,6 +8,7 @@ cluster revisions, or cached coordinates from the previous head would be served.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -238,6 +239,27 @@ def test_cache_version_follows_run_id(tmp_path):
     assert sup.cache_version(fc) == 3
     fc.set_meta(sup.RUN_ID_META_KEY, "garbage")
     assert sup.cache_version(fc) == 0
+
+
+def test_reconcile_run_id_invalidates_stale_head(tmp_path):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    fc.set_meta(sup.RUN_ID_META_KEY, 3)
+    meta = {"source_versions": {"clap": 3, "features": 8, "maest": 2, "rhythm": 1}}
+    with open(sup.meta_path(str(tmp_path)), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh)
+
+    current = {"clap": 6, "features": 9, "maest": 2, "rhythm": 2}
+    assert sup.reconcile_run_id(fc, str(tmp_path), current) is True
+    assert sup.cache_version(fc) == 0
+    # Re-running is a no-op once the run id is cleared.
+    assert sup.reconcile_run_id(fc, str(tmp_path), current) is False
+    # Matching head versions keep the run id intact.
+    fc.set_meta(sup.RUN_ID_META_KEY, 4)
+    matching = {"source_versions": current}
+    with open(sup.meta_path(str(tmp_path)), "w", encoding="utf-8") as fh:
+        json.dump(matching, fh)
+    assert sup.reconcile_run_id(fc, str(tmp_path), current) is False
+    assert sup.cache_version(fc) == 4
 
 
 def test_source_versions_token_changes_on_retrain(tmp_path):
@@ -1006,11 +1028,18 @@ def test_fanout_journals_moves_and_undo_restores_them(tmp_path):
         str(loose / "t1.mp3"),
     }
 
+    unrelated = loose / "Unrelated"
+    unrelated.mkdir()
     undone = undo_fanout_supervised(fdeps)
     assert undone["ok"] is True and undone["restored"] == 2
+    assert undone["swept_dirs"] == 2
     assert (loose / "t0.mp3").exists() and (loose / "t1.mp3").exists()
     assert not (loose / "Folder0" / "t0.mp3").exists()
     assert not (loose / "Folder1" / "t1.mp3").exists()
+    # Empty fan-out subfolders the move created are swept, bounded to the root.
+    assert not (loose / "Folder0").exists()
+    assert not (loose / "Folder1").exists()
+    assert unrelated.is_dir()
     # A batch is only undoable once.
     assert fc.latest_move_batch() is None
     assert undo_fanout_supervised(fdeps)["ok"] is False
@@ -1093,6 +1122,8 @@ def test_fanout_recursive_lifts_nested_files_and_sweeps(tmp_path):
     assert undo_fanout_supervised(fdeps)["restored"] == 2
     assert (loose / "Old" / "Deep" / "t0.mp3").exists()
     assert (loose / "Old" / "Deep" / "t1.mp3").exists()
+    assert not (loose / "Folder0").exists()
+    assert not (loose / "Folder1").exists()
 
 
 def test_fanout_non_recursive_does_not_sweep_or_record_origins(tmp_path):

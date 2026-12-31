@@ -63,27 +63,29 @@ class JobWorker:
         *,
         batch_size: int = 1,
         idle_sleep: float = 1.0,
-        reclaim_interval: float = 60.0,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         gate: Callable[[], bool] | None = None,
+        gate_failure: Callable[[], str | None] | None = None,
     ) -> None:
         self._q = queue
         self._kind = kind
         self._handler = handler
         self._batch_size = max(1, int(batch_size))
         self._idle_sleep = float(idle_sleep)
-        self._reclaim_interval = float(reclaim_interval)
         self._on_event = on_event
         #: Optional readiness predicate — worker idles until it returns True
         #: (used to wait for ML models to finish loading).
         self._gate = gate
+        #: Optional terminal-failure probe paired with *gate*: returns an error
+        #: string when loading failed permanently, so gated jobs fail instead of
+        #: waiting forever.
+        self._gate_failure = gate_failure
 
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._active = 0
         self._lock = threading.Lock()
-        self._last_reclaim = 0.0
 
     @property
     def kind(self) -> str:
@@ -107,6 +109,16 @@ class JobWorker:
         self._stop.set()
         self._wake.set()
 
+    def join(self, timeout: float = 5.0) -> None:
+        """Wait for the worker thread to exit after :meth:`stop`."""
+        thread = self._thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=timeout)
+
     def wake(self) -> None:
         """Signal that new work was enqueued."""
         self._wake.set()
@@ -127,13 +139,35 @@ class JobWorker:
                 log.exception("JobWorker[%s]: unexpected loop error", self._kind)
                 time.sleep(self._idle_sleep)
 
-    def _tick(self) -> None:
-        now = time.time()
-        if now - self._last_reclaim > self._reclaim_interval:
-            self._last_reclaim = now
-            self._q.reclaim_expired()
+    def _fail_gated(self, error: str) -> None:
+        jobs = self._q.claim(self._kind, limit=self._batch_size)
+        if not jobs:
+            return
+        msg = f"model unavailable: {error}"
+        for job in jobs:
+            self._q.fail(job, msg, retry=False)
+            self._emit(
+                {
+                    "type": "progress",
+                    "path": job.path,
+                    "key": job.dedupe_key,
+                    "ok": False,
+                    "error": msg,
+                    "will_retry": False,
+                    "attempts": job.attempts,
+                }
+            )
+        stats = self._q.stats(self._kind)
+        self._emit({"type": "stats", **stats.as_dict()})
+        if stats.outstanding == 0:
+            self._emit({"type": "drained", **stats.as_dict()})
 
+    def _tick(self) -> None:
         if self._gate is not None and not self._gate():
+            err = self._gate_failure() if self._gate_failure is not None else None
+            if err:
+                self._fail_gated(err)
+                return
             self._wake.wait(timeout=self._idle_sleep)
             self._wake.clear()
             return
@@ -233,8 +267,17 @@ DEFAULT_HEARTBEAT_SECONDS = 30.0
 class WorkerPool:
     """Owns the worker threads for every job kind in the process."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        queue: JobQueue | None = None,
+        *,
+        reclaim_interval: float = 60.0,
+    ) -> None:
         self._workers: dict[str, JobWorker] = {}
+        self._queue = queue
+        self._reclaim_interval = float(reclaim_interval)
+        self._reclaim_stop = threading.Event()
+        self._reclaim_thread: threading.Thread | None = None
 
     def add(self, worker: JobWorker) -> JobWorker:
         self._workers[worker.kind] = worker
@@ -243,13 +286,42 @@ class WorkerPool:
     def get(self, kind: str) -> JobWorker | None:
         return self._workers.get(kind)
 
+    def _reclaim_loop(self) -> None:
+        # One shared reclaimer instead of every worker racing its own timer.
+        while not self._reclaim_stop.is_set():
+            if self._queue is not None:
+                try:
+                    self._queue.reclaim_expired()
+                except Exception:
+                    log.exception("WorkerPool: expired-lease reclaim failed")
+            if self._reclaim_stop.wait(self._reclaim_interval):
+                break
+
     def start_all(self) -> None:
         for w in self._workers.values():
             w.start()
+        if (
+            self._queue is not None
+            and (self._reclaim_thread is None or not self._reclaim_thread.is_alive())
+        ):
+            self._reclaim_stop.clear()
+            self._reclaim_thread = threading.Thread(
+                target=self._reclaim_loop,
+                daemon=True,
+                name="trackspace-reclaimer",
+            )
+            self._reclaim_thread.start()
 
     def stop_all(self) -> None:
         for w in self._workers.values():
             w.stop()
+        self._reclaim_stop.set()
+        reclaimer = self._reclaim_thread
+        if reclaimer is not None and reclaimer.is_alive():
+            reclaimer.join(timeout=5.0)
+        self._reclaim_thread = None
+        for w in self._workers.values():
+            w.join()
 
     def wake(self, kind: str | None = None) -> None:
         if kind is None:

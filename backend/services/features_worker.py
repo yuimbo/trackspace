@@ -20,6 +20,51 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
+def compute_track_features_with_modules(
+    abs_path: str,
+    *,
+    audio_mod: Any,
+    rhythm_mod: Any,
+) -> dict[str, Any]:
+    """Decode the 30 s excerpt once and feed both feature extractors.
+
+    The 6-D audio features need a 20 s window while rhythm uses 30 s; cropping
+    the central 20 s from the already-decoded rhythm excerpt avoids a second
+    decode per track. Callers fall back to the per-module batch helpers when
+    either module lacks the shared-decode hooks (e.g. test fakes).
+    """
+    out: dict[str, Any] = {
+        "features": None,
+        "rhythm": None,
+        "warnings": {},
+        "error": None,
+    }
+    try:
+        audio, sr, warn, meta_dur = rhythm_mod.load_rhythm_audio_excerpt_with_meta(
+            abs_path
+        )
+        if audio is None or sr is None or len(audio) == 0:
+            if warn:
+                out["warnings"][abs_path] = warn
+            return out
+        if warn:
+            out["warnings"][abs_path] = warn
+        feature_audio = audio
+        short_max = audio_mod._FEATURE_EXCERPT_SECONDS * 1.25
+        if meta_dur is not None and meta_dur > short_max:
+            max_len = int(round(audio_mod._FEATURE_EXCERPT_SECONDS * sr))
+            if audio.shape[0] > max_len:
+                start = (audio.shape[0] - max_len) // 2
+                feature_audio = audio[start : start + max_len]
+        out["features"] = audio_mod.extract_audio_features_from_audio(
+            feature_audio, int(sr)
+        )
+        out["rhythm"] = rhythm_mod.extract_rhythm_features_from_audio(audio, int(sr))
+    except Exception as e:  # noqa: BLE001 — reported per job, never raised
+        out["error"] = f"{type(e).__name__}: {e}"
+    return out
+
+
 def compute_track_features(
     abs_path: str,
     *,
@@ -40,6 +85,17 @@ def compute_track_features(
         "error": None,
     }
     try:
+        if want_features and want_rhythm:
+            from backend.embeddings import librosa_audio_features, rhythm_features
+
+            if hasattr(rhythm_features, "load_rhythm_audio_excerpt_with_meta") and hasattr(
+                librosa_audio_features, "extract_audio_features_from_audio"
+            ):
+                return compute_track_features_with_modules(
+                    abs_path,
+                    audio_mod=librosa_audio_features,
+                    rhythm_mod=rhythm_features,
+                )
         if want_features:
             from backend.embeddings import librosa_audio_features
 

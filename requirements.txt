@@ -2,8 +2,9 @@ flask>=3.0
 mutagen>=1.47
 python-dotenv>=1.0
 numpy>=1.24
-torch>=2.0
-torchaudio>=2.0
+# Upper bounds protect the cached embedding space from silent breaking upgrades.
+torch>=2.0,<3.0
+torchaudio>=2.0,<3.0
 transformers>=4.50,<5.0
 # Imported directly by ``backend/experiments/genre_space/extractors.py``
 # (huggingface_hub.constants.HF_HUB_CACHE); transformers depends on it.
@@ -38,7 +39,7 @@ threadpoolctl>=3.0
 watchdog>=4.0
 
 # Apple Silicon — Metal-accelerated t-SNE (optional; ``backend.embeddings``).
-mlx-vis>=0.7.0; sys_platform == "darwin" and platform_machine == "arm64"
+mlx-vis>=0.7.0,<1.0; sys_platform == "darwin" and platform_machine == "arm64"
 
 # Optional incremental t-SNE (``TRACKSPACE_OPENTSNE=1``): fit once per vector
 # config, then transform newly added tracks instead of refitting the library.

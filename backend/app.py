@@ -1059,6 +1059,7 @@ def build_app(
                 # and fail jobs. With --no-maest there is no loader, so the
                 # handler's lazy load_model() is allowed to run.
                 gate=lambda: (not maest_autoload) or maest_mod.is_model_ready(),
+                gate_failure=(lambda: maest_mod.load_error()) if maest_autoload else None,
             )
         )
         # MERT is an independent encoder with its own worker. It is only
@@ -1075,6 +1076,7 @@ def build_app(
                     batch_size=mert_batch,
                     on_event=_job_event_sink,
                     gate=mert_mod.is_model_ready,
+                    gate_failure=mert_mod.load_error,
                 )
             )
         clap_batch = _clap_batch_size()
@@ -1088,6 +1090,7 @@ def build_app(
                 # Idle until the model has finished loading rather than failing
                 # every claimed job during the first minute after startup.
                 gate=clap_mod.is_model_ready,
+                gate_failure=clap_mod.load_error,
             )
         )
         state.workers.add(
@@ -1328,6 +1331,17 @@ def main():
     if maest_mod.reconcile_checkpoint(state.feature_cache):
         for src in ("maest", "maest_logits", "maest_excerpts", "maest_layer7"):
             startup_purges[src] = startup_purges.get(src, 0) or 1
+    if supervised_mod.reconcile_run_id(
+        state.feature_cache,
+        state.data_dir,
+        {
+            "clap": EMBEDDING_VERSION,
+            "features": FEATURES_VERSION,
+            "maest": MAEST_VERSION,
+            "rhythm": RHYTHM_VERSION,
+        },
+    ):
+        print("Supervised head is stale for current encoders — cache invalidated; retrain needed")
 
     cli_root = os.path.abspath(args.root) if args.root else None
     state.music_root = cli_root or ""
@@ -1495,7 +1509,10 @@ def main():
         print("Audio feature pipeline warm.")
     threading.Thread(target=_bg_warm_audio_features, daemon=True).start()
 
-    app.run(host=args.host, port=args.port, debug=True, use_reloader=False)
+    try:
+        app.run(host=args.host, port=args.port, debug=True, use_reloader=False)
+    finally:
+        state.workers.stop_all()
 
 
 if __name__ == "__main__":

@@ -327,6 +327,17 @@ def make_features_handler(
         out: dict[str, Any] = {
             "features": None, "rhythm": None, "warnings": {}, "error": None,
         }
+        if (
+            want_features
+            and want_rhythm
+            and hasattr(deps.rhythm_mod, "load_rhythm_audio_excerpt_with_meta")
+            and hasattr(deps.audio_features_mod, "extract_audio_features_from_audio")
+        ):
+            return features_worker.compute_track_features_with_modules(
+                abs_path,
+                audio_mod=deps.audio_features_mod,
+                rhythm_mod=deps.rhythm_mod,
+            )
         try:
             if want_features:
                 warns: dict[str, str] = {}
@@ -1640,8 +1651,13 @@ def supervised_head_info(deps: AnalysisDeps) -> dict[str, Any]:
         return {"available": False}
     meta = head["meta"]
     payload = head["payload"]
+    mismatches = supervised_mod.bundle_version_mismatches(
+        head, _current_source_versions(deps)
+    )
     return {
         "available": True,
+        "stale": bool(mismatches),
+        "version_mismatches": mismatches,
         "run_id": meta.get("run_id"),
         "trained_at": meta.get("trained_at"),
         "imported_at": meta.get("imported_at"),
@@ -1710,6 +1726,19 @@ def _load_head_parts(
     """
     head = supervised_mod.load_head(deps.data_dir)
     if head is None:
+        return _HeadParts(None, {}, [], None, None)
+    mismatches = supervised_mod.bundle_version_mismatches(
+        head, _current_source_versions(deps)
+    )
+    if mismatches:
+        detail = ", ".join(
+            f"{source} trained {v['trained']} now {v['current']}"
+            for source, v in sorted(mismatches.items())
+        )
+        log.warning(
+            "Supervised head skipped: encoder versions changed (%s) — retrain the folder head",
+            detail,
+        )
         return _HeadParts(None, {}, [], None, None)
     meta = head["meta"]
     class_names = list(meta.get("class_names", []))
@@ -2048,6 +2077,7 @@ def undo_fanout_supervised(deps: AnalysisDeps) -> dict[str, Any]:
             restored += 1
         except OSError as e:
             errors.append(f"{target}: {e}")
+    swept = _sweep_undo_target_dirs(batch["moves"])
     deps.feature_cache.mark_batch_undone(batch["batch_id"])
     return {
         "ok": True,
@@ -2055,8 +2085,46 @@ def undo_fanout_supervised(deps: AnalysisDeps) -> dict[str, Any]:
         "total": len(batch["moves"]),
         "restored": restored,
         "skipped": skipped,
+        "swept_dirs": swept,
         "errors": errors,
     }
+
+
+def _sweep_undo_target_dirs(moves: list[dict[str, Any]]) -> int:
+    """Remove empty folders created by a fan-out, bounded to its root.
+
+    The fan-out root is the deepest directory containing every move's source and
+    target; cleanup never climbs to or above it, so an unrelated tree sharing an
+    ancestor can never be touched.
+    """
+    if not moves:
+        return 0
+    dirs: set[str] = set()
+    for move in moves:
+        dirs.add(os.path.dirname(move["source"]))
+        dirs.add(os.path.dirname(move["target"]))
+    try:
+        root = os.path.commonpath(list(dirs))
+    except ValueError:
+        return 0
+    # Candidate target parents (and their ancestors below the root), deepest first.
+    candidates: set[str] = set()
+    for move in moves:
+        cur = os.path.dirname(move["target"])
+        while cur and os.path.abspath(cur) != os.path.abspath(root):
+            candidates.add(cur)
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+    swept = 0
+    for d in sorted(candidates, key=lambda p: p.count(os.sep), reverse=True):
+        try:
+            os.rmdir(d)
+            swept += 1
+        except OSError:
+            pass
+    return swept
 
 
 # ──────────────────────────────────────────────────────────────

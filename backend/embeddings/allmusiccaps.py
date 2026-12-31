@@ -22,6 +22,7 @@ from collections.abc import Callable
 import numpy as np
 
 from .audio_decode import load_resilient_audio_segments_with_positions
+from .versions import EMBEDDING_VERSION
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ CACHE_SOURCE = "clap"
 
 #: Bump whenever the model checkpoint, segment strategy, pooling or storage
 #: changes. v6: first AllMusicCaps production source (CLAP was v5).
-EMBEDDING_VERSION = 6
+
 
 _model = None
 _device = "cpu"
@@ -279,33 +280,4 @@ def generate_embedding(
     return results.get(path)
 
 
-def batch_ensure_embeddings(
-    track_infos: list[dict],
-    music_root: str,
-    feature_cache,
-    version: int = EMBEDDING_VERSION,
-) -> dict[str, bool]:
-    """AllMusicCaps-only cache fill helper (HTTP batch path uses build_generation_work)."""
-    import os
 
-    result: dict[str, bool] = {}
-    to_generate: list[tuple[str, str]] = []
-    fps = [t["fingerprint"] for t in track_infos if t.get("fingerprint")]
-    existing = feature_cache.get_all(CACHE_SOURCE, fps, version=version)
-    for t in track_infos:
-        fp = t.get("fingerprint")
-        if not fp:
-            result[t["path"]] = False
-            continue
-        if fp in existing:
-            result[t["path"]] = True
-            continue
-        to_generate.append((os.path.join(music_root, t["path"]), fp))
-        result[t["path"]] = False
-    for abs_path, fp in to_generate:
-        emb = generate_embedding(abs_path)
-        if emb is not None:
-            feature_cache.put(CACHE_SOURCE, fp, emb, version=version)
-            rel = os.path.relpath(abs_path, music_root)
-            result[rel] = True
-    return result

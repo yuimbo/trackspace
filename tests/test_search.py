@@ -223,39 +223,6 @@ def test_search_limit_is_applied():
     assert body["results"][0]["path"] == "a.mp3"
 
 
-# ─── field ────────────────────────────────────────────────
-
-
-def test_search_omits_field_without_the_flag():
-    c = _client()
-    body = c.get("/api/search?q=x").get_json()
-    assert "field" not in body
-
-
-def test_search_field_returns_a_landmark_sample():
-    """Fewer tracks than landmarks: the whole library is the sample."""
-    c = _client()
-    body = c.get("/api/search?q=x&field=1").get_json()
-    assert [p["path"] for p in body["field"]] == ["a.mp3", "b.mp3", "c.mp3"]
-    scores = {p["path"]: p["score"] for p in body["field"]}
-    assert abs(scores["a.mp3"] - 1.0) < 1e-6
-
-
-def test_search_field_uses_best_segment_score():
-    segments = {"fp-a": np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float32)}
-    positions = {"fp-a": np.array([0.2, 0.8], dtype=np.float32)}
-    c = _client(segments=segments, positions=positions)
-    body = c.get("/api/search?q=x&field=1").get_json()
-    scores = {p["path"]: p["score"] for p in body["field"]}
-    assert scores["a.mp3"] == 1.0
-
-
-def test_search_field_is_empty_without_cached_embeddings():
-    c = _client(rows={})
-    body = c.get("/api/search?q=x&field=1").get_json()
-    assert body["field"] == []
-
-
 def test_search_missing_query_is_400():
     c = _client()
     r = c.get("/api/search")
@@ -505,49 +472,6 @@ def test_search_uses_cached_infos_and_signature():
     assert calls["cached"][-1] == ("", True, "sig-1")
 
 
-def test_search_field_is_cached_with_warm_index():
-    rows = {f"fieldfp-{i}": np.array([1.0, float(i)], dtype=np.float32) for i in range(3)}
-    infos = [
-        {"path": f"f{i}.mp3", "fingerprint": f"fieldfp-{i}"} for i in range(3)
-    ]
-    cache = _FakeCache(rows)
-    bp = create_api_search_blueprint(
-        clap_mod=_FakeClap(),
-        feature_cache=cache,
-        embedding_version=2,
-        build_track_infos_fn=lambda folder, recursive: list(infos),
-    )
-    c = _app(bp).test_client()
-    body1 = c.get("/api/search?q=x&field=1").get_json()
-    n_calls = len(cache.calls)
-    body2 = c.get("/api/search?q=x&field=1").get_json()
-    assert len(cache.calls) == n_calls
-    assert body1["field"] == body2["field"]
-    assert [p["path"] for p in body1["field"]] == ["f0.mp3", "f1.mp3", "f2.mp3"]
-
-
-def test_search_field_landmarks_over_limit():
-    n = 130
-    rows = {
-        f"lmfp-{i}": np.array(
-            [np.cos(i * 0.3), np.sin(i * 0.3), float(i % 7)], dtype=np.float32
-        )
-        for i in range(n)
-    }
-    infos = [{"path": f"lm{i}.mp3", "fingerprint": f"lmfp-{i}"} for i in range(n)]
-    bp = create_api_search_blueprint(
-        clap_mod=_FakeClap(vec=np.array([[1.0, 0.0, 0.0]], dtype=np.float32)),
-        feature_cache=_FakeCache(rows),
-        embedding_version=2,
-        build_track_infos_fn=lambda folder, recursive: list(infos),
-    )
-    body = _app(bp).test_client().get("/api/search?q=x&field=1").get_json()
-    paths = [p["path"] for p in body["field"]]
-    assert len(paths) == 128
-    assert all(p.startswith("lm") for p in paths)
-    assert all(isinstance(p["score"], float) for p in body["field"])
-
-
 def test_search_empty_library_and_single_track():
     bp = create_api_search_blueprint(
         clap_mod=_FakeClap(),
@@ -556,11 +480,10 @@ def test_search_empty_library_and_single_track():
         build_track_infos_fn=lambda folder, recursive: [],
     )
     c = _app(bp).test_client()
-    body = c.get("/api/search?q=x&field=1").get_json()
+    body = c.get("/api/search?q=x").get_json()
     assert body["results"] == []
     assert body["searched"] == 0
     assert body["total_tracks"] == 0
-    assert body["field"] == []
 
     single = [{"path": "a.mp3", "fingerprint": "fp-a"}]
     bp2 = create_api_search_blueprint(

@@ -187,6 +187,54 @@ def test_compute_track_features_reports_error_without_raising():
     assert out["rhythm"] is None
 
 
+def test_compute_track_features_with_modules_decodes_once():
+    sr = 100
+    thirty_s = np.arange(30 * sr, dtype=np.float32)
+    seen: dict[str, int] = {}
+
+    class AudioMod:
+        _FEATURE_EXCERPT_SECONDS = 20.0
+
+        def extract_audio_features_from_audio(self, audio, sr_out):
+            seen["features_len"] = len(audio)
+            assert sr_out == sr
+            return np.ones(6, np.float32)
+
+    class RhythmMod:
+        def load_rhythm_audio_excerpt_with_meta(self, _path):
+            seen["loads"] = seen.get("loads", 0) + 1
+            return thirty_s, sr, None, 90.0
+
+        def extract_rhythm_features_from_audio(self, audio, sr_out):
+            seen["rhythm_len"] = len(audio)
+            assert sr_out == sr
+            return np.ones(14, np.float32)
+
+    out = features_worker.compute_track_features_with_modules(
+        "/m/a.mp3", audio_mod=AudioMod(), rhythm_mod=RhythmMod()
+    )
+    assert out["error"] is None
+    assert seen == {"loads": 1, "features_len": 20 * sr, "rhythm_len": 30 * sr}
+    assert out["features"].shape == (6,)
+    assert out["rhythm"].shape == (14,)
+
+
+def test_shared_decode_matches_separate_extractors_on_short_fixture():
+    from tests.test_audio_features import TEST_TRACK
+    from backend.embeddings import librosa_audio_features, rhythm_features
+
+    shared = features_worker.compute_track_features(
+        TEST_TRACK, want_features=True, want_rhythm=True
+    )
+    assert shared["error"] is None
+    np.testing.assert_array_equal(
+        shared["features"], librosa_audio_features.extract_audio_features(TEST_TRACK)
+    )
+    np.testing.assert_array_equal(
+        shared["rhythm"], rhythm_features.extract_rhythm_features(TEST_TRACK)
+    )
+
+
 def test_compute_track_features_skips_disabled_blocks():
     out = features_worker.compute_track_features(
         "/nonexistent/track.mp3", want_features=False, want_rhythm=False

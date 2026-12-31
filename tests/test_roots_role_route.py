@@ -32,7 +32,12 @@ def _app(bp) -> Flask:
     return app
 
 
-def _client(*, roots: dict[str, str], root_roles: dict[str, str]):
+def _client(
+    *,
+    roots: dict[str, str],
+    root_roles: dict[str, str],
+    on_library_changed=None,
+):
     roles = dict(root_roles)
 
     def _folder_tree(root_abs: str, root_id: str, rel_prefix: str = "") -> dict:
@@ -58,6 +63,7 @@ def _client(*, roots: dict[str, str], root_roles: dict[str, str]):
         track_cache=None,
         dir_color_fn=lambda p: "#000",
         dir_anchors_fn=dict,
+        on_library_changed=on_library_changed,
     )
     return _app(bp).test_client(), roles
 
@@ -106,6 +112,21 @@ def test_roots_role_sets_external():
     assert res.status_code == 200
     assert res.get_json() == {"ok": True, "root_id": "lib", "role": ROLE_EXTERNAL}
     assert roles["lib"] == ROLE_EXTERNAL
+
+
+def test_roots_role_notifies_library_changed():
+    changed: list[bool] = []
+    client, roles = _client(
+        roots={"lib": "/music/lib"},
+        root_roles={},
+        on_library_changed=lambda: changed.append(True),
+    )
+    res = client.post(
+        "/api/roots/role", json={"root_id": "lib", "role": ROLE_EXTERNAL}
+    )
+    assert res.get_json()["ok"] is True
+    assert roles["lib"] == ROLE_EXTERNAL
+    assert changed == [True]
 
 
 def test_partial_renders_external_section():

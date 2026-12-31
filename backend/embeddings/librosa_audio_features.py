@@ -16,10 +16,11 @@ from .audio_decode import (
 from . import madmom_tempo
 from backend.decode_stderr import librosa_get_duration
 from backend.tuning import BPM_HI, BPM_LO
+from .versions import FEATURES_VERSION
 
 log = logging.getLogger(__name__)
 
-FEATURES_VERSION = 8
+
 AUDIO_FEATURE_DIM = 6
 
 _KEY_TO_FIFTHS: dict[str, int] = {
@@ -132,7 +133,9 @@ def _compute_danceability(
     ac = ac / (ac[0] + 1e-9)
 
     if tempo_bpm is None:
-        tempo_bpm = librosa.feature.tempo(onset_envelope=onset_env, sr=sr)
+        tempo_bpm = librosa.feature.tempo(
+            onset_envelope=onset_env, sr=sr, hop_length=hop_length
+        )
         if hasattr(tempo_bpm, "__len__"):
             tempo_bpm = float(tempo_bpm[0])
 
@@ -150,6 +153,52 @@ def _compute_danceability(
     return float(np.clip(peak, 0.0, 1.0))
 
 
+def _compute_feature_vector(audio: np.ndarray, sr: int) -> np.ndarray:
+    """The 6-D feature vector for already-decoded *audio* (may raise)."""
+    onset_env = librosa.onset.onset_strength(y=audio, sr=sr, hop_length=_FEATURE_HOP)
+    tempo = librosa.feature.tempo(
+        onset_envelope=onset_env, sr=sr, hop_length=_FEATURE_HOP
+    )
+    if hasattr(tempo, "__len__"):
+        tempo = float(tempo[0])
+    madmom_bpm = madmom_tempo.estimate_tempo_bpm(audio, sr)
+    if madmom_bpm is not None:
+        # Guard the single-network tracker's half/double lock against the
+        # librosa estimate already computed above.
+        tempo = madmom_tempo.reconcile_tempo_octave(madmom_bpm, float(tempo))
+    tempo_norm = float(np.clip((tempo - BPM_LO) / (BPM_HI - BPM_LO), 0.0, 1.0))
+
+    key_str, scale_str = detect_key(audio, sr)
+    fifths_pos = _KEY_TO_FIFTHS.get(key_str, 0)
+    angle = 2.0 * math.pi * fifths_pos / 12.0
+    key_cos = math.cos(angle)
+    key_sin = math.sin(angle)
+    mode = 1.0 if scale_str == "major" else 0.0
+
+    rms = librosa.feature.rms(y=audio)
+    mean_rms = float(rms.mean())
+    energy_norm = float(np.clip(np.log1p(mean_rms * 100) / 5.0, 0.0, 1.0))
+
+    danceability = _compute_danceability(
+        audio, sr, onset_env=onset_env, tempo_bpm=tempo, hop_length=_FEATURE_HOP,
+    )
+    return np.array(
+        [tempo_norm, key_cos, key_sin, mode, energy_norm, danceability],
+        dtype=np.float32,
+    )
+
+
+def extract_audio_features_from_audio(
+    audio: np.ndarray, sr: int
+) -> np.ndarray | None:
+    """Compute features from a preloaded excerpt (shared-decode fast path)."""
+    try:
+        return _compute_feature_vector(audio, int(sr))
+    except Exception as e:
+        log.warning("Audio feature extraction failed: %s", e)
+        return None
+
+
 def extract_audio_features_and_warning(
     path: str,
 ) -> tuple[np.ndarray | None, str | None]:
@@ -157,40 +206,7 @@ def extract_audio_features_and_warning(
         audio, sr, warn = _load_feature_audio_excerpt(path)
         if audio is None or sr is None or len(audio) == 0:
             return None, warn
-
-        onset_env = librosa.onset.onset_strength(y=audio, sr=sr, hop_length=_FEATURE_HOP)
-        tempo = librosa.feature.tempo(onset_envelope=onset_env, sr=sr)
-        if hasattr(tempo, "__len__"):
-            tempo = float(tempo[0])
-        madmom_bpm = madmom_tempo.estimate_tempo_bpm(audio, sr)
-        if madmom_bpm is not None:
-            # Guard the single-network tracker's half/double lock against the
-            # librosa estimate already computed above.
-            tempo = madmom_tempo.reconcile_tempo_octave(madmom_bpm, float(tempo))
-        tempo_norm = float(np.clip((tempo - BPM_LO) / (BPM_HI - BPM_LO), 0.0, 1.0))
-
-        key_str, scale_str = detect_key(audio, sr)
-        fifths_pos = _KEY_TO_FIFTHS.get(key_str, 0)
-        angle = 2.0 * math.pi * fifths_pos / 12.0
-        key_cos = math.cos(angle)
-        key_sin = math.sin(angle)
-        mode = 1.0 if scale_str == "major" else 0.0
-
-        rms = librosa.feature.rms(y=audio)
-        mean_rms = float(rms.mean())
-        energy_norm = float(np.clip(np.log1p(mean_rms * 100) / 5.0, 0.0, 1.0))
-
-        danceability = _compute_danceability(
-            audio, sr, onset_env=onset_env, tempo_bpm=tempo, hop_length=_FEATURE_HOP,
-        )
-
-        return (
-            np.array(
-                [tempo_norm, key_cos, key_sin, mode, energy_norm, danceability],
-                dtype=np.float32,
-            ),
-            warn,
-        )
+        return _compute_feature_vector(audio, int(sr)), warn
     except Exception as e:
         log.warning("Audio feature extraction failed for %s: %s", path, e)
         return None, None

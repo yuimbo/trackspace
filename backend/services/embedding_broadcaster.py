@@ -24,12 +24,18 @@ class EmbeddingBroadcaster:
                 self._subscribers.remove(q)
 
     def publish(self, event: dict[str, Any]) -> None:
+        # Slow subscribers drop their oldest queued event rather than being
+        # silently unsubscribed while their HTTP stream stays open on keepalives.
         with self._lock:
-            dead: list[queue.Queue[dict[str, Any]]] = []
             for q in self._subscribers:
                 try:
                     q.put_nowait(event)
                 except queue.Full:
-                    dead.append(q)
-            for q in dead:
-                self._subscribers.remove(q)
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        q.put_nowait(event)
+                    except queue.Full:
+                        pass

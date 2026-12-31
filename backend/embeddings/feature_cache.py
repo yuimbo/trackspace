@@ -222,6 +222,10 @@ _SOURCES["mert_excerpts"] = _SourceSpec(
 #: it with an empty blob.
 _CLAP_PAD = b""
 
+#: The fan-out move journal only backs the latest undo; keep a short tail.
+_FANOUT_JOURNAL_KEEP_BATCHES = 20
+_FANOUT_JOURNAL_MAX_AGE_DAYS = 28
+
 
 def _encode_blob(spec: _SourceSpec, arr: np.ndarray) -> bytes:
     """Serialise a float32 *arr* in *spec*'s on-disk storage dtype."""
@@ -326,6 +330,18 @@ class FeatureCache:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS fanout_journal_batch "
                 "ON fanout_journal (batch_id, undone)"
+            )
+            # The journal only backs the most recent undo; prune old batches on
+            # startup so it does not grow forever.
+            conn.execute(
+                "DELETE FROM fanout_journal WHERE created_at < ?",
+                (time.time() - _FANOUT_JOURNAL_MAX_AGE_DAYS * 86400,),
+            )
+            conn.execute(
+                "DELETE FROM fanout_journal WHERE batch_id NOT IN ("
+                "SELECT DISTINCT batch_id FROM fanout_journal "
+                "ORDER BY batch_id DESC LIMIT ?)",
+                (_FANOUT_JOURNAL_KEEP_BATCHES,),
             )
             conn.execute(
                 """

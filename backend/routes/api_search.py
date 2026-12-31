@@ -7,12 +7,6 @@ best-matching segment, and the hit carries that segment's centre as a ``section`
 fraction so the preview can audition the relevant part of the track. Tracks analysed
 before per-segment vectors existed fall back to the pooled mean (no section).
 
-``field=1`` additionally returns a ~128-point **landmark** sample of the library
-(``field: [{path, score}]``): the representative tracks the layout's own landmark
-selection already picks (`landmark_projection._select_landmarks` over the CLAP
-matrix). The client has every track's 2-D map position, so it can splat these
-landmarks into the "where does my query match" field without any encoder re-runs.
-
 This is **read-only over `FeatureCache`**: nothing re-runs an encoder over the
 library. The text forward pass runs on the request thread, guarded by
 `clap.inference_lock` inside `generate_text_embeddings` — the exact path semantic
@@ -23,8 +17,6 @@ risk.
 from __future__ import annotations
 
 import logging
-import threading
-from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -33,21 +25,13 @@ from flask import Blueprint, jsonify, request
 
 from backend.embeddings.linalg_utils import l2_normalize
 from backend.services.request_validation import opt_int, require_str
-from backend.services.search_index import (
-    SearchIndex,
-    landmark_token,
-    track_set_token,
-)
+from backend.services.search_index import SearchIndex, track_set_token
 
 log = logging.getLogger(__name__)
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 MAX_QUERY_LEN = 200
-
-#: Landmark sample size for the search field. 128 matches the layout's own
-#: landmark count (`landmark_projection.DEFAULT_LANDMARKS`).
-FIELD_LANDMARKS = 128
 
 
 def _score_entries(
@@ -109,65 +93,6 @@ def rank_by_similarity(
         {"path": path, "score": score, "section": section}
         for score, _idx, path, section in scored[:limit]
     ]
-
-
-#: Bounded LRU of landmark path lists, keyed by the CLAP cache content. Landmark
-#: k-means is ~0.3 s at 10k tracks, so it must not run on every keystroke; the
-#: selection depends only on the CLAP matrix, so it is stable across queries.
-_FIELD_CACHE_MAX = 8
-_field_cache: OrderedDict[str, list[str]] = OrderedDict()
-_field_cache_lock = threading.Lock()
-
-
-def _landmark_paths(
-    infos: Sequence[dict[str, Any]],
-    version: int,
-    load_emb_map: Callable[[], dict[str, np.ndarray]],
-) -> list[str]:
-    """Representative landmark paths for the search field, or every path.
-
-    Reuses the layout's own landmark selection (`_select_landmarks`) over the
-    L2-normalised pooled CLAP matrix, so the field's sample points are the same
-    k-means representatives the weight chart uses. Cached by the CLAP content
-    token, because the selection is a property of the matrix, not of the query.
-    *load_emb_map* is only called on a token miss, so a warm field query does
-    not re-read the pooled CLAP rows.
-    """
-    token = landmark_token(infos, version)
-    if token is None:
-        return []
-    with _field_cache_lock:
-        hit = _field_cache.get(token)
-        if hit is not None:
-            _field_cache.move_to_end(token)
-            return hit
-
-    emb_map = load_emb_map()
-    ordered = [t for t in infos if t.get("fingerprint") in emb_map]
-    if not ordered:
-        return []
-    if len(ordered) <= FIELD_LANDMARKS:
-        paths = [t["path"] for t in ordered]
-    else:
-        mat = np.stack(
-            [
-                np.asarray(emb_map[t["fingerprint"]], dtype=np.float32).reshape(-1)
-                for t in ordered
-            ]
-        )
-        mat = l2_normalize(mat)
-        # Lazy import: the layout's landmark selection owns the k-means heuristic.
-        from backend.embeddings.landmark_projection import _select_landmarks
-
-        idx = _select_landmarks(mat, FIELD_LANDMARKS, 42)
-        paths = [ordered[int(i)]["path"] for i in idx]
-
-    with _field_cache_lock:
-        _field_cache[token] = paths
-        _field_cache.move_to_end(token)
-        while len(_field_cache) > _FIELD_CACHE_MAX:
-            _field_cache.popitem(last=False)
-    return paths
 
 
 def create_api_search_blueprint(
@@ -241,9 +166,6 @@ def create_api_search_blueprint(
         query = require_str(request.args, "q", max_len=MAX_QUERY_LEN).strip()
         limit = opt_int(request.args, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
         assert limit is not None  # a default was supplied
-        # Query args are strings: match the `include_external` convention.
-        want_field = request.args.get("field", "") == "1"
-
         # Never load the model from a request: ``--no-clap`` must stay a no-op.
         if not clap_mod.is_model_ready():
             error = clap_mod.load_error() or "AllMusicCaps model is still loading — try again shortly"
@@ -274,31 +196,12 @@ def create_api_search_blueprint(
                     "section": float(sec) if np.isfinite(sec) else None,
                 }
             )
-        body: dict[str, Any] = {
+        return jsonify({
             "ok": True,
             "query": query,
             "results": results,
             "searched": data.n_tracks,
             "total_tracks": len(infos),
-        }
-        if want_field:
-            by_path = {
-                data.paths[i]: float(scores[i]) for i in range(data.n_tracks)
-            }
-
-            def _load_emb_map() -> dict[str, np.ndarray]:
-                fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
-                return feature_cache.get_all(
-                    "clap", fps, version=embedding_version
-                )
-
-            body["field"] = [
-                {"path": path, "score": by_path[path]}
-                for path in _landmark_paths(
-                    infos, embedding_version, _load_emb_map
-                )
-                if path in by_path
-            ]
-        return jsonify(body)
+        })
 
     return bp

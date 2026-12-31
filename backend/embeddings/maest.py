@@ -36,6 +36,7 @@ import numpy as np
 
 from .audio_decode import load_resilient_audio_segments
 from .allmusiccaps import inference_lock
+from .versions import MAEST_LAYER7_VERSION, MAEST_VERSION
 
 log = logging.getLogger(__name__)
 
@@ -57,13 +58,13 @@ MAEST_LAYER7_DIM = 3 * MAEST_EMBED_DIM
 
 #: Bump when excerpt strategy, pooling, or the checkpoint changes.
 #: v2: persist per-excerpt embeddings, style logits and layer-7 vectors.
-MAEST_VERSION = 2
+
 #: Algorithm version for the ``maest_layer7`` cache column. Coupled to MAEST via
 #: the checkpoint fingerprint (see :func:`reconcile_checkpoint`): a changed
 #: checkpoint invalidates layer-7 and maest together, never one alone.
 #: v2: stored as float16 (decoded back to float32 on read) to halve the ~137 MB
 #: column. Parity: cosine ≥ 0.9999997, max abs error ≤ 0.016 on the real cache.
-MAEST_LAYER7_VERSION = 2
+
 
 #: The MAEST family of cache sources, purged together on a checkpoint change.
 _MAEST_FAMILY_SOURCES = ("maest", "maest_logits", "maest_excerpts", "maest_layer7")

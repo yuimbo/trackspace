@@ -159,6 +159,7 @@ def create_api_folders_blueprint(
             return jsonify({"ok": False, "error": "Unknown root"})
         set_root_role(root_id, role)
         save_roots_state()
+        _notify_library_changed()
         return jsonify({"ok": True, "root_id": root_id, "role": role})
 
     @bp.route("/api/folders/reveal", methods=["POST"])

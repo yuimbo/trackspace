@@ -419,6 +419,33 @@ def test_worker_gate_defers_claiming() -> None:
         assert queue.stats("maest").done == 1
 
 
+def test_terminal_model_failure_fails_gated_jobs() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        queue = JobQueue(os.path.join(d, "jobs.db"))
+        queue.enqueue_many("maest", [("a", {"path": "/m/a.mp3"})])
+        calls: list[int] = []
+
+        def handler(jobs):
+            calls.append(len(jobs))
+            return {j.id: JobResult.success() for j in jobs}
+
+        worker = JobWorker(
+            queue,
+            "maest",
+            handler,
+            idle_sleep=0.01,
+            gate=lambda: False,
+            gate_failure=lambda: "weights missing",
+        )
+        worker._tick()
+
+        assert calls == []
+        stats = queue.stats("maest")
+        assert stats.failed == 1
+        assert stats.outstanding == 0
+        assert "model unavailable: weights missing" in queue.failures("maest")[0]["error"]
+
+
 def test_handler_exception_fails_whole_batch_without_losing_jobs() -> None:
     with tempfile.TemporaryDirectory() as d:
         queue = JobQueue(os.path.join(d, "jobs.db"), max_attempts=1)
@@ -435,6 +462,47 @@ def test_handler_exception_fails_whole_batch_without_losing_jobs() -> None:
         assert stats.failed == 2
         assert stats.total == 2
         assert queue.failures("maest")[0]["error"].startswith("RuntimeError")
+
+
+def test_worker_pool_reclaims_centrally_and_stops_workers(tmp_path) -> None:
+    import threading
+    import time as _time
+
+    from backend.jobs import WorkerPool
+
+    called = threading.Event()
+
+    class FakeQueue:
+        def reclaim_expired(self) -> int:
+            called.set()
+            return 0
+
+    pool = WorkerPool(FakeQueue(), reclaim_interval=0.01)
+    queue = JobQueue(os.path.join(str(tmp_path), "jobs.db"))
+
+    def handler(jobs):
+        return {j.id: JobResult.success() for j in jobs}
+
+    worker = JobWorker(queue, "scan", handler, idle_sleep=0.01)
+    pool.add(worker)
+    pool.start_all()
+    try:
+        assert called.wait(1.0)
+        assert worker._thread is not None and worker._thread.is_alive()
+    finally:
+        pool.stop_all()
+    assert worker._thread is not None and not worker._thread.is_alive()
+    assert pool._reclaim_thread is None
+    # Stop is idempotent.
+    pool.stop_all()
+
+
+def test_worker_does_not_reclaim_leases_on_every_tick(q: JobQueue) -> None:
+    calls: list[int] = []
+    q.reclaim_expired = lambda: calls.append(1) or 0  # type: ignore[method-assign]
+    worker = JobWorker(q, "scan", lambda jobs: {}, idle_sleep=0.01)
+    worker._tick()
+    assert calls == []
 
 
 def test_revival_refreshes_payload(q: JobQueue) -> None:

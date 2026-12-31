@@ -20,6 +20,40 @@ def _mk(tmp_path, max_memory: int = 2000) -> FeatureCache:
     return FeatureCache(str(tmp_path / "features.db"), max_memory=max_memory)
 
 
+def test_reopening_prunes_old_fanout_journal_batches(tmp_path):
+    path = str(tmp_path / "features.db")
+    fc = FeatureCache(path, max_memory=2000)
+    for batch_id in range(1, 26):
+        fc.journal_add(batch_id, f"/a/{batch_id}.mp3", f"/b/{batch_id}.mp3")
+
+    # Reopening runs startup pruning: keep only the newest batches.
+    fc2 = FeatureCache(path, max_memory=2000)
+    with fc2._conn() as conn:
+        batches = [
+            int(r[0])
+            for r in conn.execute(
+                "SELECT DISTINCT batch_id FROM fanout_journal ORDER BY batch_id"
+            ).fetchall()
+        ]
+    assert batches == list(range(6, 26))
+    assert fc2.latest_move_batch() is not None
+
+
+def test_reopening_prunes_stale_fanout_journal_rows(tmp_path):
+    path = str(tmp_path / "features.db")
+    fc = FeatureCache(path, max_memory=2000)
+    fc.journal_add(1, "/old/a.mp3", "/old/b.mp3")
+    with fc._conn() as conn:
+        conn.execute(
+            "UPDATE fanout_journal SET created_at = created_at - 40 * 86400"
+        )
+
+    fc2 = FeatureCache(path, max_memory=2000)
+    with fc2._conn() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM fanout_journal").fetchone()[0]
+    assert count == 0
+
+
 def test_roundtrip_each_source(tmp_path):
     fc = _mk(tmp_path)
     for i, source in enumerate(_SOURCES):

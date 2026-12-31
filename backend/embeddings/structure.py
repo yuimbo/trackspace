@@ -32,12 +32,13 @@ import librosa
 import numpy as np
 
 from .audio_decode import load_resilient_full_mono
+from .versions import STRUCTURE_VERSION
 
 log = logging.getLogger(__name__)
 
 #: Bump when the envelope, thresholds, or windowing change.
 #: 2 — added ``intro_start`` (lead-in-silence skip); old blobs are purged and refilled.
-STRUCTURE_VERSION = 2
+
 
 #: Low sample rate: RMS needs no bandwidth, and a low rate keeps the resample cheap.
 STRUCTURE_SR = 2205

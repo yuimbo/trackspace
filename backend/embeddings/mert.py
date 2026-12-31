@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 from .audio_decode import load_resilient_audio_segments
 from .allmusiccaps import inference_lock
 from .mert_layers import MERT_LAYER_BLOCKS
+from .versions import MERT_VERSION
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ MERT_L19_BLOCK = MERT_L19_INDEX + 1  # 19
 #: v6: capture and store all 24 hidden layers in one forward.
 #: v7: persist the per-excerpt stack (all 24 layers × excerpts) alongside the
 #: pooled vectors.
-MERT_VERSION = 7
+
 
 _model = None
 _extractor = None

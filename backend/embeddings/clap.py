@@ -38,6 +38,7 @@ import torch
 from transformers import ClapModel, ClapProcessor
 
 from .audio_decode import load_resilient_audio_segments_with_positions
+from .versions import CLAP_LEGACY_EMBEDDING_VERSION as EMBEDDING_VERSION
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +54,7 @@ NUM_SEGMENTS = 3
 # 4: decode 10 s segments (was 15 s); the processor's 10 s window then takes the
 #    whole clip deterministically instead of random-cropping 5 s away.
 # 5: store clap / clap_segments blobs as float16 (decoded to float32 on read).
-EMBEDDING_VERSION = 5
+
 
 _model: ClapModel | None = None
 _processor: ClapProcessor | None = None
@@ -269,35 +270,3 @@ def generate_embedding(
     return results.get(path)
 
 
-def batch_ensure_embeddings(
-    track_infos: list[dict],
-    music_root: str,
-    feature_cache,
-    version: int = EMBEDDING_VERSION,
-) -> dict[str, bool]:
-    """CLAP-only cache fill helper (HTTP batch path uses `build_generation_work`)."""
-    result: dict[str, bool] = {}
-    to_generate: list[tuple[str, str]] = []
-
-    fps = [t["fingerprint"] for t in track_infos if t.get("fingerprint")]
-    existing = feature_cache.get_all("clap", fps, version=version)
-
-    for t in track_infos:
-        fp = t.get("fingerprint")
-        if not fp:
-            result[t["path"]] = False
-            continue
-        if fp in existing:
-            result[t["path"]] = True
-            continue
-        to_generate.append((os.path.join(music_root, t["path"]), fp))
-        result[t["path"]] = False
-
-    for abs_path, fp in to_generate:
-        emb = generate_embedding(abs_path)
-        if emb is not None:
-            feature_cache.put("clap", fp, emb, version=version)
-            rel = os.path.relpath(abs_path, music_root)
-            result[rel] = True
-
-    return result

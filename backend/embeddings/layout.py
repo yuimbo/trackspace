@@ -19,7 +19,6 @@ import numpy as np
 from .allmusiccaps import (
     ALLMUSIC_SR,
     EMBEDDING_VERSION,
-    batch_ensure_embeddings,
     generate_embedding,
     generate_text_embeddings,
     is_model_ready,

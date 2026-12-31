@@ -68,6 +68,7 @@ class TrackspaceState:
         )
         os.makedirs(data_dir, exist_ok=True)
         dist_dir = os.path.join(PROJECT_DIR, "frontend", "dist")
+        job_queue = JobQueue(os.path.join(data_dir, "jobs.db"))
         return cls(
             data_dir=data_dir,
             dist_dir=dist_dir,
@@ -91,8 +92,8 @@ class TrackspaceState:
             ),
             roots=OrderedDict(),
             roots_state_path=os.path.join(data_dir, "roots.json"),
-            job_queue=JobQueue(os.path.join(data_dir, "jobs.db")),
-            workers=WorkerPool(),
+            job_queue=job_queue,
+            workers=WorkerPool(job_queue),
             clusters=ClusterStore(),
             similarity=SimilarityIndex(),
         )

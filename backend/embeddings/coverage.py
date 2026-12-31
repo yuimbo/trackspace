@@ -199,35 +199,6 @@ def eligible_paths_for_projection(
     return out
 
 
-def build_generation_work(
-    infos: list[dict],
-    feature_cache: FeatureCache,
-    sources: list[str],
-    versions: SourceVersions,
-) -> list[tuple[dict, list[str]]]:
-    """(track_info, needed_source_names) for tracks missing at least one source.
-
-    Uses one batched read per source rather than a ``has_*`` call per track per
-    source — at ~7.4k tracks the per-track form issued tens of thousands of
-    SQLite round-trips just to decide what to queue.
-    """
-    fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
-    maps = batch_fetch_maps(feature_cache, fps, versions)
-
-    # "maest_logits" rides along with "maest" — one model pass produces both.
-    checkable = [s for s in sources if s in ("clap", "features", "maest", "rhythm")]
-
-    work: list[tuple[dict, list[str]]] = []
-    for t in infos:
-        fp = t.get("fingerprint")
-        if not fp:
-            continue
-        needed = [s for s in checkable if fp not in maps.for_source(s)]
-        if needed:
-            work.append((t, needed))
-    return work
-
-
 def coverage_payload(
     infos: list[dict],
     maps: CachedSourceMaps,

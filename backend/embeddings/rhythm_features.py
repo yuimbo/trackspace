@@ -32,10 +32,11 @@ from .audio_decode import (
     _probe_long_track_decode,
 )
 from backend.decode_stderr import librosa_get_duration
+from .versions import RHYTHM_VERSION
 
 log = logging.getLogger(__name__)
 
-RHYTHM_VERSION = 1
+
 
 RHYTHM_FEATURE_NAMES: tuple[str, ...] = (
     "onset_density",
@@ -77,13 +78,14 @@ _DYNAMIC_RANGE_DB = 40.0
 _LOUDNESS_FLOOR_DB = -60.0
 
 
-def _load_rhythm_audio_excerpt(
+def load_rhythm_audio_excerpt_with_meta(
     path: str,
-) -> tuple[np.ndarray | None, int | None, str | None]:
+) -> tuple[np.ndarray | None, int | None, str | None, float | None]:
+    """Load the shared 30 s rhythm excerpt and its probed metadata duration."""
     try:
         meta_dur = float(librosa_get_duration(path=path))
         if not math.isfinite(meta_dur) or meta_dur <= 0:
-            return None, None, None
+            return None, None, None, None
 
         done, audio, sr, warn = _mono_full_short_metadata_decode(
             path,
@@ -93,8 +95,8 @@ def _load_rhythm_audio_excerpt(
         )
         if done:
             if audio is None:
-                return None, None, None
-            return audio, sr, warn
+                return None, None, None, None
+            return audio, sr, warn, meta_dur
 
         kind, audio, sr, warn = _probe_long_track_decode(
             path,
@@ -103,21 +105,29 @@ def _load_rhythm_audio_excerpt(
             segment_seconds=_RHYTHM_EXCERPT_SECONDS,
         )
         if kind == "empty":
-            return None, None, None
+            return None, None, None, None
         if kind == "full":
             if audio is None:
-                return None, None, None
-            return audio, sr, warn
+                return None, None, None, None
+            return audio, sr, warn, meta_dur
 
-        return _mono_centered_window_or_full(
+        audio, sr, warn = _mono_centered_window_or_full(
             path,
             sr=_RHYTHM_SR,
             meta_dur=meta_dur,
             window_seconds=_RHYTHM_EXCERPT_SECONDS,
         )
+        return audio, sr, warn, meta_dur
     except Exception as e:
         log.warning("Rhythm excerpt load failed for %s: %s", path, e)
-        return None, None, None
+        return None, None, None, None
+
+
+def _load_rhythm_audio_excerpt(
+    path: str,
+) -> tuple[np.ndarray | None, int | None, str | None]:
+    audio, sr, warn, _meta = load_rhythm_audio_excerpt_with_meta(path)
+    return audio, sr, warn
 
 
 def _safe_float(value: object, default: float = 0.0) -> float:
@@ -353,6 +363,17 @@ def _compute_rhythm_vector(audio: np.ndarray, sr: int) -> np.ndarray:
         dtype=np.float32,
     )
     return np.nan_to_num(vec, nan=0.0, posinf=1.0, neginf=0.0).astype(np.float32)
+
+
+def extract_rhythm_features_from_audio(
+    audio: np.ndarray, sr: int
+) -> np.ndarray | None:
+    """Compute rhythm descriptors from a preloaded excerpt (shared-decode path)."""
+    try:
+        return _compute_rhythm_vector(audio, int(sr))
+    except Exception as e:
+        log.warning("Rhythm feature extraction failed: %s", e)
+        return None
 
 
 def extract_rhythm_features_and_warning(
