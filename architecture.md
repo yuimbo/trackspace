@@ -242,7 +242,10 @@ recomputed on load (`services/roots_registry.py`). Each root carries a role:
   (`landmark_projection.build_landmark_model(..., place_infos=…)`). The external
   view-modifier chip's **Refit** toggle sends `fit_scope=all` to opt into the
   external-inclusive refit. Visibility also gates their drawing (`Model.isVisible`), and
-  the head does not learn from their folder labels by default. A `dims=3` request is
+  the head does not learn from their folder labels by default. Microgenre clustering
+  also fits library roots only (`app._clustering_track_infos`), so external tracks have
+  no cluster assignment and cluster colour mode falls back to their folder colour.
+  A `dims=3` request is
   always a single chart over every visible track (no Nyström placement; see
   `audio_pipeline.md`). Because analysis is content-addressed, marking a root external —
   or removing it — never discards its cached embeddings; re-adding restores it instantly.

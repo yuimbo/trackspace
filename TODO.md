@@ -8,13 +8,6 @@ Ordered top to bottom by priority × leverage: fix broken or confusing behavior 
 correctness first, then lens/map quality, UX gaps, performance and experiments,
 and finally refactors and housekeeping.
 
-## P0 — Fix or decide first
-
-- [ ] **Clustering still includes external roots.** `/api/clusters` and `ClusterStore`
-      build over every root, while the default 2-D layout is library-only. Decide
-      whether cluster assignments and cluster colouring should follow the projection
-      scope or stay whole-library (the supervised head already learns from library
-      folders only).
 ## P1 — Lens, representation & map quality
 
 ### AllMusicCaps lens fit (report, Dec 2026)

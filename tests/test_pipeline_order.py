@@ -232,7 +232,7 @@ def test_layout_prefetch_gate_yields_to_per_track_analysis(tmp_path):
     assert _layout_prefetch_gate_open(queue) is True
 
 
-def test_cluster_handler_uses_cached_track_infos(tmp_path, monkeypatch):
+def test_cluster_handler_uses_cached_library_only_track_infos(tmp_path, monkeypatch):
     from backend.app import build_app
     from backend.jobs import KIND_CLUSTER, Job
     from backend.services import analysis_pipeline as ap
@@ -246,6 +246,15 @@ def test_cluster_handler_uses_cached_track_infos(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ap, "run_clustering", fake_run_clustering)
     state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    lib = tmp_path / "lib"
+    ext = tmp_path / "ext"
+    lib.mkdir()
+    ext.mkdir()
+    (lib / "a.mp3").write_bytes(b"ID3")
+    (ext / "b.mp3").write_bytes(b"ID3")
+    state.roots["lib"] = str(lib)
+    state.roots["ext"] = str(ext)
+    state.root_roles["ext"] = "external"
     try:
         build_app(state)
         handler = state.workers.get(KIND_CLUSTER)._handler
@@ -259,5 +268,7 @@ def test_cluster_handler_uses_cached_track_infos(tmp_path, monkeypatch):
         first = builder("", True)
         second = builder("", True)
         assert first is second
+        # Clustering follows the default library-only projection scope.
+        assert [t["path"] for t in first] == ["lib/a.mp3"]
     finally:
         state.thread_pool.shutdown(wait=False)

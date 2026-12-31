@@ -1229,6 +1229,17 @@ maest .20 / maest_layer7 .25 / mert_l19 .075 / mert_l23 .075, rhythm/clap/superv
 zero. MERT layer gathering is available, and the legacy `clap` block is AllMusicCaps over
 those columns.
 
+**Scope: library roots only.** Clustering fits the same track scope as the default
+2-D layout and the supervised head's labels: the configured **library** roots. External
+roots are still scanned, embedded and projected (Nyström-placed onto the library chart
+by default), but they do not enter the weighted matrix, kNN graph or Leiden fit.
+External tracks therefore have no cluster assignment; the UI already treats a missing
+assignment as unclustered — cluster colour mode falls back to the folder colour, hover
+tooltips and the selection overlay omit cluster membership, and cluster bloom skips
+them. This keeps cluster names, centroids and sizes describing the library rather than
+a mixed collection. App wiring: `_clustering_track_infos` in `backend/app.py` builds
+infos through the library-only prefetch cache (`include_external=False`).
+
 **When it runs.** Re-cluster queued whenever a per-track stage drains
 (`_after_cluster_inputs_changed`), on `POST /api/clusters/rebuild`, and **once at
 startup** (`app.main`). `ClusterStore` is in-memory, so without the startup run a restart

@@ -1042,7 +1042,7 @@ def make_cluster_handler(
     weights: dict[str, float] | None = None,
     emit: ProgressFn | None = None,
 ) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
-    """Re-cluster the whole library.
+    """Re-cluster the library scope (configured library roots; externals excluded).
 
     Cluster jobs are library-wide singletons: the queue's ``(kind, dedupe_key)``
     uniqueness means many "library changed" signals collapse into at most one
@@ -1319,7 +1319,8 @@ def run_clustering(
     on_progress: ProgressFn | None = None,
     previous_result: ClusterResult | None = None,
 ) -> ClusterResult | None:
-    """Gather cached vectors for the whole library and run the clustering pipeline."""
+    """Gather cached vectors for the scoped track set (library roots in production)
+    and run the clustering pipeline."""
 
     def _progress(phase: str, done: int = 0, total: int = 0) -> None:
         if on_progress is not None:

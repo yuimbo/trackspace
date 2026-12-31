@@ -736,10 +736,16 @@ def build_app(
 
 
     def _clustering_track_infos(folder_vpath: str, recursive: bool) -> list[dict]:
-        """Track infos for clustering, sharing the prefetch cache when possible."""
+        """Track infos for clustering: library roots only, sharing the prefetch cache.
+
+        Clusters follow the default 2-D layout's fit scope (see ``audio_pipeline.md``
+        → *Microgenre clustering*). External roots are still analysed and placed onto
+        the library chart by Nyström extension for display, but they stay out of the
+        cluster fit and therefore remain unclustered.
+        """
         if folder_vpath == "" and recursive:
-            return _prefetch_infos(include_external=True)
-        return _build_track_infos(folder_vpath, recursive)
+            return _prefetch_infos(include_external=False)
+        return _build_track_infos(folder_vpath, recursive, include_external=False)
 
 
     def _prefetch_source_versions() -> SourceVersions:
