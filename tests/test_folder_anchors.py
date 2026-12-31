@@ -129,14 +129,29 @@ class _FakeCache:
         raise KeyError(key)
 
 
-def _provider(cache, *, build_calls=None, roots=None, on_progress=None):
+def _provider(
+    cache,
+    *,
+    build_calls=None,
+    scan_calls=None,
+    signature="sig",
+    roots=None,
+    on_progress=None,
+):
     infos = [
         {"path": p, "fingerprint": f"fp{i}"} for i, p in enumerate(_PATHS)
     ]
+    paths = [f"/abs/{p}" for p in _PATHS]
 
-    def build_track_infos(_folder, _recursive, **_kwargs):
+    def scan_library(_folder, _recursive, **_kwargs):
+        if scan_calls is not None:
+            scan_calls.append(1)
+        return signature, paths
+
+    def track_infos_from_paths(seen_paths):
         if build_calls is not None:
             build_calls.append(1)
+        assert list(seen_paths) == paths
         return infos
 
     deps = AnalysisDeps(
@@ -159,8 +174,8 @@ def _provider(cache, *, build_calls=None, roots=None, on_progress=None):
         deps,
         roots=roots if roots is not None else {"r": "/abs/r"},
         root_roles={},
-        build_track_infos=build_track_infos,
-        library_mtime_signature=lambda _f, _r: "sig",
+        scan_library=scan_library,
+        track_infos_from_paths=track_infos_from_paths,
         on_progress=on_progress,
         min_tracks=2,
         variation_min_cosine=0.8,
@@ -211,3 +226,25 @@ def test_provider_without_vectors_returns_empty():
     provider.get()
     provider.wait()
     assert provider.get() == {}
+
+
+def test_provider_scans_once_and_reuses_paths_for_the_gather():
+    cache = _cache()
+    scan_calls: list[int] = []
+    build_calls: list[int] = []
+    provider = _provider(cache, build_calls=build_calls, scan_calls=scan_calls)
+    provider.get()
+    provider.wait()
+    assert len(scan_calls) == 1
+    assert len(build_calls) == 1
+    # A changed signature scans once again and rebuilds from the same paths.
+    provider._scan_library = lambda *_a, **_k: ("sig-2", [f"/abs/{p}" for p in _PATHS])
+    provider._built_at = 0.0
+    provider.get()
+    provider.wait()
+    assert len(build_calls) == 2
+    # An unchanged signature still scans but skips the infos gather.
+    provider._built_at = 0.0
+    provider.get()
+    provider.wait()
+    assert len(build_calls) == 2

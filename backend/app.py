@@ -328,22 +328,29 @@ def build_app(
     _lib_sig_state: dict = {"epoch": 0, "cache": {}}
     _LIB_SIG_TTL = 2.0
 
-    def _library_mtime_signature(folder_vpath: str, recursive: bool) -> str:
-        """Cheap fingerprint of mp3 set under one virtual folder (or all roots).
+    def _library_scan(
+        folder_vpath: str,
+        recursive: bool,
+        *,
+        on_progress=None,
+    ) -> tuple[str, list[str]]:
+        """Fingerprint and absolute mp3 path list under one virtual folder.
 
-        The walk + per-file stat is expensive at library scale and this is called
-        on every status poll/projection request, so the result is memoised for a
-        short TTL and invalidated immediately when the watcher or a folder route
-        reports a library change.
+        Both come from the same walk: the per-file stat needed for the signature
+        is collected while listing, so a caller that needs the paths too (folder
+        anchors, layout prefetch) pays one walk instead of two. The result is
+        memoised for a short TTL and invalidated immediately when the watcher or
+        a folder route reports a library change.
         """
         now = time.monotonic()
         cache_key = (folder_vpath, recursive, _lib_sig_state["epoch"])
         with _lib_sig_lock:
             hit = _lib_sig_state["cache"].get(cache_key)
             if hit is not None and now - hit[0] < _LIB_SIG_TTL:
-                return hit[1]
+                return hit[1], hit[2]
+        paths = _list_mp3s(folder_vpath, recursive, on_progress=on_progress)
         h = hashlib.sha256()
-        for p in _list_mp3s(folder_vpath, recursive):
+        for p in paths:
             rel = _virtual_from_abs(p)
             h.update(rel.encode("utf-8", errors="replace"))
             h.update(b"\0")
@@ -355,11 +362,16 @@ def build_app(
         sig = h.hexdigest()
         with _lib_sig_lock:
             cache = _lib_sig_state["cache"]
-            cache[cache_key] = (now, sig)
+            cache[cache_key] = (now, sig, paths)
             if len(cache) > 32:
                 cache.clear()
-                cache[cache_key] = (now, sig)
-        return sig
+                cache[cache_key] = (now, sig, paths)
+        return sig, paths
+
+
+    def _library_mtime_signature(folder_vpath: str, recursive: bool) -> str:
+        """Cheap fingerprint of mp3 set under one virtual folder (or all roots)."""
+        return _library_scan(folder_vpath, recursive)[0]
 
 
     def _embedding_projection_query_fingerprint(req) -> str:
@@ -653,24 +665,8 @@ def build_app(
         )
 
 
-    def _build_track_infos(
-        folder_vpath: str,
-        recursive: bool,
-        *,
-        include_external: bool = True,
-        on_progress=None,
-    ) -> list[dict]:
-        """Build lightweight track info dicts with path + fingerprint for embedding ops.
-
-        *include_external* False scopes an all-roots walk to the library roots
-        only, so external tracks do not enter the default projection (they are
-        still analysed; the External toggle requests them explicitly).
-        *on_progress* receives the running mp3 count as the walk proceeds.
-        """
-        root_ids = None if include_external else _library_root_ids()
-        paths = _list_mp3s(
-            folder_vpath, recursive, root_ids=root_ids, on_progress=on_progress
-        )
+    def _track_infos_from_paths(paths: list[str]) -> list[dict]:
+        """Build lightweight track info dicts with path + fingerprint for *paths*."""
         infos = []
         # Warm the metadata LRU one chunk at a time immediately before reading
         # it: prefetching all 15k paths up front overflows the 4000-entry LRU
@@ -691,6 +687,27 @@ def build_app(
         return infos
 
 
+    def _build_track_infos(
+        folder_vpath: str,
+        recursive: bool,
+        *,
+        include_external: bool = True,
+        on_progress=None,
+    ) -> list[dict]:
+        """Build lightweight track info dicts with path + fingerprint for embedding ops.
+
+        *include_external* False scopes an all-roots walk to the library roots
+        only, so external tracks do not enter the default projection (they are
+        still analysed; the External toggle requests them explicitly).
+        *on_progress* receives the running mp3 count as the walk proceeds.
+        """
+        root_ids = None if include_external else _library_root_ids()
+        paths = _list_mp3s(
+            folder_vpath, recursive, root_ids=root_ids, on_progress=on_progress
+        )
+        return _track_infos_from_paths(paths)
+
+
     # ---------------------------------------------------------------------------
     # Layout prefetch — warm every lens's projection in the durable queue
     # ---------------------------------------------------------------------------
@@ -701,14 +718,18 @@ def build_app(
 
 
     def _prefetch_infos(include_external: bool = False) -> list[dict]:
-        sig = _library_mtime_signature("", True)
+        sig, paths = _library_scan("", True)
         key = (sig, bool(include_external))
         cached = _prefetch_infos_cache.get(key)
         if cached is not None:
             return cached
-        infos = _build_track_infos(
-            "", True, include_external=bool(include_external)
-        )
+        if not include_external:
+            root_ids = set(_library_root_ids())
+            paths = [
+                p for p in paths
+                if _virtual_from_abs(p).split("/", 1)[0] in root_ids
+            ]
+        infos = _track_infos_from_paths(paths)
         _prefetch_infos_cache.clear()
         _prefetch_infos_cache[key] = infos
         return infos
@@ -890,8 +911,8 @@ def build_app(
         ANALYSIS_DEPS,
         roots=state.roots,
         root_roles=state.root_roles,
-        build_track_infos=_build_track_infos,
-        library_mtime_signature=_library_mtime_signature,
+        scan_library=_library_scan,
+        track_infos_from_paths=_track_infos_from_paths,
         on_progress=lambda event: _broadcast_embed_event(
             {"type": "colors_progress", **event}
         ),

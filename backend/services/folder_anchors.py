@@ -164,8 +164,8 @@ class FolderAnchors:
         *,
         roots: Any,
         root_roles: Any,
-        build_track_infos: Callable[..., list[dict[str, Any]]],
-        library_mtime_signature: Callable[[str, bool], str],
+        scan_library: Callable[..., tuple[str, list[str]]],
+        track_infos_from_paths: Callable[[Sequence[str]], list[dict[str, Any]]],
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         min_tracks: int = MIN_ANCHOR_TRACKS,
         variation_min_cosine: float = VARIATION_MIN_COSINE,
@@ -173,8 +173,8 @@ class FolderAnchors:
         self._deps = deps
         self._roots = roots
         self._root_roles = root_roles
-        self._build_track_infos = build_track_infos
-        self._library_mtime_signature = library_mtime_signature
+        self._scan_library = scan_library
+        self._track_infos_from_paths = track_infos_from_paths
         self._on_progress = on_progress
         self._min_tracks = int(min_tracks)
         self._variation_min_cosine = float(variation_min_cosine)
@@ -224,8 +224,12 @@ class FolderAnchors:
     def _refresh(self) -> None:
         anchors = self._anchors
         try:
+            self._emit("scanning")
+            sig, paths = self._scan_library(
+                "", True, on_progress=lambda n: self._emit("scanning", n)
+            )
             key = (
-                self._library_mtime_signature("", True),
+                sig,
                 tuple(sorted(self._roots)),
                 tuple(
                     sorted(
@@ -238,7 +242,7 @@ class FolderAnchors:
             with self._lock:
                 unchanged = self._key == key
             if not unchanged:
-                anchors = self._compute(key)
+                anchors = self._compute(key, paths)
         except Exception:
             log.exception("Folder anchors: computation failed")
             key = self._key  # type: ignore[assignment]
@@ -249,12 +253,9 @@ class FolderAnchors:
             self._anchors = anchors
             self._building = False
 
-    def _compute(self, key: tuple[Any, ...]) -> dict[str, str]:
+    def _compute(self, key: tuple[Any, ...], paths: Sequence[str]) -> dict[str, str]:
         try:
-            self._emit("scanning")
-            infos = self._build_track_infos(
-                "", True, on_progress=lambda n: self._emit("scanning", n)
-            )
+            infos = self._track_infos_from_paths(paths)
             self._emit("reading", 0, 6)
             paths, blocks, _logits = gather_source_blocks(
                 self._deps,

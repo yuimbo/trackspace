@@ -21,14 +21,6 @@ and finally refactors and housekeeping.
       whether cluster assignments and cluster colouring should follow the projection
       scope or stay whole-library (the supervised head already learns from library
       folders only).
-- [ ] **The folder-anchor build walks the library twice.** `FolderAnchors._refresh`
-      computes the library signature (a full walk + `getmtime` per file) and then
-      `_build_track_infos` walks again for the fingerprint gather. Both are off
-      the request thread now, but on a Dropbox-backed library the duplicate walk
-      is the slow part. Reuse the signature walk's path list in the gather, or make
-      the signature a by-product of the gather, so the tree refresh pays one walk.
-      Files: `backend/services/folder_anchors.py`, signature helper in
-      `backend/app.py`.
 - [ ] **Predicted folders are recomputed per fetch.** `GET /api/supervised/predictions`
       walks the whole library and re-reads every cached `supervised` row on the first
       selection of the *Predicted folder* colour mode (and again after each head
