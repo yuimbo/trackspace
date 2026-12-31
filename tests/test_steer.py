@@ -11,6 +11,7 @@ from flask import Flask
 
 from backend.embeddings.clap_describe import Axis, AxisDirections
 from backend.embeddings.semantic_steering import (
+    match_axis,
     steer_vector,
     suggest_steers,
     text_direction,
@@ -112,14 +113,14 @@ _ROWS = {
 }
 
 
-def _client(*, clap=None, rows=None, segments=None):
+def _client(*, clap=None, rows=None, segments=None, axes=_AXES):
     bp = create_api_search_blueprint(
         clap_mod=clap or _FakeClap(),
         feature_cache=_FakeCache(_ROWS if rows is None else rows, segments),
         embedding_version=2,
         build_track_infos_fn=lambda folder, recursive: list(_INFOS),
         search_index=SearchIndex(),
-        axis_directions=AxisDirections(_AXES),
+        axis_directions=AxisDirections(axes),
     )
     return _app(bp).test_client()
 
@@ -253,3 +254,36 @@ def test_steer_route_model_gating_and_missing_embedding():
     assert c.get("/api/tracks/steer?path=missing.mp3").status_code == 404
     no_rows = _client(rows={})
     assert no_rows.get("/api/tracks/steer?path=seed.mp3").status_code == 404
+
+
+def test_exact_poles_reuse_the_signed_mood_direction():
+    axes = (Axis("melancholic", "euphoric", 0, 1, 1),)
+    for target, away in [("Euphoric", None), ("euphoric music", "melancholic music")]:
+        assert match_axis(axes, target, away) == (0, -1)
+    assert match_axis(axes, "euphoric", "cold") is None
+    assert match_axis(axes, "euphoric strings", None) is None
+
+
+def test_tempo_expansion_preserves_longer_descriptions():
+    calls = []
+
+    def embed(texts):
+        calls.append(texts)
+        return _E[:len(texts)]
+
+    text_direction(embed, "fast")
+    text_direction(embed, "slow attack on the strings")
+    assert calls == [["fast tempo"], ["slow attack on the strings"]]
+
+
+def test_temporal_steer_breaks_equal_best_segment_ties_in_both_directions():
+    axis = Axis("repetitive", "evolving", 0, 1, 1, captions=("dark music", "bright music"))
+    client = _client(axes=(axis,), segments={
+        "fp-bright": _E[[0, 0, 0]],
+        "fp-dark": _E[[0, 0, 1]],
+    })
+    for toward, expected in [("repetitive", "bright.mp3"), ("evolving", "dark.mp3")]:
+        body = client.get("/api/tracks/steer", query_string={
+            "path": "seed.mp3", "toward": toward,
+        }).get_json()
+        assert body["results"][0]["path"] == expected

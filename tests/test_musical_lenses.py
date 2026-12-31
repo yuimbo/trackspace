@@ -165,7 +165,10 @@ def test_mood_endpoint_reads_one_batch_and_encodes_poles_once():
         (point,) = client.get("/api/lenses/mood").get_json()["positions"]
         assert point["path"] == "a.mp3" and point["x"] < 0.5 < point["y"]
     encode.assert_called_once_with([
-        "melancholic music", "loungy music", "euphoric music", "energetic music",
+        "The melody has a sad, wistful and melancholic feel.",
+        "The music has a relaxed, laid-back lounge groove.",
+        "The melody has a joyful, uplifting and euphoric feel.",
+        "The music has a driving, high-energy groove.",
     ])
     cache.get_all.assert_called_with("clap", ["a"], version=7)
 
@@ -193,7 +196,8 @@ def test_mood_endpoint_exposes_and_selects_axes():
     }
     assert encode.call_count == 1
     assert encode.call_args.args[0] == [
-        "dark music", "melancholic music", "bright music", "euphoric music",
+        "The mix sounds dark with subdued treble.", "The melody has a sad, wistful and melancholic feel.",
+        "The mix sounds bright with prominent treble.", "The melody has a joyful, uplifting and euphoric feel.",
     ]
     # Repeating the same pair reuses the cached text directions.
     client.get("/api/lenses/mood?x=dark&y=melancholic")
@@ -219,7 +223,10 @@ def test_mood_endpoint_returns_503_when_no_usable_vectors():
         assert "AllMusicCaps" in body["error"]
 
     encode.assert_called_once_with([
-        "melancholic music", "loungy music", "euphoric music", "energetic music",
+        "The melody has a sad, wistful and melancholic feel.",
+        "The music has a relaxed, laid-back lounge groove.",
+        "The melody has a joyful, uplifting and euphoric feel.",
+        "The music has a driving, high-energy groove.",
     ])
     assert cache.get_all.call_count == 2
     cache.get_all.assert_called_with("clap", ["a"], version=7)
@@ -235,3 +242,31 @@ def test_descriptor_score_uses_only_dev_neighbours():
     mismatch = points[[1, 0, 2]]
     result = score({"test": mismatch}, {"axis": points}, dev, held, k=1)
     assert result["test"]["axis"] == -100
+
+
+def test_axis_picker_has_balanced_columns_and_unambiguous_poles():
+    from collections import Counter
+
+    assert set(Counter(axis.category for axis in AXES).values()) == {5}
+    assert len({pole for axis in AXES for pole in (axis.pos, axis.neg)}) == 2 * len(AXES)
+
+
+def test_returning_to_the_opening_sound_differs_from_continuous_stasis():
+    from backend.embeddings.clap_describe import track_stability
+
+    axes = tuple(next(a for a in AXES if a.pos == p) for p in ("repetitive", "static"))
+    first, middle = np.eye(2)
+    stacks = {
+        "return": np.array([first, middle, first]).ravel(),
+        "same": np.array([first, first, first]),
+        "short": np.array([first, middle]),
+        "bad": np.zeros((3, 2)),
+    }
+    values = track_stability(list(stacks), stacks, 2)
+    audio = np.tile(first, (4, 1))
+    xy = mood_coordinates(audio, np.eye(2), axes, values)
+    assert xy[0, 0] < 0.1 and xy[0, 1] > 0.9
+    assert np.all(xy[1] < 0.1)
+    np.testing.assert_allclose(xy[2:], mood_coordinates(audio[2:], np.eye(2), axes))
+    coords = coordinates(first, np.eye(2), axes, stability=values[0])
+    assert {c["pole"] for c in coords} == {"repetitive", "constantly changing"}

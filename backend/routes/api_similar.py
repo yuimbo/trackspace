@@ -3,8 +3,7 @@
 Read-only over ``FeatureCache`` through the same weighted composite matrix that
 clustering and the layout use, so a track's nearest/furthest neighbours mean what
 the map means. The matrix is built lazily by :class:`SimilarityIndex` (cached by
-clustering revision + weights + library mtime), never on a hot path: the endpoint
-is only hit by an explicit inspect action.
+clustering revision + weights + library mtime), shared by inspection and automatic selection preview.
 
 Only ``path`` and ``score`` are returned — the frontend already holds every track's
 artist/title/folder, so the response stays O(k).
@@ -16,12 +15,15 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
 from flask import Blueprint, jsonify, request
 
 from backend.services.analysis_pipeline import gather_source_blocks
 from backend.services.request_validation import (
     one_of,
     opt_int,
+    parse_json_body,
+    require_str_list,
     require_str,
 )
 from backend.services.similarity import SimilarityIndex
@@ -43,21 +45,7 @@ def create_api_similar_blueprint(
 ) -> Blueprint:
     bp = Blueprint("api_similar", __name__)
 
-    @bp.route("/api/tracks/similar")
-    def api_similar():
-        path = require_str(request.args, "path", max_len=MAX_PATH_LEN)
-        k = opt_int(request.args, "k", DEFAULT_K, lo=1, hi=MAX_K)
-        assert k is not None  # a default was supplied
-        mode = one_of(request.args.get("mode", "near"), ("near", "far"), field="mode")
-        # ``all=1`` returns the full near ranking (paths only, no scores) so the
-        # inspect card's proximity slider can filter locally as it is dragged
-        # instead of paying one request per step.
-        all_scores = request.args.get("all", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-
+    def _index():
         result = clusters.get()
         # The weights actually used by the current clusters are the weights the map
         # shows; fall back to the requested setting, then to the frozen defaults.
@@ -79,11 +67,52 @@ def create_api_similar_blueprint(
                 analysis_deps, infos, clap_version=analysis_deps.clap_version
             )
             if not paths:
-                return (
-                    jsonify({"ok": False, "error": "No analysed tracks yet"}),
-                    503,
-                )
+                return None
             hit = index.build(key, paths, blocks, weights)
+        return hit
+
+    @bp.post("/api/tracks/centroid")
+    def api_centroid():
+        selected = require_str_list(parse_json_body(), "paths")
+        hit = _index() if selected else None
+        if hit is None:
+            return jsonify(ok=True, path=None)
+        paths, matrix, row = hit
+        indices = [row[p] for p in dict.fromkeys(selected) if p in row]
+        if not indices:
+            return jsonify(ok=True, path=None)
+
+        # Bound temporary storage even when the selection spans the library.
+        def batches():
+            for start in range(0, len(indices), 512):
+                yield matrix[indices[start:start + 512]]
+
+        center = np.zeros(matrix.shape[1], dtype=np.float64)
+        for batch in batches():
+            center += batch.sum(axis=0, dtype=np.float64)
+        center /= len(indices)
+        distances = np.concatenate([
+            np.linalg.norm(batch - center, axis=1) for batch in batches()
+        ])
+        order = [paths[indices[int(i)]] for i in np.argsort(distances, kind="stable")]
+        return jsonify(ok=True, path=order[0], order=order)
+
+    @bp.route("/api/tracks/similar")
+    def api_similar():
+        path = require_str(request.args, "path", max_len=MAX_PATH_LEN)
+        k = opt_int(request.args, "k", DEFAULT_K, lo=1, hi=MAX_K)
+        assert k is not None  # a default was supplied
+        mode = one_of(request.args.get("mode", "near"), ("near", "far"), field="mode")
+        # ``all=1`` returns the full near ranking (paths only, no scores) so the
+        # inspect card's proximity slider can filter locally as it is dragged
+        # instead of paying one request per step.
+        all_scores = request.args.get("all", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+
+        hit = _index()
         if hit is None:
             return jsonify({"ok": False, "error": "No usable embedding vectors"}), 503
 

@@ -873,6 +873,10 @@ describe("CanvasView glow dot", () => {
     expect(focused).toHaveLength(1);
     expect(focused[0].radius).toBeGreaterThan(selected[0].radius);
     expect(focused[0].alpha).toBeGreaterThan(selected[0].alpha);
+    // The focus halo takes the track's own colour, not the selection colour.
+    expect(focused[0].color).toEqual(
+      parseColor(cv.trackColor(m.trackByPath("a.mp3")!)),
+    );
 
     // With the preview playing, the halo geometry stays static and the beat
     // pulse is carried in the shader via the per-point BPM rate.
@@ -887,6 +891,43 @@ describe("CanvasView glow dot", () => {
     expect(onBeat.pulse?.rate).toBeCloseTo((Math.PI * 2 * 120) / 60);
     expect(onBeat.pulse?.radius).toBeGreaterThan(0);
     expect(onBeat.pulse?.alpha).toBeGreaterThan(0);
+  });
+
+  it("moves the pulsing halo to the audible hovered track in its own colour", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3", folder: "Ambient", bpm: 120 }),
+      makeTrack({ path: "b.mp3", folder: "House", bpm: 140 }),
+    ]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.3, y: 0.4 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
+    ]);
+    const cv = new CanvasView(m);
+    m.selected.add("a.mp3");
+    cv.focusedPath = "a.mp3";
+    cv.draw();
+    const aPos = cv.positions.find((p) => m.tracks[p.idx].path === "a.mp3")!;
+    const bPos = cv.positions.find((p) => m.tracks[p.idx].path === "b.mp3")!;
+
+    // A transient hover preview of b: the focused a keeps its static halo and b
+    // gets the beat pulse, in b's own colour, at b's dot.
+    m.previewTrackPath = "b.mp3";
+    m.previewPlaying = true;
+    const points = cv.collectFocusedGlowPoints(m.tracks);
+    expect(points).toHaveLength(2);
+    const focusPoint = points.find((p) => p.x === aPos.sx && p.y === aPos.sy)!;
+    const playingPoint = points.find((p) => p.x === bPos.sx && p.y === bPos.sy)!;
+    expect(focusPoint.pulse).toBeUndefined();
+    expect(focusPoint.color).toEqual(
+      parseColor(cv.trackColor(m.trackByPath("a.mp3")!)),
+    );
+    expect(playingPoint.color).toEqual(
+      parseColor(cv.trackColor(m.trackByPath("b.mp3")!)),
+    );
+    expect(playingPoint.pulse?.rate).toBeCloseTo((Math.PI * 2 * 140) / 60);
+    expect(playingPoint.pulse?.radius).toBeGreaterThan(0);
   });
 
   it("keeps the focused track's BPM pulse animating via a glow-only loop", () => {

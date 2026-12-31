@@ -23,6 +23,22 @@ MAX_STEER_ALPHA = 1.0
 MAX_STEER_SUGGESTIONS = 4
 
 
+def match_axis(
+    axes: Sequence[Axis],
+    toward: str,
+    away: str | None,
+) -> tuple[int, int] | None:
+    """Resolve a suggestion or exact pole name against the calibrated contrasts."""
+    target = toward.strip().casefold().removesuffix(" music")
+    source = away.strip().casefold().removesuffix(" music") if away else None
+    for i, axis in enumerate(axes):
+        if target == axis.pos and source in (None, axis.neg):
+            return i, 1
+        if target == axis.neg and source in (None, axis.pos):
+            return i, -1
+    return None
+
+
 def text_direction(
     embed_fn: Callable[[list[str]], np.ndarray | None],
     toward: str,
@@ -33,6 +49,8 @@ def text_direction(
     With an ``away`` prompt the direction is the contrast between the two text
     embeddings; with only ``toward`` the text embedding itself is the direction.
     """
+    if not away and toward.casefold() in ("fast", "slow"):
+        toward = f"{toward.casefold()} tempo"
     texts = [toward] + ([away] if away else [])
     vecs = embed_fn(texts)
     if vecs is None:
@@ -71,6 +89,7 @@ def suggest_steers(
     directions: np.ndarray,
     axes: Sequence[Axis] = AXES,
     limit: int = MAX_STEER_SUGGESTIONS,
+    stability: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """Suggest moving away from the track's strongest leans, one per category.
 
@@ -78,7 +97,7 @@ def suggest_steers(
     readout). The target is the pole opposite the track's current lean, keeping
     suggestions diverse by taking at most one axis per category.
     """
-    coords = coordinates(audio_vec, directions, axes, limit=len(axes))
+    coords = coordinates(audio_vec, directions, axes, limit=len(axes), stability=stability)
     if not coords:
         return []
     by_label = {ax.label: ax for ax in axes}

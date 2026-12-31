@@ -96,6 +96,32 @@ def test_prompt_bank_encodes_once_and_caches():
     assert np.allclose(np.linalg.norm(first, axis=1), 1.0, atol=1e-6)
 
 
+def test_mood_description_encodes_caption_and_returns_clickable_label():
+    bank = PromptBank([Prompt(FACET_MOOD, "a euphoric track")])
+
+    def embed(texts):
+        assert texts == ["The melody has a joyful, uplifting and euphoric feel."]
+        return np.ones((1, 2))
+
+    result = rank_descriptions(np.ones(2), bank.matrix(embed), bank.prompts)
+    assert result[0]["text"] == "a euphoric track"
+
+
+def test_caption_blend_preserves_display_order_and_normalizes_each_variant():
+    prompts = (
+        Prompt(FACET_GENRE, "a dub track", (0.5, "echoes")),
+        Prompt(FACET_MOOD, "a tense track", (1.0, "suspense")),
+    )
+
+    def embed(texts):
+        assert texts == ["a dub track", "a tense track, featuring suspense",
+                         "a dub track, featuring echoes"]
+        return np.array([[10, 0], [1, 0], [0, 1]])
+
+    matrix = PromptBank(prompts).matrix(embed)
+    np.testing.assert_allclose(matrix, [[2**-0.5, 2**-0.5], [1, 0]], atol=1e-6)
+
+
 def test_prompt_bank_returns_none_when_encoder_unavailable():
     bank = PromptBank(_PROMPTS)
     assert bank.matrix(lambda texts: None) is None

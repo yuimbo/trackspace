@@ -173,6 +173,8 @@ export class Controller {
   private _primaryExplicit = false;
   /** Selection mutation counter, so an automatic primary recomputes on change. */
   private _selectionVersion = -1;
+  /** Deep-embedding centroid ranking for the current selection, nearest first. */
+  private _selectionOrder: string[] | null = null;
   /** Last visible-track array whose pointer hover was re-derived. */
   private _hoverResyncTracks: Track[] | null = null;
 
@@ -557,6 +559,7 @@ export class Controller {
           fullPath: null,
           weakPaths: null,
         },
+      selectionOrder: () => this._selectionOrder,
     });
     canvasView.onHoverHighlightChange = () => {
       // Hover never changes colours; only mirror the highlight state. Colours
@@ -976,6 +979,7 @@ export class Controller {
   private _onPlaybackState(state: AudioPreviewState): void {
     const m = this.model;
     const prevPath = m.previewTrackPath;
+    const prevPlaying = m.previewPlaying;
     const onlyTimeChanged =
       state.path === prevPath &&
       state.playing === m.previewPlaying &&
@@ -998,12 +1002,9 @@ export class Controller {
       return;
     }
     this.canvas.refreshTooltip();
-    // Only the focused track glows/pulses with playback; a transient preview of
-    // another track (e.g. a hovered cluster's centroid) needs no map repaint.
-    if (
-      this.canvas.focusedPath &&
-      (state.path === this.canvas.focusedPath || prevPath === this.canvas.focusedPath)
-    ) {
+    // The playback pulse follows whichever track is audible, including a
+    // transient hover preview, so any path or play-state change repaints the glow.
+    if (state.path !== prevPath || state.playing !== prevPlaying) {
       this.canvas.scheduleHoverDraw();
     }
     // The inspector card only depends on playback when it shows the auditioned
@@ -1249,6 +1250,27 @@ export class Controller {
     this.canvas.scheduleDraw();
   }
 
+  private async _resolveSelectionPreview(version: number): Promise<void> {
+    const m = this.model;
+    let order: string[] | null = null;
+    try {
+      const result = await postJSON<{ path: string | null; order?: string[] }>(
+        "/api/tracks/centroid", { paths: [...m.selected] }, true,
+      );
+      order = result.order ?? (result.path ? [result.path] : []);
+    } catch {
+      // The map still works offline or before the similarity index is ready.
+    }
+    if (version !== m.selectionVersion) return;
+    this._selectionOrder = order?.length ? order : null;
+    if (!this._primaryExplicit) {
+      const path = order?.find((p) => m.selected.has(p) && m.trackByPath(p)) ?? null;
+      this._primaryPath = path ?? mostCentralSelectedTrack(m)?.path ?? null;
+      this._syncInspectorSelection();
+    }
+    this.playlist.render();
+  }
+
   /**
    * Choose which selected track the inspector shows. An explicit choice (playlist
    * row, click inside the selection) wins while it remains selected; otherwise a
@@ -1259,13 +1281,18 @@ export class Controller {
     const m = this.model;
     const selectionChanged = m.selectionVersion !== this._selectionVersion;
     this._selectionVersion = m.selectionVersion;
+    if (selectionChanged) this._selectionOrder = null;
     let path = this._primaryPath;
     if (path && (!m.selected.has(path) || !m.trackByPath(path))) {
       path = null;
       this._primaryExplicit = false;
     }
-    if (selectionChanged && !this._primaryExplicit) path = null;
-    if (!path && m.selected.size) {
+    // Keep an existing, still-selected preview while the new centroid order loads.
+    // Explicit primary choices only skip the preview update, not the playlist order.
+    if (selectionChanged && m.selected.size > 1) {
+      void this._resolveSelectionPreview(m.selectionVersion);
+    }
+    if (!path && m.selected.size === 1) {
       path = mostCentralSelectedTrack(m)?.path ?? null;
     }
     this._primaryPath = path;

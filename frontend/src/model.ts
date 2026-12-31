@@ -1419,7 +1419,14 @@ export class Model extends EventBus {
 
   /* ── Internal ─────────────────────────────────────────────── */
 
+  /** Invalidates library summaries even when tracks are changed in place. */
+  private _libraryVersion = 0;
+  get libraryVersion(): number {
+    return this._libraryVersion;
+  }
+
   private _dirty(): void {
+    this._libraryVersion++;
     this._invalidateView();
     this._pathMap = null;
   }

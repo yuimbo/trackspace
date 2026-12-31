@@ -190,9 +190,9 @@ export class FolderTreeCoordinator {
   /** Hover-only highlighted folder paths from the last update. */
   private _hoverHighlightFolders = new Set<string>();
   private _hoverLeafPath: string | null = null;
-  /** Folder totals, cached until the loaded track array is replaced. */
+  /** Folder totals, including streamed batches and in-place moves. */
   private _folderTotalsCache: {
-    tracks: Track[];
+    version: number;
     totals: Map<string, number>;
   } | null = null;
   /** Selected-folder counts, cached until the selection mutates. */
@@ -494,7 +494,9 @@ export class FolderTreeCoordinator {
 
   /** Redraw only the glow layer for a category-hover change when possible. */
   private _scheduleHoverDraw(): void {
-    (this.deps.canvas.scheduleGlowDraw ?? this.deps.canvas.scheduleDraw)();
+    const { canvas } = this.deps;
+    if (canvas.scheduleGlowDraw) canvas.scheduleGlowDraw();
+    else canvas.scheduleDraw();
   }
 
   /** Point the canvas hover at a folder row (or clear it when *row* is null). */
@@ -1251,18 +1253,51 @@ export class FolderTreeCoordinator {
     }
   }
 
+  private readonly _originalOrder = new WeakMap<HTMLElement, number>();
+
+  /** Keep each row paired with its following subtree, leaving roots and create controls fixed. */
+  private _sortSubfolders(selected: Map<string, number>): void {
+    for (const parent of this.$folderTree.querySelectorAll<HTMLElement>(".folder-children")) {
+      const rows = Array.from(parent.children).filter(
+        (el): el is HTMLElement => el instanceof HTMLElement && el.matches(".folder-row[data-folder-path]"),
+      );
+      if (rows.length < 2) continue;
+      const branches = rows.map((row, index) => {
+        if (!this._originalOrder.has(row)) this._originalOrder.set(row, index);
+        const next = row.nextElementSibling;
+        return {
+          row,
+          children: next?.classList.contains("folder-children") ? next : null,
+          count: selected.get(row.dataset.folderPath!) ?? 0,
+          order: this._originalOrder.get(row)!,
+        };
+      });
+      branches.sort((a, b) => b.count - a.count || a.order - b.order);
+      let cursor: Element | null = rows[0];
+      for (const { row, children } of branches) {
+        if (row !== cursor) {
+          parent.insertBefore(row, cursor);
+          if (children) parent.insertBefore(children, cursor);
+        } else {
+          cursor = (children ?? row).nextElementSibling;
+        }
+      }
+    }
+  }
+
   /** Show selected/total track counts on every folder row. */
   private _updateTreeCounts(): void {
     const m = this.deps.model;
     let totals: Map<string, number>;
-    if (this._folderTotalsCache?.tracks === m.allTracks) {
+    if (this._folderTotalsCache?.version === m.libraryVersion) {
       totals = this._folderTotalsCache.totals;
     } else {
       totals = new Map<string, number>();
       for (const t of m.allTracks) this._addFolderCounts(totals, t.folder ?? "");
-      this._folderTotalsCache = { tracks: m.allTracks, totals };
+      this._folderTotalsCache = { version: m.libraryVersion, totals };
     }
     const { selected } = this._selectionSummary();
+    this._sortSubfolders(selected);
     for (const row of document.querySelectorAll<HTMLElement>(
       "#folder-tree .folder-row",
     )) {
@@ -1300,7 +1335,7 @@ export class FolderTreeCoordinator {
       m.hiddenPaths.size,
       m.hiddenFolderPrefixes.size,
       m.showExternal ? 1 : 0,
-      m.allTracks.length,
+      m.libraryVersion,
     ].join("|");
     const hoveredTrack =
       this.deps.canvas.hoveredIdx >= 0

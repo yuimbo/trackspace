@@ -195,3 +195,17 @@ def test_index_rebuilds_when_the_key_changes():
     assert index.lookup(("r2",)) is None  # a new revision must rebuild
     assert index.build(("r2",), paths, blocks, {"maest": 1.0}) is not None
     assert index.lookup(("r2",)) is not None
+
+
+def test_selection_centroid_uses_only_selected_indexed_tracks():
+    client, _ = _app()
+    paths = ["missing", "t2.mp3", "t0.mp3", "t1.mp3", "t2.mp3"]
+    response = client.post("/api/tracks/centroid", json={"paths": paths})
+    body = response.get_json()
+    assert body["path"] == "t1.mp3"
+    assert body["order"][0] == "t1.mp3"
+    assert set(body["order"]) == {"t0.mp3", "t1.mp3", "t2.mp3"}
+    assert len(body["order"]) == 3
+    assert client.post("/api/tracks/centroid", json={"paths": ["missing"]}).get_json() == {
+        "ok": True, "path": None,
+    }

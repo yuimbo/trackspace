@@ -13,11 +13,6 @@ function positionOf(model: Model, path: string): [number, number, number] | null
 }
 
 /**
- * Selected tracks resolved against the loaded library, ordered by centrality
- * in the current embedding space: distance to the selection centroid, nearest
- * first. Tracks without a position sort last in artist/title order.
- */
-/**
  * The selected track nearest the selection centroid, without sorting the whole
  * selection (the inspector's automatic primary track). Ties fall back to the
  * same artist/title order `sortedSelectedTracks` uses.
@@ -77,11 +72,36 @@ export function mostCentralSelectedTrack(model: Model): Track | null {
   return best.track;
 }
 
-export function sortedSelectedTracks(model: Model): Track[] {
+/**
+ * Selected tracks resolved against the loaded library, ordered by distance to
+ * the selection centroid. *rankedPaths* carries the deep-embedding order from
+ * `/api/tracks/centroid`; without it, or for tracks missing from it, order by
+ * the projected map centroid and sort unpositioned tracks last by artist/title.
+ */
+export function sortedSelectedTracks(
+  model: Model,
+  rankedPaths: readonly string[] | null = null,
+): Track[] {
   const entries = [...model.selected]
     .map((path) => model.trackByPath(path))
     .filter((track): track is Track => Boolean(track))
     .map((track) => ({ track, pos: positionOf(model, track.path) }));
+
+  if (rankedPaths) {
+    const rank = new Map(rankedPaths.map((path, i) => [path, i]));
+    return entries
+      .sort((a, b) => {
+        const ra = rank.get(a.track.path);
+        const rb = rank.get(b.track.path);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        const ka = sortKey(a.track);
+        const kb = sortKey(b.track);
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
+      })
+      .map((e) => e.track);
+  }
 
   const positioned = entries.filter(
     (e): e is { track: Track; pos: [number, number, number] } =>

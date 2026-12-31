@@ -207,6 +207,16 @@ describe("FolderTreeCoordinator refresh", () => {
     expect(url).toContain("active=.");
   });
 
+  it("redraws with the canvas receiver on folder enter and leave", async () => {
+    const { canvas, coord } = makeHarness();
+    const scheduleGlowDraw = vi.fn();
+    Object.assign(canvas, { scheduleGlowDraw });
+    await coord.refresh();
+    mouseenter(row("House"));
+    mouseleave(row("House"));
+    expect(scheduleGlowDraw.mock.contexts).toEqual([canvas, canvas]);
+  });
+
   it("rebinds row hover after the swap", async () => {
     const { canvas, coord } = makeHarness();
     await coord.refresh();
@@ -530,6 +540,44 @@ describe("FolderTreeCoordinator highlights", () => {
     expect(childrenOf("Techno").style.display).toBe("none");
     expect(row("Techno").classList.contains("folder-sel")).toBe(true);
     expect(row("House").classList.contains("folder-sel")).toBe(false);
+  });
+
+  it("ranks sibling branches by selected descendants and restores ties and cleared selections", () => {
+    const { model, coord } = makeHarness();
+    const house = row("House");
+    const techno = row("Techno");
+    const subtree = techno.nextElementSibling!;
+    const parent = house.parentElement!;
+    const create = document.createElement("div");
+    create.className = "folder-row folder-row-create";
+    parent.prepend(create);
+    const paths = ["Techno/Deep/a.mp3", "House/b.mp3", "Techno/c.mp3"];
+    model.setAllTracks(paths.map(path => makeTrack({ path, folder: path.slice(0, path.lastIndexOf("/")) })));
+    for (const [index, path] of paths.entries()) {
+      model.selected.add(path);
+      coord.updateHighlights();
+      expect(parent.firstElementChild).toBe(create);
+      expect(create.nextElementSibling).toBe(index === 1 ? house : techno);
+      expect(techno.nextElementSibling).toBe(subtree);
+    }
+    model.selected.clear();
+    coord.updateHighlights();
+    expect(create.nextElementSibling).toBe(house);
+    expect(techno.nextElementSibling).toBe(subtree);
+  });
+
+  it("updates ancestor totals as the empty library fills in place", () => {
+    const { model, coord } = makeHarness();
+    model.setAllTracks([]);
+    coord.updateHighlights();
+    const count = () => row("House").querySelector(".selected-row-count")?.textContent;
+    expect(count()).toBe("0");
+    model.appendTracks([makeTrack({ path: "House/Deep/a.mp3", folder: "House/Deep" })]);
+    coord.updateHighlights();
+    expect(count()).toBe("1");
+    model.appendTracks([makeTrack({ path: "House/b.mp3", folder: "House" })]);
+    coord.updateHighlights();
+    expect(count()).toBe("2");
   });
 
   it("shows selected/total counts on folder rows", () => {

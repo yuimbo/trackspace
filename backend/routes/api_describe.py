@@ -21,6 +21,8 @@ import numpy as np
 from flask import Blueprint, jsonify, request
 
 from backend.embeddings.clap_describe import (
+    TEMPORAL_POLES,
+    track_stability,
     AxisDirections,
     PromptBank,
     centroid_vector,
@@ -176,8 +178,16 @@ def create_api_describe_blueprint(
             if i == 0 or r["score"] >= MIN_SIMILARITY
         ]
         dirs = axes.directions(clap_mod.generate_text_embeddings)
+        stability = None
+        if dirs is not None and any(axis.pos in TEMPORAL_POLES for axis in axes.axes):
+            usable = list(dict.fromkeys(fp for fp in fps if fp in vectors))
+            segments = feature_cache.get_all("clap_segments", usable, version=embedding_version)
+            values = track_stability(usable, segments, dirs.shape[1])
+            complete = values[np.isfinite(values).all(axis=1)]
+            if len(complete):
+                stability = complete.mean(axis=0)
         coords = (
-            coordinates(audio, dirs, axes.axes, DEFAULT_COORDINATES)
+            coordinates(audio, dirs, axes.axes, DEFAULT_COORDINATES, stability)
             if dirs is not None
             else []
         )

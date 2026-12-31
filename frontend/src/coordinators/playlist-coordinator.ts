@@ -40,6 +40,8 @@ export interface PlaylistDeps {
     fullPath: string | null;
     weakPaths: Set<string> | null;
   };
+  /** Deep-embedding centroid order for the current selection, when resolved. */
+  selectionOrder?(): readonly string[] | null;
 }
 
 export class PlaylistCoordinator {
@@ -142,7 +144,7 @@ export class PlaylistCoordinator {
   /** Rebuild the list from the current selection, preserving active playback. */
   render(): void {
     const { list, model, panel } = this.deps;
-    const tracks = sortedSelectedTracks(model);
+    const tracks = sortedSelectedTracks(model, this.deps.selectionOrder?.() ?? null);
     const paths = tracks.map(t => t.path);
     this._tracks = tracks;
     this._paths = paths;

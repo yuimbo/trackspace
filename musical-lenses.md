@@ -44,6 +44,13 @@ Mood axes default to two calibrated `AXES` contrasts:
 - x: **Melancholic ↔ Euphoric**, melancholic at the left and euphoric at the right;
 - y: **Loungy ↔ Energetic**, loungy at the bottom and energetic at the top.
 
+The picker has six groups of five. Warm-up ↔ peak-time and tense ↔ resolved
+map energy against harmonic tension. Straight ↔ syncopated and steady ↔
+drop-heavy separate groove from breakdowns. Repetitive ↔ evolving compares
+the first and last excerpts. Static ↔ constantly changing looks for a change
+across both successive transitions. Incomplete stacks use the original text
+contrasts. See `research.md` for the MERT comparison.
+
 Any other pair of `AXES` contrasts can be selected with
 `/api/lenses/mood?x=<pos>&y=<pos>` (the positive-pole ids, e.g. `x=dark&y=warm`);
 the response echoes `x`/`y` and returns the full `axes` metadata list for the UI.
@@ -150,8 +157,7 @@ coordinates.
 descriptors, so those rows are ceiling/sanity baselines, not independent model
 comparisons. The MERT L1–L23 rows against mood and the DSP rows against MERT are
 cross-model, but all targets are descriptors rather than human labels.
-CLAP-era mood axis correlation was `r = 0.659` (recompute for AllMusicCaps v6; not
-yet re-measured); percentiles at p10/p50/p90 were `[0.085, 0.610, 0.885]` (x) and
+CLAP-era mood axis correlation was `r = 0.659`; percentiles at p10/p50/p90 were `[0.085, 0.610, 0.885]` (x) and
 `[0.083, 0.621, 0.886]` (y), so the diagonal was broadly populated rather than the
 axes being independent.
 
@@ -189,8 +195,8 @@ no key → embedding-position map is assumed. Top-50 (L13) has no lens; L13 is s
 as part of the full 24-layer capture.
 
 Mood axes uses AllMusicCaps v6 reference means/stds refitted on the 499-track / 21-genre
-evaluation cohort (`AXES`); held-out validation is still open. Check whether the two mood
-axes are too diagonal (the old CLAP correlation was ~0.66).
+evaluation cohort (`AXES`). With melody and groove captions the held-out percentile
+correlation is 0.393. See `research.md` for the prompt comparison and limitations.
 
 Tests: `tests/test_musical_lenses.py`, `tests/test_mert.py`,
 `tests/test_genre_full_stage.py`, `tests/test_feature_cache.py`,

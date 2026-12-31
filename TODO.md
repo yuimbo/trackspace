@@ -105,11 +105,14 @@ skipped by the guard until retrained.
   against cluster purity/neighbour metrics. Promote only if evidence clears zero
   and map legibility holds. Files: `backend/experiments/genre_space/`,
   `backend/embeddings/projection_config.py`.
-- [ ] **Mood axes validation.** Validation code already exists in
-  `backend/experiments/musical_lenses.py` (`mood_p10_p50_p90`, `mood_axis_corr` on
-  356 dev / 143 held-out tracks). Remaining: run the script, record the numbers, and
-  add human/listened mood agreement before trusting the lens. Files:
-  `backend/embeddings/mood.py`, `backend/experiments/musical_lenses.py`.
+- [ ] **Listen for structural false positives.** Compare ABA breakdowns and
+  gradual builds with the two excerpt measures in `clap_describe.segment_zscores`.
+  Check beatless against annotated pulse presence and Voice axes on instrumental
+  tracks before treating those contrasts as presence detectors.
+- [ ] **Mood axes listening validation.** Rate contrasting tracks in each quadrant
+  for perceived mood and energy, especially instrumental tracks with little melody.
+  The caption comparison in `research.md` measures redundancy only. Compare ratings
+  against `backend/embeddings/mood.py` percentiles.
 
 ### Lens mappings & source comparability
 
@@ -206,7 +209,7 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       AllMusicCaps write epoch) when that shows. A validation harness — new axes
       must separate known folder pairs (Techno vs Ambient, …) at |Cohen's d| ≥ 0.5
       — would catch a junk axis before it ships.
-- [ ] **Coordinates use the pooled AllMusicCaps mean only.** A section-specific concept
+- [ ] **Localize non-structural coordinates.** A section-specific concept
       (a talking-voice interlude, a breakbeat drop) is averaged away by the
       3-segment mean. Scoring each axis against the per-segment vectors and keeping
       the best, tagged with its section, would surface it — the search route
@@ -523,8 +526,8 @@ run and listening pass are done.
 - [ ] **Steering quality audit.** Production `/api/tracks/steer` + the inspector Steer
   block now implement `unit(seed + alpha * direction)` with track-specific suggestions
   from the calibrated opposite poles. Still open: audition suggested steers and custom
-  text directions by ear (the offline bass proxy failed; text-only `toward` directions
-  use the text embedding directly rather than a contrast pair), tune suggestion count /
+  text directions by ear (the offline bass proxy failed; exact pole names now
+  use the same contrast as suggestions), tune suggestion count /
   alpha range, and consider caching per-track suggestion payloads. Files:
   `backend/embeddings/semantic_steering.py`, `backend/routes/api_search.py`,
   `frontend/src/lib/tooltip.ts`, `frontend/src/coordinators/inspect-coordinator.ts`.

@@ -10,6 +10,162 @@ offline layout evaluation, and the offline genre-space benchmark.
 `/api/tracks/describe`. Retrieval demo: `python -m backend.experiments.search_eval.demo`
 (port 5112, reads `data/search_eval/demo.json`). See `audio_pipeline.md` for details.
 
+### AllMusicCaps prompt comparison
+
+The [authors’ paper, sections 3.1, 4.4 and 5.1](https://arxiv.org/html/2608.25244v1)
+uses short, self-contained sentences under 15 words in AMCQuotes training and
+“This is a [genre] song.” for zero-shot genre classification. Review supervision
+helps complex Song Describer queries. This comparison varies training data,
+so it does not establish an optimal inference template. The
+[all-layers model card](https://huggingface.co/mtg-upf/allmusiccaps_all_layers)
+also demonstrates a short instrument phrase. The contrasts below are Trackspace
+choices.
+
+Local v6 checkpoint, rotary-v4 cohort, 356 development and 143 held-out tracks.
+Reference moments and maximum pooled pairwise folder Cohen’s d use all 499 as
+before. These are exploratory comparisons on a known collection. Folder labels,
+spectral centroid and axis redundancy each measure a different proxy.
+
+- **Steer.** For each held-out seed rank all other tracks by best segment at
+  alpha 0.5. Mean top-ten spectral centroid change in cohort standard deviations
+  for “bright” rose from +0.010 to +0.102 using bright music minus dark music.
+  Same-folder share rose from 38.3% to 38.7% (unsteered 42.2%). “Fast” expanded
+  to “fast tempo” moved mean BPM by +0.028 versus +0.004 SD, a weak effect.
+  Exact axis names reuse the signed contrast. Preserve specific free text and
+  explicit custom pairs.
+- **Describe.** Rank the original 37 genres on the 110 held-out tracks with an
+  exact short tag in the bank. Top-one accuracy was 27.3% for existing captions,
+  24.5% for the paper template, 24.5% for tag plus music and 23.6% for bare tags.
+  Keep the original genre syntax. Across all 143, adding four genre captions and
+  sharing mood cues with the axes raised exact folder-tag hits in the top eight
+  above cosine 0.35 from 68 to 77. Count a hit when stripping article and final
+  “track” gives the short tag in `search_eval/queries.py`. This favors vocabulary
+  coverage and gives no credit for synonyms. The gain was already present with
+  the genre additions alone.
+- **Mood axes.** Describe melodic affect on X and groove intensity on Y.
+  Correlation of reference percentiles fell from .631 to .420 on development
+  and .585 to .393 on held-out tracks. Replacing just X gave .516 held out.
+  Full-cohort r went from .617 to .412. New p10/50/90 are .101/.528/.913
+  and .116/.447/.916. Recheck with
+  `python -m backend.experiments.musical_lenses data/genre-space/rotary-v4`.
+  Listening judgments are still needed for emotional accuracy.
+
+### All 17 contrasts and nine description facets
+
+This follow-up uses the preceding 499-track cohort and v6 checkpoint. Both splits
+informed prompt selection, so the 143-track results below are exploratory.
+Each axis had one new pair of captions. For acoustic proxies the table gives
+Pearson r between the positive pole projection and the measured feature.
+Negative values are expected for sparse, dark, restrained, beatless and smooth.
+Other rows compare against a second pair of paraphrases encoded by the same
+model. Agreement measures wording sensitivity and can reflect shared biases.
+
+| Positive pole | Check (positive vs negative for paraphrases) | Before | Trial | Decision |
+|---|---|---:|---:|---|
+| Sparse | Onset density | −.106 | −.054 | Keep |
+| Hypnotic | Mesmerizing pulse vs startling surprises | .152 | .432 | Adopt |
+| Repetitive | Loop vs gradual development | −.175 | .074 | Keep, weak |
+| Dark | Spectral centroid | −.378 | −.530 | Adopt |
+| Dry | Intimate recording vs reverberant hall | .760 | .861 | Adopt |
+| Mechanical | Robotic precision vs human feel | .813 | .720 | Keep |
+| Restrained | Loudness | −.190 | −.233 | Keep, weaker reverse steer |
+| Beatless | Pulse clarity | .201 | .005 | Adopt for steering, weak coordinate |
+| Meditative | Peaceful vs invigorating | .757 | .792 | Adopt |
+| Instrumental | Purely instrumental vs lead singer | .637 | .712 | Adopt |
+| Melancholic | Sad vs joyful | .664 | .526 | Keep |
+| Smooth | Mean onset strength | −.132 | −.464 | Adopt |
+| Static | Unchanging vs rapidly shifting texture | −.004 | .193 | Keep, weak |
+| Minimal | Bare composition vs embellishments | .216 | .323 | Keep, dev gain .002 |
+| Warm | Mellow analog vs frosty digital | .623 | .643 | Keep, small gain |
+| Jazzy | Jazz improvisation vs synthesizer music | .799 | .855 | Adopt |
+| Loungy | Laid back vs high energy | .959 | .847 | Keep |
+
+Seed steering uses the same top-ten protocol as above. Changes in mean feature
+SD for the two directions (toward negative / toward positive pole) were:
+
+| Target feature | Before | Trial |
+|---|---:|---:|
+| Treble (centroid) | +.102 / −.124 | +.199 / −.282 |
+| Attack (onset strength) | +.062 / −.056 | +.196 / −.126 |
+| Loudness | +.088 / −.098 | +.120 / −.050 |
+| Pulse clarity | −.043 / +.004 | +.038 / −.073 |
+
+Bright steering reduced same-folder share from 38.7% to 37.3%. Beat-driven
+steering now moves pulse clarity in the intended direction, though individual
+track projections still have negligible linear agreement with pulse clarity.
+Recalibration uses population mean and SD of the 499 unit audio projections
+and largest absolute pooled within-folder Cohen's d over all folder pairs.
+The existing maximum-d weighting can overstate trust in a structural axis.
+
+For Describe, compare the top label within each facet for all three pairs of
+segments per track. The table gives agreement percentages. A generic sentence
+names the facet (for example “The arrangement sounds dense.”). The cue trial
+adds audible detail to selected labels. Final weights blend unit text vectors
+before renormalizing. Labels without cues retain their previous prompt.
+
+| Facet | Before | Generic | Full cue | Selected cue weight | Final |
+|---|---:|---:|---:|---:|---:|
+| Genre | 52.4 | 60.4 | 55.0 | 50% | 61.8 |
+| Mood | 54.8 | 51.7 | 65.5 | 100% | 65.5 |
+| Density | 67.1 | 68.1 | 62.5 | 0% | 67.1 |
+| Motion | 67.6 | 70.2 | 61.3 | 25% | 68.8 |
+| Texture | 75.1 | 59.0 | 54.3 | 0% | 75.1 |
+| Low-end | 57.3 | 66.4 | 64.3 | 25% | 58.3 |
+| Instruments | 54.5 | 64.8 | 65.3 | 50% | 64.1 |
+| Vocals | 60.1 | 60.1 | 59.0 | 0% | 60.1 |
+| Use | 62.9 | 59.0 | 66.0 | 25% | 67.8 |
+
+A dominant label can inflate agreement. Generic Density raised the most
+frequent winner from 70 to 93 of 143 tracks, generic Low-end from 41 to 76.
+The final Low-end winner took 48. Concentration still rose in Genre (20 to 34),
+Instruments (42 to 52) and Use (38 to 53). Changing sections can legitimately
+have different vocals or instruments. These checks do not establish precision.
+
+In the combined bank exact genre hits at eight rose from 77 to 89 of 143.
+Counting only scores ≥ .35, mean distinct facets in the top eight rose from
+1.92 to 2.22 and tracks with any qualifying phrase rose from 135 to 138.
+The API also displays the first result below threshold.
+
+### Segment change and DJ axis selection
+
+On the same 499 tracks, compare chronological unit AllMusicCaps excerpts with
+an independent MERT v7 proxy. For each encoder, measure first-to-last cosine
+distance (evolution) and the smaller of the two consecutive distances (sustained
+change). Average the MERT distances over layers 4, 14, 19 and 23. MERT sees
+three 30-second excerpts, AllMusicCaps three 10-second excerpts. Spearman
+agreement with MERT, oriented toward change:
+
+| Measure | Text dev | Segments dev | Text held | Segments held |
+|---|---:|---:|---:|---:|
+| Evolution | .129 | .561 | .041 | .527 |
+| Sustained change | .178 | .615 | .176 | .582 |
+
+These proxies measure changes in sound. They cannot count repeated bars or
+tell a gradual build from an abrupt switch. A breakdown followed by a return
+to the opening sound can score high on both repetition and sustained change.
+For coordinates use the negative z-score of log(1 + 100 × distance). Calibrate
+on the full cohort. The measured folder separations are 1.831 and 1.231,
+replacing the earlier prompt weights of 12.494 and 2.753.
+
+For each held-out seed, exclude the seed and compare top-ten mean MERT change
+in cohort SD at alpha .5. The old evolving and repetitive queries scored
+−.011 and .000, the new ones +.519 and −.390. Constantly changing and static
+went from +.109 and −.008 to +.650 and −.445. Add .04 times the signed
+stability z-score clipped to ±2 to best-segment similarity at this alpha.
+At .04, same-folder share for evolving fell from 39.4% to 37.1% and for
+constantly changing from 39.7% to 34.7%. Doubling the bonus lowered those to
+31.1% and 27.8%. Incomplete stacks use text steering.
+
+Screened 19 additional pairs for folder separation, projection spread,
+redundancy and DJ usefulness. Retained 13. Straight/syncopated and
+steady/drop-heavy correlated at −.02. Warm-up/peak-time overlapped strongly
+with floating/driving (.90) and slow/fast (.85), so only the set-role pair
+was added. Voice contrasts are most interpretable on tracks with vocals.
+The selected new pairs span maximum folder |d| of 2.58–5.08. Across 14,366
+cached v6 rows with three excerpts, all 30 axes straddled zero at p10/p90,
+and the two temporal z-scores correlated at .319. Cache rows may include
+tracks outside the active roots. These comparisons are exploratory.
+
 **Genre is the default (the Genre map).** The app opens on the **Genre** lens — the
 `genre_full` projection: a canonical 8-source recipe (logits .40 / maest .20 /
 layer-7 .25 / MERT-L19 .075 + L23 .075; the other three at zero) fitted by the production

@@ -28,7 +28,9 @@ from typing import Any
 import numpy as np
 from flask import Blueprint, jsonify, request
 
-from backend.embeddings.clap_describe import AxisDirections
+from backend.embeddings.clap_describe import (
+    TEMPORAL_POLES, AxisDirections, segment_zscores, track_stability,
+)
 from backend.embeddings.linalg_utils import l2_normalize
 from backend.embeddings.semantic_steering import (
     DEFAULT_STEER_ALPHA,
@@ -36,6 +38,7 @@ from backend.embeddings.semantic_steering import (
     MAX_STEER_SUGGESTIONS,
     suggest_steers,
     steer_vector,
+    match_axis,
     text_direction,
 )
 from backend.services.request_validation import (
@@ -341,16 +344,29 @@ def create_api_search_blueprint(
                 ),
                 503,
             )
+        stability = None
+        if any(axis.pos in TEMPORAL_POLES for axis in steer_axes.axes):
+            stacks = feature_cache.get_all("clap_segments", [fp], version=embedding_version)
+            stability = track_stability([fp], stacks, seed_vec.size)[0]
         suggestions = suggest_steers(
-            seed_vec, dirs, steer_axes.axes, MAX_STEER_SUGGESTIONS
+            seed_vec, dirs, steer_axes.axes, MAX_STEER_SUGGESTIONS, stability
         )
 
         results: list[dict[str, Any]] = []
         n_tracks = 0
         if toward:
-            direction = text_direction(
-                clap_mod.generate_text_embeddings, toward, away
-            )
+            match = match_axis(steer_axes.axes, toward, away)
+            temporal = None
+            if match is not None:
+                axis_index, sign = match
+                direction = sign * dirs[axis_index]
+                pole = steer_axes.axes[axis_index].pos
+                if pole in TEMPORAL_POLES:
+                    temporal = TEMPORAL_POLES.index(pole)
+            else:
+                direction = text_direction(
+                    clap_mod.generate_text_embeddings, toward, away
+                )
             if direction is None:
                 return (
                     jsonify(
@@ -380,6 +396,22 @@ def create_api_search_blueprint(
                 data = index.build(key, tracks)
             n_tracks = data.n_tracks
             scores, sections = data.score_tracks(query_vec)
+            if temporal is not None and alpha and n_tracks:
+                # A text vector describes one excerpt. Rank change across the
+                # track by nudging seed similarity on complete stacks only.
+                counts = np.diff(np.append(data.starts, len(data.matrix)))
+                tracks = np.flatnonzero(counts == 3)
+                rows = data.starts[tracks, None] + np.arange(3)
+                values = np.empty(len(rows), dtype=np.float32)
+                for start in range(0, len(rows), 512):
+                    batch = slice(start, start + 512)
+                    values[batch] = segment_zscores(data.matrix[rows[batch]])[:, temporal]
+                valid = np.isfinite(values) & data.valid[rows].all(axis=1)
+                selected = tracks[valid]
+                base, positions = data.score_tracks(seed_vec)
+                adjustment = sign * alpha * 0.08 * values[valid].clip(-2, 2)
+                scores[selected] = base[selected] + adjustment
+                sections[selected] = positions[selected]
             order = np.argsort(-scores, kind="stable")
             for i in order:
                 idx = int(i)

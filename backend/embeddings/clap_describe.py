@@ -51,6 +51,7 @@ class Prompt:
 
     facet: str
     text: str
+    cue: tuple[float, str] | None = None
 
 
 #: The candidate phrases ranked against a track's audio embedding, grouped by facet.
@@ -95,6 +96,10 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a soul track",
         "a house track",
         "a dub track",
+        "a future bass track",
+        "an instrumental hip hop beats track",
+        "a neo trance track",
+        "a classic progressive house track",
     ),
     FACET_MOOD: (
         "a hypnotic track",
@@ -239,6 +244,58 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Additional audible cues and their share of the unit-vector blend.
+# Keys use display text so unrelated custom prompts pass through verbatim.
+_DESCRIPTION_CUES: dict[str, tuple[float, str]] = {
+    "a techno track": (0.5, "a pounding four-on-the-floor kick"),
+    "a dub techno track": (0.5, "echoing chords over a steady kick"),
+    "a deep house track": (0.5, "warm chords over a smooth house groove"),
+    "a breakbeat track": (0.5, "syncopated drum breaks"),
+    "a drum and bass track": (0.5, "fast rolling breaks and sub bass"),
+    "an ambient track": (0.5, "slowly shifting atmospheric layers"),
+    "a dub track": (0.5, "deep bass and echo effects"),
+    "a trance track": (0.5, "soaring synth melodies"),
+    "a psytrance track": (0.5, "rapid rolling bass and psychedelic effects"),
+    "a UK garage track": (0.5, "shuffled two-step drums"),
+    "a dubstep track": (0.5, "half-time drums and wobbling bass"),
+    "a tech house track": (0.5, "a grooving bassline and crisp percussion"),
+    "a progressive house track": (0.5, "gradually building synth layers"),
+    "a hypnotic track": (1.0, "a mesmerizing pulse"),
+    "a driving track": (1.0, "relentless forward motion"),
+    "a dark track": (1.0, "an ominous atmosphere"),
+    "a dreamy track": (1.0, "a floating, hazy atmosphere"),
+    "a tense track": (1.0, "a sense of suspense"),
+    "a playful track": (1.0, "a lighthearted bounce"),
+    "a meditative track": (1.0, "a feeling of calm"),
+    "a brooding track": (1.0, "a heavy, pensive mood"),
+    "an uplifting track": (1.0, "a sense of optimism"),
+    "a rolling track": (0.25, "a flowing groove"),
+    "a four-on-the-floor track": (0.25, "a kick on every beat"),
+    "a syncopated track": (0.25, "accents between the beats"),
+    "a swung track": (0.25, "uneven rhythmic subdivisions"),
+    "a shuffling track": (0.25, "a lilting shuffle rhythm"),
+    "a steady track": (0.25, "a regular pulse"),
+    "a stuttering track": (0.25, "rapid broken repetitions"),
+    "a track with a reese bass": (0.25, "detuned buzzing bass layers"),
+    "a track with a punchy kick": (0.25, "a sharp low drum attack"),
+    "a track with a deep sub-bass": (0.25, "a low rumbling foundation"),
+    "a track with a plucky bassline": (0.25, "short sharply articulated bass notes"),
+    "a track with a growling bass": (0.25, "a rough snarling low register"),
+    "a track with rhodes": (0.5, "bell-like electric piano chords"),
+    "a track with synth pads": (0.5, "sustained synthesizer chords"),
+    "a track with arpeggiated synths": (0.5, "rapid repeating note patterns"),
+    "a track with a drum machine": (0.5, "programmed percussion"),
+    "a track with strings": (0.5, "sustained bowed tones"),
+    "a track with a trumpet": (0.5, "a brassy lead melody"),
+    "a warm-up track": (0.25, "a gradually building groove"),
+    "a peak-time track": (0.25, "an intense dancefloor climax"),
+    "an afterhours track": (0.25, "a late-night atmosphere"),
+    "an intro track": (0.25, "a gradual opening"),
+    "a build-up track": (0.25, "rising tension"),
+    "a closing track": (0.25, "a sense of resolution"),
+}
+
+
 #: The flat phrase bank the Describe tab ranks, in facet order. A phrase that
 #: belongs to two facets (``a breakbeat track`` is genre and motion) is kept once,
 #: under its first facet, so the flat list never shows the same term twice.
@@ -250,7 +307,7 @@ def _flat_bank(facet_bank: dict[str, tuple[str, ...]]) -> tuple[Prompt, ...]:
             if text in seen:
                 continue
             seen.add(text)
-            out.append(Prompt(facet, text))
+            out.append(Prompt(facet, text, _DESCRIPTION_CUES.get(text)))
     return tuple(out)
 
 
@@ -274,6 +331,7 @@ class Axis:
     std: float
     reliability: float
     category: str = "Mood"
+    captions: tuple[str, str] | None = None
 
     @property
     def label(self) -> str:
@@ -287,23 +345,205 @@ class Axis:
 #: changes materially; do not mix CLAP and AllMusicCaps calibration constants.
 AXES: tuple[Axis, ...] = (
     Axis("sparse", "dense", mean=0.0078, std=0.0740, reliability=3.819, category="Density"),
-    Axis("hypnotic", "attention-grabbing", mean=0.1705, std=0.1236, reliability=5.134, category="Structure"),
-    Axis("repetitive", "evolving", mean=0.0251, std=0.1098, reliability=12.494, category="Structure"),
-    Axis("dark", "bright", mean=0.1162, std=0.1108, reliability=2.904, category="Timbre"),
-    Axis("dry", "spacious", mean=-0.0925, std=0.0985, reliability=4.606, category="Timbre"),
+    Axis(
+        "hypnotic", "attention-grabbing", mean=0.18405, std=0.12033, reliability=3.694,
+        category="Structure",
+        captions=(
+            "A hypnotic groove draws the listener into a trance.",
+            "Attention-grabbing accents keep interrupting the groove.",
+        ),
+    ),
+    Axis("repetitive", "evolving", mean=0.0251, std=0.1098, reliability=1.831, category="Structure"),
+    Axis(
+        "dark", "bright", mean=0.16397, std=0.14952, reliability=5.007,
+        category="Timbre",
+        captions=(
+            "The mix sounds dark with subdued treble.",
+            "The mix sounds bright with prominent treble.",
+        ),
+    ),
+    Axis(
+        "dry", "spacious", mean=-0.09299, std=0.07856, reliability=3.066,
+        category="Timbre",
+        captions=(
+            "Dry close-up sounds decay quickly.",
+            "Spacious sounds trail off in long reverberant echoes.",
+        ),
+    ),
     Axis("mechanical", "organic", mean=-0.0756, std=0.1122, reliability=6.182, category="Timbre"),
     Axis("restrained", "explosive", mean=0.1042, std=0.1269, reliability=4.408, category="Energy"),
-    Axis("beatless", "beat-driven", mean=-0.2166, std=0.0665, reliability=3.306, category="Energy"),
-    Axis("meditative", "stimulating", mean=0.2094, std=0.1356, reliability=4.113, category="Mood"),
-    Axis("instrumental", "vocal-driven", mean=0.0577, std=0.0899, reliability=2.980, category="Voice"),
-    Axis("melancholic", "euphoric", mean=-0.0919, std=0.1319, reliability=5.224, category="Mood"),
-    Axis("smooth", "punchy", mean=0.0885, std=0.1293, reliability=5.214, category="Timbre"),
-    Axis("static", "constantly changing", mean=0.0989, std=0.0685, reliability=2.753, category="Structure"),
+    Axis(
+        "beatless", "beat-driven", mean=-0.03352, std=0.13522, reliability=4.961,
+        category="Energy",
+        captions=(
+            "Beatless music drifts freely without a regular pulse.",
+            "A strong steady drum beat drives the music.",
+        ),
+    ),
+    Axis(
+        "meditative", "stimulating", mean=0.10353, std=0.1509, reliability=4.572,
+        category="Mood",
+        captions=(
+            "The music feels meditative and calming.",
+            "The music feels stimulating and exciting.",
+        ),
+    ),
+    Axis(
+        "instrumental", "vocal-driven", mean=-0.02, std=0.10079, reliability=4.076,
+        category="Voice",
+        captions=(
+            "Instruments carry the melody in an instrumental arrangement.",
+            "A prominent singing voice carries the melody.",
+        ),
+    ),
+    Axis("melancholic", "euphoric", mean=-0.18351, std=0.11963, reliability=5.200, category="Mood"),
+    Axis(
+        "smooth", "punchy", mean=0.03689, std=0.13214, reliability=4.439,
+        category="Timbre",
+        captions=(
+            "The sounds have smooth, rounded attacks.",
+            "The sounds have punchy, percussive attacks.",
+        ),
+    ),
+    Axis("static", "constantly changing", mean=0.0989, std=0.0685, reliability=1.231, category="Structure"),
     Axis("minimal", "ornate", mean=0.0747, std=0.0897, reliability=3.621, category="Density"),
-    Axis("warm", "cold", mean=-0.1004, std=0.1197, reliability=3.480, category="Timbre"),
-    Axis("jazzy", "electronic", mean=-0.2377, std=0.1075, reliability=2.812, category="Timbre"),
-    Axis("loungy", "energetic", mean=0.0109, std=0.0985, reliability=4.284, category="Energy"),
+    Axis("warm", "cold", mean=-0.1004, std=0.1197, reliability=3.480, category="Mood"),
+    Axis(
+        "jazzy", "electronic", mean=-0.24205, std=0.09914, reliability=3.467,
+        category="Timbre",
+        captions=(
+            "The music features jazzy chords and improvised playing.",
+            "The music features electronic synths and programmed beats.",
+        ),
+    ),
+    Axis("loungy", "energetic", mean=0.07731, std=0.16958, reliability=4.928, category="Energy"),
+    Axis(
+        "steady", "drop-heavy", mean=0.00804, std=0.12176, reliability=3.613,
+        category="Structure",
+        captions=(
+            "A steady groove runs uninterrupted.",
+            "Dramatic buildups lead into heavy drops.",
+        ),
+    ),
+    Axis(
+        "straight", "syncopated", mean=-0.00614, std=0.09743, reliability=3.427,
+        category="Structure",
+        captions=(
+            "A straight four-on-the-floor kick marks every beat.",
+            "Syncopated breakbeats accent the offbeats.",
+        ),
+    ),
+    Axis(
+        "percussive", "melodic", mean=-0.00312, std=0.11934, reliability=3.339,
+        category="Density",
+        captions=(
+            "Percussion and drums dominate the arrangement.",
+            "Prominent melodic hooks dominate the arrangement.",
+        ),
+    ),
+    Axis(
+        "bass-led", "top-heavy", mean=0.12012, std=0.11837, reliability=4.805,
+        category="Energy",
+        captions=(
+            "Deep sub bass dominates the mix.",
+            "Bright high percussion dominates the mix.",
+        ),
+    ),
+    Axis(
+        "open", "saturated", mean=0.03218, std=0.08792, reliability=5.059,
+        category="Density",
+        captions=(
+            "A clean open mix leaves room between sounds.",
+            "A saturated wall of sound fills the mix.",
+        ),
+    ),
+    Axis(
+        "drums", "pads", mean=-0.12159, std=0.12015, reliability=3.396,
+        category="Density",
+        captions=(
+            "Short rhythmic drum hits fill the arrangement.",
+            "Long sustained synth pads fill the arrangement.",
+        ),
+    ),
+    Axis(
+        "warm-up", "peak-time", mean=0.17509, std=0.14287, reliability=3.397,
+        category="Energy",
+        captions=(
+            "A gentle warm-up groove opens the DJ set.",
+            "A peak-time dancefloor anthem hits with full force.",
+        ),
+    ),
+    Axis(
+        "tense", "resolved", mean=0.05035, std=0.09099, reliability=3.26,
+        category="Mood",
+        captions=(
+            "Dissonant chords create mounting tension.",
+            "Consonant chords bring a sense of resolution.",
+        ),
+    ),
+    Axis(
+        "serious", "playful", mean=-0.06241, std=0.10491, reliability=2.792,
+        category="Mood",
+        captions=(
+            "The mood is serious and solemn.",
+            "The mood is playful and cheeky.",
+        ),
+    ),
+    Axis(
+        "spoken", "sung", mean=0.00904, std=0.10503, reliability=4.995,
+        category="Voice",
+        captions=(
+            "Spoken words and talking carry the track.",
+            "A singer carries a tuneful vocal melody.",
+        ),
+    ),
+    Axis(
+        "sampled", "live vocals", mean=0.19502, std=0.11288, reliability=2.583,
+        category="Voice",
+        captions=(
+            "Short chopped vocal samples repeat rhythmically.",
+            "A live singer performs full vocal phrases.",
+        ),
+    ),
+    Axis(
+        "solo", "choral", mean=-0.00485, std=0.10361, reliability=5.084,
+        category="Voice",
+        captions=(
+            "One solo voice sings alone.",
+            "Many voices sing together in a choir.",
+        ),
+    ),
+    Axis(
+        "wordless", "lyrical", mean=0.16607, std=0.0801, reliability=2.87,
+        category="Voice",
+        captions=(
+            "Wordless humming and vocal sounds.",
+            "Clear lyrics tell a story.",
+        ),
+    ),
 )
+
+
+# Keep short UI labels and suggestion payloads stable. These paired captions
+# isolate melody and groove, and must be calibrated together with AXES.
+_MOOD_CAPTIONS = {
+    "melancholic": "The melody has a sad, wistful and melancholic feel.",
+    "euphoric": "The melody has a joyful, uplifting and euphoric feel.",
+    "loungy": "The music has a relaxed, laid-back lounge groove.",
+    "energetic": "The music has a driving, high-energy groove.",
+}
+
+
+def pole_caption(pole: str) -> str:
+    return _MOOD_CAPTIONS.get(pole, f"{pole} music")
+
+
+def description_caption(prompt: Prompt) -> str:
+    """Use the same mood cues for ranking while retaining clickable bank text."""
+    if prompt.facet == FACET_MOOD:
+        name = prompt.text.removeprefix("a ").removeprefix("an ").removesuffix(" track")
+        return _MOOD_CAPTIONS.get(name, prompt.text)
+    return prompt.text
 
 
 class PromptBank:
@@ -326,18 +566,34 @@ class PromptBank:
         with self._lock:
             if self._matrix is not None:
                 return self._matrix
-            vecs = embed_fn([p.text for p in self.prompts])
+            texts = [description_caption(p) for p in self.prompts]
+            blends = []
+            for index, prompt in enumerate(self.prompts):
+                cue = prompt.cue
+                if cue is None:
+                    continue
+                weight, detail = cue
+                caption = f"{prompt.text}, featuring {detail}"
+                if weight == 1:
+                    texts[index] = caption
+                else:
+                    blends.append((index, len(texts), weight))
+                    texts.append(caption)
+            vecs = embed_fn(texts)
             if vecs is None:
                 return None
             mat = np.asarray(vecs, dtype=np.float32)
-            if mat.ndim != 2 or mat.shape[0] != len(self.prompts):
+            if mat.ndim != 2 or mat.shape[0] != len(texts):
                 log.warning(
                     "AllMusicCaps prompt bank encoded %s rows for %d prompts; disabling describe",
                     mat.shape,
-                    len(self.prompts),
+                    len(texts),
                 )
                 return None
-            self._matrix = l2_normalize(mat)
+            mat = l2_normalize(mat)
+            for index, extra, weight in blends:
+                mat[index] = (1 - weight) * mat[index] + weight * mat[extra]
+            self._matrix = l2_normalize(mat[:len(self.prompts)])
         return self._matrix
 
 
@@ -356,8 +612,8 @@ class AxisDirections:
         with self._lock:
             if self._directions is not None:
                 return self._directions
-            poles = [f"{a.pos} music" for a in self.axes] + [
-                f"{a.neg} music" for a in self.axes
+            poles = [a.captions[0] if a.captions else pole_caption(a.pos) for a in self.axes] + [
+                a.captions[1] if a.captions else pole_caption(a.neg) for a in self.axes
             ]
             vecs = embed_fn(poles)
             if vecs is None:
@@ -422,11 +678,49 @@ def rank_descriptions(
     return out
 
 
+# Columns follow the positive (left/down) poles. Three excerpts can show
+# long-range drift or two transitions, including a return to the first sound.
+TEMPORAL_POLES = ("repetitive", "static")
+
+
+def segment_zscores(segments: np.ndarray) -> np.ndarray:
+    """Reference-standardized stability for batches of three chronological excerpts."""
+    rows = np.asarray(segments, dtype=np.float32)
+    norms = np.linalg.norm(rows, axis=2, keepdims=True)
+    valid = np.all(np.isfinite(norms) & (norms > 0), axis=(1, 2))
+    first, middle, last = (rows[valid] / norms[valid]).transpose(1, 0, 2)
+    endpoints = np.sum(first * last, axis=1)
+    closest = np.maximum(np.sum(first * middle, axis=1), np.sum(middle * last, axis=1))
+    distances = 1 - np.column_stack((endpoints, closest))
+    # Compress the long tail before fitting the normal CDF on the 499-track cohort.
+    change = np.log1p(100 * np.maximum(distances, 0))
+    result = np.full((len(rows), 2), np.nan, dtype=np.float32)
+    result[valid] = ([2.14758, 2.09876] - change) / [1.00443, 0.98018]
+    return result
+
+
+def track_stability(fps, segments, dim: int) -> np.ndarray:
+    """Missing or incomplete stacks leave a NaN for the pooled text fallback."""
+    scores = np.full((len(fps), 2), np.nan, dtype=np.float32)
+    indices = []
+    rows = []
+    for i, fp in enumerate(fps):
+        stack = segments.get(fp)
+        if stack is not None and stack.shape in ((3, dim), (3 * dim,)):
+            indices.append(i)
+            rows.append(stack.reshape(3, dim))
+    for start in range(0, len(rows), 512):
+        batch = slice(start, start + 512)
+        scores[indices[batch]] = segment_zscores(np.stack(rows[batch]))
+    return scores
+
+
 def coordinates(
     audio_vec: np.ndarray,
     directions: np.ndarray,
     axes: Sequence[Axis] = AXES,
     limit: int = 6,
+    stability: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """Place *audio_vec* on each axis, strongest (``|z| * reliability``) first.
 
@@ -445,6 +739,12 @@ def coordinates(
     means = np.array([ax.mean for ax in axes], dtype=np.float32)
     stds = np.maximum(np.array([ax.std for ax in axes], dtype=np.float32), 1e-9)
     zs = (proj - means) / stds
+    if stability is not None:
+        for i, axis in enumerate(axes):
+            if axis.pos in TEMPORAL_POLES:
+                value = stability[TEMPORAL_POLES.index(axis.pos)]
+                if np.isfinite(value):
+                    zs[i] = value
     # Normal CDF, so the percentile is continuous and needs no library scan.
     pct = np.array(
         [0.5 * (1.0 + math.erf(float(z) / math.sqrt(2.0))) for z in zs],

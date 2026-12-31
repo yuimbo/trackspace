@@ -158,11 +158,13 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   faded in step with each dot's fog. Every selected crisp dot carries a slight SDF halo in
   the selection colour (`SELECTION_GLOW_R` / `SELECTION_GLOW_ALPHA`) so the selection set stays
   legible as a group; the focused selected track (`CanvasView.focusedPath`) is excluded from
-  that uniform pass and instead gets a much stronger halo (`FOCUSED_GLOW_*`), a slightly larger
-  dot and a persistent accent ring (`FOCUSED_RING_GAP`). While that track's audio preview plays
-  its halo pulses at the track's BPM (`bpmPulse`, driven by `previewTrackPath` / `previewPlaying`
-  and the live audio clock via `CanvasView.previewClock`, kept animating by the canvas frame);
-  reduced motion uses the stronger static halo only.
+  that uniform pass and instead gets a much stronger halo (`FOCUSED_GLOW_*`) in its own track
+  colour, a slightly larger dot and a persistent accent ring (`FOCUSED_RING_GAP`). Whichever track
+  is currently audible (`previewTrackPath` / `previewPlaying`) carries a pulsing halo at its own
+  position and in its own colour — including a transient hover preview that moves with the
+  cursor — pulsing at the track's BPM (driven by the live audio clock via
+  `CanvasView.previewClock`, kept animating by a glow-only canvas frame); reduced motion uses
+  the stronger static halo only.
   A glowing **non-selected** dot grows by `GLOW_DOT_GROW`
   **screen** px (halo and dot stay one unit at any perspective scale) and rings itself in its own
   colour mixed 50 % toward black (`_glowRingColor`). Selection keeps `DOT_R_SEL`, but its fill is
@@ -268,9 +270,11 @@ lasso (Shift+drag) from any start point. → *Hotkey system* (`MOUSE_HINTS`).
 One selected track is **focused** — the one the inspector shows, the map rings/glows more
 strongly, and the selection preview auditions. It is the explicitly chosen track (playlist row
 click/playback, or a plain click on a selected dot) while that track stays selected; otherwise
-it is the **most central selected track** (nearest the selection centroid, `sortedSelectedTracks`)
-and is recomputed whenever the selection set changes. Batch selection therefore focuses and
-previews the centroid-nearest member. The controller mirrors this path to
+batch selection previews the track nearest the mean of the selected tracks’ normalized
+similarity vectors (`POST /api/tracks/centroid`), and the selection playlist is ordered by
+distance from that same centroid. This uses the library’s clustering weights
+across views. Missing vectors are skipped. If none are available or the request fails,
+preview and playlist fall back to map centrality. The controller mirrors this path to
 `CanvasView.focusedPath` for the visual treatment.
 
 ---
@@ -294,6 +298,9 @@ previews the centroid-nearest member. The controller mirrors this path to
   (`.folder-row`, `.folder-label`, `.folder-children`, `data-folder-toggle`, etc.).
 - Query params: `active` and `active_folders` = current `model.folder` (see `FolderTreeCoordinator.refresh()`);
   `pending_rename` = optional relative path for auto-opening rename after create.
+- Within each parent, subfolders sort by descending selected-track count, including
+  descendants. Ties keep the server order, which returns when selection clears.
+  The New folder control stays first.
 - Roots are grouped by role: My library first, then a muted **External** section
   (`.folder-section-label`, `.folder-row-external`). Root rows carry `data-root-id`,
   `data-root-role` and `data-root-abs`.
@@ -340,8 +347,10 @@ previews the centroid-nearest member. The controller mirrors this path to
   described/total track count, or an inline error.
 - **Selection playlist** (`#selection-playlist`, `PlaylistCoordinator`) stacks below
   that overlay in the same right dock. It lists the individual selected tracks in
-  order of distance from the selection centroid, using artist/title for ties
-  and tracks without positions. Playback shares the preview transport.
+  order of distance from the same deep-embedding selection centroid
+  (`POST /api/tracks/centroid`), nearest first. Tracks without vectors sort last by
+  artist/title; before the order resolves or if the request fails it falls back to
+  the projected map centroid. Playback shares the preview transport.
   Above 80 tracks, the list mounts a window of fixed-height rows with overscan
   and spacers. The playback order still includes every track. Keep the 34 px
   pitch in `PlaylistCoordinator` in sync with the row height and 1 px CSS gap.
@@ -422,7 +431,7 @@ re-measures its top-tabber reserve when the inspector toggles:
   `Controller._syncInspectorSelection` tracks `_primaryPath`: it is forced by a
   playlist row click/playback or a canvas click within the current selection (or
   preserved while still selected) and otherwise falls back to the most central
-  selected track (`sortedSelectedTracks`), recomputed when the selection set changes,
+  selected track (`_resolveSelectionPreview`), recomputed when the selection set changes,
   and mirrored to `CanvasView.focusedPath`. The inspector `×` deselects the primary
   track only, handing the inspector to the next selected track (or collapsing the
   right panel when the selection empties). The rich content is **flattened** (no tabs/folds):

@@ -12,7 +12,7 @@ from flask import Blueprint, jsonify, request
 
 from backend.embeddings import landmark_projection as landmark_mod
 from backend.embeddings import supervised as supervised_mod
-from backend.embeddings.clap_describe import AXES, AxisDirections
+from backend.embeddings.clap_describe import AXES, TEMPORAL_POLES, AxisDirections
 from backend.embeddings.mood import MOOD_AXES, mood_positions
 from backend.embeddings.layout import track_set_key as _track_set_token
 from backend.embeddings.projection_config import (
@@ -340,7 +340,10 @@ def create_api_embeddings_blueprint(
         infos = _cached_infos("", True)
         fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
         vectors = feature_cache.get_all("clap", fps, version=embedding_version)
-        positions = mood_positions(infos, vectors, directions, axes)
+        segments = None
+        if any(axis.pos in TEMPORAL_POLES for axis in axes):
+            segments = feature_cache.get_all("clap_segments", fps, version=embedding_version)
+        positions = mood_positions(infos, vectors, directions, axes, segments)
         if not positions:
             return (
                 jsonify(

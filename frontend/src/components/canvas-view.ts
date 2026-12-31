@@ -264,9 +264,8 @@ const SELECTION_GLOW_R = DOT_R_SEL + 8;
 const SELECTION_GLOW_CORE = 0.38;
 const SELECTION_GLOW_ALPHA = 0.3;
 /**
- * The focused (inspected) selected track gets a much stronger halo than the rest
- * of the selection, and that halo pulses with the track's BPM while its audio
- * preview is playing.
+ * The focused (inspected) selected track and the currently audible track get a
+ * much stronger, track-coloured halo; the audible track pulses it at its BPM.
  */
 const FOCUSED_GLOW_R = DOT_R_SEL + 22;
 const FOCUSED_GLOW_CORE = 0.32;
@@ -286,7 +285,7 @@ const SELECTION_RING_WIDTH = 2;
 const GLOW_DOT_GROW = 1.5;
 /** Gap outside a hovered selected dot before its hover ring, in screen px. */
 const HOVER_SELECTED_RING_GAP = 3.5;
-/** The selection yellow: crisp selected dot border, halo and focus glow. */
+/** The selection yellow: crisp selected dot border and selection halo. */
 const SELECTED_COLOR = cssToken("--canvas-selection");
 /**
  * A selection is the user's active working set, not depth context, so it takes
@@ -482,8 +481,8 @@ export class CanvasView {
    * keeps its stronger halo and accent ring apart from the rest of the selection.
    */
   focusedPath: string | null = null;
-  /** True while the focused track's BPM pulse is animating (drives the glow-only loop). */
-  private _focusedPulsing = false;
+  /** True while an audible track's BPM pulse is animating (drives the glow-only loop). */
+  private _beatPulsing = false;
   /** rAF id of the glow-only pulse animation, separate from full scene redraws. */
   private _pulseRafId = 0;
   /** rAF id for glow-only hover redraws. */
@@ -545,12 +544,12 @@ export class CanvasView {
   private _bloomGroup: string | number | undefined;
   private _staticGlows: GlowPoint[] = [];
   private _drawnBloom: Set<string> | null = null;
-  private _drawnFocusPlaying = false;
+  private _drawnPlaybackKey = "";
   private _bloomTracksRef: Track[] | null = null;
   private _bloomPredictionsRef: Map<string, string> | null = null;
   private _bloomClustersRef: Map<string, number> | null = null;
-  /** Focused track's projected halo position captured during the scatter pass. */
-  private _frameFocusGlow: { x: number; y: number; fade: number } | null = null;
+  /** Focused/playing tracks' projected halo positions captured during the scatter pass. */
+  private _frameGlowAnchors = new Map<string, { x: number; y: number; fade: number }>();
   /** Cached membership set for the hover target (reused across draw/row sync). */
   private _frameHoverPaths: Set<string> | null = null;
   private _hoverPathsCache: Set<string> | null = null;
@@ -1302,7 +1301,7 @@ export class CanvasView {
       this._bloomTracksRef = null;
       this.points.render([]);
       this.glow.render([]);
-      this._focusedPulsing = false;
+      this._beatPulsing = false;
       this._syncHoverHighlight();
       return;
     }
@@ -1615,78 +1614,99 @@ export class CanvasView {
   }
 
   /**
-   * The focused track's stronger halo. While its preview plays, the beat pulse
-   * is carried by the glow shader (static geometry + audio-time uniform) and a
-   * lightweight glow-only rAF loop, not a full-scene redraw. Reduced motion
-   * keeps a brighter static halo instead.
+   * Focused and audible tracks' stronger halos, in each track's own colour. The
+   * focused selected track keeps its halo; whichever track is currently heard
+   * (normally the focused one, or a transient hover/playlist preview) carries the
+   * BPM pulse at its own position. The pulse is evaluated by the glow shader
+   * (static geometry + audio-time uniform) and a lightweight glow-only rAF loop,
+   * not a full-scene redraw. Reduced motion keeps a brighter static halo instead.
    */
   collectFocusedGlowPoints(tracks: Track[]): GlowPoint[] {
-    this._focusedPulsing = false;
-    const path = this.focusedPath;
-    if (!path) return [];
+    this._beatPulsing = false;
     const m = this.model;
-    if (!m.selected.has(path)) return [];
-    const track = m.trackByPath(path);
-    if (!track) return [];
-    const rgb = parseColor(SELECTED_COLOR);
-    let radius = FOCUSED_GLOW_R;
-    let alpha = FOCUSED_GLOW_ALPHA;
-    let pulse: { radius: number; alpha: number; rate: number } | null = null;
-    if (m.previewTrackPath === path && m.previewPlaying) {
-      const bpm = this._trackBpm(track);
-      if (bpm != null) {
-        if (reducedMotionPreferred()) {
-          radius += FOCUSED_PULSE_R * 0.5;
-          alpha += FOCUSED_PULSE_ALPHA * 0.5;
-        } else {
-          pulse = {
-            radius: FOCUSED_PULSE_R,
-            alpha: FOCUSED_PULSE_ALPHA,
-            rate: (Math.PI * 2 * bpm) / 60,
-          };
-          this._focusedPulsing = true;
+    const focused =
+      this.focusedPath && m.selected.has(this.focusedPath)
+        ? m.trackByPath(this.focusedPath)
+        : undefined;
+    const playing =
+      m.previewPlaying && m.previewTrackPath
+        ? m.trackByPath(m.previewTrackPath)
+        : undefined;
+    const entries: Array<{ track: Track; pulsing: boolean }> = [];
+    if (focused) {
+      entries.push({ track: focused, pulsing: playing?.path === focused.path });
+    }
+    if (playing && playing.path !== focused?.path) {
+      entries.push({ track: playing, pulsing: true });
+    }
+    if (!entries.length) return [];
+
+    const points: GlowPoint[] = [];
+    for (const { track, pulsing } of entries) {
+      let radius = FOCUSED_GLOW_R;
+      let alpha = FOCUSED_GLOW_ALPHA;
+      let pulse: { radius: number; alpha: number; rate: number } | null = null;
+      if (pulsing) {
+        const bpm = this._trackBpm(track);
+        if (bpm != null) {
+          if (reducedMotionPreferred()) {
+            radius += FOCUSED_PULSE_R * 0.5;
+            alpha += FOCUSED_PULSE_ALPHA * 0.5;
+          } else {
+            pulse = {
+              radius: FOCUSED_PULSE_R,
+              alpha: FOCUSED_PULSE_ALPHA,
+              rate: (Math.PI * 2 * bpm) / 60,
+            };
+          }
         }
       }
-    }
-    const points: GlowPoint[] = [];
-    const pointAt = (x: number, y: number, fade: number): GlowPoint => ({
-      x,
-      y,
-      radius,
-      core: FOCUSED_GLOW_CORE,
-      color: rgb,
-      alpha: Math.min(1, alpha * fade),
-      ...(pulse
-        ? {
-            pulse: {
-              radius: pulse.radius,
-              alpha: pulse.alpha * fade,
-              rate: pulse.rate,
-            },
-          }
-        : {}),
-    });
-    const capture = this._inDrawFrame ? this._frameFocusGlow : undefined;
-    if (capture !== undefined) {
-      if (!capture) {
-        this._focusedPulsing = false;
-        return points;
+      const rgb = parseColor(this.trackColor(track));
+      const add = (x: number, y: number, fade: number): void => {
+        if (pulse) this._beatPulsing = true;
+        points.push({
+          x,
+          y,
+          radius,
+          core: FOCUSED_GLOW_CORE,
+          color: rgb,
+          alpha: Math.min(1, alpha * fade),
+          ...(pulse
+            ? {
+                pulse: {
+                  radius: pulse.radius,
+                  alpha: pulse.alpha * fade,
+                  rate: pulse.rate,
+                },
+              }
+            : {}),
+        });
+      };
+      const captured = this._inDrawFrame
+        ? this._frameGlowAnchors.get(track.path)
+        : undefined;
+      if (captured) {
+        add(captured.x, captured.y, captured.fade);
+        continue;
       }
-      points.push(pointAt(capture.x, capture.y, capture.fade));
-      return points;
+      const projected = this._projection(track.path);
+      if (projected) {
+        add(projected.sx, projected.sy, 1 - FOG_FADE * (projected.fog ?? 0));
+        continue;
+      }
+      const halo = (
+        pos: { idx: number; sx: number; sy: number; fog?: number },
+        fade: number,
+      ): void => {
+        const candidate = tracks[pos.idx];
+        if (!candidate || candidate.path !== track.path) return;
+        add(pos.sx, pos.sy, fade);
+      };
+      for (const pos of this.positions) halo(pos, 1);
+      for (const pos of this._backgroundDots)
+        halo(pos, 1 - FOG_FADE * pos.fog);
     }
-    const halo = (
-      pos: { idx: number; sx: number; sy: number; depth: number },
-      fade: number,
-    ): void => {
-      const candidate = tracks[pos.idx];
-      if (!candidate || candidate.path !== path) return;
-      points.push(pointAt(pos.sx, pos.sy, fade));
-    };
-    for (const pos of this.positions) halo(pos, 1);
-    for (const pos of this._backgroundDots)
-      halo(pos, 1 - FOG_FADE * pos.fog);
-    if (!points.length) this._focusedPulsing = false;
+    if (!points.length) this._beatPulsing = false;
     return points;
   }
 
@@ -1744,17 +1764,19 @@ export class CanvasView {
   /** Splat every glow for this frame in one pass on the under-canvas layer. */
   private _renderGlow(tracks: Track[], reuse = false): void {
     // Moving inside one bloom family changes the crisp dot and the card,
-    // but even a library-wide bloom can stay resident on the GPU.
-    const focusPlaying = !!this.focusedPath && this.model.previewPlaying &&
-      this.model.previewTrackPath === this.focusedPath;
+    // but even a library-wide bloom can stay resident on the GPU. The audible
+    // track's position is part of the key so a hover preview moves the pulse.
+    const playbackKey = `${this.focusedPath ?? ""}\u0000${
+      this.model.previewPlaying ? this.model.previewTrackPath ?? "" : ""
+    }`;
     if (reuse && this._frameBloomPaths && this._frameBloomPaths === this._drawnBloom &&
-        focusPlaying === this._drawnFocusPlaying) {
-      if (this._focusedPulsing) {
+        playbackKey === this._drawnPlaybackKey) {
+      if (this._beatPulsing) {
         this.glow.advanceTime(this.previewClock?.() ?? this.model.previewTime);
       }
       return;
     }
-    this._drawnFocusPlaying = focusPlaying;
+    this._drawnPlaybackKey = playbackKey;
     this._drawnBloom = this._frameBloomPaths;
     if (!reuse) {
       this._staticGlows = [
@@ -1771,9 +1793,9 @@ export class CanvasView {
     this.glow.render(points);
   }
 
-  /** Run a glow-only animation frame while the focused halo is beat-pulsing. */
+  /** Run a glow-only animation frame while the audible halo is beat-pulsing. */
   private _syncPulseLoop(): void {
-    const active = this._focusedPulsing && this.glow.supported;
+    const active = this._beatPulsing && this.glow.supported;
     if (!active) {
       if (this._pulseRafId) {
         cancelAnimationFrame(this._pulseRafId);
@@ -1788,11 +1810,11 @@ export class CanvasView {
 
   private _pulseFrame = (): void => {
     this._pulseRafId = 0;
-    if (!this._focusedPulsing) return;
+    if (!this._beatPulsing) return;
     if (this._rafId || this._glowRafId) return; // the queued draw restarts the pulse
     const m = this.model;
     if (!m.previewPlaying) {
-      this._focusedPulsing = false;
+      this._beatPulsing = false;
       return;
     }
     const seconds = this.previewClock?.() ?? m.previewTime;
@@ -1950,7 +1972,7 @@ export class CanvasView {
     this._backgroundDots.length = 0;
     this._crispDots.length = 0;
     this._frameAnchor = null;
-    this._frameFocusGlow = null;
+    this._frameGlowAnchors.clear();
     this._prepareHoverTarget();
     this._prepareHoverBloom();
     const anchorPath = this.hoveredPath;
@@ -2037,10 +2059,17 @@ export class CanvasView {
         this._backgroundDots.push(projected);
         if (this._scatterCtx) this._projected[i] = projected;
       }
-      if (t.path === this.focusedPath) {
-        if (reachable) this._frameFocusGlow = { x: sx, y: sy, fade: 1 };
+      if (
+        t.path === this.focusedPath ||
+        (m.previewPlaying && t.path === m.previewTrackPath)
+      ) {
+        if (reachable) this._frameGlowAnchors.set(t.path, { x: sx, y: sy, fade: 1 });
         else if (ghost < 0.5) {
-          this._frameFocusGlow = { x: sx, y: sy, fade: 1 - FOG_FADE * fog };
+          this._frameGlowAnchors.set(t.path, {
+            x: sx,
+            y: sy,
+            fade: 1 - FOG_FADE * fog,
+          });
         }
       }
       if (!supported) {

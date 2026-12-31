@@ -62,6 +62,7 @@ function makeHarness(
     trackColor?: (track: Track) => string;
     hoverHighlightSets?: () => { fullPath: string | null; weakPaths: Set<string> };
     highlightLevel?: (track: Track) => "full" | "weak" | null;
+    selectionOrder?: () => readonly string[] | null;
   } = {},
 ) {
   const model = new Model();
@@ -87,6 +88,7 @@ function makeHarness(
     playback,
     card,
     hoverHighlightSets: opts.hoverHighlightSets,
+    selectionOrder: opts.selectionOrder,
     trackColor: opts.trackColor ?? (() => "#ffdd8b"),
     highlightLevel: opts.highlightLevel ?? (() => null),
   });
@@ -171,6 +173,26 @@ describe("PlaylistCoordinator", () => {
       "center.mp3",
       "edge.mp3",
       "unplaced.mp3",
+    ]);
+  });
+
+  it("orders by the deep-embedding selection order and puts missing vectors last", () => {
+    const { list } = makeHarness(
+      [
+        makeTrack({ path: "a.mp3", artist: "A" }),
+        makeTrack({ path: "b.mp3", artist: "B" }),
+        makeTrack({ path: "c.mp3", artist: "C" }),
+        makeTrack({ path: "d.mp3", artist: "D" }),
+      ],
+      ["a.mp3", "b.mp3", "c.mp3", "d.mp3"],
+      { selectionOrder: () => ["c.mp3", "a.mp3"] },
+    );
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-playlist-path]")];
+    expect(rows.map((r) => r.dataset.playlistPath)).toEqual([
+      "c.mp3",
+      "a.mp3",
+      "b.mp3",
+      "d.mp3",
     ]);
   });
 

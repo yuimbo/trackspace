@@ -374,8 +374,29 @@ describe("Controller playlist hover", () => {
   });
 });
 
+describe("Controller playback glow", () => {
+  it("repaints the glow when a transient hover preview becomes audible", () => {
+    const h = makeHarness();
+    const ctrl = h.ctrl as unknown as {
+      _onPlaybackState(state: unknown): void;
+      _fetchStructure(path: string): void;
+    };
+    vi.spyOn(ctrl, "_fetchStructure").mockImplementation(() => {});
+    h.canvas.scheduleHoverDraw.mockClear();
+    ctrl._onPlaybackState({
+      path: "b.mp3",
+      owner: "hover",
+      playing: true,
+      time: 0,
+      duration: 10,
+      section: null,
+    });
+    expect(h.canvas.scheduleHoverDraw).toHaveBeenCalled();
+  });
+});
+
 describe("Controller selection inspector", () => {
-  it("opens the inspector for a single selection and clears it for multi/empty", () => {
+  it("preserves an explicit playlist choice while the centroid request resolves", async () => {
     const h = makeHarness();
     vi.stubGlobal(
       "fetch",
@@ -409,6 +430,7 @@ describe("Controller selection inspector", () => {
       '#playlist-list [data-playlist-path="b.mp3"]',
     )!;
     rowB.click();
+    await flush();
     expect(h.inspector.startInspect).toHaveBeenLastCalledWith("b.mp3");
 
     h.model.selected.clear();
@@ -416,13 +438,15 @@ describe("Controller selection inspector", () => {
     expect(h.inspector.clearInspect).toHaveBeenCalled();
   });
 
-  it("focuses and previews the most central track when a batch selection changes", () => {
+  it("focuses and previews the most central track when a batch selection changes", async () => {
     const h = makeHarness();
     h.model.hoverPreview = true;
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {
-        const body = url.includes("/api/tracks/describe")
+        const body = url.includes("/api/tracks/centroid")
+          ? { ok: true, path: "center.mp3", order: ["center.mp3", "mid.mp3", "edge.mp3"] }
+          : url.includes("/api/tracks/describe")
           ? { ok: true, results: [], coordinates: [] }
           : url.includes("/api/tracks/similar")
             ? { ok: true, results: [], ranking: [] }
@@ -462,9 +486,19 @@ describe("Controller selection inspector", () => {
     h.model.selected.add("center.mp3");
     h.model.selected.add("mid.mp3");
     h.model.emit("change");
-    expect(h.canvas.focusedPath).toBe("mid.mp3");
-    expect(h.inspector.startInspect).toHaveBeenLastCalledWith("mid.mp3");
-    expect(playSelection).toHaveBeenLastCalledWith("mid.mp3");
+    expect(playSelection).not.toHaveBeenCalledWith("mid.mp3");
+    await flush();
+    expect(h.canvas.focusedPath).toBe("center.mp3");
+    expect(h.inspector.startInspect).toHaveBeenLastCalledWith("center.mp3");
+    expect(playSelection).toHaveBeenLastCalledWith("center.mp3");
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>("#playlist-list [data-playlist-path]"),
+    ];
+    expect(rows.map((r) => r.dataset.playlistPath)).toEqual([
+      "center.mp3",
+      "mid.mp3",
+      "edge.mp3",
+    ]);
   });
 
   it("continues a clicked hovered selected track after the pointer leaves its dot", () => {

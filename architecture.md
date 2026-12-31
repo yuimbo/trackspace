@@ -297,7 +297,10 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   run only the AllMusicCaps text tower, under
   `allmusiccaps.inference_lock`; describe's phrase bank/axis directions are encoded once
   per process (`embeddings/clap_describe.PromptBank` / `AxisDirections`) and its
-  coordinates are z-scored against a reference baked into `AXES`. `/api/search` ranks
+  text coordinates use the reference in `AXES`. Repetitive and static use
+  `segment_zscores` on complete stacks, averaging valid scores for selections.
+  Their steering adjusts seed similarity by signed stability and falls back
+  to the text query for incomplete candidates. `/api/search` ranks
   against a cached vectorised index (`services/search_index.py`) keyed on
   `(AllMusicCaps version, FeatureCache write epoch, library signature/track set)`,
   bounded by `MAX_CACHED_ELEMENTS`; scoring details and numbers are in `audio_pipeline.md`
