@@ -640,6 +640,41 @@ export function sanitizeExternalOpacity(value?: number): number {
 }
 
 // ─── Model ───────────────────────────────────────────────────
+/** Plain Set whose mutators report changes via a callback (kept non-enumerable). */
+function trackedSelection(value: Iterable<string>, onChange: () => void): Set<string> {
+  const set = new Set(value);
+  const add = set.add.bind(set);
+  const remove = set.delete.bind(set);
+  const clear = set.clear.bind(set);
+  Object.defineProperties(set, {
+    add: {
+      value(path: string) {
+        if (!set.has(path)) {
+          add(path);
+          onChange();
+        }
+        return set;
+      },
+    },
+    delete: {
+      value(path: string) {
+        const removed = remove(path);
+        if (removed) onChange();
+        return removed;
+      },
+    },
+    clear: {
+      value() {
+        if (set.size > 0) {
+          clear();
+          onChange();
+        }
+      },
+    },
+  });
+  return set;
+}
+
 export class Model extends EventBus {
   /** Bumped on every emitted model event, for cheap derived-state caches. */
   revision = 0;
@@ -678,7 +713,23 @@ export class Model extends EventBus {
   axisX: string | null = null;
   axisY: string | null = null;
   filterRanges: Record<string, [number, number]> = {};
-  selected = new Set<string>();
+  private _selectionVersion = 0;
+  private _selected: Set<string> = trackedSelection(new Set(), () => {
+    this._selectionVersion++;
+  });
+  get selected(): Set<string> {
+    return this._selected;
+  }
+  set selected(value: Set<string>) {
+    this._selected = trackedSelection(value, () => {
+      this._selectionVersion++;
+    });
+    this._selectionVersion++;
+  }
+  /** Bumped on every selection mutation; lets listeners skip work when unchanged. */
+  get selectionVersion(): number {
+    return this._selectionVersion;
+  }
   hoverPreview = false;
   /** Hover preview slider position [0, 1]; the audio gain is ``previewGain(this)``. */
   previewVolume = DEFAULT_PREVIEW_VOLUME;
@@ -1040,10 +1091,13 @@ export class Model extends EventBus {
   clusterAssignments: Map<string, number> = new Map();
   clusterNames: Map<number, string> = new Map();
   clusterSizes: Map<number, number> = new Map();
+  /** Cluster id → member path closest to that cluster's centroid. */
+  clusterCentroidPaths: Map<number, string> = new Map();
   /** Per-resolution snapshots, so hover/selection works at every depth. */
   clusterLevelAssignments: Map<number, Map<string, number>> = new Map();
   clusterLevelNames: Map<number, Map<number, string>> = new Map();
   clusterLevelSizes: Map<number, Map<number, number>> = new Map();
+  clusterLevelCentroidPaths: Map<number, Map<number, string>> = new Map();
   /** Clusters nested across all resolutions (coarse roots → fine leaves). */
   clusterTree: ClusterTreeNode[] = [];
   /** Available Leiden resolutions (coarse → fine), from the server. */
@@ -1582,6 +1636,17 @@ export class Model extends EventBus {
       names?.get(id) ??
       (resolution === this.clusterResolution
         ? this.clusterNames.get(id)
+        : undefined)
+    );
+  }
+
+  /** Centroid track path at *resolution*, falling back to the active level. */
+  clusterCentroidPathAt(resolution: number, id: number): string | undefined {
+    const centroids = this.clusterLevelCentroidPaths.get(resolution);
+    return (
+      centroids?.get(id) ??
+      (resolution === this.clusterResolution
+        ? this.clusterCentroidPaths.get(id)
         : undefined)
     );
   }

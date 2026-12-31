@@ -278,14 +278,15 @@ def test_revision_ignores_input_ordering() -> None:
     assert rev_a == rev_b
 
 
-def test_name_clusters_uses_distinguishing_styles() -> None:
-    """Names should reflect what separates a cluster, not the library average."""
-    labels = np.array([0] * 10 + [1] * 10)
-    logits = np.zeros((20, 3), dtype=np.float32)
-    # Every track scores high on style 0 — so it must NOT become the name.
-    logits[:, 0] = 10.0
-    logits[:10, 1] = 5.0  # distinguishes cluster 0
-    logits[10:, 2] = 5.0  # distinguishes cluster 1
+def test_name_clusters_uses_member_vote_mode() -> None:
+    """Names follow the most common member prediction, not the mean logit."""
+    labels = np.array([0] * 4 + [1] * 4)
+    logits = np.zeros((8, 3), dtype=np.float32)
+    # Cluster 0: three tracks top out on Jungle, one extreme outlier on Gabber —
+    # the mean favours Gabber, the mode favours Jungle.
+    logits[:3, 1] = 2.0
+    logits[3, 2] = 100.0
+    logits[4:, 2] = 3.0  # cluster 1: unanimous Gabber
 
     names, evidence = cl.name_clusters(
         labels,
@@ -293,10 +294,23 @@ def test_name_clusters_uses_distinguishing_styles() -> None:
         ["Electronic---Common", "Electronic---Jungle", "Electronic---Gabber"],
         top_k=2,
     )
-    assert "Jungle" in names[0]
-    assert "Gabber" in names[1]
-    assert "Common" not in names[0] and "Common" not in names[1]
-    assert evidence[0][0][0] == "Electronic---Jungle"
+    assert names[0] == "Jungle"
+    assert names[1] == "Gabber"
+    assert evidence[0][0] == ("Electronic---Jungle", 0.75)
+
+
+def test_centroid_tracks_picks_member_closest_to_cluster_mean() -> None:
+    labels = np.array([0, 0, 0, 1, 1], dtype=np.int32)
+    coords = np.array(
+        [[0.0, 0.0], [2.0, 0.0], [10.0, 0.0], [5.0, 5.0], [5.0, 6.0]],
+        dtype=np.float32,
+    )
+    paths = [f"p{i}.mp3" for i in range(5)]
+    centroids = cl.centroid_tracks(labels, coords, paths)
+    # Cluster 0 centroid is (4, 0): p1 (2,0) is closest, p2 (10,0) is farther.
+    assert centroids[0] == "p1.mp3"
+    # Cluster 1 centroid is (5, 5.5): p3 (5,5) is closer than p4 (5,6).
+    assert centroids[1] == "p3.mp3"
 
 
 def test_name_clusters_tolerates_missing_logits() -> None:

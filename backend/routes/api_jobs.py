@@ -213,16 +213,17 @@ def create_api_jobs_blueprint(
         if level is None:
             return jsonify({"available": False, "assignments": {}, "levels": []})
 
-        assignments = {p: int(level.labels[i]) for i, p in enumerate(result.paths)}
         return jsonify({
             "available": True,
             "revision": result.revision,
             "resolution": level.resolution,
             "resolutions": [lv.resolution for lv in result.levels],
             "n_clusters": level.n_clusters,
-            "assignments": assignments,
             "names": {str(k): v for k, v in level.names.items()},
             "sizes": {str(k): v for k, v in level.sizes.items()},
+            "centroid_paths": {
+                str(k): v for k, v in level.centroid_paths.items()
+            },
             "modularity": level.modularity,
             "levels": [lv.as_dict() for lv in result.levels],
             "tree": result.tree(),
@@ -230,7 +231,7 @@ def create_api_jobs_blueprint(
             "level_labels": [
                 {
                     "resolution": lv.resolution,
-                    "labels": [int(v) for v in lv.labels.tolist()],
+                    "labels": lv.labels.tolist(),
                 }
                 for lv in result.levels
             ],

@@ -11,6 +11,14 @@ batch editing, folder tree, commands, and hotkeys. System shape lives in
 The canvas works in a **normalised world space (0 – 1 × 0 – 1)**.
 All tag values live in this space; `w2s` / `s2w` convert between world and screen pixels.
 
+**Aspect is isotropic.** `w2s` / `s2w` use one scale for both axes: at zoom 1 the
+unit world square maps to a centred square of side `min(w, h) − 2·PAD` (same
+pixels-per-world on x and y); extra width or height is margin, never stretch. A
+wide viewport therefore widens the visible context (and the 3-D horizontal field
+of view) instead of distorting the scatter, scopes, or perspective. Fit view uses
+`viewportAspect()` so wide bounds can use the wider inset while keeping that
+uniform scale, and `minZoom` is a fixed constant independent of aspect.
+
 The viewport state (`vp.ox`, `vp.oy`, `vp.zoom`) lives on the model so it can be persisted,
 but viewport pan/zoom **does not emit `"change"`** — it just calls `canvas.scheduleDraw()`
 directly to avoid triggering sidebar re-renders on every scroll tick.
@@ -79,9 +87,11 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
 - **Camera.** `lib/camera3d.ts` rotates the unit cube about its centre and applies a slight
   perspective (`model.view3d.persp`, default 0.6 = the ceiling, `0` = orthographic; persisted
   and tunable live in **View options → Rendering**; `?persp=` overrides it for one session).
-  The rotated x/y go through the existing `w2s`, so pan/zoom are unchanged; `depth` (0.05–1,
-  1 = nearest) and the perspective `scale` (point radius) are the only new values. Every
-  world→screen consumer of track positions goes through `CanvasView._trackScreen`.
+  The rotated x/y go through the same isotropic `w2s`, so pan/zoom are unchanged and the
+  perspective stays undistorted at any viewport aspect (wider screens show more horizontally,
+  they do not stretch x against y); `depth` (0.05–1, 1 = nearest) and the perspective `scale`
+  (point radius) are the only new values. Every world→screen consumer of track positions goes
+  through `CanvasView._trackScreen`.
 - **Transition.** `model.view3dBlend` (0 = head-on orthographic, 1 = full 3-D, not persisted)
   scales yaw, pitch, perspective and the depth shading; `EmbeddingCoordinator._tweenBlend`
   animates it on its own rAF handle (it moves a camera parameter, not a dot, so it may run
@@ -781,9 +791,9 @@ so a cluster can be read in a different space without leaving the map.
   re-layout cannot move a track across the boundary. A track the scope lens cannot place
   but whose outer position is inside the region is **hidden**, so the region only shows the
   re-layout. Membership is a world-space test (`scopeContains`); the canvas draws the
-  region's screen image — an **ellipse** for a circle, a rectangle for a box, either
-  stretched by the non-square viewport — so the outline always encloses exactly the scoped
-  tracks and never an out-of-scope one.
+  region's screen image — a circle for a circle, a rectangle for a box (the isotropic
+  world→screen transform preserves the region's aspect) — so the outline always encloses
+  exactly the scoped tracks and never an out-of-scope one.
 - The in-scope positions are the scope lens's layout min-max normalised and mapped into the
   region: a circle and a sphere fill their **disc** (the FG-squircle mapping bends the square
   onto the disc, so the layout reaches the rim on every ray), a box fills its full extent (so a

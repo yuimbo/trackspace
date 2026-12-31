@@ -63,6 +63,7 @@ import {
   type Shading,
 } from "../lib/point-layer";
 import {
+  MOTION_IDLE_RESET_MS,
   createMotionTracker,
   motionConfigFromQuery,
   reducedMotionPreferred,
@@ -149,6 +150,8 @@ interface TxWorld {
 
 // ─── Constants ───────────────────────────────────────────────
 const PAD = 40;
+/** Smallest zoom allowed; zoom 1 fits the unit world square in the shorter inset side. */
+const MIN_ZOOM = 0.1;
 /** Bottom of the persistent top tabbers (lens row + colour row); status pills dock below. */
 const TOP_TABS_BOTTOM = 50;
 /** Horizontal edge clearance (px) for canvas chrome tab rows. */
@@ -521,6 +524,17 @@ export class CanvasView {
   private _bloomTracksRef: Track[] | null = null;
   private _bloomPredictionsRef: Map<string, string> | null = null;
   private _bloomClustersRef: Map<string, number> | null = null;
+  /** Focused track's projected halo position captured during the scatter pass. */
+  private _frameFocusGlow: { x: number; y: number; fade: number } | null = null;
+  /** Cached membership set for a cluster hover target during a draw frame. */
+  private _frameHoverPaths: Set<string> | null = null;
+  private _hoverPathsCache: Set<string> | null = null;
+  private _hoverPathsRef: Map<string, number> | null = null;
+  private _hoverPathsKey = "";
+  /** Frame-constant halo colour for targets that do not vary by member. */
+  private _frameHoverColor: string | null = null;
+  /** Whether the previous motion update had no active sweeps. */
+  private _motionSettled = true;
   private _inDrawFrame = false;
   /** Cached tooltip size; refreshed only when its content changes. */
   private _tipW = 0;
@@ -640,8 +654,8 @@ export class CanvasView {
    */
   private _frameW = 0;
   private _frameH = 0;
-  private _frameIw = 1;
-  private _frameIh = 1;
+  /** Px side of the centred unit-world square at zoom 1 (aspect-preserving base scale). */
+  private _frameS = 1;
   private _frameTrig: OrbitTrig | null = null;
   private _framePersp = 0;
   private _billboardFrames: Map<
@@ -694,29 +708,40 @@ export class CanvasView {
 
   /* ── Coordinate transforms ──────────────────────────────── */
 
+  /**
+   * The one world→screen transform. The unit world square maps to a centred
+   * square of side ``_frameS`` at zoom 1 with the same pixels-per-world on both
+   * axes, so a wide/tall viewport adds margin instead of stretching geometry or
+   * anamorphically distorting the 3-D perspective.
+   */
   w2s(wx: number, wy: number): [number, number] {
     const cached = this._frameW > 0;
     const w = cached ? this._frameW : this.$canvas.clientWidth;
     const h = cached ? this._frameH : this.$canvas.clientHeight;
-    const iw = cached ? this._frameIw : Math.max(1e-6, w - 2 * PAD);
-    const ih = cached ? this._frameIh : Math.max(1e-6, h - 2 * PAD);
+    const s = cached
+      ? this._frameS
+      : Math.max(1e-6, Math.min(w, h) - 2 * PAD);
     const vp = this.model.vp;
+    const k = vp.zoom * s;
     return [
-      PAD + (wx - vp.ox) * vp.zoom * iw,
-      h - PAD - (wy - vp.oy) * vp.zoom * ih,
+      w / 2 - s / 2 + (wx - vp.ox) * k,
+      h / 2 + s / 2 - (wy - vp.oy) * k,
     ];
   }
 
+  /** Exact inverse of ``w2s``. */
   s2w(sx: number, sy: number): [number, number] {
     const cached = this._frameW > 0;
     const w = cached ? this._frameW : this.$canvas.clientWidth;
     const h = cached ? this._frameH : this.$canvas.clientHeight;
-    const iw = cached ? this._frameIw : Math.max(1e-6, w - 2 * PAD);
-    const ih = cached ? this._frameIh : Math.max(1e-6, h - 2 * PAD);
+    const s = cached
+      ? this._frameS
+      : Math.max(1e-6, Math.min(w, h) - 2 * PAD);
     const vp = this.model.vp;
+    const k = vp.zoom * s;
     return [
-      (sx - PAD) / (vp.zoom * iw) + vp.ox,
-      (h - PAD - sy) / (vp.zoom * ih) + vp.oy,
+      (sx - (w / 2 - s / 2)) / k + vp.ox,
+      ((h / 2 + s / 2) - sy) / k + vp.oy,
     ];
   }
 
@@ -822,9 +847,13 @@ export class CanvasView {
       const zoom = this.model.vp.zoom;
       const safe = SCOPE_SAFE_ZONE_PX * clamp01(this.model.view3dBlend);
       const cached = this._frameW > 0;
-      const iw = cached ? this._frameIw : Math.max(1e-6, this.$canvas.clientWidth - 2 * PAD);
-      const ih = cached ? this._frameIh : Math.max(1e-6, this.$canvas.clientHeight - 2 * PAD);
-      const dPx = Math.hypot(dx * zoom * iw, dy * zoom * ih);
+      const s = cached
+        ? this._frameS
+        : Math.max(
+            1e-6,
+            Math.min(this.$canvas.clientWidth, this.$canvas.clientHeight) - 2 * PAD,
+          );
+      const dPx = Math.hypot(dx, dy) * zoom * s;
       const k = dPx > safe ? 1 - safe / dPx : 0;
       frame = {
         rx: c.rx + dx * k,
@@ -897,11 +926,16 @@ export class CanvasView {
     return { sx, sy, depth, scale };
   }
 
-  /** Minimum zoom: let the user zoom out until the longest axis drives the limit. */
+  /** Minimum zoom, independent of the viewport aspect (zoom 1 is the fitted unit square). */
   minZoom(): number {
-    const iw = Math.max(1, this.$canvas.clientWidth - 2 * PAD);
-    const ih = Math.max(1, this.$canvas.clientHeight - 2 * PAD);
-    return Math.min(iw, ih) / Math.max(iw, ih);
+    return MIN_ZOOM;
+  }
+
+  /** Width / height of the PAD-inset drawable area; fit view uses it to use wide space. */
+  viewportAspect(): number {
+    const iw = Math.max(1e-6, this.$canvas.clientWidth - 2 * PAD);
+    const ih = Math.max(1e-6, this.$canvas.clientHeight - 2 * PAD);
+    return iw / ih;
   }
 
   /* ── Sizing ─────────────────────────────────────────────── */
@@ -956,13 +990,11 @@ export class CanvasView {
     const vp = this.model.vp;
     const w = this.$canvas.clientWidth,
       h = this.$canvas.clientHeight;
-    const iw = Math.max(1e-6, w - 2 * PAD),
-      ih = Math.max(1e-6, h - 2 * PAD);
     if (w <= 2 * PAD || h <= 2 * PAD) return;
-    const cxOff = (w / 2 - PAD) / (vp.zoom * iw);
-    const cyOff = (h / 2 - PAD) / (vp.zoom * ih);
-    vp.ox = Math.max(-cxOff, Math.min(1 - cxOff, vp.ox));
-    vp.oy = Math.max(-cyOff, Math.min(1 - cyOff, vp.oy));
+    // The viewport centre sits at world ox + 1/(2·zoom); keep it inside [0,1].
+    const margin = 1 / (2 * vp.zoom);
+    vp.ox = Math.max(-margin, Math.min(1 - margin, vp.ox));
+    vp.oy = Math.max(-margin, Math.min(1 - margin, vp.oy));
   }
 
   /* ── Hit testing ────────────────────────────────────────── */
@@ -1061,8 +1093,7 @@ export class CanvasView {
     const h = this.$canvas.clientHeight;
     this._frameW = w;
     this._frameH = h;
-    this._frameIw = Math.max(1e-6, w - 2 * PAD);
-    this._frameIh = Math.max(1e-6, h - 2 * PAD);
+    this._frameS = Math.max(1e-6, Math.min(w, h) - 2 * PAD);
     const cam = this._camera();
     this._frameTrig = orbitTrig(cam);
     this._framePersp = cam.persp;
@@ -1074,6 +1105,7 @@ export class CanvasView {
     this._inDrawFrame = false;
     this._frameW = 0;
     this._frameH = 0;
+    this._frameS = 1;
     this._frameTrig = null;
     this._billboardFrames = null;
     this._frameScopeCircle = undefined;
@@ -1418,6 +1450,22 @@ export class CanvasView {
       }
     }
     const points: GlowPoint[] = [];
+    const capture = this._inDrawFrame ? this._frameFocusGlow : undefined;
+    if (capture !== undefined) {
+      if (!capture) {
+        this._focusedPulsing = false;
+        return points;
+      }
+      points.push({
+        x: capture.x,
+        y: capture.y,
+        radius,
+        core: FOCUSED_GLOW_CORE,
+        color: rgb,
+        alpha: Math.min(1, alpha * capture.fade),
+      });
+      return points;
+    }
     const halo = (
       pos: { idx: number; sx: number; sy: number; depth: number },
       fade: number,
@@ -1636,6 +1684,8 @@ export class CanvasView {
     this._crispDots.length = 0;
     this._hitGrid.clear();
     this._frameAnchor = null;
+    this._frameFocusGlow = null;
+    this._prepareHoverTarget();
     this._prepareHoverBloom();
     const anchorPath = this.hoveredPath;
     const anchorIdx = !this.hoveredPath ? this.hoveredIdx : -1;
@@ -1647,6 +1697,7 @@ export class CanvasView {
     this._motionTargetIds.length = 0;
     this._specPoolUsed = 0;
     let motionSampleCount = 0;
+    let motionDirty = this._motionLast === 0;
     const w = this._frameW;
     const h = this._frameH;
     let anyFiltered = false;
@@ -1690,10 +1741,20 @@ export class CanvasView {
         sample = { id: "", x: 0, y: 0, radius: 0 };
         this._motionSamplePool[motionSampleCount] = sample;
       }
+      const radius = POINT_RADIUS * scale;
+      if (
+        !motionDirty &&
+        (sample.id !== t.path ||
+          sample.x !== sx ||
+          sample.y !== sy ||
+          sample.radius !== radius)
+      ) {
+        motionDirty = true;
+      }
       sample.id = t.path;
       sample.x = sx;
       sample.y = sy;
-      sample.radius = POINT_RADIUS * scale;
+      sample.radius = radius;
       this._motionSamples.push(sample);
       motionSampleCount += 1;
       // Anchor the hovered track's preview before fog/depth reachability decisions:
@@ -1731,6 +1792,12 @@ export class CanvasView {
       // A background dot still carries its halo: the glow pass reads this list.
       else if (ghost < 0.5)
         this._backgroundDots.push({ idx: i, sx, sy, depth, fog });
+      if (t.path === this.focusedPath) {
+        if (reachable) this._frameFocusGlow = { x: sx, y: sy, fade: 1 };
+        else if (ghost < 0.5) {
+          this._frameFocusGlow = { x: sx, y: sy, fade: 1 - FOG_FADE * fog };
+        }
+      }
       if (!supported) {
         this._dot(sx, sy, t, i, scale, 1 - FOG_FADE * fog);
         return;
@@ -1763,18 +1830,23 @@ export class CanvasView {
         }
       }
     });
-    const motion = this._motion.update(
-      this._motionSamples,
-      dt,
-      !reducedMotionPreferred(),
-    );
-    for (let i = 0; i < this._motionTargetSpecs.length; i++) {
-      this._motionTargetSpecs[i].motion = motion.vectors.get(
-        this._motionTargetIds[i],
-      )?.linear;
+    if (motionDirty || !this._motionSettled || dt > MOTION_IDLE_RESET_MS) {
+      const motion = this._motion.update(
+        this._motionSamples,
+        dt,
+        !reducedMotionPreferred(),
+      );
+      this._motionSettled = !motion.active;
+      for (let i = 0; i < this._motionTargetSpecs.length; i++) {
+        this._motionTargetSpecs[i].motion = motion.vectors.get(
+          this._motionTargetIds[i],
+        )?.linear;
+      }
+      if (motion.active) this._scheduleMotionSettle();
+      else this._cancelMotionSettle();
+    } else {
+      this._cancelMotionSettle();
     }
-    if (motion.active) this._scheduleMotionSettle();
-    else this._cancelMotionSettle();
     if (anyFiltered) {
       const ctx = this.ctx;
       ctx.save();
@@ -2094,8 +2166,82 @@ export class CanvasView {
   /** The crisp hover/selected dots on top of the point layer. */
   private _drawCrispDots(tracks: Track[]): void {
     if (!this.points.supported) return;
-    for (const c of this._crispDots)
-      this._dot(c.sx, c.sy, tracks[c.idx], c.idx, c.scale);
+    const selected = this.model.selected;
+    if (!selected.size) {
+      for (const c of this._crispDots)
+        this._dot(c.sx, c.sy, tracks[c.idx], c.idx, c.scale);
+      return;
+    }
+    const ctx = this.ctx;
+    // Batch selected dots: one fill path per colour plus one shared selection
+    // ring path, instead of three Canvas2D calls per selected track.
+    const fillGroups = new Map<
+      string,
+      Array<{ sx: number; sy: number; r: number }>
+    >();
+    const focused: Array<{ sx: number; sy: number; r: number }> = [];
+    const hovered: Array<{ sx: number; sy: number; r: number }> = [];
+    const selectedDots: Array<{ sx: number; sy: number; r: number }> = [];
+    for (const c of this._crispDots) {
+      const track = tracks[c.idx];
+      if (!selected.has(track.path)) {
+        this._dot(c.sx, c.sy, track, c.idx, c.scale);
+        continue;
+      }
+      const isFocused = this.focusedPath === track.path;
+      const isHovered =
+        this.hoveredIdx === c.idx ||
+        this.hoveredPath === track.path ||
+        (this.hoverTarget?.kind === "track" &&
+          this.hoverTarget.path === track.path);
+      const baseR = isFocused ? FOCUSED_DOT_R : DOT_R_SEL;
+      const r = baseR * c.scale;
+      const entry = { sx: c.sx, sy: c.sy, r };
+      selectedDots.push(entry);
+      if (isFocused) focused.push(entry);
+      else if (isHovered) hovered.push(entry);
+      const color = this._selectionFill(track);
+      const group = fillGroups.get(color);
+      if (group) group.push(entry);
+      else fillGroups.set(color, [entry]);
+    }
+    for (const [fill, group] of fillGroups) {
+      ctx.beginPath();
+      for (const d of group) {
+        ctx.moveTo(d.sx + d.r, d.sy);
+        ctx.arc(d.sx, d.sy, d.r, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (focused.length) {
+      ctx.beginPath();
+      for (const d of focused) {
+        ctx.moveTo(d.sx + d.r + FOCUSED_RING_GAP, d.sy);
+        ctx.arc(d.sx, d.sy, d.r + FOCUSED_RING_GAP, 0, Math.PI * 2);
+      }
+      ctx.strokeStyle = TARGET_GLOW_COLOR;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    if (hovered.length) {
+      ctx.beginPath();
+      for (const d of hovered) {
+        ctx.moveTo(d.sx + d.r + HOVER_SELECTED_RING_GAP, d.sy);
+        ctx.arc(d.sx, d.sy, d.r + HOVER_SELECTED_RING_GAP, 0, Math.PI * 2);
+      }
+      ctx.strokeStyle = TARGET_GLOW_COLOR;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    for (const d of selectedDots) {
+      ctx.moveTo(d.sx + d.r, d.sy);
+      ctx.arc(d.sx, d.sy, d.r, 0, Math.PI * 2);
+    }
+    ctx.strokeStyle = SELECTED_COLOR;
+    ctx.lineWidth = SELECTION_RING_WIDTH;
+    ctx.stroke();
   }
 
   /* ── Hover glow pass (navigation targets + selection bloom) ── */
@@ -2151,14 +2297,65 @@ export class CanvasView {
 
   /** Tracks that get the halo: sidebar/card hover, or the hovered dot's bloom family. */
   private _inHoverGlow(track: Track): boolean {
-    if (this.hoverTarget !== null)
+    if (this.hoverTarget !== null) {
+      if (
+        this._inDrawFrame &&
+        this.hoverTarget.kind === "cluster" &&
+        this._frameHoverPaths !== null
+      ) {
+        return this._frameHoverPaths.has(track.path);
+      }
       return this.model.trackMatchesHoverTarget(track, this.hoverTarget);
+    }
     const hovered = this.hoveredBloomTrack;
     if (hovered === null) return false;
     if (this._inDrawFrame && this._frameBloomPaths !== null) {
       return this._frameBloomPaths.has(track.path);
     }
     return this.model.trackBloomsWith(track, hovered);
+  }
+
+  /** Cache the hovered cluster's membership set once per level map/target. */
+  private _prepareHoverTarget(): void {
+    const t = this.hoverTarget;
+    this._frameHoverPaths = null;
+    this._frameHoverColor = null;
+    if (!t) {
+      this._hoverPathsRef = null;
+      this._hoverPathsKey = "";
+      return;
+    }
+    if (t.kind === "cluster") {
+      const res = t.resolution ?? this.model.clusterResolution;
+      const assignments = this.model.clusterAssignmentsAt(res);
+      const key = `${res}:${t.id}`;
+      if (
+        this._hoverPathsRef === assignments &&
+        this._hoverPathsKey === key &&
+        this._hoverPathsCache !== null
+      ) {
+        this._frameHoverPaths = this._hoverPathsCache;
+      } else {
+        const set = new Set<string>();
+        for (const [path, cid] of assignments) {
+          if (cid === t.id) set.add(path);
+        }
+        this._hoverPathsCache = set;
+        this._hoverPathsRef = assignments;
+        this._hoverPathsKey = key;
+        this._frameHoverPaths = set;
+      }
+      this._frameHoverColor = clusterColor(t.id, res);
+      return;
+    }
+    this._hoverPathsRef = null;
+    this._hoverPathsKey = "";
+    this._hoverPathsCache = null;
+    if (t.kind === "paths") {
+      this._frameHoverColor = t.color ?? TARGET_GLOW_COLOR;
+    } else if (t.kind === "key" || t.kind === "bpm" || t.kind === "track") {
+      this._frameHoverColor = TARGET_GLOW_COLOR;
+    }
   }
 
   /** Build the hovered-bloom path set once per class instead of per point. */
@@ -2237,6 +2434,9 @@ export class CanvasView {
 
   /** Halo colour: cluster swatch, folder colour, or the neutral accent for key/BPM. */
   private _hoverGlowColor(track: Track): string {
+    if (this._inDrawFrame && this._frameHoverColor !== null) {
+      return this._frameHoverColor;
+    }
     const t = this.hoverTarget;
     if (t?.kind === "cluster")
       return clusterColor(t.id, t.resolution ?? this.model.clusterResolution);
@@ -3000,10 +3200,10 @@ export class CanvasView {
           }
         }
       } else {
-        // The region is world-space and w2s is non-uniform: it stretches the unit
-        // square to the viewport, so a circle's screen image is an ellipse and a
-        // box's is a rectangle. Draw the exact membership region so an
-        // out-of-scope track can never sit inside the outline.
+        // The region is world-space and w2s is isotropic, so its screen image
+        // keeps the region's aspect (a circle stays a circle, a box a
+        // rectangle). Draw the exact membership region so an out-of-scope track
+        // can never sit inside the outline.
         const { hw, hh } = scopeHalfExtents(scope);
         const [cx, cy] = this.w2s(scope.cx, scope.cy);
         const [ex] = this.w2s(scope.cx + hw, scope.cy);

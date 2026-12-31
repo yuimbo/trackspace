@@ -53,6 +53,12 @@ export class PlaylistCoordinator {
   private _rowByPath = new Map<string, { row: HTMLElement; track: Track }>();
   /** Active-path + playing signature; skips row sweeps on playback time ticks. */
   private _syncSig = "";
+  /** Generation for chunked large-list renders; stale frames bail out. */
+  private _renderSeq = 0;
+  private _renderRaf = 0;
+
+  /** Rows created synchronously before continuing in animation frames. */
+  private static readonly SYNC_ROWS = 120;
 
   /** Row hover drives the map highlight and the docked hover card. */
   onHoverTrack: ((path: string) => void) | null = null;
@@ -119,12 +125,18 @@ export class PlaylistCoordinator {
 
   /** Rebuild the list from the current selection, preserving active playback. */
   render(): void {
+    const seq = ++this._renderSeq;
+    if (this._renderRaf) {
+      cancelAnimationFrame(this._renderRaf);
+      this._renderRaf = 0;
+    }
     const tracks = sortedSelectedTracks(this.deps.model);
     const paths = tracks.map((t) => t.path);
     this._paths = paths;
+    const pathSet = new Set(paths);
 
-    if (this._activePath && !paths.includes(this._activePath)) this._stop();
-    if (this._hoverPath && !paths.includes(this._hoverPath)) this._clearHover();
+    if (this._activePath && !pathSet.has(this._activePath)) this._stop();
+    if (this._hoverPath && !pathSet.has(this._hoverPath)) this._clearHover();
 
     const hidden = paths.length === 0;
     this.deps.panel.classList.toggle("hidden", hidden);
@@ -141,8 +153,40 @@ export class PlaylistCoordinator {
     this._scrolledHoverPath = null;
     this._rowByPath.clear();
     this._syncSig = "";
-    this.deps.list.innerHTML = "";
-    for (const track of tracks) {
+    this.deps.list.replaceChildren();
+    let rendered = Math.min(tracks.length, PlaylistCoordinator.SYNC_ROWS);
+    this.deps.list.appendChild(this._buildRows(tracks, 0, rendered));
+    this.deps.list.scrollTop = scrollTop;
+    this._sync();
+    this.syncHover();
+
+    if (rendered >= tracks.length) return;
+    const step = () => {
+      if (seq !== this._renderSeq) return;
+      const end = Math.min(
+        tracks.length,
+        rendered + PlaylistCoordinator.SYNC_ROWS,
+      );
+      this.deps.list.appendChild(this._buildRows(tracks, rendered, end));
+      rendered = end;
+      if (rendered < tracks.length) {
+        this._renderRaf = requestAnimationFrame(step);
+        return;
+      }
+      this._renderRaf = 0;
+      // New rows may include the active track; re-run the state sweep once.
+      this._syncSig = "";
+      this._sync();
+      this.syncHover();
+    };
+    this._renderRaf = requestAnimationFrame(step);
+  }
+
+  /** Build playlist rows for tracks[start..end) and register them by path. */
+  private _buildRows(tracks: Track[], start: number, end: number): DocumentFragment {
+    const fragment = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const track = tracks[i];
       const row = document.createElement("button");
       row.type = "button";
       row.className = "playlist-row";
@@ -172,11 +216,9 @@ export class PlaylistCoordinator {
         text.appendChild(secondary);
       }
       row.appendChild(text);
-      this.deps.list.appendChild(row);
+      fragment.appendChild(row);
     }
-    this.deps.list.scrollTop = scrollTop;
-    this._sync();
-    this.syncHover();
+    return fragment;
   }
 
   /** Mirror the map's hover highlight onto the matching playlist rows. */

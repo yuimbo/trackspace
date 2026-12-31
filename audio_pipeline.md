@@ -1307,10 +1307,12 @@ make the sweep look broken.
 
 ### Cluster naming
 
-`name_clusters` names a cluster by *contrast*: mean logit per style minus the
-library-wide mean. Without subtraction every cluster in an electronic library is named
-"Electronic---Techno"; with it, clusters come out as "Drum n Bass / Jungle",
-"Dubstep / Grime", "Psy-Trance / Progressive Trance".
+`name_clusters` names a cluster by the *mode* of its members' predictions: each
+track votes for its argmax style, styles rank by vote share (mean logit breaks ties),
+and the name takes the top voted leaf styles. Names are the library's real predicted
+labels — no library-mean subtraction. `dedupe_cluster_names` still drops words already
+used by parents/siblings, falling back through the voted styles so names stay unique
+and non-empty.
 
 ### Validated behaviour
 

@@ -17,6 +17,65 @@ function positionOf(model: Model, path: string): [number, number, number] | null
  * in the current embedding space: distance to the selection centroid, nearest
  * first. Tracks without a position sort last in artist/title order.
  */
+/**
+ * The selected track nearest the selection centroid, without sorting the whole
+ * selection (the inspector's automatic primary track). Ties fall back to the
+ * same artist/title order `sortedSelectedTracks` uses.
+ */
+export function mostCentralSelectedTrack(model: Model): Track | null {
+  const entries: Array<{
+    track: Track;
+    pos: [number, number, number] | null;
+  }> = [];
+  let sx = 0,
+    sy = 0,
+    sz = 0,
+    positioned = 0;
+  for (const path of model.selected) {
+    const track = model.trackByPath(path);
+    if (!track) continue;
+    const pos = positionOf(model, path);
+    if (pos) {
+      sx += pos[0];
+      sy += pos[1];
+      sz += pos[2];
+      positioned++;
+    }
+    entries.push({ track, pos });
+  }
+  if (!entries.length) return null;
+  const cx = positioned ? sx / positioned : 0;
+  const cy = positioned ? sy / positioned : 0;
+  const cz = positioned ? sz / positioned : 0;
+  let best = entries[0];
+  let bestD = Infinity;
+  let bestKey = "";
+  for (const entry of entries) {
+    if (!entry.pos) continue;
+    const dx = entry.pos[0] - cx;
+    const dy = entry.pos[1] - cy;
+    const dz = entry.pos[2] - cz;
+    const d = dx * dx + dy * dy + dz * dz;
+    const key = sortKey(entry.track);
+    if (d < bestD - 1e-12 || (Math.abs(d - bestD) <= 1e-12 && key < bestKey)) {
+      best = entry;
+      bestD = d;
+      bestKey = key;
+    }
+  }
+  if (bestD === Infinity) {
+    // No positions at all: fall back to artist/title order.
+    for (const entry of entries) {
+      const key = sortKey(entry.track);
+      if (!bestKey || key < bestKey) {
+        best = entry;
+        bestKey = key;
+      }
+    }
+  }
+  return best.track;
+}
+
 export function sortedSelectedTracks(model: Model): Track[] {
   const entries = [...model.selected]
     .map((path) => model.trackByPath(path))

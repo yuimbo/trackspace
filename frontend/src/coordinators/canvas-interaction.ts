@@ -1347,11 +1347,18 @@ export class CanvasInteractionController {
     const midX = (minX + maxX) / 2,
       midY = (minY + maxY) / 2;
     const margin = 0.1;
-    const zx =
-      maxX - minX > 0.01 ? (1 - 2 * margin) / (maxX - minX) : 50;
-    const zy =
-      maxY - minY > 0.01 ? (1 - 2 * margin) / (maxY - minY) : 50;
-    const zoom = Math.max(this.deps.canvas.minZoom(), Math.min(50, Math.min(zx, zy)));
+    const fit = 1 - 2 * margin;
+    const aspect = this.deps.canvas.viewportAspect();
+    const spanX = maxX - minX,
+      spanY = maxY - minY;
+    // The world unit square fits the shorter inset side at zoom 1, so wide
+    // bounds can use the viewport's extra width without stretching the map.
+    const zx = spanX > 0.01 ? (fit * Math.max(aspect, 1)) / spanX : 50;
+    const zy = spanY > 0.01 ? (fit * Math.max(1 / aspect, 1)) / spanY : 50;
+    const zoom = Math.max(
+      this.deps.canvas.minZoom(),
+      Math.min(50, Math.min(zx, zy)),
+    );
     return {
       zoom,
       ox: midX - 1 / (2 * zoom),

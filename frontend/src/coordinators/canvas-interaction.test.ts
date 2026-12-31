@@ -49,6 +49,7 @@ interface FakeCanvas {
   hitTestTransform: ReturnType<typeof vi.fn>;
   s2w: ReturnType<typeof vi.fn>;
   minZoom: ReturnType<typeof vi.fn>;
+  viewportAspect: ReturnType<typeof vi.fn>;
   clearHover: ReturnType<typeof vi.fn>;
   worldPosForTrack: ReturnType<typeof vi.fn>;
   outerPosForTrack: ReturnType<typeof vi.fn>;
@@ -90,6 +91,7 @@ function makeCanvas(): FakeCanvas {
     // 1 px == 0.001 world units; keeps drag deltas small but > DRAG_THRESH in px.
     s2w: vi.fn((sx: number, sy: number) => [sx / 1000, sy / 1000]),
     minZoom: vi.fn(() => 0.1),
+    viewportAspect: vi.fn(() => 1),
     clearHover: vi.fn(),
     worldPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
     outerPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
@@ -1388,6 +1390,27 @@ describe("CanvasInteractionController fit view", () => {
     expect(tweenTarget(deps).zoom).toBeCloseTo(4 / 3, 6);
     expect(tweenTarget(deps).ox).toBeCloseTo(0.125, 6);
     expect(tweenTarget(deps).oy).toBeCloseTo(0.125, 6);
+  });
+
+  it("uses the viewport aspect when fitting wide bounds, without stretching", () => {
+    const { model, canvas, deps, coord } = makeHarness();
+    canvas.viewportAspect.mockReturnValue(2);
+    model.viewMode = "embeddings";
+    model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+    ]);
+    canvas.worldPosForTrack.mockImplementation((t: Track) => ({
+      wx: t.path === "a.mp3" ? 0.1 : 0.9,
+      wy: t.path === "a.mp3" ? 0.3 : 0.7,
+    }));
+    model.vp = { ox: 0, oy: 0, zoom: 1 };
+    coord.fitView();
+    // The 0.8 × 0.4 bounds match a 2:1 viewport, so the fit uses the extra
+    // width: 0.8 * (1 - 2*0.1) * 2 / 0.8 = 2 on both axes.
+    expect(tweenTarget(deps).zoom).toBeCloseTo(2, 6);
+    expect(tweenTarget(deps).ox).toBeCloseTo(0.25, 6);
+    expect(tweenTarget(deps).oy).toBeCloseTo(0.25, 6);
   });
 
   it("fits the projected 3-D bounds without resetting the orbit", () => {

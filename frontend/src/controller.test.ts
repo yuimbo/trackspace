@@ -75,6 +75,7 @@ interface FakeCanvas {
   hitTestTransform: ReturnType<typeof vi.fn>;
   s2w: ReturnType<typeof vi.fn>;
   minZoom: ReturnType<typeof vi.fn>;
+  viewportAspect: ReturnType<typeof vi.fn>;
   worldPosForTrack: ReturnType<typeof vi.fn>;
   outerPosForTrack: ReturnType<typeof vi.fn>;
   scopeTabAt: ReturnType<typeof vi.fn>;
@@ -114,6 +115,7 @@ function makeCanvas(): FakeCanvas {
     hitTestTransform: vi.fn(() => null),
     s2w: vi.fn((sx: number, sy: number) => [sx / 1000, sy / 1000]),
     minZoom: vi.fn(() => 0.1),
+    viewportAspect: vi.fn(() => 1),
     worldPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
     outerPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
     scopeTabAt: vi.fn(() => null),

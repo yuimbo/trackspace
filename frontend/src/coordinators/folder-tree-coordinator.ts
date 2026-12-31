@@ -178,6 +178,27 @@ export class FolderTreeCoordinator {
   private _selectionDescribeSeq = latestSeq();
   /** True while the overlay's own granularity slider is being dragged. */
   private _overlaySliderDragging = false;
+  /** Last inputs the overlay was rendered from, to skip redundant rebuilds. */
+  private _overlaySyncKey = "";
+  /** Last folder whose active label class was applied. */
+  private _lastActiveFolder: string | null = null;
+  /** Last state reflected on folder rows; skips redundant highlight sweeps. */
+  private _highlightKey = "";
+  /** Folder totals, cached until the loaded track array is replaced. */
+  private _folderTotalsCache: {
+    tracks: Track[];
+    totals: Map<string, number>;
+  } | null = null;
+  /** Selected-folder counts, cached until the selection mutates. */
+  private _folderSelectedCache: {
+    version: number;
+    selected: Map<string, number>;
+  } | null = null;
+  /** Ancestor folder set of the selected tracks, cached by selection version. */
+  private _foldersWithSelCache: {
+    version: number;
+    folders: Set<string>;
+  } | null = null;
 
   constructor(private deps: FolderTreeDeps) {
     this.$folderTree = document.getElementById("folder-tree")!;
@@ -598,8 +619,8 @@ export class FolderTreeCoordinator {
     this._autoOpenedFolders.clear();
     this._syncExternalRoots();
     this._syncDirAnchors();
-    this.updateHighlights();
-    this.syncActiveLabels();
+    this.updateHighlights(true);
+    this.syncActiveLabels(true);
     this._wireRootRowDrags();
   }
 
@@ -959,15 +980,34 @@ export class FolderTreeCoordinator {
   }
 
   /** Apply the `active` class to labels matching the current folder. */
-  syncActiveLabels(): void {
-    const activeNorm = new Set<string>([this.deps.model.folder]);
-    for (const label of document.querySelectorAll<HTMLElement>(
-      "#folder-tree .folder-label[data-path], #selected-folders-overlay .folder-label[data-path]",
-    )) {
-      const norm = this._normFolderPath(label.dataset.path ?? ".");
-      label.classList.toggle("active", activeNorm.has(norm));
+  syncActiveLabels(force = false): void {
+    const m = this.deps.model;
+    if (force || m.folder !== this._lastActiveFolder) {
+      this._lastActiveFolder = m.folder;
+      const activeNorm = m.folder;
+      for (const label of document.querySelectorAll<HTMLElement>(
+        "#folder-tree .folder-label[data-path], #selected-folders-overlay .folder-label[data-path]",
+      )) {
+        const norm = this._normFolderPath(label.dataset.path ?? ".");
+        label.classList.toggle("active", norm === activeNorm);
+      }
     }
-    this._renderSelectionOverlay();
+    const key = this._overlayInputKey();
+    if (force || key !== this._overlaySyncKey) this._renderSelectionOverlay();
+  }
+
+  /** Selection/level inputs that determine the overlay's rendered rows. */
+  private _overlayInputKey(): string {
+    const m = this.deps.model;
+    return [
+      m.selectionVersion,
+      m.folder,
+      m.clusterRevision ?? "",
+      m.clusterResolution,
+      m.clusterAssignments.size,
+      m.bloomRange("tempo"),
+      m.bloomRange("key"),
+    ].join("|");
   }
 
   private _onFolderLabelActivate(
@@ -1168,11 +1208,15 @@ export class FolderTreeCoordinator {
    *  tracks. Root is represented as ".". */
   private _getFoldersWithSelection(): Set<string> {
     const m = this.deps.model;
+    if (this._foldersWithSelCache?.version === m.selectionVersion) {
+      return this._foldersWithSelCache.folders;
+    }
     const folders = new Set<string>();
     for (const path of m.selected) {
       const t = m.trackByPath(path);
       if (t) this._addFolderAndAncestors(folders, t.folder ?? "");
     }
+    this._foldersWithSelCache = { version: m.selectionVersion, folders };
     return folders;
   }
 
@@ -1189,12 +1233,27 @@ export class FolderTreeCoordinator {
   /** Show selected/total track counts on every folder row. */
   private _updateTreeCounts(): void {
     const m = this.deps.model;
-    const totals = new Map<string, number>();
-    const selected = new Map<string, number>();
-    for (const t of m.allTracks) this._addFolderCounts(totals, t.folder ?? "");
-    for (const path of m.selected) {
-      const t = m.trackByPath(path);
-      if (t) this._addFolderCounts(selected, t.folder ?? "");
+    let totals: Map<string, number>;
+    if (this._folderTotalsCache?.tracks === m.allTracks) {
+      totals = this._folderTotalsCache.totals;
+    } else {
+      totals = new Map<string, number>();
+      for (const t of m.allTracks) this._addFolderCounts(totals, t.folder ?? "");
+      this._folderTotalsCache = { tracks: m.allTracks, totals };
+    }
+    let selected: Map<string, number>;
+    if (this._folderSelectedCache?.version === m.selectionVersion) {
+      selected = this._folderSelectedCache.selected;
+    } else {
+      selected = new Map<string, number>();
+      for (const path of m.selected) {
+        const t = m.trackByPath(path);
+        if (t) this._addFolderCounts(selected, t.folder ?? "");
+      }
+      this._folderSelectedCache = {
+        version: m.selectionVersion,
+        selected,
+      };
     }
     for (const row of document.querySelectorAll<HTMLElement>(
       "#folder-tree .folder-row",
@@ -1211,8 +1270,13 @@ export class FolderTreeCoordinator {
         count.className = "selected-row-count";
         row.appendChild(count);
       }
-      renderSelectedTotalCount(count, sel, total);
-      count.title = `${sel} selected of ${total} tracks`;
+      const sig = `${sel}/${total}`;
+      if (count.dataset.sig !== sig) {
+        count.dataset.sig = sig;
+        renderSelectedTotalCount(count, sel, total);
+      }
+      const title = `${sel} selected of ${total} tracks`;
+      if (count.title !== title) count.title = title;
     }
   }
 
@@ -1220,8 +1284,19 @@ export class FolderTreeCoordinator {
    *  current selection and hovered track. Hover only glows already-visible
    *  rows; it never opens/closes folders (which would flash the whole tree as
    *  the pointer crosses tracks in different folders). */
-  updateHighlights(): void {
+  updateHighlights(force = false): void {
     const m = this.deps.model;
+    const key = [
+      m.selectionVersion,
+      this.deps.canvas.hoveredIdx ?? -1,
+      m.hasExclusions ? 1 : 0,
+      m.hiddenPaths.size,
+      m.hiddenFolderPrefixes.size,
+      m.showExternal ? 1 : 0,
+      m.allTracks.length,
+    ].join("|");
+    if (!force && key === this._highlightKey) return;
+    this._highlightKey = key;
     const $tree = this.$folderTree;
     this._updateTreeCounts();
     const foldersWithSel = this._getFoldersWithSelection();
@@ -1297,33 +1372,44 @@ export class FolderTreeCoordinator {
   private _renderSelectionOverlay(): void {
     const host = document.getElementById("selected-folders-overlay");
     if (!host) return;
-    const classes = this._overlayClasses();
-    if (classes.length === 0) {
+    this._overlaySyncKey = this._overlayInputKey();
+    const selectedTracks = this._selectedOverlayTracks();
+    const tabs = this._overlayTabs(selectedTracks);
+    if (tabs.length === 0) {
       host.classList.add("hidden");
       host.innerHTML = "";
       return;
     }
     // A class can vanish when the selection changes; fall back to folders.
-    if (!classes.some((c) => c.id === this._overlayTab)) {
+    if (!tabs.some((c) => c.id === this._overlayTab)) {
       this._overlayTab = "folders";
       // A selection change while another class tab was active must invalidate
       // the cached description state for the new selection.
       this._selectionDescribe = null;
     }
-    const active = classes.find((c) => c.id === this._overlayTab) ?? classes[0];
+    const active = tabs.find((c) => c.id === this._overlayTab) ?? tabs[0];
     host.innerHTML = "";
     const title = document.createElement("div");
     title.className = "selected-folders-title";
     title.textContent = "Selected tracks";
     host.appendChild(title);
-    if (classes.length > 1) host.appendChild(this._buildOverlayTabs(classes));
+    if (tabs.length > 1) {
+      host.appendChild(
+        this._buildOverlayTabs(
+          tabs.map((c) => ({ id: c.id, label: c.label, items: [] })),
+        ),
+      );
+    }
     if (active.id === "descriptions") {
       this._renderSelectionDescriptions(host);
     } else {
       if (active.id === "clusters") host.appendChild(this._buildOverlayGranularity());
       const rows = document.createElement("div");
       rows.className = "selected-overlay-rows";
-      this._renderOverlayRows(rows, active);
+      this._renderOverlayRows(rows, {
+        ...active,
+        items: this._overlayItems(active.id, selectedTracks),
+      });
       host.appendChild(rows);
     }
     host.classList.remove("hidden");
@@ -1370,8 +1456,19 @@ export class FolderTreeCoordinator {
       const rows = document.querySelector<HTMLElement>(
         "#selected-folders-overlay .selected-overlay-rows",
       );
-      const active = this._overlayClasses().find((c) => c.id === "clusters");
-      if (rows && active) this._renderOverlayRows(rows, active);
+      if (rows) {
+        const tabs = this._overlayTabs(this._selectedOverlayTracks());
+        const active = tabs.find((c) => c.id === "clusters");
+        if (active) {
+          this._renderOverlayRows(rows, {
+            ...active,
+            items: this._overlayItems(
+              "clusters",
+              this._selectedOverlayTracks(),
+            ),
+          });
+        }
+      }
     });
     input.addEventListener("change", () => {
       if (this.deps.onClusterResolutionEnd) this.deps.onClusterResolutionEnd();
@@ -1490,57 +1587,79 @@ export class FolderTreeCoordinator {
     this._renderSelectionOverlay();
   }
 
-  /** Count the selection by each class, then build one tab per non-empty class. */
-  private _overlayClasses(): OverlayClass[] {
+  /** Selected tracks resolved against the loaded library, in selection order. */
+  private _selectedOverlayTracks(): Track[] {
     const m = this.deps.model;
-    const selectedTracks: Track[] = [];
+    const tracks: Track[] = [];
     for (const path of m.selected) {
       const t = m.trackByPath(path);
-      if (t) selectedTracks.push(t);
+      if (t) tracks.push(t);
     }
+    return tracks;
+  }
+
+  /** One tab per non-empty class, checked in one cheap pass over the selection. */
+  private _overlayTabs(
+    selectedTracks: Track[],
+  ): Array<{ id: OverlayTab; label: string }> {
     if (selectedTracks.length === 0) return [];
-    const clusterCounts = new Map<number, number>();
+    const m = this.deps.model;
+    let hasTempo = false;
+    let hasKey = false;
+    let hasCluster = false;
     for (const t of selectedTracks) {
-      const cid = m.clusterAssignments.get(t.path);
-      if (cid !== undefined) clusterCounts.set(cid, (clusterCounts.get(cid) ?? 0) + 1);
+      if (t.bpm != null && Number.isFinite(t.bpm)) hasTempo = true;
+      if (trackCamelotFifths(t) !== null) hasKey = true;
+      if (m.clusterAssignments.has(t.path)) hasCluster = true;
+      if (hasTempo && hasKey && hasCluster) break;
     }
-    const classes: OverlayClass[] = [
-      {
-        id: "folders",
-        label: "Folders",
-        items: this._folderOverlayItems(selectedTracks),
-      },
+    const tabs: Array<{ id: OverlayTab; label: string }> = [
+      { id: "folders", label: "Folders" },
     ];
-    // BPMs and keys are clustered at the current bloom range, so their rows merge
-    // the way the hover bloom would — and each row's swatch spans its members'
-    // class colours.
-    const tempoClusters = clusterTracksByTempo(
-      selectedTracks,
-      m.bloomRange("tempo"),
-    );
-    if (tempoClusters.length > 0)
-      classes.push({
-        id: "bpms",
-        label: "BPMs",
-        items: this._sortedClusters(tempoClusters, (t) =>
+    if (hasTempo) tabs.push({ id: "bpms", label: "BPMs" });
+    if (hasKey) tabs.push({ id: "keys", label: "Keys" });
+    if (hasCluster) tabs.push({ id: "clusters", label: "Clusters" });
+    tabs.push({ id: "descriptions", label: "Descriptions" });
+    return tabs;
+  }
+
+  /** Build the rows for one active overlay tab; inactive tabs stay lazy. */
+  private _overlayItems(id: OverlayTab, selectedTracks: Track[]): OverlayItem[] {
+    const m = this.deps.model;
+    switch (id) {
+      case "folders":
+        return this._folderOverlayItems(selectedTracks);
+      case "bpms": {
+        // BPMs and keys are clustered at the current bloom range, so their rows
+        // merge the way the hover bloom would — and each row's swatch spans its
+        // members' class colours.
+        const tempoClusters = clusterTracksByTempo(
+          selectedTracks,
+          m.bloomRange("tempo"),
+        );
+        return this._sortedClusters(tempoClusters, (t) =>
           Math.round(t.bpm as number),
-        ).map((cluster) => this._tempoItem(cluster)),
-      });
-    const keyClusters = clusterTracksByKey(selectedTracks, m.bloomRange("key"));
-    if (keyClusters.length > 0)
-      classes.push({
-        id: "keys",
-        label: "Keys",
-        items: this._sortedClusters(
+        ).map((cluster) => this._tempoItem(cluster));
+      }
+      case "keys": {
+        const keyClusters = clusterTracksByKey(
+          selectedTracks,
+          m.bloomRange("key"),
+        );
+        return this._sortedClusters(
           keyClusters,
           (t) => trackCamelotFifths(t) ?? 0,
-        ).map((cluster) => this._keyItem(cluster)),
-      });
-    if (clusterCounts.size > 0)
-      classes.push({
-        id: "clusters",
-        label: "Clusters",
-        items: this._sortedCounts(clusterCounts).map(([cid, count]) => {
+        ).map((cluster) => this._keyItem(cluster));
+      }
+      case "clusters": {
+        const clusterCounts = new Map<number, number>();
+        for (const t of selectedTracks) {
+          const cid = m.clusterAssignments.get(t.path);
+          if (cid !== undefined) {
+            clusterCounts.set(cid, (clusterCounts.get(cid) ?? 0) + 1);
+          }
+        }
+        return this._sortedCounts(clusterCounts).map(([cid, count]) => {
           const name = m.clusterNames.get(cid) || `Cluster ${cid}`;
           return {
             text: name,
@@ -1549,10 +1668,11 @@ export class FolderTreeCoordinator {
             swatch: clusterColor(cid, m.clusterResolution),
             hover: { kind: "cluster", id: cid },
           };
-        }),
-      });
-    classes.push({ id: "descriptions", label: "Descriptions", items: [] });
-    return classes;
+        });
+      }
+      case "descriptions":
+        return [];
+    }
   }
 
   /**
@@ -1746,7 +1866,6 @@ export class FolderTreeCoordinator {
       row.addEventListener("click", (e) => {
         e.stopPropagation();
         this.deps.model.selectOnlyHoverTarget(item.hover);
-        this.deps.model.saveLS();
       });
     }
     if (isFolder && item.depth) row.style.paddingLeft = `${item.depth * 12}px`;

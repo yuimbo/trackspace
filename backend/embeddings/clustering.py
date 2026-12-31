@@ -101,6 +101,8 @@ class ClusterLevel:
     names: dict[int, str] = field(default_factory=dict)
     #: cluster id → ranked (style, score) evidence behind the name
     style_evidence: dict[int, list[tuple[str, float]]] = field(default_factory=dict)
+    #: cluster id → member track path closest to the cluster centroid
+    centroid_paths: dict[int, str] = field(default_factory=dict)
     modularity: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -109,6 +111,9 @@ class ClusterLevel:
             "n_clusters": self.n_clusters,
             "sizes": {str(k): v for k, v in self.sizes.items()},
             "names": {str(k): v for k, v in self.names.items()},
+            "centroid_paths": {
+                str(k): v for k, v in self.centroid_paths.items()
+            },
             "modularity": self.modularity,
         }
 
@@ -523,20 +528,37 @@ def _fallback_cluster(mat: np.ndarray, resolution: float) -> tuple[np.ndarray, N
 # ──────────────────────────────────────────────────────────────
 
 
+def centroid_tracks(
+    labels: np.ndarray,
+    embedding: np.ndarray,
+    paths: Sequence[str],
+) -> dict[int, str]:
+    """Path of the member closest (Euclidean) to each cluster's centroid."""
+    coords = np.asarray(embedding, dtype=np.float32)
+    out: dict[int, str] = {}
+    for cid in sorted({int(c) for c in labels}):
+        idx = np.flatnonzero(labels == cid)
+        if idx.size == 0:
+            continue
+        members = coords[idx]
+        centroid = members.mean(axis=0)
+        dist2 = ((members - centroid) ** 2).sum(axis=1)
+        out[cid] = paths[int(idx[int(np.argmin(dist2))])]
+    return out
+
+
 def name_clusters(
     labels: np.ndarray,
     logits: np.ndarray | None,
     label_names: Sequence[str] | None,
     *,
     top_k: int = 3,
-    global_mean: np.ndarray | None = None,
 ) -> tuple[dict[int, str], dict[int, list[tuple[str, float]]]]:
-    """Name each cluster by the Discogs styles its members score highest on.
+    """Name each cluster by the styles most of its members predict as top-1.
 
-    The score is a *contrast*: a cluster's mean logit for a style minus the
-    library-wide mean. Without that subtraction every cluster in an electronic
-    library is simply named "Electronic---Techno"; with it, each cluster is
-    named by what makes it distinct from the rest of the library.
+    Each member casts one vote for its argmax style; styles are ranked by vote
+    share, with the cluster's mean logit breaking ties. Names therefore reflect
+    the actual predicted labels rather than a library-relative contrast.
     """
     names: dict[int, str] = {}
     evidence: dict[int, list[tuple[str, float]]] = {}
@@ -548,20 +570,25 @@ def name_clusters(
         return names, evidence
 
     n_labels = min(len(label_names), lg.shape[1])
-    if global_mean is None or np.asarray(global_mean).shape != (n_labels,):
-        global_mean = lg[:, :n_labels].mean(axis=0)
-    else:
-        global_mean = np.asarray(global_mean, dtype=np.float32)
+    member_styles = lg[:, :n_labels].argmax(axis=1)
 
     for cid in sorted({int(c) for c in labels}):
         member_mask = labels == cid
         if not member_mask.any():
             continue
-        contrast = lg[member_mask, :n_labels].mean(axis=0) - global_mean
-        # Keep extra style candidates so tree-level naming can avoid repeating
-        # words already used by parents/siblings without collapsing to empty.
-        order = np.argsort(-contrast)[: max(top_k, 8)]
-        ranked = [(str(label_names[int(i)]), float(contrast[int(i)])) for i in order]
+        n_members = int(member_mask.sum())
+        votes = np.bincount(member_styles[member_mask], minlength=n_labels)
+        mean_logit = lg[member_mask, :n_labels].mean(axis=0)
+        # Ranked by votes, then mean logit; styles nobody voted for stay out of
+        # the evidence pool so dedupe only falls back to predicted styles.
+        order = [
+            int(i)
+            for i in np.lexsort((-mean_logit, -votes))
+            if votes[i] > 0
+        ][: max(top_k, 8)]
+        ranked = [
+            (str(label_names[i]), float(votes[i]) / n_members) for i in order
+        ]
         evidence[cid] = ranked
         # "Electronic---Drum n Bass" → "Drum n Bass"; keep the leaf style only.
         leaves = [nm.split("---")[-1] for nm, _ in ranked[: max(1, top_k - 1)]]
@@ -791,17 +818,6 @@ def cluster_tracks(
             log.warning("igraph construction failed (%s); using fallback clustering", e)
             graph = None
 
-    style_global_mean = None
-    if (
-        style_logits is not None
-        and style_label_names is not None
-        and np.asarray(style_logits).size
-    ):
-        lg = np.asarray(style_logits, dtype=np.float32)
-        if lg.ndim == 2 and lg.shape[0] == n:
-            n_labels = min(len(style_label_names), lg.shape[1])
-            style_global_mean = lg[:, :n_labels].mean(axis=0)
-
     levels: list[ClusterLevel] = []
     total_res = len(resolutions)
     for i, res in enumerate(resolutions):
@@ -820,7 +836,6 @@ def cluster_tracks(
             labels,
             style_logits,
             style_label_names,
-            global_mean=style_global_mean,
         )
         levels.append(
             ClusterLevel(
@@ -830,6 +845,7 @@ def cluster_tracks(
                 sizes={int(c): int(k) for c, k in zip(uniq, counts)},
                 names=names,
                 style_evidence=evidence,
+                centroid_paths=centroid_tracks(labels, reduced, paths),
                 modularity=modularity,
             )
         )

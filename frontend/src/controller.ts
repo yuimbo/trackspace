@@ -26,7 +26,7 @@ import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
 import { sectionStartSeconds } from "./lib/structure";
 import { displayFolderPath } from "./lib/path-presenter";
-import { sortedSelectedTracks } from "./lib/selected-tracks";
+import { mostCentralSelectedTrack } from "./lib/selected-tracks";
 import { cycle, clamp, clamp01, confirmAction } from "./lib/util";
 import { debounce, throttle } from "./lib/async";
 import { bloomRangeLabel } from "./lib/bloom";
@@ -169,8 +169,10 @@ export class Controller {
   private _primaryPath: string | null = null;
   /** True when the primary track was explicitly chosen, not the centrality fallback. */
   private _primaryExplicit = false;
-  /** Selection signature, so an automatic primary recomputes when the set changes. */
-  private _selectionKey = "";
+  /** Selection mutation counter, so an automatic primary recomputes on change. */
+  private _selectionVersion = -1;
+  /** Last visible-track array whose pointer hover was re-derived. */
+  private _hoverResyncTracks: Track[] | null = null;
 
   /** Read-only layout-evaluation gallery toolbar + coordinator (`?layout_eval=1`). */
   private evalToolbar: EvalToolbarView;
@@ -263,11 +265,24 @@ export class Controller {
         model.replaceSelection([path]);
         this.interaction.fitViewToPaths([path]);
       },
+      // A cluster row click makes its server-side centroid the primary track,
+      // matching the track hovered/auditioned for the same cluster.
+      onPrimaryTrack: (path) => this._setPrimaryTrack(path),
       // A drained run adds embeddings, so the folder tree's colour anchors
       // (and the map's folder colours) must be recomputed.
       refreshFolderTree: () => void this.folders.refresh(),
       // The selected-tracks overlay's Clusters tab mirrors the active level.
       refreshSelectionOverlay: () => this.folders.refreshSelectionOverlay(),
+      // Hovering a cluster row auditions its centroid track.
+      previewTrack: (path) => {
+        if (!model.hoverPreview) return;
+        const t = model.trackByPath(path);
+        if (t) this._startPreview(t);
+      },
+      endPreview: () => {
+        this.audio.endPreview();
+        this._handlePreview();
+      },
     });
 
     this.embedding = new EmbeddingCoordinator({
@@ -580,9 +595,13 @@ export class Controller {
       this.folders.syncActiveLabels();
       this.folders.syncExternalVisibility();
       this._syncViewModifierChips();
-      // ``m.tracks`` is rebuilt when hides/filters change; ``hoveredIdx`` must be
-      // re-derived from the pointer after the next paint or hotkeys see a stale index.
-      requestAnimationFrame(() => this.interaction.resyncHoverFromLastPointer());
+      // ``m.tracks`` is rebuilt when hides/filters change; only then can the
+      // pointer index change. Selection/status changes reuse the same array.
+      const tracks = this.model.tracks;
+      if (tracks !== this._hoverResyncTracks) {
+        this._hoverResyncTracks = tracks;
+        requestAnimationFrame(() => this.interaction.resyncHoverFromLastPointer());
+      }
     });
   }
 
@@ -956,9 +975,14 @@ export class Controller {
       return;
     }
     this.canvas.refreshTooltip();
-    // The focused track's glow pulses while its preview plays, so a start/stop
-    // change repaints the map (time ticks are driven by the pulse loop itself).
-    this.canvas.scheduleDraw();
+    // Only the focused track glows/pulses with playback; a transient preview of
+    // another track (e.g. a hovered cluster's centroid) needs no map repaint.
+    if (
+      state.path === this.canvas.focusedPath ||
+      prevPath === this.canvas.focusedPath
+    ) {
+      this.canvas.scheduleDraw();
+    }
     // The inspector card only depends on playback when it shows the auditioned
     // track (or just stopped showing it); hovering another row must not rebuild it.
     if (state.path === this._inspectorPath || prevPath === this._inspectorPath) {
@@ -1204,9 +1228,8 @@ export class Controller {
    */
   private _syncInspectorSelection(): void {
     const m = this.model;
-    const selectionKey = [...m.selected].sort().join("\u0000");
-    const selectionChanged = selectionKey !== this._selectionKey;
-    this._selectionKey = selectionKey;
+    const selectionChanged = m.selectionVersion !== this._selectionVersion;
+    this._selectionVersion = m.selectionVersion;
     let path = this._primaryPath;
     if (path && (!m.selected.has(path) || !m.trackByPath(path))) {
       path = null;
@@ -1214,7 +1237,7 @@ export class Controller {
     }
     if (selectionChanged && !this._primaryExplicit) path = null;
     if (!path && m.selected.size) {
-      path = sortedSelectedTracks(m)[0]?.path ?? null;
+      path = mostCentralSelectedTrack(m)?.path ?? null;
     }
     this._primaryPath = path;
     if (this.canvas.focusedPath !== path) {

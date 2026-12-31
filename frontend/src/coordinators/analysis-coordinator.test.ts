@@ -880,6 +880,46 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(change).toHaveBeenCalled();
   });
 
+  it("clicks a cluster onto the same centroid track that hover previews", async () => {
+    const onPrimaryTrack = vi.fn();
+    const model = new Model();
+    const coord = new AnalysisCoordinator({
+      model,
+      status: { update: vi.fn() },
+      scheduleDraw: vi.fn(),
+      canvas: { hoverTarget: null },
+      onPrimaryTrack,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        Promise.resolve(
+          jsonResponse(
+            String(input).startsWith("/api/clusters")
+              ? {
+                  available: true,
+                  revision: "r",
+                  resolution: 1.5,
+                  resolutions: [1.5],
+                  assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
+                  names: { "7": "Techno" },
+                  sizes: { "7": 2, "9": 1 },
+                  centroid_paths: { "7": "b.mp3", "9": "c.mp3" },
+                }
+              : {},
+          ),
+        ),
+      ),
+    );
+    await coord.fetchClusters();
+    const items = document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item",
+    );
+    items[0].click();
+    expect([...model.selected].sort()).toEqual(["a.mp3", "b.mp3"]);
+    expect(onPrimaryTrack).toHaveBeenCalledWith("b.mp3");
+  });
+
   it("glows a cluster's points on row hover and clears on leave", async () => {
     const { coord, canvas, scheduleDraw } = makeHarness((url) =>
       url.startsWith("/api/clusters")
@@ -910,6 +950,50 @@ describe("AnalysisCoordinator cluster fetch", () => {
     items[0].dispatchEvent(new Event("mouseleave"));
     expect(canvas.hoverTarget).toBeNull();
     expect(scheduleDraw).toHaveBeenCalled();
+  });
+
+  it("auditions the centroid track on cluster row hover and ends it on leave", async () => {
+    const previewTrack = vi.fn();
+    const endPreview = vi.fn();
+    const model = new Model();
+    model.hoverPreview = true;
+    const coord = new AnalysisCoordinator({
+      model,
+      status: { update: vi.fn() },
+      scheduleDraw: vi.fn(),
+      canvas: { hoverTarget: null },
+      previewTrack,
+      endPreview,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        Promise.resolve(
+          jsonResponse(
+            String(input).startsWith("/api/clusters")
+              ? {
+                  available: true,
+                  revision: "r",
+                  resolution: 1.5,
+                  resolutions: [1.5],
+                  assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
+                  names: { "7": "Techno" },
+                  sizes: { "7": 2, "9": 1 },
+                  centroid_paths: { "7": "a.mp3", "9": "c.mp3" },
+                }
+              : {},
+          ),
+        ),
+      ),
+    );
+    await coord.fetchClusters();
+    const items = document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item",
+    );
+    items[0].dispatchEvent(new Event("mouseenter"));
+    expect(previewTrack).toHaveBeenCalledWith("a.mp3");
+    items[0].dispatchEvent(new Event("mouseleave"));
+    expect(endPreview).toHaveBeenCalledTimes(1);
   });
 
   it("drops a stale cluster hover when the panel re-renders", async () => {

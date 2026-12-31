@@ -71,6 +71,8 @@ export interface AnalysisDeps {
   };
   /** Select one track and fit the view to it (broken-files row click). */
   focusTrack?(path: string): void;
+  /** Make *path* the explicit primary selection (cluster click → centroid). */
+  onPrimaryTrack?(path: string): void;
   /**
    * Refresh the folder tree once a run drains, so the semantic colour anchors
    * the server embeds follow newly analysed tracks (optional in tests).
@@ -78,6 +80,10 @@ export interface AnalysisDeps {
   refreshFolderTree?(): void;
   /** Re-render the selected-tracks overlay after the cluster level changes. */
   refreshSelectionOverlay?(): void;
+  /** Audition a cluster's centroid track on row hover (no-op when disabled). */
+  previewTrack?(path: string): void;
+  /** End a cluster-row hover audition, restoring any suspended primary. */
+  endPreview?(): void;
 }
 
 /** Shape of ``GET /api/clusters``. */
@@ -90,14 +96,16 @@ interface ClusterResponse {
   assignments?: Record<string, number>;
   names?: Record<string, string>;
   sizes?: Record<string, number>;
+  centroid_paths?: Record<string, string>;
   modularity?: number | null;
   /** Cross-resolution hierarchy, each finer cluster nested under max overlap. */
   tree?: ClusterTreeNode[];
-  /** Per-level summaries (names/sizes) for all resolutions. */
+  /** Per-level summaries (names/sizes/centroids) for all resolutions. */
   levels?: Array<{
     resolution: number;
     names?: Record<string, string>;
     sizes?: Record<string, number>;
+    centroid_paths?: Record<string, string>;
   }>;
   /** Track path order shared by `level_labels`. */
   paths?: string[];
@@ -208,6 +216,33 @@ export class AnalysisCoordinator {
   private _autoExpandedClusterNodes = new Set<string>();
   /** Guard so missing-level prefetch runs once at a time. */
   private _fillingClusterLevels = false;
+  /** Centroid track being auditioned by a hovered cluster row, if any. */
+  private _clusterPreviewPath: string | null = null;
+  /** Cached rendered row handles keyed by `resolution:cluster`. */
+  private _clusterRows = new Map<
+    string,
+    {
+      row: HTMLElement;
+      count: HTMLElement;
+      toggle: HTMLButtonElement | null;
+      name: string;
+    }
+  >();
+  /** Expandable-key cache, invalidated when the cluster tree identity changes. */
+  private _expandableCache: {
+    tree: ClusterTreeNode[];
+    keys: Set<string>;
+  } | null = null;
+  /** Selection cluster-count cache, invalidated by selection/level changes. */
+  private _selectedCountsCache: {
+    version: number;
+    levelRef: Map<number, Map<string, number>>;
+    resolution: number;
+    columnCount: number;
+    counts: Map<string, number>;
+  } | null = null;
+  /** Last state reflected on cluster rows; skips redundant highlight sweeps. */
+  private _highlightKey = "";
   /** True while the on-screen positions are an approximate genre-draft preview.
    *  Reset/applying restores the exact baseline, clearing it. Used to keep the
    *  draft note truthful: when a preview is already held, a later failed
@@ -1521,6 +1556,8 @@ export class AnalysisCoordinator {
     m.clusterAssignments = assignments;
     m.clusterNames = names;
     m.clusterSizes = sizes;
+    m.clusterCentroidPaths =
+      m.clusterLevelCentroidPaths.get(resolution) ?? new Map();
     this._syncResolutionSlider();
     this._renderClusterPanel();
     this._syncClusterControls();
@@ -1828,9 +1865,11 @@ export class AnalysisCoordinator {
         m.clusterAssignments = new Map();
         m.clusterNames = new Map();
         m.clusterSizes = new Map();
+        m.clusterCentroidPaths = new Map();
         m.clusterLevelAssignments = new Map();
         m.clusterLevelNames = new Map();
         m.clusterLevelSizes = new Map();
+        m.clusterLevelCentroidPaths = new Map();
         m.clusterTree = [];
         setClusterTree(null);
         this._collapsedClusterNodes.clear();
@@ -1847,15 +1886,23 @@ export class AnalysisCoordinator {
       m.clusterRevision = d.revision ?? null;
       m.clusterResolutions = d.resolutions ?? [];
       if (typeof d.resolution === "number") m.clusterResolution = d.resolution;
-      m.clusterAssignments = new Map(Object.entries(d.assignments ?? {}));
+      const fallbackAssignments = d.assignments
+        ? new Map(
+            Object.entries(d.assignments).map(([p, id]) => [p, Number(id)]),
+          )
+        : null;
       m.clusterNames = new Map(
         Object.entries(d.names ?? {}).map(([k, v]) => [Number(k), v]),
       );
       m.clusterSizes = new Map(
         Object.entries(d.sizes ?? {}).map(([k, v]) => [Number(k), v]),
       );
+      m.clusterCentroidPaths = new Map(
+        Object.entries(d.centroid_paths ?? {}).map(([k, v]) => [Number(k), v]),
+      );
       const levelNames = new Map<number, Map<number, string>>();
       const levelSizes = new Map<number, Map<number, number>>();
+      const levelCentroids = new Map<number, Map<number, string>>();
       for (const lv of d.levels ?? []) {
         const res = Number(lv.resolution);
         levelNames.set(
@@ -1870,9 +1917,25 @@ export class AnalysisCoordinator {
             Object.entries(lv.sizes ?? {}).map(([k, v]) => [Number(k), v]),
           ),
         );
+        if (lv.centroid_paths) {
+          levelCentroids.set(
+            res,
+            new Map(
+              Object.entries(lv.centroid_paths).map(([k, v]) => [
+                Number(k),
+                v,
+              ]),
+            ),
+          );
+        }
       }
       levelNames.set(m.clusterResolution, m.clusterNames);
       levelSizes.set(m.clusterResolution, m.clusterSizes);
+      if (!m.clusterCentroidPaths.size) {
+        m.clusterCentroidPaths =
+          levelCentroids.get(m.clusterResolution) ?? new Map();
+      }
+      levelCentroids.set(m.clusterResolution, m.clusterCentroidPaths);
       const levelAssignments = new Map<number, Map<string, number>>();
       const paths = d.paths ?? [];
       for (const lv of d.level_labels ?? []) {
@@ -1883,12 +1946,16 @@ export class AnalysisCoordinator {
         for (let i = 0; i < len; i++) map.set(paths[i], Number(labels[i]));
         levelAssignments.set(res, map);
       }
-      if (!levelAssignments.has(m.clusterResolution)) {
-        levelAssignments.set(m.clusterResolution, m.clusterAssignments);
+      if (!levelAssignments.has(m.clusterResolution) && fallbackAssignments) {
+        levelAssignments.set(m.clusterResolution, fallbackAssignments);
       }
+      // The active level shares the per-level map instead of duplicating it.
+      m.clusterAssignments =
+        levelAssignments.get(m.clusterResolution) ?? new Map();
       m.clusterLevelAssignments = levelAssignments;
       m.clusterLevelNames = levelNames;
       m.clusterLevelSizes = levelSizes;
+      m.clusterLevelCentroidPaths = levelCentroids;
       m.clusterTree = d.tree?.length ? d.tree : this._fallbackClusterTree(m);
       setClusterTree(m.clusterTree);
       this._renderWeightsNote(d);
@@ -1954,6 +2021,17 @@ export class AnalysisCoordinator {
                 res,
                 new Map(
                   Object.entries(d.sizes).map(([k, v]) => [Number(k), Number(v)]),
+                ),
+              );
+            }
+            if (d.centroid_paths) {
+              m.clusterLevelCentroidPaths.set(
+                res,
+                new Map(
+                  Object.entries(d.centroid_paths).map(([k, v]) => [
+                    Number(k),
+                    v,
+                  ]),
                 ),
               );
             }
@@ -2024,6 +2102,10 @@ export class AnalysisCoordinator {
       this.deps.canvas.hoverTarget = null;
       this.deps.scheduleDraw();
     }
+    if (this._clusterPreviewPath) {
+      this._clusterPreviewPath = null;
+      this.deps.endPreview?.();
+    }
 
     if (!m.clustersAvailable) {
       $meta.textContent = this._clusterUnavailableReason();
@@ -2034,6 +2116,7 @@ export class AnalysisCoordinator {
     const n = m.clusterNames.size || m.clusterSizes.size;
     $meta.textContent = `${n} clusters at resolution ${m.clusterResolution}`;
     $list.replaceChildren();
+    this._clusterRows.clear();
     const view = this._clusterTreeView(m);
     this._renderClusterNodes($list, this._visibleClusterTree(m.clusterTree, view));
     this._applyClusterHighlights();
@@ -2042,9 +2125,9 @@ export class AnalysisCoordinator {
   /** Counts of *paths* per tree-node key (resolution:cluster) at every level. */
   private _clusterCountsForPaths(paths: Iterable<string>): Map<string, number> {
     const m = this.deps.model;
-    const levels = new Map(m.clusterLevelAssignments);
-    if (!levels.has(m.clusterResolution)) {
-      levels.set(m.clusterResolution, m.clusterAssignments);
+    const levels = [...m.clusterLevelAssignments.entries()];
+    if (!m.clusterLevelAssignments.has(m.clusterResolution)) {
+      levels.push([m.clusterResolution, m.clusterAssignments]);
     }
     const counts = new Map<string, number>();
     for (const path of paths) {
@@ -2060,6 +2143,10 @@ export class AnalysisCoordinator {
 
   /** Keys of nodes that actually have children and can be expanded. */
   private _expandableClusterKeys(): Set<string> {
+    const tree = this.deps.model.clusterTree;
+    if (this._expandableCache?.tree === tree) {
+      return this._expandableCache.keys;
+    }
     const keys = new Set<string>();
     const walk = (nodes: ClusterTreeNode[]): void => {
       for (const node of nodes) {
@@ -2067,34 +2154,95 @@ export class AnalysisCoordinator {
         walk(node.children);
       }
     };
-    walk(this.deps.model.clusterTree);
+    walk(tree);
+    this._expandableCache = { tree, keys };
     return keys;
   }
 
-  /** Apply the folder-tree selection glow and selected/total counts to cluster rows. */
-  private _applyClusterHighlights(): void {
+  /** Write a row's selected/total count pill only when its value changed. */
+  private _syncClusterRowCount(
+    count: HTMLElement,
+    selected: number,
+    total: number,
+  ): void {
+    const sig = `${selected}/${total}`;
+    if (count.dataset.sig !== sig) {
+      count.dataset.sig = sig;
+      renderSelectedTotalCount(count, selected, total);
+    }
+    const title = `${selected} selected of ${total} tracks`;
+    if (count.title !== title) count.title = title;
+  }
+
+  /** Cached selected-path counts over the current cluster levels. */
+  private _selectedClusterCounts(): Map<string, number> {
     const m = this.deps.model;
-    const selectedCounts = this._clusterCountsForPaths(m.selected);
+    const cache = this._selectedCountsCache;
+    if (
+      cache &&
+      cache.version === m.selectionVersion &&
+      cache.levelRef === m.clusterLevelAssignments &&
+      cache.resolution === m.clusterResolution &&
+      cache.columnCount === m.clusterAssignments.size
+    ) {
+      return cache.counts;
+    }
+    const counts = this._clusterCountsForPaths(m.selected);
+    this._selectedCountsCache = {
+      version: m.selectionVersion,
+      levelRef: m.clusterLevelAssignments,
+      resolution: m.clusterResolution,
+      columnCount: m.clusterAssignments.size,
+      counts,
+    };
+    return counts;
+  }
+
+  /** Apply the folder-tree selection glow and selected/total counts to cluster rows. */
+  private _applyClusterHighlights(
+    selectedCounts = this._selectedClusterCounts(),
+  ): void {
+    const m = this.deps.model;
     const keys = new Set(selectedCounts.keys());
     const hoveredIdx = this.deps.canvas.hoveredIdx ?? -1;
     const hovered = hoveredIdx >= 0 ? m.tracks[hoveredIdx] : undefined;
     if (hovered) {
-      for (const key of this._clusterCountsForPaths([hovered.path]).keys()) {
-        keys.add(key);
+      for (const [res, assignments] of m.clusterLevelAssignments) {
+        const id = assignments.get(hovered.path);
+        if (id !== undefined) keys.add(`${res}:${id}`);
+      }
+      if (!m.clusterLevelAssignments.has(m.clusterResolution)) {
+        const id = m.clusterAssignments.get(hovered.path);
+        if (id !== undefined) keys.add(`${m.clusterResolution}:${id}`);
       }
     }
-    for (const row of document.querySelectorAll<HTMLElement>(
-      "#cluster-list .cluster-item",
-    )) {
-      const key = `${row.dataset.resolution}:${row.dataset.cluster}`;
-      row.classList.toggle("folder-sel", keys.has(key));
-      const count = row.querySelector<HTMLElement>(".selected-row-count");
-      if (count) {
-        const selected = selectedCounts.get(key) ?? 0;
-        const total = Number(count.dataset.total ?? 0);
-        renderSelectedTotalCount(count, selected, total);
-        count.title = `${selected} selected of ${total} tracks`;
+    for (const [key, { row, count }] of this._clusterRows) {
+      const on = keys.has(key);
+      if (row.classList.contains("folder-sel") !== on) {
+        row.classList.toggle("folder-sel", on);
       }
+      const selected = selectedCounts.get(key) ?? 0;
+      const total = Number(count.dataset.total ?? 0);
+      this._syncClusterRowCount(count, selected, total);
+    }
+  }
+
+  /** Reflect collapse state on the existing DOM without rebuilding the tree. */
+  private _syncClusterCollapseState(): void {
+    for (const [key, { row, toggle, name }] of this._clusterRows) {
+      if (!toggle) continue;
+      const collapsed = this._collapsedClusterNodes.has(key);
+      const children = row.nextElementSibling as HTMLElement | null;
+      if (children?.classList.contains("cluster-children")) {
+        children.hidden = collapsed;
+      }
+      const glyph = collapsed ? "▸" : "▾";
+      if (toggle.textContent !== glyph) toggle.textContent = glyph;
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.setAttribute(
+        "aria-label",
+        `${collapsed ? "Expand" : "Collapse"} ${name}`,
+      );
     }
   }
 
@@ -2105,7 +2253,19 @@ export class AnalysisCoordinator {
    */
   updateClusterHighlights(): void {
     const m = this.deps.model;
-    const selectedKeys = new Set(this._clusterCountsForPaths(m.selected).keys());
+    const key = [
+      m.selectionVersion,
+      m.clusterRevision ?? "",
+      m.clusterResolution,
+      m.clusterAssignments.size,
+      this.deps.canvas.hoveredIdx ?? -1,
+      this._collapsedClusterNodes.size,
+      this._autoExpandedClusterNodes.size,
+    ].join("|");
+    if (key === this._highlightKey) return;
+    this._highlightKey = key;
+    const selectedCounts = this._selectedClusterCounts();
+    const selectedKeys = new Set(selectedCounts.keys());
     const expandable = this._expandableClusterKeys();
     let changed = false;
     for (const key of [...this._autoExpandedClusterNodes]) {
@@ -2120,11 +2280,8 @@ export class AnalysisCoordinator {
       this._autoExpandedClusterNodes.add(key);
       changed = true;
     }
-    if (changed) {
-      this._renderClusterPanel();
-      return;
-    }
-    this._applyClusterHighlights();
+    if (changed) this._syncClusterCollapseState();
+    this._applyClusterHighlights(selectedCounts);
   }
 
   /**
@@ -2237,7 +2394,7 @@ export class AnalysisCoordinator {
             this._collapsedClusterNodes.add(key);
           }
           this._autoExpandedClusterNodes.delete(key);
-          this._renderClusterPanel();
+          this._syncClusterCollapseState();
         });
         row.appendChild(toggle);
       } else {
@@ -2266,9 +2423,16 @@ export class AnalysisCoordinator {
       const count = document.createElement("span");
       count.className = "selected-row-count cluster-count";
       count.dataset.total = String(node.size);
+      count.dataset.sig = `0/${node.size}`;
       renderSelectedTotalCount(count, 0, node.size);
 
       row.append(sw, label, count);
+      this._clusterRows.set(key, {
+        row,
+        count,
+        toggle: row.querySelector<HTMLButtonElement>(".cluster-toggle"),
+        name: node.name,
+      });
 
       // Hover glows this node's members at any depth; click selects the cluster
       // (switching granularity to its level first when needed).
@@ -2280,16 +2444,25 @@ export class AnalysisCoordinator {
       row.addEventListener("mouseenter", () => {
         this.deps.canvas.hoverTarget = target;
         this.deps.scheduleDraw();
+        if (!m.hoverPreview) return;
+        const centroid = m.clusterCentroidPathAt(node.resolution, node.cluster);
+        if (centroid) {
+          this._clusterPreviewPath = centroid;
+          this.deps.previewTrack?.(centroid);
+        }
       });
       row.addEventListener("mouseleave", () => {
         const current = this.deps.canvas.hoverTarget;
-        if (
+        const wasHovered =
           current?.kind === "cluster" &&
           current.id === node.cluster &&
-          current.resolution === node.resolution
-        ) {
-          this.deps.canvas.hoverTarget = null;
-          this.deps.scheduleDraw();
+          current.resolution === node.resolution;
+        if (!wasHovered) return;
+        this.deps.canvas.hoverTarget = null;
+        this.deps.scheduleDraw();
+        if (this._clusterPreviewPath) {
+          this._clusterPreviewPath = null;
+          this.deps.endPreview?.();
         }
       });
       row.addEventListener("click", () => void this._activateClusterNode(node));
@@ -2326,6 +2499,12 @@ export class AnalysisCoordinator {
     m.selected.clear();
     for (const [path, id] of m.clusterAssignments) {
       if (id === cid) m.selected.add(path);
+    }
+    // Use the cluster's canonical centroid so the selection auditions the same
+    // track that hovering the cluster row previews.
+    const centroid = m.clusterCentroidPathAt(m.clusterResolution, cid);
+    if (centroid && m.selected.has(centroid)) {
+      this.deps.onPrimaryTrack?.(centroid);
     }
     m.emit("change");
     toast(

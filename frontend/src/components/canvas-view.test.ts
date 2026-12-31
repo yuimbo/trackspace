@@ -617,11 +617,12 @@ describe("CanvasView scope positions", () => {
     });
   });
 
-  it("draws the scope outline as the projected image of its world circle", () => {
+  it("draws a circle scope as a circle on a wide viewport (isotropic scale)", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);
     const cv = new CanvasView(m);
-    // Non-square viewport: the world→screen transform scales x and y differently.
+    // Non-square viewport: the world→screen transform still uses one uniform
+    // scale, so the world circle keeps its aspect on screen.
     Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
     Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
     m.viewMode = "embeddings";
@@ -631,16 +632,15 @@ describe("CanvasView scope positions", () => {
 
     cv.draw();
 
-    // The scope outline must be the world circle's screen image — an ellipse
-    // whose axes are the world radius scaled by each axis — so nothing outside
-    // the world circle can render inside it.
+    // The scope outline must be the world circle's screen image — a circle
+    // whose radius is the world radius scaled by the shorter inset side — so
+    // nothing outside the world circle can render inside it.
     const outline = ellipses.find((e) => e.rx > 1);
     expect(outline).toBeDefined();
-    const iw = 800 - 2 * 40;
-    const ih = 400 - 2 * 40;
-    expect(outline!.rx).toBeCloseTo(0.2 * iw, 3);
-    expect(outline!.ry).toBeCloseTo(0.2 * ih, 3);
-    expect(outline!.rx / outline!.ry).toBeCloseTo(iw / ih, 3);
+    const side = 400 - 2 * 40;
+    expect(outline!.rx).toBeCloseTo(0.2 * side, 3);
+    expect(outline!.ry).toBeCloseTo(0.2 * side, 3);
+    expect(outline!.rx / outline!.ry).toBeCloseTo(1, 3);
   });
 
   it("draws a box scope as a rectangle matching its world extent", () => {
@@ -664,14 +664,13 @@ describe("CanvasView scope positions", () => {
 
     cv.draw();
 
-    // The box region's screen image is a rectangle: half-width rx scaled by the
-    // x axis, half-height ry by the y axis — no ellipse.
-    const iw = 800 - 2 * 40;
-    const ih = 400 - 2 * 40;
+    // The box region's screen image is a rectangle: each world half-extent
+    // scaled by the same uniform pixels-per-world.
+    const side = 400 - 2 * 40;
     const box = rects.find((r) => r.w > 1);
     expect(box).toBeDefined();
-    expect(box!.w).toBeCloseTo(2 * 0.2 * iw, 3);
-    expect(box!.h).toBeCloseTo(2 * 0.1 * ih, 3);
+    expect(box!.w).toBeCloseTo(2 * 0.2 * side, 3);
+    expect(box!.h).toBeCloseTo(2 * 0.1 * side, 3);
     expect(ellipses.some((e) => e.rx > 1)).toBe(false);
   });
 });
@@ -1113,8 +1112,8 @@ describe("CanvasView sphere scope", () => {
     expect(ring).toHaveLength(1);
     const c = trackScreen(cv)({ wx: 0.5, wy: 0.5, wz: 0.5 });
     const [outer] = ring;
-    // 0.1 world radius at the centre plane and zoom 1 → 0.1 * 720 px.
-    expect(outer.r).toBeCloseTo(0.1 * 720, 3);
+    // 0.1 world radius at the centre plane and zoom 1 → 0.1 * 320 px.
+    expect(outer.r).toBeCloseTo(0.1 * 320, 3);
     expect(outer.x).toBeCloseTo(c.sx, 3);
     expect(outer.y).toBeCloseTo(c.sy, 3);
   });
@@ -1345,8 +1344,8 @@ describe("CanvasView sphere scope billboard + wormhole", () => {
 
     // Default camera: the member resolves to the sphere centre + flat offset at
     // the centre's perspective scale (the centre is the cube centre → scale 1),
-    // pulled SCOPE_SAFE_ZONE_PX toward the centre — 10 px at zoom 1 → 10/720.
-    const inset = SCOPE_SAFE_ZONE_PX / 720;
+    // pulled SCOPE_SAFE_ZONE_PX toward the centre — 10 px at zoom 1 → 10/320.
+    const inset = SCOPE_SAFE_ZONE_PX / 320;
     const pinned = cv.worldPosForTrack(member)!;
     expect(pinned.wx).toBeCloseTo(0.6 - inset, 9);
     expect(pinned.wy).toBeCloseTo(0.5, 9);
@@ -1373,7 +1372,7 @@ describe("CanvasView sphere scope billboard + wormhole", () => {
       billboard: { cx: 0.5, cy: 0.5, cz: 0.5 },
     });
     expect(memberScreen.sx - centre.sx).toBeCloseTo(
-      0.1 * 720 - SCOPE_SAFE_ZONE_PX,
+      0.1 * 320 - SCOPE_SAFE_ZONE_PX,
       5,
     );
     expect(memberScreen.sy - centre.sy).toBeCloseTo(0, 5);
@@ -1405,7 +1404,7 @@ describe("CanvasView sphere scope billboard + wormhole", () => {
     Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
     Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
     const ts = trackScreen(cv);
-    // 0.2 world radius at the centre plane → 0.2·720 px at zoom 1; the member
+    // 0.2 world radius at the centre plane → 0.2·320 px at zoom 1; the member
     // laid out on that rim keeps the same px clearance at every zoom, because
     // the safe zone is a screen distance, not a fraction of the radius.
     for (const zoom of [1, 2, 0.5]) {
@@ -1417,7 +1416,7 @@ describe("CanvasView sphere scope billboard + wormhole", () => {
         billboard: { cx: 0.5, cy: 0.5, cz: 0.5 },
       });
       expect(Math.hypot(at.sx - c.sx, at.sy - c.sy)).toBeCloseTo(
-        0.2 * 720 * zoom - SCOPE_SAFE_ZONE_PX,
+        0.2 * 320 * zoom - SCOPE_SAFE_ZONE_PX,
         5,
       );
     }
@@ -1675,7 +1674,7 @@ describe("CanvasView cross-frame scope animation blend", () => {
     expect(throughOverlay.sy).toBe(settled.sy);
     // The settled billboard point, minus the safe zone (10 px at zoom 1).
     const settledPos = cv.worldPosForTrack(m.trackByPath("a.mp3")!)!;
-    expect(settledPos.wx).toBeCloseTo(0.6 - SCOPE_SAFE_ZONE_PX / 720, 9);
+    expect(settledPos.wx).toBeCloseTo(0.6 - SCOPE_SAFE_ZONE_PX / 320, 9);
     expect(settledPos.wy).toBeCloseTo(0.5, 9);
     // At mix 1 the entry is exactly the outer cube projection (head-on camera,
     // and the outer sits on the centre depth plane → scale 1).
@@ -1890,7 +1889,7 @@ describe("CanvasView sphere scope frosted glass", () => {
 
   /**
    * A 3-D canvas with a sphere scope at the cube centre (projected circle
-   * 400, 200, r 180 on the 800×400 viewport) and three tracks: a member laid
+   * 400, 200, r 80 on the 800×400 viewport) and three tracks: a member laid
    * out by the scope lens, a non-member projecting to the circle centre behind
    * the sphere (inside the circle), and a non-member outside the circle.
    */
@@ -1947,9 +1946,9 @@ describe("CanvasView sphere scope frosted glass", () => {
     return { cv, points, glow };
   }
 
-  // Screen geometry: the member billboards a hair inside (436, 216) — pulled
+  // Screen geometry: the member billboards a hair inside (416, 216) — pulled
   // SCOPE_SAFE_ZONE_PX toward the disc centre — inside.mp3 sits at the circle
-  // centre (400, 200), outside.mp3 at (616, 200).
+  // centre (400, 200), outside.mp3 at (496, 200).
   const memberAt = (cv: CanvasView, specs: PointSpec[]) => {
     const p = trackScreen(cv)({
       wx: 0.55,
@@ -1971,7 +1970,7 @@ describe("CanvasView sphere scope frosted glass", () => {
     // At the exact centre the fixed +x direction puts it on the +x rim band.
     const pushed = all.find(
       (s) =>
-        Math.abs(s.x - 400 - 180 * (1 + WORMHOLE_BAND)) < 1 &&
+        Math.abs(s.x - 400 - 80 * (1 + WORMHOLE_BAND)) < 1 &&
         Math.abs(s.y - 200) < 1,
     );
     expect(pushed).toBeDefined();
@@ -2020,10 +2019,10 @@ describe("CanvasView sphere scope frosted glass", () => {
     const [outer] = points.render.mock.calls[1] as [PointSpec[], boolean];
     const [inner] = points.render.mock.calls[2] as [PointSpec[], boolean];
     // inside.mp3's ghost is deep enough to be background fog, so it is the only
-    // splat in the blurred layer; outside.mp3 (616, 200) keeps the outer field
+    // splat in the blurred layer; outside.mp3 (496, 200) keeps the outer field
     // and the member's spec goes to the second pass only.
     expect(fog).toHaveLength(1);
-    expect(outer.find((s) => Math.hypot(s.x - 616, s.y - 200) < 1)).toBeDefined();
+    expect(outer.find((s) => Math.hypot(s.x - 496, s.y - 200) < 1)).toBeDefined();
     expect(memberAt(cv, outer)).toBeUndefined();
     expect(memberAt(cv, inner)).toBeDefined();
     // The member and the outside non-member stay hittable.
@@ -2056,7 +2055,7 @@ describe("CanvasView sphere scope frosted glass", () => {
     expect(clipIdx).toBeGreaterThan(log.indexOf(blits[1]));
     expect(clipIdx).toBeLessThan(log.indexOf(blits[2]));
     const glassArc = log.find(
-      (e) => e.type === "arc" && Math.abs(e.r - 180) < 1,
+      (e) => e.type === "arc" && Math.abs(e.r - 80) < 1,
     ) as Extract<Ev, { type: "arc" }>;
     expect(glassArc.x).toBeCloseTo(400, 5);
     expect(glassArc.y).toBeCloseTo(200, 5);
@@ -2195,11 +2194,11 @@ describe("CanvasView sphere scope frosted glass", () => {
     expect(pts.find((p) => Math.hypot(p.x - 400, p.y - 200) < 1)).toBeUndefined();
     expect(
       pts.find(
-        (p) => Math.hypot(p.x - 400 - 180 * (1 + WORMHOLE_BAND), p.y - 200) < 1,
+        (p) => Math.hypot(p.x - 400 - 80 * (1 + WORMHOLE_BAND), p.y - 200) < 1,
       ),
     ).toBeDefined();
     expect(memberAt(cv, pts)).toBeDefined();
-    expect(pts.find((p) => Math.hypot(p.x - 616, p.y - 200) < 1)).toBeDefined();
+    expect(pts.find((p) => Math.hypot(p.x - 496, p.y - 200) < 1)).toBeDefined();
   });
 
   it("reads the map background from the canvas design token", () => {
@@ -2329,9 +2328,9 @@ describe("CanvasView scope picking", () => {
   it("inverts the projection scale for worldRadiusForPx at the centre plane", () => {
     const cv = make3d();
     // At the cube-centre plane the perspective scale is 1, so the world radius
-    // is px per world unit (720 px across the unit square at zoom 1).
+    // is px per world unit (320 px across the unit square at zoom 1).
     const r = cv.worldRadiusForPx(0.5, 0.5, 0.5, 14);
-    expect(r).toBeCloseTo(14 / 720, 8);
+    expect(r).toBeCloseTo(14 / 320, 8);
     // A sphere of that radius projects back to a 14 px screen circle.
     cv.model.scope = {
       shape: "sphere",
@@ -3271,6 +3270,87 @@ describe("CanvasView 3-D perspective projection", () => {
     expect(p3d.sx).toBeCloseTo(p2d.sx, 10);
     expect(p3d.sy).toBeCloseTo(p2d.sy, 10);
     expect(p3d.scale).toBe(1);
+  });
+});
+
+describe("CanvasView aspect-consistent projection", () => {
+  let origGetContext: typeof HTMLCanvasElement.prototype.getContext;
+
+  beforeEach(() => {
+    vi.stubGlobal("devicePixelRatio", 1);
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div>';
+    origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      makeFakeCtx().ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = origGetContext;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("maps the unit world square to one uniform centred scale and round-trips", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 1600 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    const side = 400 - 2 * 40;
+    const [cx, cy] = cv.w2s(0.5, 0.5);
+    expect(cx).toBeCloseTo(800, 6);
+    expect(cy).toBeCloseTo(200, 6);
+    const [left, bottom] = cv.w2s(0, 0);
+    const [right, top] = cv.w2s(1, 1);
+    expect(right - left).toBeCloseTo(side, 6);
+    expect(bottom - top).toBeCloseTo(side, 6);
+    // Equal world offsets map to equal pixel offsets on both axes, even wide.
+    const [px] = cv.w2s(0.7, 0.5);
+    const [, py] = cv.w2s(0.5, 0.7);
+    expect(Math.abs(px - cx)).toBeCloseTo(Math.abs(py - cy), 6);
+    const [wx, wy] = cv.s2w(px, py);
+    expect(wx).toBeCloseTo(0.7, 10);
+    expect(wy).toBeCloseTo(0.7, 10);
+    expect(cv.viewportAspect()).toBeCloseTo((1600 - 80) / (400 - 80), 10);
+  });
+
+  it("keeps 3-D perspective isotropic when the viewport gets wide", () => {
+    vi.stubGlobal("location", { search: "?persp=0.28" });
+    const make3d = (): CanvasView => {
+      const m = new Model();
+      m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+      m.lensId = "combined";
+      m.view3d.on = true;
+      m.view3dBlend = 1;
+      m.view3d.yaw = 0;
+      m.view3d.pitch = 0;
+      return new CanvasView(m);
+    };
+    const wide = make3d();
+    Object.defineProperty(wide.$canvas, "clientWidth", { value: 1600 });
+    Object.defineProperty(wide.$canvas, "clientHeight", { value: 400 });
+    const ts = trackScreen(wide);
+    // Same depth (near face) and equal off-centre x/y offsets: the projected
+    // screen offsets must have equal length, not be stretched horizontally.
+    const centre = ts({ wx: 0.5, wy: 0.5, wz: 1 });
+    const right = ts({ wx: 0.7, wy: 0.5, wz: 1 });
+    const up = ts({ wx: 0.5, wy: 0.7, wz: 1 });
+    expect(right.scale).toBeCloseTo(up.scale, 10);
+    expect(Math.abs(right.sx - centre.sx)).toBeCloseTo(
+      Math.abs(up.sy - centre.sy),
+      6,
+    );
+    // Widening the screen adds margin rather than stretching the projection.
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div>';
+    const base = make3d();
+    Object.defineProperty(base.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(base.$canvas, "clientHeight", { value: 400 });
+    const baseCentre = trackScreen(base)({ wx: 0.5, wy: 0.5, wz: 1 });
+    const baseRight = trackScreen(base)({ wx: 0.7, wy: 0.5, wz: 1 });
+    expect(right.sx - centre.sx).toBeCloseTo(baseRight.sx - baseCentre.sx, 6);
+    expect(right.sy - centre.sy).toBeCloseTo(baseRight.sy - baseCentre.sy, 6);
   });
 });
 
