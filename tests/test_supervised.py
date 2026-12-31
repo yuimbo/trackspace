@@ -1060,6 +1060,52 @@ def test_predictions_and_fanout_drop_external_root_classes(tmp_path):
     assert all(not e["folder"].startswith("B/") for e in plan["plan"])
 
 
+def test_predictions_are_cached_and_invalidated(tmp_path, monkeypatch):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _two_root_infos(fc)
+    deps = _deps(tmp_path, fc)
+    train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+
+    calls = {"n": 0}
+    real_predict = sup.predict_folders
+
+    def counted(centroids, mat):
+        calls["n"] += 1
+        return real_predict(centroids, mat)
+
+    monkeypatch.setattr(sup, "predict_folders", counted)
+    build = lambda _f, _r: infos
+
+    first = supervised_predictions(deps, build_track_infos=build)
+    assert calls["n"] == 1 and first["available"] is True
+
+    # A caller mutating the returned payload must not poison the cached entry.
+    first["assignments"]["Root/Bogus/x.mp3"] = "Root/Folder0"
+    again = supervised_predictions(deps, build_track_infos=build)
+    assert calls["n"] == 1
+    assert "Root/Bogus/x.mp3" not in again["assignments"]
+
+    # A changed track set, library-root filter, and cache write each re-key.
+    supervised_predictions(
+        deps,
+        build_track_infos=lambda _f, _r: [
+            *infos,
+            {"path": "Extra/x.mp3", "fingerprint": "fp-extra"},
+        ],
+    )
+    assert calls["n"] == 2
+    supervised_predictions(deps, build_track_infos=build, library_root_ids=["A"])
+    assert calls["n"] == 3
+    fc.put_maest("other-fp", np.ones(768, np.float32), np.ones(519, np.float32), version=1)
+    supervised_predictions(deps, build_track_infos=build, library_root_ids=["A"])
+    assert calls["n"] == 4
+
+    # A retrain bumps the head run id and invalidates too.
+    train_supervised(deps, build_track_infos=build)
+    supervised_predictions(deps, build_track_infos=build)
+    assert calls["n"] == 5
+
+
 def _fanout_scenario(
     tmp_path: Path,
     *,

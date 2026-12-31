@@ -21,14 +21,6 @@ and finally refactors and housekeeping.
       whether cluster assignments and cluster colouring should follow the projection
       scope or stay whole-library (the supervised head already learns from library
       folders only).
-- [ ] **Predicted folders are recomputed per fetch.** `GET /api/supervised/predictions`
-      walks the whole library and re-reads every cached `supervised` row on the first
-      selection of the *Predicted folder* colour mode (and again after each head
-      change). It is a pure function of the cached rows + the head's centroids, so
-      cache the payload server-side keyed on the head run id plus library filter /
-      track-set signature (paths + `write_epoch`). Files:
-      `backend/services/analysis_pipeline.py` (`supervised_predictions`).
-
 ## P1 — Lens, representation & map quality
 
 ### AllMusicCaps lens fit (report, Dec 2026)
@@ -329,7 +321,8 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       synchronous on the request), and hold one `user_projection()` slot around the
       2-D+3-D pair (currently per call).
       (b) `build_track_infos_fn` is still uncached at `api_jobs` / `api_similar` /
-      `api_imprint` / `api_search` / `api_supervised`.
+      `api_imprint` / `api_search` / `api_supervised` fan-out (predictions now reuse
+      `track_infos_cached`).
 - [ ] **Structure pool sizing.** The `structure` stage defaults to
   `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a

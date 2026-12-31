@@ -209,6 +209,43 @@ def test_predictions_map_each_track_to_its_nearest_folder(tmp_path):
     assert matched <= set(body["assignments"])
 
 
+def test_predictions_cache_bypasses_recompute(tmp_path, monkeypatch):
+    fc, infos, _ = _library(tmp_path)
+    train_supervised(_deps(tmp_path, fc), build_track_infos=lambda _f, _r: infos)
+    calls = {"predict": 0, "cached_infos": 0}
+
+    def cached_infos(_folder, _recursive, _sig):
+        calls["cached_infos"] += 1
+        return infos
+
+    real_predict = sup.predict_folders
+
+    def counted(centroids, mat):
+        calls["predict"] += 1
+        return real_predict(centroids, mat)
+
+    monkeypatch.setattr(sup, "predict_folders", counted)
+    bp = create_api_supervised_blueprint(
+        analysis_deps=_deps(tmp_path, fc),
+        build_track_infos_fn=lambda _f, _r: (_ for _ in ()).throw(
+            AssertionError("prediction should use cached infos")
+        ),
+        track_infos_cached=cached_infos,
+        library_mtime_signature=lambda _f, _r: "sig",
+    )
+    app = Flask(__name__)
+    _register_error_handlers(app)
+    app.register_blueprint(bp)
+    app.testing = True
+    client = app.test_client()
+
+    first = client.get("/api/supervised/predictions").get_json()
+    second = client.get("/api/supervised/predictions").get_json()
+    assert first == second
+    assert first["available"] is True
+    assert calls == {"predict": 1, "cached_infos": 2}
+
+
 def test_fanout_requires_a_folder(tmp_path):
     fc, infos, _ = _library(tmp_path)
     client, _ = _app(tmp_path, fc, infos)

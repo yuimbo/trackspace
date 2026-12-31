@@ -25,7 +25,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -56,8 +56,44 @@ from backend.jobs import (
     KIND_SUPERVISED,
 )
 from backend.services import features_worker
+from backend.services.search_index import track_set_token
 
 log = logging.getLogger(__name__)
+
+
+class _SupervisedPredictionsCache:
+    """Single-entry payload cache for :func:`supervised_predictions`.
+
+    The payload is a pure function of the head's run id, the library-root filter,
+    the whole-library track set (path + fingerprint token) and the feature-cache
+    write epoch, so those form the key and any change replaces the entry rather
+    than scanning the library and decoding every ``supervised`` row again.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: tuple[Any, ...] | None = None
+        self._payload: dict[str, Any] | None = None
+
+    def get(self, key: tuple[Any, ...]) -> dict[str, Any] | None:
+        with self._lock:
+            if self._key != key or self._payload is None:
+                return None
+            payload = self._payload
+        return {
+            "available": payload["available"],
+            "assignments": dict(payload["assignments"]),
+            "matched": list(payload["matched"]),
+        }
+
+    def put(self, key: tuple[Any, ...], payload: dict[str, Any]) -> None:
+        with self._lock:
+            self._key = key
+            self._payload = {
+                "available": payload["available"],
+                "assignments": dict(payload["assignments"]),
+                "matched": list(payload["matched"]),
+            }
 
 
 @dataclass
@@ -104,6 +140,8 @@ class AnalysisDeps:
     #: False the MERT kind is never enqueued, so a disabled server cannot pile up
     #: jobs behind a model that will never load.
     mert_enabled: bool = False
+    #: Last predicted-folder payload and the key that produced it.
+    predictions_cache: Any = field(default_factory=_SupervisedPredictionsCache)
 
 
 class ClusterStore:
@@ -2005,6 +2043,16 @@ def _load_head_parts(
     return _HeadParts(head, meta, class_names, centroids, thresholds)
 
 
+def _write_epoch(feature_cache: Any) -> int:
+    fn = getattr(feature_cache, "write_epoch", None)
+    if callable(fn):
+        try:
+            return int(fn())
+        except Exception:
+            return 0
+    return 0
+
+
 def supervised_predictions(
     deps: AnalysisDeps,
     *,
@@ -2020,15 +2068,42 @@ def supervised_predictions(
     decide whether a track is close enough to a learned folder to be placed in it.
     *library_root_ids* drops external-root classes so a stale or imported head can
     never project a track into a folder outside My library.
-    """
-    parts = _load_head_parts(deps, library_root_ids=library_root_ids)
-    if parts.head is None or parts.centroids is None:
-        return {"available": False, "assignments": {}, "matched": []}
-    if not parts.class_names or parts.centroids.shape[0] != len(parts.class_names):
-        return {"available": False, "assignments": {}, "matched": []}
-    run_id = int(parts.meta.get("run_id", 0))
 
+    The payload is cached on *deps* keyed on the head run id, the library-root
+    filter, the whole-library track set and the feature-cache write epoch, so
+    re-selecting *Predicted folder* or polling it does not re-decode every row.
+    """
     infos = build_track_infos("", True)
+    roots = None if library_root_ids is None else tuple(sorted(library_root_ids))
+    token = track_set_token(infos)
+    write_epoch = _write_epoch(deps.feature_cache)
+    cache = getattr(deps, "predictions_cache", None)
+    key = (supervised_mod.current_run_id(deps.data_dir), roots, write_epoch, token)
+    if cache is not None:
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+
+    parts = _load_head_parts(deps, library_root_ids=library_root_ids)
+    if (
+        parts.head is None
+        or parts.centroids is None
+        or not parts.class_names
+        or parts.centroids.shape[0] != len(parts.class_names)
+    ):
+        payload = {"available": False, "assignments": {}, "matched": []}
+        if cache is not None:
+            cache.put(key, payload)
+        return payload
+    run_id = int(parts.meta.get("run_id", 0))
+    if run_id != key[0]:
+        # A retrain raced the cheap meta read; re-check under the loaded run id.
+        key = (run_id, roots, write_epoch, token)
+        if cache is not None:
+            hit = cache.get(key)
+            if hit is not None:
+                return hit
+
     rows = deps.feature_cache.get_all(
         "supervised",
         [str(t["fingerprint"]) for t in infos if t.get("fingerprint")],
@@ -2044,7 +2119,10 @@ def supervised_predictions(
         paths.append(str(t["path"]))
         vecs.append(vec)
     if not paths:
-        return {"available": True, "assignments": {}, "matched": []}
+        payload = {"available": True, "assignments": {}, "matched": []}
+        if cache is not None:
+            cache.put(key, payload)
+        return payload
 
     idx, sim = supervised_mod.predict_folders(parts.centroids, np.stack(vecs))
     matched = supervised_mod.matches_thresholds(idx, sim, parts.thresholds)
@@ -2057,11 +2135,14 @@ def supervised_predictions(
         assignments[path] = parts.class_names[c]
         if bool(matched[i]):
             matched_paths.append(path)
-    return {
+    payload = {
         "available": True,
         "assignments": assignments,
         "matched": matched_paths,
     }
+    if cache is not None:
+        cache.put(key, payload)
+    return payload
 
 
 def _unique_target(path: str) -> str:

@@ -852,7 +852,9 @@ The head is a **portable artifact**: training stores per-folder **centroids** in
 - **Predictions** (`GET /api/supervised/predictions`): nearest learned folder per track +
   floor-clearing subset from cached `supervised` rows (no projection/encoder work); drives
   *Predicted folder* colour mode (`model.colorMode === "head"`), with *Confident only* /
-  *All nearest* select.
+  *All nearest* select. The payload is cached on the analysis deps keyed on head run id +
+  library-root filter + track-set token (paths/fingerprints) + feature-cache write epoch, and
+  the route reuses the status cache's library walk, so repeats do not re-decode every row.
 - **Unmatched by genre:** with *Sort unmatched into Generic/…* on, a track clearing no
   floor is filed as `Generic/<Genre>/<Style>` from its top Discogs label (MAEST's 519
   `Genre---Style` logits; `generic_subpath` mirrors taxonomy depth and sanitises; no-op if

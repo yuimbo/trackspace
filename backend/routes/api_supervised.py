@@ -55,8 +55,22 @@ def create_api_supervised_blueprint(
     analysis_deps: Any,
     build_track_infos_fn: Callable[[str, bool], list[dict[str, Any]]],
     library_root_ids: Callable[[], list[str]] | None = None,
+    track_infos_cached: Callable[[str, bool, str], list[dict[str, Any]]] | None = None,
+    library_mtime_signature: Callable[[str, bool], str] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_supervised", __name__)
+
+    def _whole_library_infos() -> list[dict[str, Any]]:
+        """All-roots track infos, reusing the status cache's walk when wired."""
+        if track_infos_cached is not None and library_mtime_signature is not None:
+            try:
+                lib_sig = library_mtime_signature("", True)
+                infos = track_infos_cached("", True, lib_sig)
+            except Exception:
+                infos = None
+            if infos is not None:
+                return infos
+        return build_track_infos_fn("", True)
 
     def _library_roots() -> list[str] | None:
         """Library root ids, or ``None`` when the wiring does not supply them.
@@ -91,7 +105,7 @@ def create_api_supervised_blueprint(
         return jsonify(
             pipeline.supervised_predictions(
                 analysis_deps,
-                build_track_infos=build_track_infos_fn,
+                build_track_infos=lambda _folder, _recursive: _whole_library_infos(),
                 library_root_ids=_library_roots(),
             )
         )
