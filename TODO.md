@@ -31,15 +31,6 @@ covered in `tests/test_supervised.py`. The Folder head is stale:
 `data/supervised_head.json` records `source_versions.clap == 3` vs current 6, so it is
 skipped by the guard until retrained.
 
-- [ ] **Retrain the Folder head to pick up the expanded input recipe.** The head now
-  consumes `maest_layer7` + `mert_l19` + `mert_l23` alongside logits/MAEST/rhythm/
-  AllMusicCaps (2026-12-31); existing heads keep projecting with their recorded
-  4-source recipe until retrained via *Train* in Folder head. Verify
-  `supervised_head.json` records all seven `input_sources`, then compare folder
-  prediction / fan-out quality against the old run. Files:
-  `backend/embeddings/projection_config.py`,
-  `backend/services/analysis_pipeline.py`, `backend/embeddings/supervised.py`.
-
 - [ ] **The match floor is a fixed 5th percentile.** `DEFAULT_MATCH_PERCENTILE` is
   not user-tunable and there is no preview of what would be left unmatched. Consider
   a slider in the imprint panel that re-plans against a given percentile (the plan
