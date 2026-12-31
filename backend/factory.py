@@ -346,6 +346,8 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             virtual_from_abs=deps.virtual_from_abs,
             job_queue=deps.job_queue,
             workers=deps.workers,
+            library_mtime_signature=deps.library_mtime_signature,
+            track_infos_cached=deps.track_infos_cached,
         )
     )
     app.register_blueprint(

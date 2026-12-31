@@ -192,24 +192,40 @@ export class CoalescedTask {
   }
 }
 
-/** A fixed-interval poll that replaces any running one on ``start``. */
+/**
+ * A fixed-interval poll that replaces any running one on ``start``.
+ * An async tick is never overlapped: a slow response skips the ticks that
+ * fire while it is still in flight, so replies can never land out of order.
+ */
 export class Poller {
   private _timer: ReturnType<typeof setInterval> | null = null;
+  private _inFlight = false;
 
   constructor(
     private readonly _intervalMs: number,
-    private readonly _tick: () => void,
+    private readonly _tick: () => void | Promise<void>,
   ) {}
 
   start(): void {
     this.stop();
-    this._timer = setInterval(() => this._tick(), this._intervalMs);
+    this._timer = setInterval(() => this._fire(), this._intervalMs);
   }
 
   stop(): void {
     if (this._timer !== null) {
       clearInterval(this._timer);
       this._timer = null;
+    }
+  }
+
+  private _fire(): void {
+    if (this._inFlight) return;
+    const result = this._tick();
+    if (result && typeof result.then === "function") {
+      this._inFlight = true;
+      void result.finally(() => {
+        this._inFlight = false;
+      });
     }
   }
 }

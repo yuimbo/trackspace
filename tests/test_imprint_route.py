@@ -95,7 +95,7 @@ def test_imprint_analyze_registers_an_ephemeral_root(tmp_path):
     # The target is a projection target, not the user's library.
     assert root_roles == {root_id: ROLE_EXTERNAL}
     # Analysis is queued for exactly the sources the head consumes.
-    assert calls == [(1, ("features", "maest", "clap"))]
+    assert calls == [(1, ("features", "maest", "mert", "clap"))]
 
     finish = client.post(
         "/api/supervised/imprint/finish", json={"root_id": root_id}

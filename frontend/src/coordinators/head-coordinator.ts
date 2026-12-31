@@ -43,6 +43,7 @@ interface ImprintStatus {
   tracks?: number;
   analyzed?: number;
   pending?: number;
+  failed?: number;
   ready?: boolean;
   error?: string;
 }
@@ -83,7 +84,7 @@ export class HeadCoordinator {
   /** Virtual folder of the current imprint target, for status/plan/apply. */
   private _imprintFolder: string | null = null;
   /** Analysis-status poll for the imprint target. */
-  private _imprintPoll = new Poller(2000, () => void this._pollImprint());
+  private _imprintPoll = new Poller(2000, () => this._pollImprint());
   /** The imprint dialog, with one backdrop + Esc dismissal wiring. */
   private _modal = new Modal("head-modal");
 
@@ -348,14 +349,9 @@ export class HeadCoordinator {
     }
     this._setImprintActionsDisabled(true);
     try {
-      const res = await postJSON<{
-        ok: boolean;
+      const res = await postJSON<ImprintStatus & {
         root_id?: string;
         folder?: string;
-        tracks?: number;
-        analyzed?: number;
-        pending?: number;
-        error?: string;
       }>("/api/supervised/imprint/analyze", { path });
       if (!res.ok) {
         this._setImprintNote(res.error || "Analyze failed");
@@ -363,14 +359,9 @@ export class HeadCoordinator {
       }
       this._imprintRootId = res.root_id ?? null;
       this._imprintFolder = res.folder ?? null;
-      const pending = res.pending ?? 0;
-      this._setImprintNote(
-        pending
-          ? `Analysing ${res.tracks ?? 0} tracks — ${res.analyzed ?? 0} done, ${pending} left…`
-          : `${res.tracks ?? 0} tracks ready — Review plan.`,
-      );
+      const stillRunning = this._renderImprintStatus(res);
       toast(`Imprint: ${res.tracks ?? 0} tracks`, "ok");
-      if (pending > 0) this._startImprintPoll();
+      if (stillRunning) this._startImprintPoll();
       void this.deps.onRootsChanged?.();
       this.deps.refreshClusters?.();
     } catch {
@@ -388,31 +379,51 @@ export class HeadCoordinator {
     this._imprintPoll.stop();
   }
 
-  /** Poll analysis readiness until the imprint target is fully analysed. */
+  /**
+   * Render one analysis snapshot and return whether work is still pending.
+   * Failed/unreadable tracks settle the poll instead of leaving "N left" stuck.
+   */
+  private _renderImprintStatus(res: ImprintStatus): boolean {
+    const tracks = res.tracks ?? 0;
+    const analyzed = res.analyzed ?? 0;
+    const pending = res.pending ?? 0;
+    const failed = res.failed ?? 0;
+    if (pending > 0) {
+      this._setImprintNote(
+        `Analysing ${tracks} tracks — ${analyzed} done, ${pending} left…`,
+      );
+      return true;
+    }
+    this._setImprintNote(
+      failed
+        ? `${analyzed} / ${tracks} tracks ready — ${failed} failed.`
+        : `${tracks} tracks ready — Review plan.`,
+    );
+    return false;
+  }
+
+  /** Poll analysis readiness until the imprint target settles. */
   private async _pollImprint(): Promise<void> {
-    if (!this._imprintFolder) return;
+    const folder = this._imprintFolder;
+    if (!folder) return;
     try {
       const res = await api<ImprintStatus>(
-        `/api/supervised/imprint/status?folder=${encodeURIComponent(this._imprintFolder)}`,
+        `/api/supervised/imprint/status?folder=${encodeURIComponent(folder)}`,
       );
+      // A newer target (or a finished imprint) owns the note now.
+      if (this._imprintFolder !== folder) return;
       if (!res.ok) {
         this._stopImprintPoll();
         this._setImprintNote(res.error || "Status failed");
         return;
       }
-      const pending = res.pending ?? 0;
-      this._setImprintNote(
-        pending
-          ? `Analysing ${res.tracks ?? 0} tracks — ${res.analyzed ?? 0} done, ${pending} left…`
-          : `${res.tracks ?? 0} tracks ready — Review plan.`,
-      );
-      if (pending === 0) {
+      if (!this._renderImprintStatus(res)) {
         this._stopImprintPoll();
         this.deps.refreshProjection?.();
         this.deps.refreshClusters?.();
       }
     } catch {
-      this._stopImprintPoll();
+      if (this._imprintFolder === folder) this._stopImprintPoll();
     }
   }
 

@@ -787,7 +787,11 @@ exposes its 128-D output as a source block (`supervised`). Training reads only
 - **Input recipe is stateless:** per-source blocks L2-normalised per row and scaled by
   `sqrt(weight)` (`SUPERVISED_INPUT_WEIGHTS`), **no column standardisation** (set-dependent
   statistics would drift as tracks are added). The head's own output is excluded from its
-  input.
+  input. The recipe consumes every genre-relevant production block — `maest_logits`,
+  `maest`, `maest_layer7`, `mert_l19`, `mert_l23`, `rhythm`, `clap` — gathered through the
+  same genre_full path as the Genre lens; layer-7/MERT are included only when their server
+  stages are enabled, and the head records the subset it actually used in
+  `input_sources`/`input_weights` so it stays projectable across recipe changes.
 - **Loss:** SupCon with class-balanced batches plus hard-negative repulsion; positives
   are same-folder rows in a batch; early stopping on a per-class validation split.
 - **Excerpts refine supervision** (`maest_excerpts`): hard-negative mining over excerpt
@@ -808,8 +812,13 @@ exposes its 128-D output as a source block (`supervised`). Training reads only
   cluster pass (cheap matmul). A retrain is explicit — folder reorganisation is invisible
   to the watcher.
 - **Training scope:** `POST /api/supervised/train` takes optional `folders` (root id or
-  subtree); only tracks under them become examples while the head applies to the whole
-  library. Empty trains on every root; recorded in head meta (`train_folders`).
+  subtree); only tracks under them become labelled examples, but the trained head is
+  applied to the whole library in the same run (outside-selection labels stay `-1`).
+  Empty trains on every root; recorded in head meta (`train_folders`).
+- **Projection/fan-out reproduce the head:** both gather and assemble inputs from the
+  installed head's recorded `input_sources`/`input_weights`, not the current default
+  recipe. New tracks are projected only once every recorded input source is cached, so a
+  half-analysed track is never placed from zero-filled blocks.
 
 **Changed input space requires a retrain; stale heads are refused.**
 `project_supervised_missing` refuses to project new tracks when the head's recorded
@@ -855,7 +864,8 @@ The head is a **portable artifact**: training stores per-folder **centroids** in
   kept in `origin_folders` (fingerprint-keyed); `apply` sweeps emptied subdirectories
   deepest-first within the root.
 - **Imprint** registers an external folder as an **ephemeral root** and analyses its
-  tracks for exactly the head's input sources (`SUPERVISED_INPUT_SOURCES`), then runs
+  tracks for exactly the head's enabled input sources (recorded `input_sources` ∩ current
+  server stages, or `SUPERVISED_INPUT_SOURCES` before a head exists), then runs
   ordinary fan-out against it. Endpoints: `imprint/analyze` (register + queue),
   `imprint/status`, `imprint/finish` (remove root), `imprint/temp_roots`,
   `imprint/discard`. Persisted in `roots.json` (`temp_roots`) for restart recovery, marked

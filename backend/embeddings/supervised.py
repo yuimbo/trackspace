@@ -45,12 +45,16 @@ import numpy as np
 
 from .linalg_utils import l2_normalize
 from .maest import MAEST_EMBED_DIM
-from .projection_config import FROZEN_SOURCE_WEIGHTS, FROZEN_SOURCES
+from .projection_config import (
+    AVAILABLE_SOURCES,
+    FROZEN_SOURCE_WEIGHTS,
+    FROZEN_SOURCES,
+)
 
 log = logging.getLogger(__name__)
 
 #: Bump when the training recipe (loss, architecture, input assembly) changes.
-SUPERVISED_VERSION = 1
+SUPERVISED_VERSION = 2
 
 #: Output width of the learned block.
 SUPERVISED_DIM = 128
@@ -224,9 +228,11 @@ def build_input_matrix(
     callers record ``used_sources`` so projection reproduces the exact same input.
     """
     w = dict(FROZEN_SOURCE_WEIGHTS if weights is None else weights)
+    order = list(AVAILABLE_SOURCES)
+    order.extend(name for name in w if name not in order)
     used: list[str] = []
     blocks: list[np.ndarray] = []
-    for name in FROZEN_SOURCES:
+    for name in order:
         weight = float(w.get(name, 0.0))
         block = source_blocks.get(name)
         if weight <= 0.0 or block is None:

@@ -19,7 +19,7 @@ from typing import Any
 
 from flask import Blueprint, jsonify, request
 
-from backend.jobs import KIND_CLAP, KIND_FEATURES, KIND_MAEST
+from backend.jobs import KIND_CLAP, KIND_FEATURES, KIND_MAEST, KIND_MERT
 from backend.services import analysis_pipeline as pipeline
 from backend.services.request_validation import (
     opt_bool,
@@ -49,8 +49,37 @@ def create_api_imprint_blueprint(
     virtual_from_abs: Callable[[str], str],
     job_queue: Any = None,
     workers: Any = None,
+    library_mtime_signature: Callable[[str, bool], str] | None = None,
+    track_infos_cached: Callable[[str, bool, str], list[dict[str, Any]]] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_imprint", __name__)
+
+    def _folder_infos(folder: str, recursive: bool) -> list[dict[str, Any]]:
+        """Track infos via the shared signature-keyed cache when wired."""
+        if track_infos_cached is not None and library_mtime_signature is not None:
+            try:
+                lib_sig = library_mtime_signature(folder, recursive)
+                return track_infos_cached(folder, recursive, lib_sig)
+            except Exception:
+                log.debug(
+                    "Cached track infos unavailable for imprint; rebuilding",
+                    exc_info=True,
+                )
+        return build_track_infos_fn(folder, recursive)
+
+    def _failed_paths() -> set[str]:
+        """Paths whose per-track analysis stage exhausted its retries."""
+        fn = getattr(job_queue, "failed_keys_by_kind", None)
+        if not callable(fn):
+            return set()
+        try:
+            by_kind = fn()
+        except Exception:
+            return set()
+        out: set[str] = set()
+        for kind in (KIND_FEATURES, KIND_MAEST, KIND_MERT, KIND_CLAP):
+            out.update(by_kind.get(kind, ()))
+        return out
 
     @bp.route("/api/supervised/imprint/analyze", methods=["POST"])
     def api_imprint_analyze():
@@ -113,16 +142,18 @@ def create_api_imprint_blueprint(
         except Exception:
             return jsonify({"ok": False, "error": "Folder is not covered by a root"}), 400
 
-        infos = build_track_infos_fn(folder, recursive)
+        infos = _folder_infos(folder, recursive)
         queued = enqueue_library_work_fn(
             job_queue,
             infos,
             deps=analysis_deps,
-            kinds=(KIND_FEATURES, KIND_MAEST, KIND_CLAP),
+            kinds=(KIND_FEATURES, KIND_MAEST, KIND_MERT, KIND_CLAP),
         )
         if workers is not None:
             workers.wake()
-        status = pipeline.supervised_imprint_status(analysis_deps, infos)
+        status = pipeline.supervised_imprint_status(
+            analysis_deps, infos, failed_paths=_failed_paths()
+        )
         return jsonify(
             {
                 "ok": True,
@@ -141,12 +172,14 @@ def create_api_imprint_blueprint(
         if not folder:
             return jsonify({"ok": False, "error": "folder is required"}), 400
         recursive = request.args.get("recursive", "1") == "1"
-        infos = build_track_infos_fn(folder, recursive)
+        infos = _folder_infos(folder, recursive)
         return jsonify(
             {
                 "ok": True,
                 "folder": folder,
-                **pipeline.supervised_imprint_status(analysis_deps, infos),
+                **pipeline.supervised_imprint_status(
+                    analysis_deps, infos, failed_paths=_failed_paths()
+                ),
             }
         )
 

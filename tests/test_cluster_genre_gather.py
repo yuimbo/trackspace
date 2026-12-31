@@ -209,28 +209,29 @@ def test_run_clustering_default_weights_skip_genre_gather(monkeypatch) -> None:
     assert captured["include_genre_full"] is False
 
 
-def test_supervised_input_restricts_to_frozen_sources() -> None:
-    """The supervised trainer's gather must never consume genre_full blocks.
-
-    ``build_input_matrix`` iterates only the frozen sources, so even a blocks
-    dict that (hypothetically) carried the genre blocks ignores them — its input
-    is exactly the raw old sources under ``SUPERVISED_INPUT_WEIGHTS``.
-    """
-    assert SUPERVISED_INPUT_WEIGHTS == {
-        k: v for k, v in DEFAULT_WEIGHTS.items() if k != "supervised"
+def test_supervised_input_uses_genre_and_semantic_sources() -> None:
+    """The head consumes every genre-relevant production block, no feedback loop."""
+    assert "supervised" not in SUPERVISED_INPUT_WEIGHTS
+    assert set(SUPERVISED_INPUT_WEIGHTS) == {
+        "maest_logits",
+        "maest",
+        *_GENRE_BLOCKS,
+        "rhythm",
+        "clap",
     }
+    for src in ("maest_logits", "maest", *_GENRE_BLOCKS, "rhythm", "clap"):
+        assert SUPERVISED_INPUT_WEIGHTS[src] > 0.0
     rng = np.random.default_rng(0)
     blocks = {
         "maest_logits": rng.normal(size=(4, 8)).astype(np.float32),
         "maest": rng.normal(size=(4, 8)).astype(np.float32),
-        # Genre blocks present in the dict — they must be ignored.
         "maest_layer7": rng.normal(size=(4, 16)).astype(np.float32),
         "mert_l19": rng.normal(size=(4, 8)).astype(np.float32),
         "mert_l23": rng.normal(size=(4, 8)).astype(np.float32),
     }
     mat, used = build_input_matrix(blocks, SUPERVISED_INPUT_WEIGHTS)
-    assert not (set(_GENRE_BLOCKS) & set(used))
-    assert set(used) <= set(DEFAULT_WEIGHTS) - {"supervised"}
+    assert set(used) == {"maest_logits", "maest", *_GENRE_BLOCKS}
+    assert mat.shape[1] == 8 + 8 + 16 + 8 + 8
 
 
 def test_genre_full_weights_are_canonical_and_zero_others() -> None:

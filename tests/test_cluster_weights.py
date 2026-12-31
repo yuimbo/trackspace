@@ -127,7 +127,10 @@ def test_map_and_cluster_weights_stay_in_sync():
     assert set(FROZEN_SOURCES) == set(FROZEN_SOURCE_WEIGHTS)
     # The head's input must not include its own output.
     assert "supervised" not in SUPERVISED_INPUT_WEIGHTS
-    assert SUPERVISED_INPUT_WEIGHTS.get("maest_logits") == FROZEN_SOURCE_WEIGHTS["maest_logits"]
+    assert SUPERVISED_INPUT_WEIGHTS.get("maest_logits") > 0.0
+    assert SUPERVISED_INPUT_WEIGHTS.get("maest_layer7") > 0.0
+    assert SUPERVISED_INPUT_WEIGHTS.get("mert_l19") > 0.0
+    assert SUPERVISED_INPUT_WEIGHTS.get("mert_l23") > 0.0
 
 
 def test_frontend_weights_match_the_shared_json():

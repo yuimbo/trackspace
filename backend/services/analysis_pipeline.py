@@ -37,6 +37,7 @@ from backend.embeddings.clustering import ClusterResult, ProgressFn
 from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS, MERT_LAYER_SOURCES
 from backend.embeddings.projection_config import (
     DEFAULT_PROJECTION_METHOD,
+    SUPERVISED_INPUT_SOURCES,
     SUPERVISED_INPUT_WEIGHTS,
     recipe_for,
 )
@@ -1300,14 +1301,14 @@ def run_clustering(
     gather_weights: dict[str, float] | None = effective_weights
     if proj_ctx is not None:
         gather_weights = dict(effective_weights)
-        for source in SUPERVISED_INPUT_SOURCES:
+        for source, weight in _head_input_weights(proj_ctx[2]).items():
             if float(gather_weights.get(source, 0.0)) <= 0.0:
-                gather_weights[source] = 1.0
+                gather_weights[source] = max(float(weight), 1.0)
     paths, blocks, logits = gather_source_blocks(
         deps,
         infos,
         clap_version=deps.clap_version,
-        include_genre_full=_needs_genre_full(weights),
+        include_genre_full=_needs_genre_full(weights) or proj_ctx is not None,
         weights=gather_weights,
     )
     if not paths:
@@ -1392,23 +1393,26 @@ def _excerpts_aligned(
     ]
 
 
-#: Sources the supervised head consumes: a track needs all of them before it can be
-#: placed, and an imprint must analyse the target folder for exactly these. ``features``
-#: is deliberately absent — its weight is 0 in ``SUPERVISED_INPUT_WEIGHTS``.
-SUPERVISED_INPUT_SOURCES: tuple[str, ...] = (
-    "maest",
-    "maest_logits",
-    "rhythm",
-    "clap",
-)
-
-
 def _source_version(deps: AnalysisDeps, source: str) -> int:
     if source == "clap":
         return deps.clap_version
     if source == "rhythm":
         return deps.rhythm_version
+    if source == "features":
+        return deps.features_version
+    if source == "maest_layer7":
+        return deps.maest_layer7_version
+    if source.startswith("mert_"):
+        return deps.mert_version
     return deps.maest_version
+
+
+def _source_enabled(deps: AnalysisDeps, source: str) -> bool:
+    if source == "maest_layer7":
+        return bool(getattr(deps, "layer7_enabled", False))
+    if source.startswith("mert_"):
+        return bool(getattr(deps, "mert_enabled", False))
+    return True
 
 
 def _current_source_versions(deps: AnalysisDeps) -> dict[str, int]:
@@ -1422,34 +1426,86 @@ def _current_source_versions(deps: AnalysisDeps) -> dict[str, int]:
         "features": deps.features_version,
         "maest": deps.maest_version,
         "rhythm": deps.rhythm_version,
+        "maest_layer7": deps.maest_layer7_version,
+        "mert_l19": deps.mert_version,
+        "mert_l23": deps.mert_version,
     }
 
 
+def _head_input_weights(meta: dict[str, Any] | None) -> dict[str, float]:
+    """Input weights a head was trained with (current recipe for legacy heads)."""
+    if not meta:
+        return dict(SUPERVISED_INPUT_WEIGHTS)
+    recorded_sources = [str(s) for s in (meta.get("input_sources") or [])]
+    if not recorded_sources:
+        return dict(SUPERVISED_INPUT_WEIGHTS)
+    recorded_weights = meta.get("input_weights") or SUPERVISED_INPUT_WEIGHTS
+    return {
+        name: float(recorded_weights.get(name, 0.0))
+        for name in recorded_sources
+    }
+
+
+def _supervised_input_sources(deps: AnalysisDeps) -> tuple[str, ...]:
+    """Sources the active head needs for a target folder.
+
+    Prefer the installed head's recorded input (so an older head isn't held to a
+    newly added block) and skip blocks disabled on this server; with no head yet
+    use the current recipe.
+    """
+    meta = None
+    if getattr(deps, "data_dir", ""):
+        meta = supervised_mod.read_meta(deps.data_dir)
+    recorded = tuple(
+        str(s) for s in ((meta or {}).get("input_sources") or ())
+    )
+    sources = recorded or SUPERVISED_INPUT_SOURCES
+    return tuple(s for s in sources if _source_enabled(deps, s))
+
+
 def supervised_imprint_status(
-    deps: AnalysisDeps, infos: list[dict[str, Any]]
+    deps: AnalysisDeps,
+    infos: list[dict[str, Any]],
+    *,
+    failed_paths: set[str] | None = None,
 ) -> dict[str, Any]:
     """How many of *infos* are fully analysed for a folder projection.
 
     Readiness means every input source the head consumes is cached, because
     :func:`build_input_matrix` zero-fills a missing source: a half-analysed track
     would still be placed, just wrongly. The count drives the imprint progress UI.
+
+    Counts are in *track* space (a duplicate audio fingerprint is still its own
+    row) using the memoised presence query, not decoded vectors. A track with no
+    fingerprint or whose analysis job terminally failed is reported as *failed*,
+    not *pending*, so the UI settles instead of polling forever.
     """
-    fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
     total = len(infos)
-    if not fps:
-        return {"tracks": total, "analyzed": 0, "pending": total, "ready": False}
-    have = set(fps)
-    for source in SUPERVISED_INPUT_SOURCES:
-        have &= set(
-            deps.feature_cache.get_all(
-                source, list(have), version=_source_version(deps, source)
-            )
-        )
+    required_sources = _supervised_input_sources(deps)
+    versions = {
+        source: _source_version(deps, source)
+        for source in required_sources
+    }
+    fps = [str(t["fingerprint"]) for t in infos if t.get("fingerprint")]
+    presence = _presence_sets(deps.feature_cache, versions, fps)
+    ready_sets = [
+        presence.get(source, set()) for source in required_sources
+    ]
+    failed_keys = failed_paths or set()
+    analyzed = 0
+    failed = 0
+    for info in infos:
+        fp = info.get("fingerprint")
+        if fp and all(fp in have for have in ready_sets):
+            analyzed += 1
+        elif not fp or str(info.get("path", "")) in failed_keys:
+            failed += 1
     return {
         "tracks": total,
-        "analyzed": len(have),
-        "pending": total - len(have),
-        "ready": total > 0 and len(have) == total,
+        "analyzed": analyzed,
+        "pending": max(0, total - analyzed - failed),
+        "failed": failed,
+        "ready": total > 0 and analyzed == total,
     }
 
 
@@ -1495,12 +1551,24 @@ def train_supervised(
         if on_progress is not None:
             on_progress(phase, done, total)
 
-    infos = _gather_selected_infos(build_track_infos, folders)
+    selected_infos = _gather_selected_infos(build_track_infos, folders)
+    # Labels come from the selected folders, but the trained head is applied to
+    # the whole library so every analysed track gets a row in this run.
+    if folders:
+        infos = build_track_infos("", True)
+        if not infos:
+            infos = selected_infos
+    else:
+        infos = selected_infos
+    selected_paths = (
+        {str(t["path"]) for t in selected_infos} if folders else None
+    )
     _progress("gather", 0, len(infos))
     paths, blocks, _logits = gather_source_blocks(
         deps,
         infos,
         clap_version=deps.clap_version,
+        include_genre_full=True,
         weights=SUPERVISED_INPUT_WEIGHTS,
     )
     if not paths:
@@ -1508,7 +1576,12 @@ def train_supervised(
         return {"skipped": True, "reason": "no tracks with MAEST data yet"}
     _progress("gather", len(paths), len(infos))
 
-    labels, class_names = supervised_mod.derive_folder_labels(paths)
+    label_paths = (
+        [p for p in paths if p in selected_paths]
+        if selected_paths is not None
+        else paths
+    )
+    trained_labels, class_names = supervised_mod.derive_folder_labels(label_paths)
     if len(class_names) < 2:
         log.info(
             "Supervised training skipped: %d folder(s) with >= %d tracks",
@@ -1523,6 +1596,10 @@ def train_supervised(
                 f"(found {len(class_names)})"
             ),
         }
+    label_by_path = dict(zip(label_paths, trained_labels.tolist()))
+    labels = np.array(
+        [label_by_path.get(p, -1) for p in paths], dtype=np.int64
+    )
 
     mat, used = supervised_mod.build_input_matrix(blocks, SUPERVISED_INPUT_WEIGHTS)
     if mat.size == 0 or mat.shape[0] != len(paths):
@@ -1628,11 +1705,16 @@ def train_supervised(
 
 def _supervised_projection_context(
     deps: AnalysisDeps, infos: list[dict[str, Any]]
-) -> tuple[dict[str, Any], int, dict[str, Any], dict[str, bool]] | None:
-    """Return ``(head, version, meta, have)`` when at least one row needs projecting.
+) -> (
+    tuple[dict[str, Any], int, dict[str, Any], dict[str, bool], set[str]] | None
+):
+    """Return ``(head, version, meta, have, ready)`` when a row needs projecting.
 
     Presence is checked before decoding any blobs, so the common no-new-tracks
-    path costs one indexed query rather than a full source gather.
+    path costs one indexed query rather than a full source gather. *ready* is the
+    set of fingerprints that have every input source the head consumes; a
+    partially-analysed track is left out rather than projecting zero-filled
+    blocks into a wrong position.
     """
     head = supervised_mod.load_head(deps.data_dir)
     if head is None:
@@ -1657,39 +1739,37 @@ def _supervised_projection_context(
     fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
     if not fps:
         return None
-    presence = deps.feature_cache.presence(
-        {
-            "maest": deps.maest_version,
-            "maest_logits": deps.maest_version,
-            "supervised": version,
-        },
-        fps,
-    )
-    maest_have = presence.get("maest", {})
-    logits_have = presence.get("maest_logits", {})
+    input_weights = _head_input_weights(meta)
+    versions = {
+        source: _source_version(deps, source) for source in input_weights
+    }
+    versions["supervised"] = version
+    presence = deps.feature_cache.presence(versions, fps)
     sup_have = presence.get("supervised", {})
-    has_work = any(
-        fp in maest_have and fp in logits_have and fp not in sup_have
-        for fp in fps
-    )
+    ready = set(fps)
+    for source in input_weights:
+        ready &= set(presence.get(source, {}).keys())
+    has_work = any(fp in ready and fp not in sup_have for fp in fps)
     if not has_work:
         return None
-    return head, version, meta, sup_have
+    return head, version, meta, sup_have, ready
 
 
 def _project_supervised_from_blocks(
     deps: AnalysisDeps,
     infos: list[dict[str, Any]],
-    context: tuple[dict[str, Any], int, dict[str, Any], dict[str, bool]],
+    context: tuple[dict[str, Any], int, dict[str, Any], dict[str, bool], set[str]],
     paths: list[str],
     blocks: dict[str, np.ndarray],
 ) -> int:
-    head, version, meta, have = context
+    head, version, meta, have, ready = context
     if not paths:
         return 0
     fp_by_path = {t["path"]: t.get("fingerprint") for t in infos}
     fps = [fp_by_path.get(p) for p in paths]
-    todo = [i for i, fp in enumerate(fps) if fp and fp not in have]
+    todo = [
+        i for i, fp in enumerate(fps) if fp and fp in ready and fp not in have
+    ]
     if not todo:
         return 0
 
@@ -1697,15 +1777,7 @@ def _project_supervised_from_blocks(
     # source became available has fewer ``input_sources`` than the current
     # recipe; feeding it today's ``SUPERVISED_INPUT_WEIGHTS`` adds that block
     # and trips the input-space guard below, silently stranding every new track.
-    recorded_sources = [str(s) for s in (meta.get("input_sources") or [])]
-    if recorded_sources:
-        recorded_weights = meta.get("input_weights") or SUPERVISED_INPUT_WEIGHTS
-        proj_weights = {
-            name: float(recorded_weights.get(name, 0.0))
-            for name in recorded_sources
-        }
-    else:
-        proj_weights = SUPERVISED_INPUT_WEIGHTS
+    proj_weights = _head_input_weights(meta)
     mat, used = supervised_mod.build_input_matrix(blocks, proj_weights)
     if used != list(meta.get("input_sources", [])) or mat.shape[1] != int(
         meta.get("in_dim", 0)
@@ -1754,7 +1826,8 @@ def project_supervised_missing(
         deps,
         infos,
         clap_version=deps.clap_version,
-        weights=SUPERVISED_INPUT_WEIGHTS,
+        include_genre_full=True,
+        weights=_head_input_weights(context[2]),
     )
     return _project_supervised_from_blocks(deps, infos, context, paths, blocks)
 
@@ -2083,10 +2156,15 @@ def fanout_supervised(
             "swept_dirs": 0,
         }
 
+    head_weights = _head_input_weights(meta)
     paths, blocks, logits = gather_source_blocks(
-        deps, infos, clap_version=deps.clap_version
+        deps,
+        infos,
+        clap_version=deps.clap_version,
+        include_genre_full=True,
+        weights=head_weights,
     )
-    mat, used = supervised_mod.build_input_matrix(blocks, SUPERVISED_INPUT_WEIGHTS)
+    mat, used = supervised_mod.build_input_matrix(blocks, head_weights)
     if (
         not paths
         or used != list(meta.get("input_sources", []))
@@ -2361,6 +2439,7 @@ CLUSTER_INPUT_KINDS: tuple[str, ...] = (
 SUPERVISED_INPUT_KINDS: tuple[str, ...] = (
     KIND_FEATURES,
     KIND_MAEST,
+    KIND_MERT,
     KIND_CLAP,
 )
 
@@ -2395,9 +2474,9 @@ def should_enqueue_supervised(
 ) -> bool:
     """Whether a drained *kind* is the point for the first auto-trained head.
 
-    The head's input is MAEST + rhythm + CLAP; training while any of those is
-    still running would bake a missing block into the input recipe and force a
-    later manual retrain.
+    The head's input spans MAEST (+ layer-7), MERT, rhythm and CLAP; training
+    while any of those is still running would bake a missing block into the input
+    recipe and force a later manual retrain.
     """
     if kind not in SUPERVISED_INPUT_KINDS:
         return False

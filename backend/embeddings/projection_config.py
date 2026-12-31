@@ -273,11 +273,25 @@ FROZEN_SOURCE_WEIGHTS: dict[str, float] = {
     "features": 0.00,
 }
 
-#: Weights for the supervised head's *input*: the raw blocks, excluding the
-#: head's own output (feeding ``supervised`` back in would be circular).
+#: Weights for the supervised head's *input*: every genre-relevant production
+#: block the Projection layer can consume, excluding the head's own output
+#: (feeding ``supervised`` back in would be circular). It mirrors the genre_full
+#: recipe plus the rhythm/AllMusicCaps signals that capture non-genre structure.
+#: Layer-7/MERT blocks are gathered only when their server stages are enabled;
+#: otherwise the head records the subset that was available.
 SUPERVISED_INPUT_WEIGHTS: dict[str, float] = {
-    k: v for k, v in FROZEN_SOURCE_WEIGHTS.items() if k != "supervised"
+    "maest_logits": 0.40,
+    "maest": 0.20,
+    "maest_layer7": 0.25,
+    "mert_l19": 0.075,
+    "mert_l23": 0.075,
+    "rhythm": 0.15,
+    "clap": 0.10,
 }
+
+#: Canonical order/source set for the supervised head input (single source of
+#: truth shared by training, projection, fan-out and the imprint readiness UI).
+SUPERVISED_INPUT_SOURCES: tuple[str, ...] = tuple(SUPERVISED_INPUT_WEIGHTS)
 
 
 #: Canonical recipe registry. ``default`` is the frozen app behaviour; ``genre_full``

@@ -268,6 +268,60 @@ describe("HeadCoordinator imprint", () => {
     expect($undo.disabled).toBe(false);
   });
 
+  it("settles the progress note when a track fails analysis", async () => {
+    vi.useFakeTimers();
+    try {
+      const { coord, fetchSpy } = makeHarness((url) => {
+        if (url.startsWith("/api/supervised/imprint/analyze")) {
+          return {
+            ok: true,
+            root_id: "tmp",
+            folder: "tmp/Downloads",
+            tracks: 2,
+            analyzed: 1,
+            pending: 1,
+            failed: 0,
+          };
+        }
+        if (url.startsWith("/api/supervised/imprint/status")) {
+          return {
+            ok: true,
+            tracks: 2,
+            analyzed: 1,
+            pending: 0,
+            failed: 1,
+          };
+        }
+        return {};
+      });
+      coord.bindPanel();
+      (
+        document.getElementById("head-imprint-path") as HTMLInputElement
+      ).value = "/tmp/Downloads";
+      document.getElementById("btn-imprint-analyze")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.getElementById("imprint-note")!.textContent).toContain(
+        "1 left",
+      );
+
+      await vi.advanceTimersByTimeAsync(2100);
+      const note = document.getElementById("imprint-note")!.textContent ?? "";
+      expect(note).toContain("1 / 2 tracks ready");
+      expect(note).toContain("1 failed");
+      expect(note).not.toContain("left");
+
+      const statusCalls = () =>
+        fetchSpy.mock.calls.filter(([u]) =>
+          String(u).startsWith("/api/supervised/imprint/status"),
+        ).length;
+      const settled = statusCalls();
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(statusCalls()).toBe(settled);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports unmatched tracks in the plan", async () => {
     const { coord } = makeHarness((url) => {
       if (url.startsWith("/api/supervised/imprint/analyze")) {

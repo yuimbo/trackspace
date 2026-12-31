@@ -137,6 +137,42 @@ the scaling and production-benchmark protocols and caveats live in
 perplexity) is single-sourced in `audio_pipeline.md` → *Projection methods*.
 
 
+## Folder-head input evaluation (Dec 2026)
+
+Measured on the 7,045 labelled library-root tracks in 220 leaf folders (`MIN_FOLDER_LABEL_SIZE=8`),
+10 stratified 80/20 splits with the production SupCon head (`epochs=30, patience=6`) and
+nearest-centroid folder prediction. Numbers are held-out top-1 accuracy, macro accuracy and
+top-3 (paired SE vs `current7` across folds):
+
+| Input recipe | Dim | Top-1 | Macro | Top-3 | Matched cov. |
+|---|---:|---:|---:|---:|---:|
+| Old 4-source (`baseline4`) | 1,813 | 26.18% | 27.78% | 49.86% | 96.7% |
+| **Current 7-source** (`logits/maest/layer7/L19/L23/rhythm/clap`) | 6,165 | 26.72% | 29.09% | 50.88% | 95.7% |
+| + other MERT probes (`L4/L14/L16/L21/L22`, .03 each) | 11,285 | 26.81% (+0.09±0.44 pp) | 28.54% | 51.27% | 94.8% |
+| All 8 MERT probes, equal total budget | 12,309 | 26.67% (-0.05±0.35 pp) | 28.66% | 51.21% | 95.2% |
+| All 24 MERT layers, equal total budget | 28,693 | 26.70% (-0.02±0.36 pp) | 28.05% | 51.38% | 94.3% |
+| 7-source, AllMusicCaps `clap=.50` | 6,165 | 27.03% (+0.32±0.29 pp) | 29.05% | 51.11% | 95.4% |
+| 7-source, AllMusicCaps segments concatenated | 7,701 | 27.36%* | 29.60%* | — | — |
+| 7-source, `features=.05` | 6,171 | 26.93% (+0.22±0.33 pp) | 28.87% | 51.22% | 95.5% |
+
+\*5-fold screen only; not worth another block.
+
+Conclusions:
+- Keep the 7-source folder head; it improves macro accuracy by ~1.3 pp over the old
+  4-source recipe. Extra MERT probe layers and all 24 layers add width and CPU train time
+  with no measurable gain — **not worth adding**.
+- AllMusicCaps (`clap` cache key) is already in the head and is a strong standalone signal
+  (`clap` only: 23.8% top-1 vs 27.3% full head). Raising its weight to .50 gives a small
+  +0.3 pp (within ~1 SE) — keep .10; no need to retune.
+- AllMusicCaps segment stacks (`clap_segments` concatenated) add nothing over the pooled
+  vector. Text-embedding zero-shot folder-name prototypes (`allmusiccaps.generate_text_embeddings`
+  over 220 folder paths) reach only 3.5% top-1, and blending them into head scores at
+  α=.05 moves accuracy +0.2 pp; not useful for folder labels (names are noisy/irregular).
+- AllMusicCaps' OMAR-RQ model exposes 12 intermediate layers via `extract_embeddings`,
+  but the published `all_layers` checkpoint already learns a weighted sum over all 12
+  (`proj_a`) and outputs the 512-D vector we cache; the model card's usage path is
+  `forward_audio → (B, 512)`. No separate intermediate-layer cache is recommended.
+
 ## Offline genre benchmark (`data/genre-space/`)
 
 Reproducible, read-only comparison of genre representations — MAEST versus MERT — over a

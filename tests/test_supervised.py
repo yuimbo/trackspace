@@ -459,6 +459,63 @@ def test_train_supervised_writes_versioned_rows(tmp_path):
     assert fc.has("supervised", new_fp, version=1)
 
 
+def test_train_supervised_uses_genre_blocks_when_enabled(tmp_path):
+    from backend.embeddings.projection_config import SUPERVISED_INPUT_SOURCES
+
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = []
+    for c in range(3):
+        for i in range(10):
+            fp = f"full-{c}-{i}"
+            fc.put_maest(
+                fp,
+                np.full(768, c + 1, np.float32),
+                np.full(519, c + 1, np.float32),
+                excerpts=np.stack([np.full(768, c + 1, np.float32)] * 2),
+                version=1,
+                layer7=np.full(2304, c + 1, np.float32),
+                layer7_version=1,
+            )
+            fc.put("rhythm", fp, np.full(14, c + 1, np.float32), version=1)
+            fc.put("clap", fp, np.full(512, c + 1, np.float32), version=0)
+            fc.put("mert_l19", fp, np.full(1024, c + 1, np.float32), version=1)
+            fc.put("mert_l23", fp, np.full(1024, c + 1, np.float32), version=1)
+            infos.append({"path": f"Root/Folder{c}/t{i}.mp3", "fingerprint": fp})
+    deps = _deps(tmp_path, fc)
+    deps.maest_layer7_version = 1
+    deps.mert_version = 1
+    deps.layer7_enabled = True
+    deps.mert_enabled = True
+
+    stats = train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+    assert stats.get("skipped") is not True
+    meta = sup.read_meta(str(tmp_path))
+    assert meta["input_sources"] == list(SUPERVISED_INPUT_SOURCES)
+    assert meta["in_dim"] == 519 + 768 + 2304 + 1024 + 1024 + 14 + 512
+
+
+def test_project_supervised_missing_waits_for_complete_sources(tmp_path):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _library_infos(tmp_path, fc)
+    for t in infos:
+        fp = t["fingerprint"]
+        fc.put("rhythm", fp, np.ones(14, np.float32), version=1)
+        fc.put("clap", fp, np.ones(512, np.float32), version=0)
+    deps = _deps(tmp_path, fc)
+    train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+
+    new_fp = "fp-partial"
+    fc.put_maest(new_fp, np.ones(768, np.float32), np.ones(519, np.float32), version=1)
+    infos.append({"path": "Root/Folder0/partial.mp3", "fingerprint": new_fp})
+    assert project_supervised_missing(deps, infos) == 0
+    assert not fc.has("supervised", new_fp, version=1)
+
+    fc.put("rhythm", new_fp, np.ones(14, np.float32), version=1)
+    fc.put("clap", new_fp, np.ones(512, np.float32), version=0)
+    assert project_supervised_missing(deps, infos) == 1
+    assert fc.has("supervised", new_fp, version=1)
+
+
 def test_project_supervised_missing_skips_stale_source_versions(tmp_path):
     """An old head must not silently project vectors from a newer encoder."""
     fc = FeatureCache(str(tmp_path / "features.db"))
@@ -646,13 +703,64 @@ def test_supervised_imprint_status_counts_ready_tracks(tmp_path):
     ]
 
     status = supervised_imprint_status(_deps(tmp_path, fc), infos)
-    assert status == {"tracks": 2, "analyzed": 1, "pending": 1, "ready": False}
+    assert status == {
+        "tracks": 2,
+        "analyzed": 1,
+        "pending": 1,
+        "failed": 0,
+        "ready": False,
+    }
 
     # The second track's missing rhythm + CLAP rows complete the imprint set.
     fc.put("rhythm", pending_fp, np.ones(14, np.float32), version=1)
     fc.put("clap", pending_fp, np.ones(512, np.float32), version=0)
     status = supervised_imprint_status(_deps(tmp_path, fc), infos)
     assert status["ready"] is True and status["pending"] == 0
+
+
+def test_supervised_imprint_status_counts_tracks_not_unique_fingerprints(tmp_path):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    fp = "same-audio"
+    fc.put_maest(fp, np.ones(768, np.float32), np.ones(519, np.float32), version=1)
+    fc.put("rhythm", fp, np.ones(14, np.float32), version=1)
+    fc.put("clap", fp, np.ones(512, np.float32), version=0)
+    infos = [
+        {"path": "A/one.mp3", "fingerprint": fp},
+        {"path": "A/two.mp3", "fingerprint": fp},
+    ]
+    status = supervised_imprint_status(_deps(tmp_path, fc), infos)
+    assert status == {
+        "tracks": 2,
+        "analyzed": 2,
+        "pending": 0,
+        "failed": 0,
+        "ready": True,
+    }
+
+
+def test_supervised_imprint_status_settles_failed_and_unfingerprinted(tmp_path):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    ready_fp, pending_fp = "ready", "pending"
+    for fp in (ready_fp, pending_fp):
+        fc.put_maest(fp, np.ones(768, np.float32), np.ones(519, np.float32), version=1)
+    fc.put("rhythm", ready_fp, np.ones(14, np.float32), version=1)
+    fc.put("clap", ready_fp, np.ones(512, np.float32), version=0)
+    infos = [
+        {"path": "A/ready.mp3", "fingerprint": ready_fp},
+        {"path": "A/failed.mp3", "fingerprint": pending_fp},
+        {"path": "A/broken.mp3", "fingerprint": None},
+        {"path": "A/working.mp3", "fingerprint": "working"},
+    ]
+    status = supervised_imprint_status(
+        _deps(tmp_path, fc), infos, failed_paths={"A/failed.mp3"}
+    )
+    assert status == {
+        "tracks": 4,
+        "analyzed": 1,
+        "pending": 1,
+        "failed": 2,
+        "ready": False,
+    }
 
 
 # ── centroids, folder prediction, and the portable bundle ──────
@@ -1264,7 +1372,8 @@ def test_project_supervised_missing_gathers_only_input_sources(
 
     monkeypatch.setattr(fc, "get_all", spy)
     assert project_supervised_missing(deps, infos) == 1
-    assert set(requested) == {"maest", "maest_logits", "rhythm", "clap"}
+    # Only the sources this head was actually trained on are gathered.
+    assert set(requested) == {"maest", "maest_logits"}
 
 
 def test_cpu_thread_limit_caps_and_restores(monkeypatch):

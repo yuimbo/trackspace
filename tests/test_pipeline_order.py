@@ -49,7 +49,8 @@ def test_cluster_waits_for_every_vector_producer() -> None:
 def test_supervised_waits_for_all_of_its_inputs() -> None:
     assert should_enqueue_supervised(KIND_MAEST, _stats(maest=0, features=1, clap=0)) is False
     assert should_enqueue_supervised(KIND_CLAP, _stats(maest=0, features=0, clap=0)) is True
-    assert should_enqueue_supervised(KIND_MERT, _stats(maest=0, features=0, clap=0)) is False
+    assert should_enqueue_supervised(KIND_MERT, _stats(maest=0, features=0, clap=0, mert=1)) is False
+    assert should_enqueue_supervised(KIND_MERT, _stats(maest=0, features=0, clap=0)) is True
     assert should_enqueue_supervised(KIND_STRUCTURE, _stats()) is False
 
 

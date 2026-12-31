@@ -171,6 +171,26 @@ describe("Poller", () => {
     vi.advanceTimersByTime(50);
     expect(tick).toHaveBeenCalledTimes(2);
   });
+
+  it("skips ticks while an async tick is still in flight", async () => {
+    let resolve!: () => void;
+    const tick = vi.fn(
+      () =>
+        new Promise<void>((r) => {
+          resolve = r;
+        }),
+    );
+    const poller = new Poller(50, tick);
+    poller.start();
+    vi.advanceTimersByTime(150);
+    expect(tick).toHaveBeenCalledTimes(1);
+    resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(50);
+    expect(tick).toHaveBeenCalledTimes(2);
+    poller.stop();
+  });
 });
 
 describe("SseSubscription", () => {
