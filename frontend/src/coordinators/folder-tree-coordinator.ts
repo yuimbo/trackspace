@@ -630,7 +630,21 @@ export class FolderTreeCoordinator {
       }
     }
     setDirAnchors(anchors);
+    this.refreshSwatches();
     this.deps.canvas.scheduleDraw();
+  }
+
+  /** Repaint the sidebar folder swatches from the current palette contrast. */
+  refreshSwatches(): void {
+    for (const row of this.$folderTree.querySelectorAll<HTMLElement>(
+      ".folder-row[data-folder-path]",
+    )) {
+      const raw = row.dataset.folderPath ?? "";
+      const path = raw === "." ? "" : raw;
+      const sw = row.querySelector<HTMLElement>(".folder-swatch");
+      if (sw) sw.style.background = dirColor(path);
+    }
+    this._renderSelectionOverlay();
   }
 
   /**
@@ -1436,7 +1450,7 @@ export class FolderTreeCoordinator {
             text: name,
             ariaLabel: name,
             count,
-            swatch: clusterColor(cid),
+            swatch: clusterColor(cid, m.clusterResolution),
             hover: { kind: "cluster", id: cid },
           };
         }),

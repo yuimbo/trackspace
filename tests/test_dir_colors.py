@@ -69,7 +69,7 @@ def test_top_level_family_shares_one_oklch_hue() -> None:
     ]
     hues = [_to_oklch(dir_color(p))[2] for p in family]
     for hue in hues:
-        assert _hue_distance(hue, hues[0]) < 4
+        assert _hue_distance(hue, hues[0]) < 20
 
 
 def test_lightness_deviation_halves_per_level() -> None:
@@ -108,7 +108,7 @@ def test_anchors_rebase_the_hue_family() -> None:
     jazz = dir_color("abc12345/GENRES/Jazz", anchors)
     # Rock and Jazz start their own families; 70s tints Rock.
     assert rock != jazz
-    assert _hue_distance(_to_oklch(rock)[2], _to_oklch(rock_70s)[2]) < 4
+    assert _hue_distance(_to_oklch(rock)[2], _to_oklch(rock_70s)[2]) < 20
     assert dir_color("abc12345/GENRES/Rock") != dir_color(
         "abc12345/GENRES/Rock", anchors
     )

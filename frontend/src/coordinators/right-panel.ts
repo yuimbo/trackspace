@@ -6,81 +6,40 @@
 // their ids, so the other coordinators are unaffected by the tab they sit in.
 
 import { type Model, type RightPanelTab } from "../model";
+import { PanelTabsBinder } from "./panel-tabs";
 
 export interface RightPanelDeps {
   model: Model;
 }
 
 export class RightPanelBinder {
-  constructor(private deps: RightPanelDeps) {}
+  private tabs: PanelTabsBinder;
+
+  constructor(private deps: RightPanelDeps) {
+    this.tabs = new PanelTabsBinder({
+      tabsId: "rp-tabs",
+      tabAttr: "data-rp-tab",
+      panelAttr: "data-rp-panel",
+      get: () => deps.model.rightPanelTab,
+      set: (tab) => {
+        deps.model.rightPanelTab = tab as RightPanelTab;
+        deps.model.saveLS();
+      },
+    });
+  }
 
   /** Wire the tab buttons; call once from the controller. */
   bind(): void {
-    const $tabs = document.getElementById("rp-tabs");
-    if ($tabs) {
-      const tabs = [
-        ...$tabs.querySelectorAll<HTMLElement>("[data-rp-tab]"),
-      ];
-      for (const btn of tabs) {
-        btn.addEventListener("click", () => {
-          const tab = btn.dataset.rpTab;
-          if (tab) this.setTab(tab as RightPanelTab);
-        });
-      }
-      $tabs.addEventListener("keydown", (e) => {
-        const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-          "[data-rp-tab]",
-        );
-        if (!target || !tabs.includes(target)) return;
-        const current = tabs.indexOf(target);
-        let next = current;
-        switch (e.key) {
-          case "ArrowRight":
-            next = (current + 1) % tabs.length;
-            break;
-          case "ArrowLeft":
-            next = (current - 1 + tabs.length) % tabs.length;
-            break;
-          case "Home":
-            next = 0;
-            break;
-          case "End":
-            next = tabs.length - 1;
-            break;
-          default:
-            return;
-        }
-        e.preventDefault();
-        const nextTab = tabs[next];
-        const tab = nextTab.dataset.rpTab;
-        if (tab) this.setTab(tab as RightPanelTab);
-        nextTab.focus();
-      });
-    }
-    this.sync();
+    this.tabs.bind();
   }
 
   /** Activate one tab and persist it on the model. */
   setTab(tab: RightPanelTab): void {
-    this.deps.model.rightPanelTab = tab;
-    this.deps.model.saveLS();
-    this.sync();
+    this.tabs.setTab(tab);
   }
 
   /** Mirror `model.rightPanelTab` onto the buttons and the tagged sections. */
   sync(): void {
-    const active = this.deps.model.rightPanelTab;
-    const $tabs = document.getElementById("rp-tabs");
-    if ($tabs) {
-      for (const btn of $tabs.querySelectorAll<HTMLElement>("[data-rp-tab]")) {
-        const on = btn.dataset.rpTab === active;
-        btn.classList.toggle("active", on);
-        btn.setAttribute("aria-selected", on ? "true" : "false");
-        btn.tabIndex = on ? 0 : -1;
-      }
-    }
-    for (const el of document.querySelectorAll<HTMLElement>("[data-rp-panel]")) {
-      el.hidden = el.dataset.rpPanel !== active;
-    }
+    this.tabs.sync();
   }
 }

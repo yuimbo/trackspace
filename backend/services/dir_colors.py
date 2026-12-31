@@ -97,9 +97,16 @@ _FOLDER_L = 0.6
 _FOLDER_C = 0.19
 _FOLDER_DL = 0.08
 _FOLDER_DC = 0.04
+_FOLDER_DH = 10.0
+_DEFAULT_COLOR_CONTRAST = 1.4
 
 
-def dir_color(folder_path: str, anchors: Mapping[str, str] | None = None) -> str:
+def dir_color(
+    folder_path: str,
+    anchors: Mapping[str, str] | None = None,
+    *,
+    contrast: float = _DEFAULT_COLOR_CONTRAST,
+) -> str:
     if not folder_path:
         return oklch_to_hex(0.56, 0.19, 20)
     segments = folder_path.split("/")
@@ -108,13 +115,15 @@ def dir_color(folder_path: str, anchors: Mapping[str, str] | None = None) -> str
     if not anchor:
         anchor = folder_path if depth <= 1 else f"{segments[0]}/{segments[1]}"
     below = depth - anchor.count("/")
-    hue = _hash_path(anchor, 31, 0) % 360
+    anchor_hue = _hash_path(anchor, 31, 0) % 360
     if below <= 0:
-        return oklch_to_hex(_FOLDER_L, _FOLDER_C, hue)
+        return oklch_to_hex(_FOLDER_L, _FOLDER_C, anchor_hue)
 
-    # A subtree shares the anchor's OKLCH hue; lightness and chroma deviate by
-    # a deterministic hash and halve per nesting level below the anchor.
+    # A subtree stays in the anchor's hue region; hue, lightness and chroma
+    # deviate deterministically, halving per nesting level below the anchor.
     f = 0.5 ** (below - 1)
+    dh = _signed_unit(_hash_path(folder_path, 29, 5)) * _FOLDER_DH * f * contrast
     dl = _signed_unit(_hash_path(folder_path, 7, 11)) * _FOLDER_DL * f
     dc = _signed_unit(_hash_path(folder_path, 13, 23)) * _FOLDER_DC * f
+    hue = (anchor_hue + dh) % 360
     return oklch_to_hex(_FOLDER_L + dl, _FOLDER_C + dc, hue)

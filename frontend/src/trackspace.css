@@ -210,7 +210,8 @@ input[type="range"] {
   color: var(--text-primary);
 }
 /* Tab panels (both sections and disclosure wrappers) hide together. */
-[data-rp-panel][hidden] { display: none !important; }
+[data-rp-panel][hidden],
+[data-sidebar-panel][hidden] { display: none !important; }
 /* Hover-revealed row actions stay reachable from the keyboard. */
 .props-track-row:focus-within .props-focus-btn,
 .props-track-row:focus-within .props-deselect-btn,
@@ -282,6 +283,20 @@ input[type="range"] {
   padding-bottom: 6px;
   border-bottom: 1px solid var(--line-soft);
   flex-shrink: 0;
+}
+/* Left-panel view tabs: one full-height view below the tab strip. */
+#sidebar-tabs {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 0 6px 5px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--line-soft);
+}
+#sidebar > section[data-sidebar-panel] {
+  flex: 1;
+  min-height: 0;
+  border-bottom: none;
 }
 
 /* ── Folder section ───────────────────────────────────────── */
@@ -657,8 +672,8 @@ input[type="range"] {
   flex-shrink: 0;
 }
 
-/* Tab strip for the lower sections. Search + Properties sit above it and are
-   never hidden. Sticky so the tabs stay reachable while a tab's content scrolls. */
+/* Tab strip for the lower sections. Properties sit above it and are never
+   hidden. Sticky so the tabs stay reachable while a tab's content scrolls. */
 #rp-tabs {
   display: flex;
   gap: 4px;
@@ -670,12 +685,14 @@ input[type="range"] {
   margin-bottom: 2px;
   border-bottom: 1px solid var(--line-soft);
 }
-.rp-tab {
+/* Shared tab button for the left sidebar and right inspector strips. */
+.panel-tab {
   flex: 1;
   min-width: 0;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.01em;
+  white-space: nowrap;
   color: var(--text-muted);
   background: transparent;
   border: 1px solid transparent;
@@ -683,8 +700,8 @@ input[type="range"] {
   padding: 3px 2px;
   cursor: pointer;
 }
-.rp-tab:hover { color: var(--text-primary); background: var(--surface-tint); border-color: transparent; }
-.rp-tab.active {
+.panel-tab:hover { color: var(--text-primary); background: var(--surface-tint); border-color: transparent; }
+.panel-tab.active {
   color: var(--text-primary);
   background: var(--accent-surface-soft);
   border-color: var(--accent-border-soft);
@@ -845,23 +862,15 @@ input[type="range"] {
   color: var(--fg-dim);
 }
 
-/* ── Search panel (⌘F), folded into the left sidebar ─────── */
+/* ── Search panel (⌘F), a left-sidebar tab ───────────────── */
 #search-panel {
-  flex: 0 1 auto;
+  flex: 1;
   min-height: 0;
-  max-height: 58%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   padding: 0 6px;
 }
-#search-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-shrink: 0;
-}
-#search-head h2 { margin: 0 0 3px; }
 
 #search-input {
   width: 100%;
@@ -3202,10 +3211,15 @@ kbd {
   color: var(--fg-dim);
 }
 
-/* ── Microgenre cluster section (right panel) ─────────────── */
-/* Section chrome + heading come from the shared `#right-panel section`
-   and `#right-panel h2` rules; only the cluster-specific bits live here. */
-#cluster-section { padding: 6px 0; }
+/* ── Microgenre cluster section (left sidebar tab) ─────────── */
+#cluster-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 6px 6px 6px;
+}
 
 .cluster-meta {
   margin-top: 4px;
@@ -3222,6 +3236,11 @@ kbd {
   overflow-y: auto;
   padding-right: 2px;
 }
+#cluster-section .cluster-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
 .cluster-item {
   display: flex;
   align-items: center;
@@ -3232,6 +3251,32 @@ kbd {
   cursor: pointer;
 }
 .cluster-item:hover { background: var(--surface-tint); }
+.cluster-node-current > .cluster-item { background: var(--accent-wash); }
+.cluster-toggle {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  flex: 0 0 auto;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--fg-dim);
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.cluster-toggle:hover {
+  color: var(--text-primary);
+  background: var(--surface-tint);
+}
+.cluster-caret-spacer { width: 14px; flex: 0 0 auto; }
+.cluster-children {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 1px solid var(--line-soft);
+}
+.cluster-children[hidden] { display: none; }
 .cluster-item:focus-visible {
   outline: none;
   box-shadow: 0 0 0 1px var(--accent);

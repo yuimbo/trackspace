@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 ProgressFn = Callable[[str, int, int], None]
 
 #: Bump when the clustering recipe changes (invalidates cached cluster runs).
-CLUSTERING_VERSION = 1
+CLUSTERING_VERSION = 2
 
 #: Plan §8 starting weights. MAEST's genre/style space leads; rhythm is a
 #: meaningful but minority voice; CLAP is complementary texture (and the only
@@ -125,6 +125,21 @@ class ClusterResult:
     n_tracks: int
     pca_dim: int
     knn_k: int
+    _tree: list[dict[str, Any]] | None = field(
+        default=None, init=False, repr=False
+    )
+
+    def tree(self) -> list[dict[str, Any]]:
+        """Hierarchy spanning the resolutions, built once from level labels.
+
+        Leiden runs independently per resolution, so the levels are not
+        strict set partitions of each other. Each finer cluster is attached to
+        the coarser cluster it overlaps most; ``overlap`` records how many of
+        its tracks actually shared that parent.
+        """
+        if self._tree is None:
+            self._tree = build_cluster_tree(self.levels)
+        return self._tree
 
     def level(self, resolution: float) -> ClusterLevel | None:
         best: ClusterLevel | None = None
@@ -160,6 +175,88 @@ class ClusterResult:
             "levels": [lv.as_dict() for lv in self.levels],
             "resolutions": [lv.resolution for lv in self.levels],
         }
+
+
+def _best_parents(
+    coarse_labels: np.ndarray, fine_labels: np.ndarray
+) -> dict[int, tuple[int, int]]:
+    """fine cluster id → (shared track count, best coarse parent id)."""
+    if len(coarse_labels) != len(fine_labels):
+        return {}
+    pair_counts: dict[tuple[int, int], int] = {}
+    for fine, coarse in zip(fine_labels.tolist(), coarse_labels.tolist()):
+        key = (int(fine), int(coarse))
+        pair_counts[key] = pair_counts.get(key, 0) + 1
+    best: dict[int, tuple[int, int]] = {}
+    for (fine, coarse), count in pair_counts.items():
+        current = best.get(fine)
+        if (
+            current is None
+            or count > current[0]
+            or (count == current[0] and coarse < current[1])
+        ):
+            best[fine] = (count, coarse)
+    return best
+
+
+def build_cluster_tree(levels: Sequence[ClusterLevel]) -> list[dict[str, Any]]:
+    """Nest adjacent resolutions by maximum overlap (coarse roots → fine leaves).
+
+    The resolutions are independent Leiden cuts, not a guaranteed hierarchy,
+    so this is a best-overlap parent assignment: each finer cluster points to
+    the coarser cluster sharing the most tracks with it. ``overlap`` is that
+    shared-track count (smaller than ``size`` when membership is not nested).
+    """
+    ordered = sorted(levels, key=lambda lv: (lv.resolution, lv.n_clusters))
+    if not ordered:
+        return []
+
+    roots: list[dict[str, Any]] = []
+    prev_nodes: dict[int, dict[str, Any]] = {}
+    prev_labels: np.ndarray | None = None
+
+    for depth, lv in enumerate(ordered):
+        nodes: dict[int, dict[str, Any]] = {}
+        for cid in sorted(lv.sizes):
+            cid_int = int(cid)
+            nodes[cid_int] = {
+                "resolution": float(lv.resolution),
+                "cluster": cid_int,
+                "name": lv.names.get(cid_int, f"Cluster {cid_int}"),
+                "size": int(lv.sizes[cid]),
+                "overlap": int(lv.sizes[cid]),
+                "children": [],
+            }
+
+        if depth == 0:
+            roots = list(nodes.values())
+        elif prev_labels is None or len(prev_labels) != len(lv.labels):
+            roots.extend(nodes.values())
+        else:
+            best_parent = _best_parents(prev_labels, lv.labels)
+            for fine, node in nodes.items():
+                parent = best_parent.get(fine)
+                if parent is None:
+                    roots.append(node)
+                    continue
+                count, coarse = parent
+                parent_node = prev_nodes.get(coarse)
+                if parent_node is None:
+                    roots.append(node)
+                    continue
+                node["overlap"] = int(count)
+                parent_node["children"].append(node)
+
+        prev_nodes = nodes
+        prev_labels = lv.labels
+
+    def _sort(nodes: list[dict[str, Any]]) -> None:
+        nodes.sort(key=lambda n: (-n["size"], n["cluster"]))
+        for node in nodes:
+            _sort(node["children"])
+
+    _sort(roots)
+    return roots
 
 
 # ──────────────────────────────────────────────────────────────
@@ -461,13 +558,136 @@ def name_clusters(
         if not member_mask.any():
             continue
         contrast = lg[member_mask, :n_labels].mean(axis=0) - global_mean
-        order = np.argsort(-contrast)[:top_k]
+        # Keep extra style candidates so tree-level naming can avoid repeating
+        # words already used by parents/siblings without collapsing to empty.
+        order = np.argsort(-contrast)[: max(top_k, 8)]
         ranked = [(str(label_names[int(i)]), float(contrast[int(i)])) for i in order]
         evidence[cid] = ranked
         # "Electronic---Drum n Bass" → "Drum n Bass"; keep the leaf style only.
         leaves = [nm.split("---")[-1] for nm, _ in ranked[: max(1, top_k - 1)]]
         names[cid] = " / ".join(dict.fromkeys(leaves))
     return names, evidence
+
+
+_NAME_STOPWORDS = frozenset(
+    {"", "n", "and", "&", "the", "of", "a", "an", "in", "on", "with"}
+)
+
+
+def _name_word(token: str) -> str:
+    return token.strip(".,;:()[]{}\"'").lower()
+
+
+def _meaningful_words(phrase: str) -> set[str]:
+    out: set[str] = set()
+    for token in phrase.split():
+        w = _name_word(token)
+        if w and w not in _NAME_STOPWORDS:
+            out.add(w)
+    return out
+
+
+def _clean_phrase(phrase: str, forbidden: set[str]) -> str:
+    """Strip repeated/forbidden words while keeping internal connectors."""
+    kept: list[str] = []
+    seen: set[str] = set()
+    for token in phrase.split():
+        word = _name_word(token)
+        if word and word not in _NAME_STOPWORDS:
+            if word in forbidden or word in seen:
+                continue
+            seen.add(word)
+        kept.append(token)
+    while kept and _name_word(kept[0]) in _NAME_STOPWORDS:
+        kept.pop(0)
+    while kept and _name_word(kept[-1]) in _NAME_STOPWORDS:
+        kept.pop()
+    if not any(_name_word(t) not in _NAME_STOPWORDS for t in kept):
+        return ""
+    return " ".join(kept)
+
+
+def _choose_cluster_name(
+    candidates: Sequence[str],
+    forbidden: set[str],
+    fallback: str,
+) -> str:
+    used = set(forbidden)
+    parts: list[str] = []
+    for candidate in candidates:
+        if len(parts) >= 2:
+            break
+        cleaned = _clean_phrase(candidate, used)
+        if not cleaned:
+            continue
+        parts.append(cleaned)
+        used |= _meaningful_words(cleaned)
+    if parts:
+        return " / ".join(parts)
+    # Never collapse to an empty name: fall back to the raw top candidate (or
+    # the existing name) even if that repeats a word.
+    for candidate in candidates:
+        raw = candidate.strip()
+        if raw:
+            return raw
+    return fallback.strip()
+
+
+def dedupe_cluster_names(levels: Sequence[ClusterLevel]) -> None:
+    """Reduce repeated words within names, across parents and across siblings.
+
+    Works coarse → fine over the maximum-overlap hierarchy; each cluster picks
+    up to two style candidates, dropping words already used by an ancestor or
+    an earlier sibling at the same parent, and collapsing duplicates inside a
+    phrase. A raw top candidate is kept when everything would otherwise be
+    stripped, so names never become empty.
+    """
+    ordered = sorted(levels, key=lambda lv: (lv.resolution, lv.n_clusters))
+    prev_ancestors: dict[int, set[str]] = {}
+    prev_labels: np.ndarray | None = None
+    for depth, lv in enumerate(ordered):
+        parent_map: dict[int, int] = {}
+        if depth > 0 and prev_labels is not None:
+            parent_map = {
+                fine: coarse
+                for fine, (_count, coarse) in _best_parents(
+                    prev_labels, lv.labels
+                ).items()
+            }
+        groups: dict[int | None, list[int]] = {}
+        for cid in sorted(lv.sizes):
+            cid_int = int(cid)
+            groups.setdefault(parent_map.get(cid_int), []).append(cid_int)
+
+        next_ancestors: dict[int, set[str]] = {}
+        for parent, cids in groups.items():
+            base = prev_ancestors.get(parent, set()) if parent is not None else set()
+            sibling_used: set[str] = set()
+            for cid in sorted(cids, key=lambda c: (-lv.sizes.get(c, 0), c)):
+                evidence = lv.style_evidence.get(cid, [])
+                candidates: list[str] = []
+                seen_leaves: set[str] = set()
+                for style, _score in evidence:
+                    leaf = str(style).split("---")[-1].strip()
+                    key = leaf.lower()
+                    if leaf and key not in seen_leaves:
+                        seen_leaves.add(key)
+                        candidates.append(leaf)
+                existing = lv.names.get(cid, "")
+                if not candidates and existing:
+                    candidates = [
+                        p.strip() for p in existing.split("/") if p.strip()
+                    ]
+                name = _choose_cluster_name(
+                    candidates, base | sibling_used, existing
+                )
+                if name:
+                    lv.names[cid] = name
+                words = _meaningful_words(lv.names.get(cid, ""))
+                sibling_used |= words
+                next_ancestors[cid] = base | words
+        prev_ancestors = next_ancestors
+        prev_labels = lv.labels
 
 
 # ──────────────────────────────────────────────────────────────
@@ -617,6 +837,8 @@ def cluster_tracks(
 
     if not levels:
         return None
+
+    dedupe_cluster_names(levels)
 
     log.info(
         "Clustered %d tracks over %d resolution(s): %s",

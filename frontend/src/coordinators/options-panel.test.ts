@@ -22,6 +22,8 @@ const OPTIONS_HTML = `
   <span id="shading-shadow-tone-value"></span>
   <input id="external-opacity-slider" type="range" min="0.2" max="1" step="0.05" />
   <span id="external-opacity-value"></span>
+  <input id="color-contrast-slider" type="range" min="0.5" max="2" step="0.05" />
+  <span id="color-contrast-value"></span>
 `;
 
 interface Harness {
@@ -30,6 +32,7 @@ interface Harness {
   applyPreviewGain: ReturnType<typeof vi.fn>;
   applyMotionBlur: ReturnType<typeof vi.fn>;
   applyPerspective: ReturnType<typeof vi.fn>;
+  applyColorContrast: ReturnType<typeof vi.fn>;
   redraw: ReturnType<typeof vi.fn>;
   binder: OptionsPanelBinder;
 }
@@ -40,6 +43,7 @@ function makeHarness(): Harness {
   const applyPreviewGain = vi.fn();
   const applyMotionBlur = vi.fn();
   const applyPerspective = vi.fn();
+  const applyColorContrast = vi.fn();
   const redraw = vi.fn();
   const binder = new OptionsPanelBinder({
     model,
@@ -47,6 +51,7 @@ function makeHarness(): Harness {
     applyPreviewGain,
     applyMotionBlur,
     applyPerspective,
+    applyColorContrast,
     redraw,
   });
   binder.bind();
@@ -56,6 +61,7 @@ function makeHarness(): Harness {
     applyPreviewGain,
     applyMotionBlur,
     applyPerspective,
+    applyColorContrast,
     redraw,
     binder,
   };
@@ -227,6 +233,26 @@ describe("OptionsPanelBinder", () => {
     expect(model.shading.azimuth).toBe(360);
   });
 
+  it("binds colour contrast live, clamps it and persists on change", () => {
+    const { model, applyColorContrast } = makeHarness();
+    const $contrast = el<HTMLInputElement>("color-contrast-slider");
+    expect($contrast.value).toBe(String(model.colorContrast));
+    expect(el("color-contrast-value").textContent).toBe(
+      `${model.colorContrast.toFixed(2)}×`,
+    );
+    const save = vi.spyOn(model, "saveLS");
+    $contrast.value = "1.8";
+    input("color-contrast-slider");
+    expect(model.colorContrast).toBe(1.8);
+    expect(applyColorContrast).toHaveBeenLastCalledWith(1.8);
+    expect(el("color-contrast-value").textContent).toBe("1.80×");
+    expect(save).not.toHaveBeenCalled();
+    $contrast.value = "9";
+    change("color-contrast-slider");
+    expect(model.colorContrast).toBe(2);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it("binds external opacity and resyncs rendering sliders from the model", () => {
     const { model, redraw, binder } = makeHarness();
     const $opacity = el<HTMLInputElement>("external-opacity-slider");
@@ -249,7 +275,10 @@ describe("OptionsPanelBinder", () => {
       shadowTone: 0.5,
     };
     model.externalOpacity = 0.65;
+    model.colorContrast = 1.15;
     binder.sync();
+    expect(el<HTMLInputElement>("color-contrast-slider").value).toBe("1.15");
+    expect(el("color-contrast-value").textContent).toBe("1.15×");
     expect(el<HTMLInputElement>("perspective-slider").value).toBe("0.15");
     expect(el<HTMLInputElement>("shading-azimuth-slider").value).toBe("10");
     expect(el<HTMLInputElement>("shading-elevation-slider").value).toBe("20");

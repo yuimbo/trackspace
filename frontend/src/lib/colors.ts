@@ -7,6 +7,7 @@ import {
   camelotPolar,
 } from "./lenses";
 import { clamp } from "./util";
+import type { ClusterTreeNode } from "../model";
 
 // ─── CSS colour parsing ─────────────────────────────────────
 //
@@ -138,7 +139,6 @@ const HASH_MASK = 0x3ffff;
 /** Semantic folder anchors (folder path → ancestor path), set from the partial. */
 let dirAnchors: Record<string, string> = {};
 const dirColorCache = new Map<string, string>();
-const clusterColorCache = new Map<number, string>();
 
 /** Replace the semantic folder anchors; an empty map restores the structural rule. */
 export function setDirAnchors(anchors: Record<string, string> | null): void {
@@ -164,6 +164,23 @@ const FOLDER_L = 0.6;
 const FOLDER_C = 0.19;
 const FOLDER_DL = 0.08;
 const FOLDER_DC = 0.04;
+const FOLDER_DH = 10;
+
+export const DEFAULT_COLOR_CONTRAST = 1.4;
+export const COLOR_CONTRAST_MIN = 0.5;
+export const COLOR_CONTRAST_MAX = 2.0;
+
+/** Clamp the hue-contrast multiplier; invalid → default. */
+export function sanitizeColorContrast(value?: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return DEFAULT_COLOR_CONTRAST;
+  }
+  return Math.min(COLOR_CONTRAST_MAX, Math.max(COLOR_CONTRAST_MIN, value));
+}
+
+let colorContrast = DEFAULT_COLOR_CONTRAST;
+
+const normHue = (h: number): number => ((h % 360) + 360) % 360;
 
 export function dirColor(folderPath: string): string {
   if (!folderPath) return oklchToHex(0.56, 0.19, 20);
@@ -175,17 +192,23 @@ export function dirColor(folderPath: string): string {
     dirAnchors[folderPath] ??
     (depth <= 1 ? folderPath : `${segments[0]}/${segments[1]}`);
   const below = depth - (anchor.split("/").length - 1);
-  const hue = hashPath(anchor, 31, 0) % 360;
+  const anchorHue = hashPath(anchor, 31, 0) % 360;
   let color: string;
   if (below <= 0) {
-    color = oklchToHex(FOLDER_L, FOLDER_C, hue);
+    color = oklchToHex(FOLDER_L, FOLDER_C, anchorHue);
   } else {
-    // A subtree shares the anchor's OKLCH hue; lightness and chroma deviate by
-    // a deterministic hash and halve per nesting level below the anchor.
+    // A subtree stays in the anchor's hue region; hue, lightness and chroma
+    // deviate deterministically, halving per nesting level below the anchor.
     const f = Math.pow(0.5, below - 1);
+    const dh =
+      signedUnit(hashPath(folderPath, 29, 5)) * FOLDER_DH * f * colorContrast;
     const dl = signedUnit(hashPath(folderPath, 7, 11)) * FOLDER_DL * f;
     const dc = signedUnit(hashPath(folderPath, 13, 23)) * FOLDER_DC * f;
-    color = oklchToHex(FOLDER_L + dl, FOLDER_C + dc, hue);
+    color = oklchToHex(
+      FOLDER_L + dl,
+      FOLDER_C + dc,
+      normHue(anchorHue + dh),
+    );
   }
   dirColorCache.set(folderPath, color);
   return color;
@@ -203,23 +226,90 @@ export function dirTagColors(folderPath: string): string[] {
 }
 
 // ─── Cluster coloring ────────────────────────────────────────
-/** Golden-angle hue for cluster *id*.
- *
- * Successive ids land far apart on the colour wheel, so adjacent clusters
- * stay visually distinct however many there are — unlike hashing, which
- * happily gives two neighbouring clusters near-identical hues. `-1` means
- * "unclustered" and renders grey.
+// Clusters form a hierarchy across granularities. Like folders, a family shares
+// a hue region: each parent's hue band is subdivided among its children, so
+// similar clusters sit near each other on the wheel while siblings stay
+// distinguishable. Without a registered tree, fall back to golden-angle ids.
+const clusterTreeColors = new Map<string, string>();
+const clusterColorCache = new Map<string, string>();
+let lastClusterTree: ClusterTreeNode[] | null = null;
+
+function rebuildClusterTreeColors(): void {
+  clusterTreeColors.clear();
+  clusterColorCache.clear();
+  const tree = lastClusterTree;
+  if (!tree || !tree.length) return;
+
+  const CLUSTER_L = 0.62;
+  const CLUSTER_C = 0.19;
+  const rootBand = 360 / tree.length;
+  const visit = (
+    node: ClusterTreeNode,
+    hue: number,
+    band: number,
+    depth: number,
+    rootHue: number,
+  ): void => {
+    const key = `${node.resolution}:${node.cluster}`;
+    const spreadHue = rootHue + (hue - rootHue) * colorContrast;
+    const h = normHue(spreadHue);
+    const f = depth === 0 ? 0 : Math.pow(0.5, depth - 1);
+    const dl = signedUnit(hashPath(key, 7, 11)) * FOLDER_DL * f;
+    const dc = signedUnit(hashPath(key, 13, 23)) * FOLDER_DC * f;
+    clusterTreeColors.set(key, oklchToHex(CLUSTER_L + dl, CLUSTER_C + dc, h));
+    const children = node.children ?? [];
+    if (!children.length) return;
+    const childBand = band / children.length;
+    children.forEach((child, idx) => {
+      const childHue = hue - band / 2 + childBand * (idx + 0.5);
+      visit(child, childHue, childBand, depth + 1, rootHue);
+    });
+  };
+  tree.forEach((root, idx) => {
+    const rootHue = idx * rootBand;
+    visit(root, rootHue, rootBand, 0, rootHue);
+  });
+}
+
+/** Register the cluster hierarchy so colors mirror semantic proximity. */
+export function setClusterTree(tree: ClusterTreeNode[] | null): void {
+  lastClusterTree = tree;
+  rebuildClusterTreeColors();
+}
+
+/** Change hue contrast within colour families (clusters and subfolders). */
+export function setColorContrast(value: number): void {
+  const next = sanitizeColorContrast(value);
+  if (next === colorContrast) return;
+  colorContrast = next;
+  dirColorCache.clear();
+  rebuildClusterTreeColors();
+}
+
+/**
+ * Colour for cluster *id* at *resolution*. With a registered hierarchy the
+ * hue follows the cluster's branch (nearby clusters → nearby hues); without
+ * one, uses the original golden-angle palette. `-1` renders neutral grey.
  */
-export function clusterColor(id: number): string {
+export function clusterColor(id: number, resolution?: number): string {
   if (id < 0) return oklchToHex(0.5, 0, 0);
-  const cached = clusterColorCache.get(id);
+  const cacheKey = `${resolution ?? ""}:${id}`;
+  const cached = clusterColorCache.get(cacheKey);
   if (cached) return cached;
+  const treeColor =
+    resolution !== undefined
+      ? clusterTreeColors.get(`${resolution}:${id}`)
+      : undefined;
+  if (treeColor) {
+    clusterColorCache.set(cacheKey, treeColor);
+    return treeColor;
+  }
   const hue = (id * 137.508) % 360;
   // Golden-angle OKLCH hue spaces perceptually, constant chroma keeps
   // saturation consistent across the wheel; alternating L separates close hues.
   const light = id % 2 === 0 ? 0.64 : 0.56;
   const color = oklchToHex(light, 0.19, hue);
-  clusterColorCache.set(id, color);
+  clusterColorCache.set(cacheKey, color);
   return color;
 }
 

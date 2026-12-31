@@ -225,6 +225,15 @@ def create_api_jobs_blueprint(
             "sizes": {str(k): v for k, v in level.sizes.items()},
             "modularity": level.modularity,
             "levels": [lv.as_dict() for lv in result.levels],
+            "tree": result.tree(),
+            "paths": result.paths,
+            "level_labels": [
+                {
+                    "resolution": lv.resolution,
+                    "labels": [int(v) for v in lv.labels.tolist()],
+                }
+                for lv in result.levels
+            ],
             "weights": result.weights,
             "sources_used": result.sources_used,
         })

@@ -12,6 +12,7 @@ import {
 } from "./model";
 import { DEFAULT_PERSPECTIVE } from "./lib/camera3d";
 import { DEFAULT_SHADING } from "./lib/point-layer";
+import { DEFAULT_COLOR_CONTRAST, setColorContrast } from "./lib/colors";
 import { MOTION_EXPOSURE_MS, MOTION_MAX_PX } from "./lib/screen-motion";
 import type {
   CanvasView,
@@ -46,6 +47,7 @@ import {
 import { CanvasInteractionController } from "./coordinators/canvas-interaction";
 import { OptionsPanelBinder } from "./coordinators/options-panel";
 import { RightPanelBinder } from "./coordinators/right-panel";
+import { LeftPanelBinder } from "./coordinators/left-panel";
 import { PlaylistCoordinator } from "./coordinators/playlist-coordinator";
 import { ViewModifierCoordinator } from "./coordinators/view-modifier-coordinator";
 import {
@@ -153,6 +155,7 @@ export class Controller {
 
   /** Right-panel tab strip (Analysis / Organise / Tracks / View). */
   private rightPanel: RightPanelBinder;
+  private leftPanel: LeftPanelBinder;
 
   /** Semantic search: query fetch, result selection, result panel. */
   private search: SearchCoordinator;
@@ -191,6 +194,8 @@ export class Controller {
     this.searchView = searchView;
     this.viewModifiers = viewModifierView;
 
+    setColorContrast(model.colorContrast);
+
     this.viewMods = new ViewModifierCoordinator({
       model,
       view: viewModifierView,
@@ -223,6 +228,7 @@ export class Controller {
     });
 
     this.rightPanel = new RightPanelBinder({ model });
+    this.leftPanel = new LeftPanelBinder({ model });
 
     this.analysis = new AnalysisCoordinator({
       model,
@@ -411,8 +417,11 @@ export class Controller {
         void this.analysis.fetchFolderPredictions();
       void this.inspect.action(action, path, value);
     };
-    // A Describe-tab term is a semantic search: run it like a typed query.
-    canvasView.onSearchTerm = (term) => this.searchView.setQuery(term);
+    // A Describe-tab term is a semantic search: show the Search tab and run it.
+    canvasView.onSearchTerm = (term) => {
+      this.leftPanel.setTab("search");
+      this.searchView.setQuery(term);
+    };
     // Clicking or dragging the card's seekbar seeks the audition and resumes it.
     canvasView.onSeek = (path, fraction) => this._seekPreview(path, fraction);
 
@@ -433,7 +442,10 @@ export class Controller {
       // Alt+click on a folder label toggles the same exclusion and chip.
       onFolderExclusionToggle: (prefix) => this._toggleFolderExclusion(prefix),
       // Selection-description rows run as semantic searches like Describe terms.
-      onSearchTerm: (term) => this.searchView.setQuery(term),
+      onSearchTerm: (term) => {
+        this.leftPanel.setTab("search");
+        this.searchView.setQuery(term);
+      },
     });
 
     this.options = new OptionsPanelBinder({
@@ -447,6 +459,13 @@ export class Controller {
       },
       applyPerspective: (persp) => {
         canvasView.setPerspective(persp);
+      },
+      applyColorContrast: (contrast) => {
+        setColorContrast(contrast);
+        this.folders.refreshSwatches();
+        this.analysis.renderClusterPanel();
+        this.canvas.refreshTooltip();
+        canvasView.scheduleDraw();
       },
       redraw: () => {
         canvasView.scheduleDraw();
@@ -478,6 +497,7 @@ export class Controller {
       .getElementById("btn-view-defaults")
       ?.addEventListener("click", () => this._loadViewDefaults());
     this.rightPanel.bind();
+    this.leftPanel.bind();
     this.playlist.bind();
     this.playlist.render();
     this._bindTagControls();
@@ -1399,7 +1419,10 @@ export class Controller {
 
     this._bindModalGuard();
 
-    hk.on("focus-search", () => this.searchView.focusInput());
+    hk.on("focus-search", () => {
+      this.leftPanel.setTab("search");
+      this.searchView.focusInput();
+    });
 
     // M is owned by CanvasInteractionController (bare tap toggles, hold + scroll
     // adjusts the volume), so HotkeyManager lists it but does not dispatch it.
@@ -1476,6 +1499,10 @@ export class Controller {
     m.motionExposureMs = MOTION_EXPOSURE_MS;
     m.motionMaxPx = MOTION_MAX_PX;
     m.externalOpacity = DEFAULT_EXTERNAL_OPACITY;
+    m.colorContrast = DEFAULT_COLOR_CONTRAST;
+    setColorContrast(m.colorContrast);
+    this.folders.refreshSwatches();
+    this.analysis.renderClusterPanel();
     m.shading = { ...DEFAULT_SHADING };
     m.view3d.persp = DEFAULT_PERSPECTIVE;
     m.headColorConfident = true;

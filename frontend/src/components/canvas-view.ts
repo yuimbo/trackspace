@@ -2227,7 +2227,8 @@ export class CanvasView {
   /** Halo colour: cluster swatch, folder colour, or the neutral accent for key/BPM. */
   private _hoverGlowColor(track: Track): string {
     const t = this.hoverTarget;
-    if (t?.kind === "cluster") return clusterColor(t.id);
+    if (t?.kind === "cluster")
+      return clusterColor(t.id, t.resolution ?? this.model.clusterResolution);
     if (t?.kind === "paths") return t.color ?? TARGET_GLOW_COLOR;
     if (t?.kind === "key" || t?.kind === "bpm" || t?.kind === "track")
       return TARGET_GLOW_COLOR;
@@ -2288,7 +2289,7 @@ export class CanvasView {
       }
       case "cluster": {
         const cid = m.clusterAssignments.get(track.path);
-        if (cid !== undefined) return clusterColor(cid);
+        if (cid !== undefined) return clusterColor(cid, m.clusterResolution);
         break;
       }
       case "tempo": {

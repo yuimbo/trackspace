@@ -573,6 +573,197 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(document.querySelectorAll("#cluster-list .cluster-item")).toHaveLength(2);
   });
 
+  it("renders only down to the active granularity, hovers all shown depths and selects on click", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Broad",
+        size: 3,
+        overlap: 3,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 7,
+            name: "Micro",
+            size: 2,
+            overlap: 2,
+            children: [],
+          },
+          {
+            resolution: 1.5,
+            cluster: 3,
+            name: "Other",
+            size: 1,
+            overlap: 1,
+            children: [],
+          },
+        ],
+      },
+    ];
+    const { model, coord, canvas } = makeHarness(() => ({
+      available: true,
+      revision: "r",
+      resolution: 1.5,
+      resolutions: [0.4, 1.5],
+      assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 3 },
+      names: { "7": "Micro", "3": "Other" },
+      sizes: { "7": 2, "3": 1 },
+      paths: ["a.mp3", "b.mp3", "c.mp3"],
+      levels: [
+        { resolution: 0.4, names: { "1": "Broad" }, sizes: { "1": 3 } },
+        {
+          resolution: 1.5,
+          names: { "7": "Micro", "3": "Other" },
+          sizes: { "7": 2, "3": 1 },
+        },
+      ],
+      level_labels: [
+        { resolution: 0.4, labels: [1, 1, 1] },
+        { resolution: 1.5, labels: [7, 7, 3] },
+      ],
+      tree,
+    }));
+    model.clusterResolution = 1.5;
+    await coord.fetchClusters();
+
+    const rows = document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item",
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows[1].dataset.resolution).toBe("1.5");
+
+    rows[1].dispatchEvent(new Event("mouseenter"));
+    expect(canvas.hoverTarget).toEqual({
+      kind: "cluster",
+      id: 7,
+      resolution: 1.5,
+    });
+
+    // Clicking the coarse root switches granularity; the tree then cuts off
+    // below the newly active 0.4 level.
+    rows[0].click();
+    await flush();
+    expect(model.clusterResolution).toBe(0.4);
+    expect([...model.selected].sort()).toEqual(["a.mp3", "b.mp3", "c.mp3"]);
+    expect(
+      document.querySelectorAll("#cluster-list .cluster-item"),
+    ).toHaveLength(1);
+  });
+
+  it("skips intermediate tree levels whose splits barely distinguish clusters", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Root",
+        size: 3,
+        overlap: 3,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 5,
+            name: "Barely split",
+            size: 3,
+            overlap: 3,
+            children: [
+              {
+                resolution: 3.0,
+                cluster: 7,
+                name: "Leaf A",
+                size: 2,
+                overlap: 2,
+                children: [],
+              },
+              {
+                resolution: 3.0,
+                cluster: 8,
+                name: "Leaf B",
+                size: 1,
+                overlap: 1,
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const { model, coord } = makeHarness(() => ({
+      available: true,
+      revision: "r",
+      resolution: 3.0,
+      resolutions: [0.4, 1.5, 3.0],
+      assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 8 },
+      names: { "7": "Leaf A", "8": "Leaf B" },
+      sizes: { "7": 2, "8": 1 },
+      paths: ["a.mp3", "b.mp3", "c.mp3"],
+      levels: [
+        { resolution: 0.4, names: { "1": "Root" }, sizes: { "1": 3 } },
+        { resolution: 1.5, names: { "5": "Barely split" }, sizes: { "5": 3 } },
+        {
+          resolution: 3.0,
+          names: { "7": "Leaf A", "8": "Leaf B" },
+          sizes: { "7": 2, "8": 1 },
+        },
+      ],
+      level_labels: [
+        { resolution: 0.4, labels: [1, 1, 1] },
+        { resolution: 1.5, labels: [5, 5, 5] },
+        { resolution: 3.0, labels: [7, 7, 8] },
+      ],
+      tree,
+    }));
+    model.clusterResolution = 3.0;
+    await coord.fetchClusters();
+
+    const rows = document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item",
+    );
+    expect(rows).toHaveLength(3);
+    expect([...rows].map((r) => r.dataset.resolution)).toEqual([
+      "0.4",
+      "3",
+      "3",
+    ]);
+  });
+
+  it("backfills per-level assignments when a multi-level tree arrives without labels", async () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Broad",
+        size: 1,
+        overlap: 1,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 7,
+            name: "Micro",
+            size: 1,
+            overlap: 1,
+            children: [],
+          },
+        ],
+      },
+    ];
+    const { model, coord } = makeHarness((url) => ({
+      available: true,
+      revision: "r",
+      resolution: url.includes("resolution=1.5") ? 1.5 : 0.4,
+      resolutions: [0.4, 1.5],
+      assignments:
+        url.includes("resolution=1.5") ? { "b.mp3": 7 } : { "a.mp3": 1 },
+      names: url.includes("resolution=1.5") ? { "7": "Micro" } : { "1": "Broad" },
+      sizes: url.includes("resolution=1.5") ? { "7": 1 } : { "1": 1 },
+      tree,
+    }));
+    model.clusterResolution = 0.4;
+    await coord.fetchClusters();
+    await flush();
+    expect(model.clusterLevelAssignments.get(1.5)?.get("b.mp3")).toBe(7);
+  });
+
   it("clears cluster state when unavailable", async () => {
     const { model, coord } = makeHarness(() => ({ available: false }));
     model.clustersAvailable = true;
@@ -697,7 +888,11 @@ describe("AnalysisCoordinator cluster fetch", () => {
       "#cluster-list .cluster-item",
     );
     items[0].dispatchEvent(new Event("mouseenter"));
-    expect(canvas.hoverTarget).toEqual({ kind: "cluster", id: 7 });
+    expect(canvas.hoverTarget).toEqual({
+      kind: "cluster",
+      id: 7,
+      resolution: 1.5,
+    });
     expect(scheduleDraw).toHaveBeenCalled();
 
     scheduleDraw.mockClear();

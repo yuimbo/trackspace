@@ -10,11 +10,16 @@
 
 <!-- component: sidebar -->
 <aside id="sidebar">
+  <!-- Left-panel tabs: one view at a time. Search stays non-modal so the map
+       remains interactive. -->
+  <nav id="sidebar-tabs" role="tablist" aria-label="Sidebar views">
+    <button type="button" class="panel-tab" data-sidebar-tab="search" role="tab" aria-selected="false" aria-controls="search-panel">Search</button>
+    <button type="button" class="panel-tab" data-sidebar-tab="folders" role="tab" aria-selected="false" aria-controls="folder-section">Folder</button>
+    <button type="button" class="panel-tab" data-sidebar-tab="clusters" role="tab" aria-selected="false" aria-controls="cluster-section">Clusters</button>
+  </nav>
+
   <!-- component: search-panel (⌘F): non-modal hybrid query + ranked results -->
-  <section id="search-panel" aria-label="Search tracks">
-    <div id="search-head">
-      <h2>Search</h2>
-    </div>
+  <section id="search-panel" data-sidebar-panel="search" role="tabpanel" aria-label="Search tracks">
     <input
       id="search-input"
       type="search"
@@ -27,12 +32,32 @@
     <div id="search-results" role="listbox" aria-label="Search results"></div>
   </section>
   <!-- component: folder-panel (folder list fragment from GET /partials/folder-tree via HTMX) -->
-  <section id="folder-section" x-data>
+  <section id="folder-section" data-sidebar-panel="folders" role="tabpanel" x-data>
     <div id="folder-head">
       <h2>Folders</h2>
       <button id="btn-add-root" type="button" title="Add root folder by path" aria-label="Add root folder">+</button>
     </div>
     <div id="folder-tree"></div>
+  </section>
+  <!-- component: cluster-panel (microgenre list + granularity/rebuild controls) -->
+  <section id="cluster-section" data-sidebar-panel="clusters" role="tabpanel" x-data>
+    <label class="folder-tune">
+      <span>Granularity</span>
+      <input
+        type="range"
+        id="cluster-resolution-range"
+        min="0"
+        max="5"
+        step="1"
+        value="3"
+        title="Leiden resolution: left = broad genres, right = microgenres"
+      />
+    </label>
+    <div id="cluster-meta" class="cluster-meta"></div>
+    <ul id="cluster-list" class="cluster-list"></ul>
+    <button id="btn-rebuild-clusters" type="button" title="Recompute clusters">
+      Rebuild clusters
+    </button>
   </section>
 </aside>
 
@@ -360,6 +385,12 @@
     <div id="render-effects-fold" class="view-option">
       <details id="render-effects-details" class="ds-disclosure ds-disclosure-compact">
         <summary>Rendering</summary>
+        <div class="view-options-heading">Colours</div>
+        <label title="Hue contrast within colour families: higher separates neighbouring clusters and subfolders">
+          Spread
+          <span id="color-contrast-value" class="option-value">1.40×</span>
+          <input id="color-contrast-slider" type="range" min="0.5" max="2" step="0.05" value="1.4" />
+        </label>
         <div class="view-options-heading">Motion blur</div>
         <label title="Motion shutter exposure in milliseconds (0 disables motion blur)">
           Blur
@@ -447,8 +478,8 @@
        Sections are tagged with `data-rp-panel` in place (their cross-tab DOM
        order is irrelevant). Technical tools are collapsed behind disclosures. -->
   <nav id="rp-tabs" role="tablist" aria-label="Right panel sections">
-    <button type="button" class="rp-tab" data-rp-tab="analysis" role="tab" aria-selected="false" aria-controls="analysis-section">Analysis</button>
-    <button type="button" class="rp-tab" data-rp-tab="tracks" role="tab" aria-selected="false" aria-controls="batch-section">Tracks</button>
+    <button type="button" class="panel-tab" data-rp-tab="analysis" role="tab" aria-selected="false" aria-controls="analysis-section">Analysis</button>
+    <button type="button" class="panel-tab" data-rp-tab="tracks" role="tab" aria-selected="false" aria-controls="batch-section">Tracks</button>
   </nav>
 
   <!-- component: analysis-panel (coverage + selection-scoped analysis + problems) -->
@@ -461,35 +492,11 @@
     <div id="analysis-problems"></div>
   </section>
 
-  <!-- Advanced analysis: clustering and folder-head tooling stay collapsed until
-       the user asks for them, so the primary tab stays a status + action summary. -->
+  <!-- Advanced analysis: folder-head tooling stays collapsed until the user
+       asks for it, so the primary tab stays a status + action summary. -->
   <details id="analysis-advanced" class="ds-disclosure" data-rp-panel="analysis">
     <summary>Advanced analysis</summary>
     <div class="ds-disclosure-body">
-      <section id="cluster-section" x-data>
-        <h3 class="ds-subhead">Clusters</h3>
-        <label class="folder-tune">
-          <span>Granularity</span>
-          <input
-            type="range"
-            id="cluster-resolution-range"
-            min="0"
-            max="5"
-            step="1"
-            value="3"
-            title="Leiden resolution: left = broad genres, right = microgenres"
-          />
-        </label>
-        <p class="analysis-panel-note">
-          Source weights live in <strong>View options → Advanced → Common source weights</strong>.
-        </p>
-        <div id="cluster-meta" class="cluster-meta"></div>
-        <ul id="cluster-list" class="cluster-list"></ul>
-        <button id="btn-rebuild-clusters" type="button" title="Recompute clusters">
-          Rebuild clusters
-        </button>
-      </section>
-
       <!-- component: head-panel (folder head: trained-head info + train + archive tools) -->
       <section id="head-section" x-data>
         <h3 class="ds-subhead">Folder head</h3>

@@ -65,6 +65,7 @@ describe("Model external-root view", () => {
     m.motionExposureMs = 20;
     m.motionMaxPx = 96;
     m.externalOpacity = 0.7;
+    m.colorContrast = 1.8;
     m.shading = {
       azimuth: 210,
       elevation: 30,
@@ -77,6 +78,7 @@ describe("Model external-root view", () => {
     expect(m2.motionExposureMs).toBe(20);
     expect(m2.motionMaxPx).toBe(96);
     expect(m2.externalOpacity).toBe(0.7);
+    expect(m2.colorContrast).toBe(1.8);
     expect(m2.shading).toEqual({
       azimuth: 210,
       elevation: 30,
@@ -90,6 +92,7 @@ describe("Model external-root view", () => {
         motionExposureMs: 999,
         motionMaxPx: -5,
         externalOpacity: 0.05,
+        colorContrast: 99,
         shading: { azimuth: 999, elevation: -3, shadowEdge: 2, shadowTone: 0.2 },
       }),
     );
@@ -98,6 +101,7 @@ describe("Model external-root view", () => {
     expect(clamped.motionExposureMs).toBe(100);
     expect(clamped.motionMaxPx).toBe(0);
     expect(clamped.externalOpacity).toBe(0.2);
+    expect(clamped.colorContrast).toBe(2);
 
     localStorage.setItem(
       "trackspace",
@@ -233,6 +237,33 @@ describe("Model right-panel tab", () => {
     const m = new Model();
     m.loadLS();
     expect(m.rightPanelTab).toBe("analysis");
+  });
+});
+
+describe("Model sidebar tab", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("defaults to Folder", () => {
+    expect(new Model().sidebarTab).toBe("folders");
+  });
+
+  it("persists the active tab", () => {
+    const m = new Model();
+    m.sidebarTab = "clusters";
+    m.saveLS();
+    const m2 = new Model();
+    m2.loadLS();
+    expect(m2.sidebarTab).toBe("clusters");
+  });
+
+  it("falls back to Folder for an unknown persisted tab", () => {
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({ sidebarTab: "bogus" }),
+    );
+    const m = new Model();
+    m.loadLS();
+    expect(m.sidebarTab).toBe("folders");
   });
 });
 
@@ -789,6 +820,28 @@ describe("Model rule readouts", () => {
     expect(rule.icon).toBe("tag");
     expect(rule.colors).toHaveLength(1);
     expect(rule.title).toBe("Cluster 3");
+  });
+
+  it("matches cluster hover targets at any resolution", () => {
+    const m = new Model();
+    const a = track("a.mp3", "House");
+    m.setAllTracks([a]);
+    m.clusterResolution = 0.4;
+    m.clusterAssignments = new Map([["a.mp3", 1]]);
+    m.clusterLevelAssignments = new Map([
+      [0.4, m.clusterAssignments],
+      [1.5, new Map([["a.mp3", 7]])],
+    ]);
+    m.clusterLevelNames = new Map([
+      [0.4, new Map([[1, "Broad"]])],
+      [1.5, new Map([[7, "Micro"]])],
+    ]);
+    const target = { kind: "cluster" as const, id: 7, resolution: 1.5 };
+    expect(m.trackMatchesHoverTarget(a, target)).toBe(true);
+    expect(m.trackMatchesHoverTarget(a, { kind: "cluster", id: 1 })).toBe(true);
+    const rule = m.hoverTargetRule(target)!;
+    expect(rule.value).toBe("Micro");
+    expect(m.clusterNameAt(1.5, 7)).toBe("Micro");
   });
 
   it("names a BPM and key target", () => {

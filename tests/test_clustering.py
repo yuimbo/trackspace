@@ -201,6 +201,35 @@ def test_multiple_resolutions_produce_a_hierarchy() -> None:
     assert counts[-1] > counts[0]
 
 
+def test_build_cluster_tree_nests_by_max_overlap() -> None:
+    coarse = cl.ClusterLevel(
+        resolution=0.4,
+        labels=np.array([0, 0, 0, 1, 1], dtype=np.int32),
+        n_clusters=2,
+        sizes={0: 3, 1: 2},
+        names={0: "Broad A", 1: "Broad B"},
+    )
+    fine = cl.ClusterLevel(
+        resolution=1.5,
+        labels=np.array([2, 2, 1, 1, 2], dtype=np.int32),
+        n_clusters=3,
+        sizes={1: 2, 2: 3},
+        names={1: "Fine A", 2: "Fine B"},
+    )
+    tree = cl.build_cluster_tree([fine, coarse])
+    assert [n["cluster"] for n in tree] == [0, 1]
+    root_a, root_b = tree
+    assert root_b["children"] == []
+    # Both fine clusters attach to root A by majority overlap; neither is a
+    # strict subset: Fine B has 3 tracks but only 2 overlap root A.
+    by_cluster = {n["cluster"]: n for n in root_a["children"]}
+    assert set(by_cluster) == {1, 2}
+    assert by_cluster[2]["size"] == 3
+    assert by_cluster[2]["overlap"] == 2
+    # 1-1 tie between roots 0 and 1 resolves to the lower cluster id.
+    assert by_cluster[1]["overlap"] == 1
+
+
 def test_cluster_tracks_reports_phase_progress() -> None:
     """A library-wide run reports named phases so the UI can show progress."""
     paths, mat, _ = _synthetic_library(n_genres=4, per_genre=20, seed=3)
@@ -274,6 +303,56 @@ def test_name_clusters_tolerates_missing_logits() -> None:
     labels = np.array([0, 0, 1, 1])
     assert cl.name_clusters(labels, None, ["a", "b"]) == ({}, {})
     assert cl.name_clusters(labels, np.zeros((4, 2), np.float32), None) == ({}, {})
+
+
+def test_dedupe_cluster_names_avoids_parent_sibling_and_internal_repeats() -> None:
+    coarse = cl.ClusterLevel(
+        resolution=0.4,
+        labels=np.array([0, 0, 0, 1, 1, 1], dtype=np.int32),
+        n_clusters=2,
+        sizes={0: 3, 1: 3},
+        names={0: "House / Deep House", 1: "Techno / Minimal Techno"},
+        style_evidence={
+            0: [
+                ("Electronic---House", 5.0),
+                ("Electronic---Deep House", 4.0),
+            ],
+            1: [
+                ("Electronic---Techno", 5.0),
+                ("Electronic---Minimal Techno", 4.0),
+            ],
+        },
+    )
+    fine = cl.ClusterLevel(
+        resolution=1.5,
+        labels=np.array([2, 2, 3, 3, 4, 4], dtype=np.int32),
+        n_clusters=3,
+        sizes={2: 2, 3: 2, 4: 2},
+        names={2: "", 3: "", 4: ""},
+        style_evidence={
+            2: [
+                ("Electronic---Deep House", 5.0),
+                ("Electronic---House", 4.0),
+                ("Electronic---Garage", 3.0),
+            ],
+            3: [
+                ("Electronic---Deep House", 5.0),
+                ("Electronic---Tech House", 4.0),
+            ],
+            4: [("Electronic---Techno", 5.0)],
+        },
+    )
+    cl.dedupe_cluster_names([fine, coarse])
+
+    # Repeated words inside a name collapse, not the name itself.
+    assert coarse.names[0] == "House / Deep"
+    assert coarse.names[1] == "Techno / Minimal"
+    # Children avoid words used by their parent and earlier siblings.
+    assert fine.names[2] == "Garage"
+    assert fine.names[3] == "Tech"
+    # Unavoidable repetition falls back to the raw candidate instead of empty.
+    assert fine.names[4] == "Techno"
+    assert all(name.strip() for name in {**coarse.names, **fine.names}.values())
 
 
 def test_cluster_result_level_picks_nearest_resolution() -> None:

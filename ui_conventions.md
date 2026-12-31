@@ -360,7 +360,7 @@ technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
 
 | Tab | Primary (visible) | Advanced (collapsed `<details>`) |
 |-----|-------------------|-----------------------------------|
-| **Analysis** | Audio analysis: coverage, selection-scoped **Analyse selected**, per-stage retrigger, broken files | Clusters, Folder head (Train + **Sort folder…**; Archive & compare and Training folders are further compact disclosures) |
+| **Analysis** | Audio analysis: coverage, selection-scoped **Analyse selected**, per-stage retrigger, broken files | Folder head (Train + **Sort folder…**; Archive & compare and Training folders are further compact disclosures) |
 | **Tracks** | Batch edit | Features, Personal tags |
 
 - `RightPanelBinder.sync` hides every `[data-rp-panel]` not matching `model.rightPanelTab`
@@ -368,9 +368,8 @@ technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
   `tabindex`. ArrowLeft/Right and Home/End move between tabs.
 - The active tab is persisted in `localStorage` (like `showExternal`), so a reload returns to
   the same tab; an unknown stored value falls back to **Analysis**.
-- **Search is not here.** It is a non-modal `⌘F` panel folded into the top of the
-  left sidebar (see *Search panel and map highlight*) that commits to an **active
-  view modifier** chip.
+- **Search is not here.** It is the **Search** tab of the left sidebar (see *Search panel
+  and map highlight*), and commits to an **active view modifier** chip.
 - **View options are not here either.** Lens and colour live in the persistent top
   tabbers (a click or **E** / **C**); hover preview lives in the status bar (see
   *Hover preview and tooltip*); and the contextual display toggles live in the
@@ -380,7 +379,8 @@ technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
   layout mode + dimensions, perplexity slider (default 75), openTSNE iteration
   budget, and **Projection tuning** — every processing recipe knob) sit inside its
   collapsed **Advanced** disclosure. **Load defaults** restores every view option
-  (projection tuning, layout, perplexity, iterations, 2-D, weights, rendering).
+  (projection tuning, layout, perplexity, iterations, 2-D, weights, rendering
+  including colour spread).
 - **The imprint controls are not here either.** They live in the **head modal** (see below);
   the head's info and training (plus the discoverable **Sort folder…** button that opens the
   head modal) live in the Analysis tab's **Folder head** section.
@@ -631,7 +631,7 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   the frontend falls back to the Combined map; MERT is additionally gated by
   `--no-mert`. Switching to it is a **view only** — it changes the projection, never
   the cluster assignments; re-clustering to the genre space is a separate, explicit
-  action (the Analysis panel's rebuild, `POST /api/clusters/rebuild` with
+  action (the Clusters tab's rebuild, `POST /api/clusters/rebuild` with
   `recipe=genre_full`). The Genre map's tunable weights preview live in the **View
   options** panel (draft through the in-memory Jacobian; **Apply** re-clusters + exact
   refit; **Reset** restores the exact applied baseline; a server-off source's slider is
@@ -763,13 +763,44 @@ so a cluster can be read in a different space without leaving the map.
 - While a scope is open, in-scope dots behave like embedding-mode dots: tag
   drag/transform is disabled. Switching the outer lens drops the scope.
 
+### Left sidebar tabs (Search, Folder, Clusters)
+
+The left sidebar (`#sidebar`) owns three mutually exclusive full-height views behind
+a sticky tab strip (`#sidebar-tabs`, `LeftPanelBinder`, shared `PanelTabsBinder` with
+the right panel):
+
+- **Search** (`#search-panel`) — the non-modal `⌘F` query input and ranked results.
+- **Folder** (`#folder-section`, default) — the folder tree.
+- **Clusters** (`#cluster-section`) — microgenre granularity slider, cluster
+  tree and **Rebuild clusters**. The tree is cut at the active **Granularity**
+  level, and intermediate levels are skipped when every parent's split is too
+  lopsided to distinguish meaningful subgroups (less than 10 % of a parent in
+  non-dominant children). Concatenated Leiden cuts are not strict subsets, so the
+  backend attaches each finer cluster to the coarser cluster it overlaps most
+  (`overlap` = shared tracks). Cluster names are deduplicated coarse → fine:
+  repeated words inside one name, words inherited from ancestors and words used
+  by earlier siblings are stripped, falling back to the raw top style when that
+  would otherwise leave an empty name. The API carries per-level assignments so
+  hovering any tree node glows and selects its members at that depth; clicking a
+  node switches the active granularity to its level and selects its tracks. Cluster colors follow the tree like folder colours: each
+  parent's hue band is subdivided among its children, so related clusters share a
+  nearby hue region while siblings stay distinct. Subfolders get a matching hue
+  deviation inside their anchor family. The **View options → Rendering → Colours →
+  Spread** slider multiplies this within-family hue contrast (`model.colorContrast`,
+  default `1.4`, persisted); changing it repaints the map, cluster tree and folder
+  swatches live, and **Load defaults** restores it.
+
+The active tab persists as `model.sidebarTab` in `localStorage`; an unknown stored
+value falls back to **Folder**. `/` or **⌘/Ctrl+F** (and a Describe / selection
+term search) switches to **Search** before focusing the input. ArrowLeft/Right and
+Home/End move between tabs, with roving `tabindex`.
+
 ### Search panel and map highlight
 
-**Search is a non-modal `⌘F` panel folded into the left sidebar.** The query input
-and ranked result list live in `#search-panel` at the top of `#sidebar`
-(`SearchView`), above the folder tree — no backdrop, no focus trap, and the map
-stays fully interactive while searching. The result list scrolls inside its own
-sidebar section (`max-height: 58%`) and collapses to nothing when empty.
+**Search is a non-modal `⌘F` tab of the left sidebar.** The query input
+and ranked result list live in `#search-panel` (`SearchView`) — no backdrop, no
+focus trap, and the map stays fully interactive while searching. The result list
+scrolls inside its own sidebar tab and collapses to nothing when empty.
 **Esc** inside the box clears the search and releases focus; **Enter** (or a result
 click) releases focus back to the map while the search stays live as a **search view
 modifier** chip and the results stay visible in the panel. Clicking the map blurs

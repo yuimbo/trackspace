@@ -1,16 +1,23 @@
 import { afterEach, describe, expect, it } from "vitest";
 import vectors from "./dir-color-vectors.json";
 import {
+  DEFAULT_COLOR_CONTRAST,
   clusterColor,
   dirColor,
   dirTagColors,
   keyColor,
   parseColor,
+  setClusterTree,
+  setColorContrast,
   setDirAnchors,
   tempoColor,
 } from "./colors";
 
-afterEach(() => setDirAnchors(null));
+afterEach(() => {
+  setDirAnchors(null);
+  setClusterTree(null);
+  setColorContrast(DEFAULT_COLOR_CONTRAST);
+});
 
 /** Convert a palette CSS colour back to OKLCH for perceptual assertions. */
 function toOklch(color: string): { l: number; c: number; h: number } {
@@ -84,8 +91,18 @@ describe("dirColor", () => {
     ];
     const hues = family.map((p) => toOklch(dirColor(p)).h);
     for (const h of hues) {
-      expect(hueDistance(h, hues[0])).toBeLessThan(4);
+      expect(hueDistance(h, hues[0])).toBeLessThan(20);
     }
+  });
+
+  it("spreads subfolder hues with the contrast option", () => {
+    const path = "abc12345/GENRES/Rock/70s";
+    const anchorHue = toOklch(dirColor("abc12345/GENRES")).h;
+    setColorContrast(1);
+    const low = hueDistance(toOklch(dirColor(path)).h, anchorHue);
+    setColorContrast(2);
+    const high = hueDistance(toOklch(dirColor(path)).h, anchorHue);
+    expect(high).toBeGreaterThan(low);
   });
 
   it("keeps OKLCH lightness near the base and halves the deviation per level", () => {
@@ -126,7 +143,7 @@ describe("dirColor", () => {
     expect(rock).not.toBe(jazz);
     expect(
       hueDistance(toOklch(rock).h, toOklch(rock70s).h),
-    ).toBeLessThan(4);
+    ).toBeLessThan(20);
     expect(rock).not.toBe(structuralRock);
   });
 
@@ -155,6 +172,76 @@ describe("clusterColor", () => {
   it("renders unclustered tracks neutral grey", () => {
     const grey = toOklch(clusterColor(-1));
     expect(grey.c).toBeLessThan(0.01);
+  });
+
+  it("keeps hierarchical cluster colors near their parent and scales spread with contrast", () => {
+    const tree = [
+      {
+        resolution: 0.4,
+        cluster: 1,
+        name: "Root A",
+        size: 10,
+        overlap: 10,
+        children: [
+          {
+            resolution: 1.5,
+            cluster: 7,
+            name: "Child 1",
+            size: 6,
+            overlap: 6,
+            children: [
+              {
+                resolution: 3.0,
+                cluster: 9,
+                name: "Leaf 1",
+                size: 4,
+                overlap: 4,
+                children: [],
+              },
+            ],
+          },
+          {
+            resolution: 1.5,
+            cluster: 8,
+            name: "Child 2",
+            size: 4,
+            overlap: 4,
+            children: [],
+          },
+        ],
+      },
+      {
+        resolution: 0.4,
+        cluster: 2,
+        name: "Root B",
+        size: 10,
+        overlap: 10,
+        children: [],
+      },
+    ];
+    setColorContrast(1);
+    setClusterTree(tree);
+    const baseRootA = toOklch(clusterColor(1, 0.4));
+    const baseChild1 = toOklch(clusterColor(7, 1.5));
+    const baseLeaf1 = toOklch(clusterColor(9, 3.0));
+    const baseSibling = toOklch(clusterColor(8, 1.5));
+    const rootB = toOklch(clusterColor(2, 0.4));
+    const baseSpread = hueDistance(baseRootA.h, baseChild1.h);
+
+    expect(baseSpread).toBeLessThanOrEqual(50);
+    expect(hueDistance(baseChild1.h, baseLeaf1.h)).toBeLessThanOrEqual(15);
+    expect(hueDistance(baseRootA.h, rootB.h)).toBeGreaterThan(90);
+    expect(clusterColor(7, 1.5)).not.toBe(clusterColor(8, 1.5));
+    expect(hueDistance(baseChild1.h, baseSibling.h)).toBeLessThan(120);
+
+    setColorContrast(2);
+    const boostedRootA = toOklch(clusterColor(1, 0.4));
+    const boostedChild1 = toOklch(clusterColor(7, 1.5));
+    // Roots stay fixed while within-family hue contrast roughly doubles.
+    expect(boostedRootA.h).toBeCloseTo(baseRootA.h, 1);
+    expect(hueDistance(boostedRootA.h, boostedChild1.h)).toBeGreaterThan(
+      baseSpread * 1.5,
+    );
   });
 });
 

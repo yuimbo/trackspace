@@ -27,7 +27,14 @@ import {
   folderAncestor,
   type BloomRangeKey,
 } from "./lib/bloom";
-import { clusterColor, dirTagColors, keyColor, tempoColor } from "./lib/colors";
+import {
+  DEFAULT_COLOR_CONTRAST,
+  clusterColor,
+  dirTagColors,
+  keyColor,
+  sanitizeColorContrast,
+  tempoColor,
+} from "./lib/colors";
 import {
   DEFAULT_PERSPECTIVE,
   MAX_PERSPECTIVE,
@@ -365,6 +372,24 @@ export type ViewMode = "tags" | "embeddings";
 export const RIGHT_PANEL_TABS = ["analysis", "tracks"] as const;
 export type RightPanelTab = (typeof RIGHT_PANEL_TABS)[number];
 
+/** Left-sidebar view tabs, in tab-strip order. */
+export const SIDEBAR_TABS = ["search", "folders", "clusters"] as const;
+export type SidebarTab = (typeof SIDEBAR_TABS)[number];
+
+/**
+ * One cluster in the cross-resolution hierarchy. Finer partitions are
+ * independent Leiden cuts, so the link is the coarser cluster with the largest
+ * overlap (``overlap`` tracks shared with the parent, <= ``size``).
+ */
+export interface ClusterTreeNode {
+  resolution: number;
+  cluster: number;
+  name: string;
+  size: number;
+  overlap: number;
+  children: ClusterTreeNode[];
+}
+
 /** Hover-preview audition section; cycled with **W** and highlighted in the tooltip. */
 export type PreviewSection = "intro" | "drop" | "break";
 
@@ -377,7 +402,7 @@ export type PreviewSection = "intro" | "drop" | "break";
  */
 export type HoverTarget =
   | { kind: "folder"; prefix: string }
-  | { kind: "cluster"; id: number }
+  | { kind: "cluster"; id: number; resolution?: number }
   | { kind: "key"; value: string }
   | { kind: "bpm"; value: number }
   | { kind: "track"; path: string }
@@ -701,6 +726,8 @@ export class Model extends EventBus {
   motionExposureMs = MOTION_EXPOSURE_MS;
   motionMaxPx = MOTION_MAX_PX;
   externalOpacity = DEFAULT_EXTERNAL_OPACITY;
+  /** Hue-contrast multiplier for cluster/folder colour families; persisted. */
+  colorContrast = DEFAULT_COLOR_CONTRAST;
   /** 3-D cel-shading state fed to the point shader; persisted. */
   shading: ShadingTune = { ...DEFAULT_SHADING };
   _knownTags: string[] = [];
@@ -1017,6 +1044,12 @@ export class Model extends EventBus {
   clusterAssignments: Map<string, number> = new Map();
   clusterNames: Map<number, string> = new Map();
   clusterSizes: Map<number, number> = new Map();
+  /** Per-resolution snapshots, so hover/selection works at every depth. */
+  clusterLevelAssignments: Map<number, Map<string, number>> = new Map();
+  clusterLevelNames: Map<number, Map<number, string>> = new Map();
+  clusterLevelSizes: Map<number, Map<number, number>> = new Map();
+  /** Clusters nested across all resolutions (coarse roots → fine leaves). */
+  clusterTree: ClusterTreeNode[] = [];
   /** Available Leiden resolutions (coarse → fine), from the server. */
   clusterResolutions: number[] = [];
   /** Currently displayed resolution; persisted. */
@@ -1156,8 +1189,10 @@ export class Model extends EventBus {
    * onto it by Nyström extension, so toggling visibility never moves the map.
    */
   externalInProjection = false;
-  /** Active right-panel tab (persisted); search + properties stay pinned. */
+  /** Active right-panel tab (persisted); selection stays pinned. */
   rightPanelTab: RightPanelTab = "analysis";
+  /** Active left-sidebar view tab (persisted). */
+  sidebarTab: SidebarTab = "folders";
 
   /* ── Computed ──────────────────────────────────────────────── */
 
@@ -1536,6 +1571,27 @@ export class Model extends EventBus {
     return any;
   }
 
+  /** Track → cluster id map at *resolution* (falls back to the active level). */
+  clusterAssignmentsAt(resolution: number): Map<string, number> {
+    return (
+      this.clusterLevelAssignments.get(resolution) ??
+      (resolution === this.clusterResolution
+        ? this.clusterAssignments
+        : new Map())
+    );
+  }
+
+  /** Cluster label at *resolution*, falling back to the active level names. */
+  clusterNameAt(resolution: number, id: number): string | undefined {
+    const names = this.clusterLevelNames.get(resolution);
+    return (
+      names?.get(id) ??
+      (resolution === this.clusterResolution
+        ? this.clusterNames.get(id)
+        : undefined)
+    );
+  }
+
   /* ── Hover targets ────────────────────────────────────────── */
 
   /** True when *track* belongs to the hovered navigation element. */
@@ -1550,8 +1606,10 @@ export class Model extends EventBus {
           f.startsWith(target.prefix + "/")
         );
       }
-      case "cluster":
-        return this.clusterAssignments.get(track.path) === target.id;
+      case "cluster": {
+        const res = target.resolution ?? this.clusterResolution;
+        return this.clusterAssignmentsAt(res).get(track.path) === target.id;
+      }
       case "key":
         return target.value !== "" && (track.musical_key ?? "") === target.value;
       case "bpm":
@@ -1667,11 +1725,12 @@ export class Model extends EventBus {
         };
       }
       case "cluster": {
-        const name = this.clusterNames.get(target.id);
+        const res = target.resolution ?? this.clusterResolution;
+        const name = this.clusterNameAt(res, target.id);
         return {
           value: name ?? `Cluster ${target.id}`,
           icon: "tag",
-          colors: [clusterColor(target.id)],
+          colors: [clusterColor(target.id, res)],
           title: name ? `Cluster ${target.id}` : undefined,
         };
       }
@@ -1752,7 +1811,7 @@ export class Model extends EventBus {
         return {
           value: name ?? `Cluster ${id}`,
           icon: "tag",
-          colors: [clusterColor(id)],
+          colors: [clusterColor(id, this.clusterResolution)],
           title: name ? `Cluster ${id}` : undefined,
         };
       }
@@ -2156,10 +2215,12 @@ export class Model extends EventBus {
         showExternal: this.showExternal,
         externalInProjection: this.externalInProjection,
         rightPanelTab: this.rightPanelTab,
+        sidebarTab: this.sidebarTab,
         view3d: this.view3d,
         motionExposureMs: this.motionExposureMs,
         motionMaxPx: this.motionMaxPx,
         externalOpacity: this.externalOpacity,
+        colorContrast: this.colorContrast,
         shading: this.shading,
         tsneIteration: this.tsneIteration,
         layoutMode: this.layoutMode,
@@ -2265,6 +2326,10 @@ export class Model extends EventBus {
         this.rightPanelTab = RIGHT_PANEL_TABS.includes(rpTab as RightPanelTab)
           ? (rpTab as RightPanelTab)
           : "analysis";
+        const sbTab = (d as { sidebarTab?: unknown }).sidebarTab;
+        this.sidebarTab = SIDEBAR_TABS.includes(sbTab as SidebarTab)
+          ? (sbTab as SidebarTab)
+          : "folders";
         // A stored orbit is accepted only when it is fully valid: `on` must be
         // exactly true and both angles finite numbers. Anything else (missing
         // key, legacy shape, bad values) keeps the defaults — 3-D must never
@@ -2318,6 +2383,10 @@ export class Model extends EventBus {
             : sanitizeExternalOpacity(
                 typeof rawOpacity === "number" ? rawOpacity : undefined,
               );
+        const rawContrast = (d as { colorContrast?: unknown }).colorContrast;
+        this.colorContrast = sanitizeColorContrast(
+          typeof rawContrast === "number" ? rawContrast : undefined,
+        );
         this.shading = sanitizeShadingTune(
           (d as { shading?: unknown }).shading,
         );

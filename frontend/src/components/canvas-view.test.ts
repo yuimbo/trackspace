@@ -213,6 +213,23 @@ describe("CanvasView cluster hover glow", () => {
     expect(pts[0].color).toEqual(parseColor(clusterColor(2)));
   });
 
+  it("haloes cluster members even at a non-active resolution", () => {
+    const cv = makeCanvas();
+    cv.model.clusterResolution = 0.4;
+    cv.model.clusterAssignments = new Map([["a.mp3", 1]]);
+    cv.model.clusterLevelAssignments = new Map([
+      [0.4, cv.model.clusterAssignments],
+      [1.5, new Map([["b.mp3", 7]])],
+    ]);
+    cv.hoverTarget = { kind: "cluster", id: 7, resolution: 1.5 };
+    cv.draw();
+    const pts = cv.collectHoverGlowPoints(cv.model.tracks);
+    expect(pts).toHaveLength(1);
+    expect(pts[0].color).toEqual(parseColor(clusterColor(7, 1.5)));
+    expect(cv.hoverHighlightLevel(cv.model.tracks[0])).toBeNull();
+    expect(cv.hoverHighlightLevel(cv.model.tracks[1])).toBe("weak");
+  });
+
   it("collects no halo when nothing is hovered", () => {
     const cv = makeCanvas();
     cv.model.clusterAssignments = new Map([["a.mp3", 2]]);

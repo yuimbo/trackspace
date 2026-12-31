@@ -8,6 +8,7 @@
 // DOM-heavy component classes.
 
 import { MAX_PERSPECTIVE } from "../lib/camera3d";
+import { sanitizeColorContrast } from "../lib/colors";
 import { sanitizeShadingTune } from "../lib/point-layer";
 import {
   sanitizeMotionExposureMs,
@@ -30,6 +31,8 @@ export interface OptionsPanelDeps {
   applyMotionBlur(exposureMs: number, maxPx: number): void;
   /** Apply a live 3-D perspective strength to the canvas camera. */
   applyPerspective(persp: number): void;
+  /** Apply the hue-contrast multiplier used by cluster/folder colour families. */
+  applyColorContrast(contrast: number): void;
   /** Redraw the canvas after a pure-model rendering-effect change. */
   redraw(): void;
 }
@@ -172,7 +175,16 @@ export class OptionsPanelBinder {
       this.deps.redraw();
       if (save) m.saveLS();
     };
+    const applyColorContrast = (save: boolean) => {
+      const $contrast = this._range("color-contrast-slider");
+      if (!$contrast) return;
+      m.colorContrast = sanitizeColorContrast(parseFloat($contrast.value));
+      this._renderColorContrastReadout();
+      this.deps.applyColorContrast(m.colorContrast);
+      if (save) m.saveLS();
+    };
     this._bindRange("perspective-slider", applyPerspective);
+    this._bindRange("color-contrast-slider", applyColorContrast);
     for (const id of [
       "shading-azimuth-slider",
       "shading-elevation-slider",
@@ -201,9 +213,12 @@ export class OptionsPanelBinder {
     }
     const $opacity = this._range("external-opacity-slider");
     if ($opacity) $opacity.value = String(m.externalOpacity);
+    const $contrast = this._range("color-contrast-slider");
+    if ($contrast) $contrast.value = String(m.colorContrast);
     this._renderPerspectiveReadout();
     this._renderShadingReadouts();
     this._renderExternalOpacityReadout();
+    this._renderColorContrastReadout();
   }
 
   /** Show the slider position as a percentage. */
@@ -246,6 +261,13 @@ export class OptionsPanelBinder {
     const out = document.getElementById("external-opacity-value");
     if (out) {
       out.textContent = `${Math.round(this.deps.model.externalOpacity * 100)}%`;
+    }
+  }
+
+  private _renderColorContrastReadout(): void {
+    const out = document.getElementById("color-contrast-value");
+    if (out) {
+      out.textContent = `${this.deps.model.colorContrast.toFixed(2)}×`;
     }
   }
 }

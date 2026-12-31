@@ -321,7 +321,7 @@ export function buildTooltip(
       ? null
       : {
           name: m.clusterNames.get(cid) || `Cluster ${cid}`,
-          color: clusterColor(cid),
+          color: clusterColor(cid, m.clusterResolution),
           target: { kind: "cluster", id: cid },
         };
 
@@ -346,6 +346,7 @@ export function buildTooltip(
     tags.map((t) => `${t.label}:${t.readout}`).join("|"),
     features.map((f) => `${f.label}:${f.readout}:${f.value}`).join("|"),
     cid ?? "",
+    m.clusterResolution,
     projectedFolder ?? "",
     projectedNote ?? "",
     m.clusterRevision ?? "",
