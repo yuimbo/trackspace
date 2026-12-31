@@ -35,6 +35,10 @@ def create_static_audio_blueprint(
         abs_path = resolve_virtual_path(relpath)
         if not os.path.isfile(abs_path):
             abort(404)
-        return send_file(abs_path, mimetype="audio/mpeg")
+        response = send_file(abs_path, mimetype="audio/mpeg")
+        # Hover preloading warms this URL in a detached element; let the shared
+        # playback element reuse the cached bytes instead of re-downloading.
+        response.headers["Cache-Control"] = "private, max-age=3600"
+        return response
 
     return bp

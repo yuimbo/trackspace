@@ -537,20 +537,18 @@ describe("CanvasView 3-D glow compositing", () => {
     expect(evalSpecs.some((s) => s.external)).toBe(false);
   });
 
-  it("blits the glow before the fog and sharp layers in 3-D", () => {
+  it("renders the glow on its under-canvas layer instead of blitting it in 3-D", () => {
     const { cv, glow, points } = make3dCanvas();
     cv.model.selected.add("a.mp3");
     cv.draw();
-    // The glow is composited first so every dot stays on top of it; then the
-    // fogged background layer and the sharp field.
-    expect(drawImages[0]).toBe(glow.canvas);
-    expect(drawImages[1]).toBe(points.canvas);
-    expect(drawImages[2]).toBe(points.canvas);
+    // The glow canvas is stacked beneath the transparent scatter canvas by CSS,
+    // so the main canvas only receives the fogged and sharp point layers.
+    expect(drawImages).toEqual([points.canvas, points.canvas]);
     expect(glow.render).toHaveBeenCalledTimes(1);
     expect(glow.render.mock.calls[0]).toHaveLength(1);
   });
 
-  it("blits the glow before the dots in 2-D", () => {
+  it("renders the glow on its under-canvas layer instead of blitting it in 2-D", () => {
     const { cv, glow, points } = make3dCanvas();
     cv.model.selected.add("a.mp3");
     cv.model.view3d.on = false;
@@ -558,7 +556,7 @@ describe("CanvasView 3-D glow compositing", () => {
     cv.draw();
     expect(glow.render).toHaveBeenCalledTimes(1);
     expect(glow.render.mock.calls[0]).toHaveLength(1);
-    expect(drawImages).toEqual([glow.canvas, points.canvas]);
+    expect(drawImages).toEqual([points.canvas]);
   });
 });
 
@@ -800,31 +798,53 @@ describe("CanvasView glow dot", () => {
     expect(focused[0].radius).toBeGreaterThan(selected[0].radius);
     expect(focused[0].alpha).toBeGreaterThan(selected[0].alpha);
 
-    // With the preview playing, the halo swells on the beat and dips half a beat
-    // later, following the live audio clock.
+    // With the preview playing, the halo geometry stays static and the beat
+    // pulse is carried in the shader via the per-point BPM rate.
     m.previewTrackPath = "a.mp3";
     m.previewPlaying = true;
     cv.previewClock = () => 0;
     const onBeat = cv.collectFocusedGlowPoints(m.tracks)[0];
-    cv.previewClock = () => 0.25; // 120 BPM = 0.5 s per beat
-    const offBeat = cv.collectFocusedGlowPoints(m.tracks)[0];
-    expect(onBeat.radius).toBeGreaterThan(offBeat.radius);
-    expect(onBeat.alpha).toBeGreaterThan(offBeat.alpha);
+    cv.previewClock = () => 0.25;
+    const same = cv.collectFocusedGlowPoints(m.tracks)[0];
+    expect(same.radius).toBe(onBeat.radius);
+    expect(same.alpha).toBe(onBeat.alpha);
+    expect(onBeat.pulse?.rate).toBeCloseTo((Math.PI * 2 * 120) / 60);
+    expect(onBeat.pulse?.radius).toBeGreaterThan(0);
+    expect(onBeat.pulse?.alpha).toBeGreaterThan(0);
   });
 
-  it("keeps the focused track's BPM pulse animating while its preview runs", () => {
+  it("keeps the focused track's BPM pulse animating via a glow-only loop", () => {
+    const raf: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      raf.push(cb);
+      return raf.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3", bpm: 120 })]);
     m.lensId = "combined";
     m.embeddingPositions = new Map([["a.mp3", { x: 0.3, y: 0.4 }]]);
     const cv = new CanvasView(m);
+    const advance = vi.fn();
+    (cv as unknown as { glow: unknown }).glow = {
+      supported: true,
+      setAudioTime: vi.fn(),
+      render: vi.fn(),
+      advanceTime: advance,
+      canvas: { style: { visibility: "" } },
+    };
     m.selected.add("a.mp3");
     cv.focusedPath = "a.mp3";
     m.previewTrackPath = "a.mp3";
     m.previewPlaying = true;
+    cv.previewClock = () => 0.25;
     const schedule = vi.spyOn(cv, "scheduleDraw").mockImplementation(() => {});
     cv.draw();
-    expect(schedule).toHaveBeenCalled();
+    // Draw itself does not re-arm a full scene redraw; it starts a glow-only rAF.
+    expect(schedule).not.toHaveBeenCalled();
+    expect(raf).toHaveLength(1);
+    raf[0](0);
+    expect(advance).toHaveBeenCalledWith(0.25);
   });
 
   it("matches hover highlight for hovered dots and category targets", () => {
@@ -3453,5 +3473,90 @@ describe("tabAt", () => {
     const tabs = [{ id: "x", x0: 10, y0: 10, x1: 20, y1: 20 }];
     expect(tabAt(tabs, 15, 15)).toBe("x");
     expect(tabAt(tabs, 25, 15)).toBeNull();
+  });
+});
+
+describe("CanvasView glow-only hover redraw", () => {
+  let origGetContext: typeof HTMLCanvasElement.prototype.getContext;
+  beforeEach(() => {
+    vi.stubGlobal("devicePixelRatio", 1);
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div>';
+    const ctx = new Proxy(
+      { measureText: () => ({ width: 10 }) },
+      {
+        get(t, prop: string) {
+          return prop in t ? (t as Record<string, unknown>)[prop] : () => undefined;
+        },
+        set(t, prop: string, value) {
+          (t as Record<string, unknown>)[prop] = value;
+          return true;
+        },
+      },
+    );
+    origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = origGetContext;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("redraws only the glow layer for category hover when crisp dots are unchanged", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+    ]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.3, y: 0.4 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
+    ]);
+    m.clusterAssignments = new Map([
+      ["a.mp3", 1],
+      ["b.mp3", 2],
+    ]);
+    const cv = new CanvasView(m);
+    const glow = {
+      supported: true,
+      render: vi.fn(),
+      setAudioTime: vi.fn(),
+      canvas: { style: { visibility: "" } },
+    };
+    (cv as unknown as { glow: typeof glow }).glow = glow;
+    const points = { supported: true as const, render: vi.fn(), canvas: {} };
+    (cv as unknown as { points: typeof points }).points = points;
+    const draw = vi.spyOn(cv, "draw").mockImplementation(() => {
+      (
+        cv as unknown as { _drawnCrispKey: string }
+      )._drawnCrispKey = "";
+    });
+    // Mark the static scene as already drawn for category hover.
+    (cv as unknown as { _drawnCrispKey: string })._drawnCrispKey = (
+      cv as unknown as { _hoverCrispKey(): string }
+    )._hoverCrispKey();
+    cv.hoverTarget = { kind: "cluster", id: 1 };
+    const callbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      callbacks.push(cb);
+      return callbacks.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    cv.scheduleGlowDraw();
+    expect(draw).not.toHaveBeenCalled();
+    expect(callbacks).toHaveLength(1);
+    callbacks[0](0);
+    expect(glow.render).toHaveBeenCalled();
+    expect(draw).not.toHaveBeenCalled();
+
+    // A hover change that affects crisp dots still needs a full draw.
+    cv.hoveredIdx = 0;
+    cv.scheduleGlowDraw();
+    expect(callbacks).toHaveLength(2);
+    callbacks[1](0);
+    expect(draw).toHaveBeenCalled();
   });
 });

@@ -483,8 +483,14 @@ export class CanvasView {
    * keeps its stronger halo and accent ring apart from the rest of the selection.
    */
   focusedPath: string | null = null;
-  /** True while the focused track's BPM pulse is animating (drives the rAF loop). */
+  /** True while the focused track's BPM pulse is animating (drives the glow-only loop). */
   private _focusedPulsing = false;
+  /** rAF id of the glow-only pulse animation, separate from full scene redraws. */
+  private _pulseRafId = 0;
+  /** rAF id for glow-only hover redraws. */
+  private _glowRafId = 0;
+  /** Crisp-dot hover signature baked into the last full scene draw. */
+  private _drawnCrispKey = "";
   /**
    * Live playback position in seconds, wired by Controller to the shared audio
    * context. The pulse is evaluated against the music's clock, not wall time.
@@ -526,13 +532,19 @@ export class CanvasView {
   private _bloomClustersRef: Map<string, number> | null = null;
   /** Focused track's projected halo position captured during the scatter pass. */
   private _frameFocusGlow: { x: number; y: number; fade: number } | null = null;
-  /** Cached membership set for a cluster hover target during a draw frame. */
+  /** Cached membership set for the hover target (reused across draw/row sync). */
   private _frameHoverPaths: Set<string> | null = null;
   private _hoverPathsCache: Set<string> | null = null;
   private _hoverPathsRef: Map<string, number> | null = null;
+  private _hoverPathsTracksRef: Track[] | null = null;
+  private _hoverPathsListRef: string[] | null = null;
   private _hoverPathsKey = "";
-  /** Frame-constant halo colour for targets that do not vary by member. */
+  /** Frame-constant halo colour / parsed RGB for uniform-colour targets. */
   private _frameHoverColor: string | null = null;
+  private _frameHoverRGB: [number, number, number] | null = null;
+  /** Reused GlowPoint objects for glow passes (hover/selection halos). */
+  private _hoverGlowPool: GlowPoint[] = [];
+  private _selectionGlowPool: GlowPoint[] = [];
   /** Whether the previous motion update had no active sweeps. */
   private _motionSettled = true;
   private _inDrawFrame = false;
@@ -984,6 +996,46 @@ export class CanvasView {
     });
   }
 
+  /**
+   * Request a redraw after a category-hover change that only affects the glow
+   * layer (cluster/folder/key/BPM/paths). Falls back to a full draw when the
+   * crisp hover dots changed or WebGL points are unavailable.
+   */
+  scheduleGlowDraw(): void {
+    if (!this.points.supported || this._rafId) return;
+    if (this._hoverCrispKey() !== this._drawnCrispKey) {
+      this.scheduleDraw();
+      return;
+    }
+    if (this._glowRafId) return;
+    this._glowRafId = requestAnimationFrame(() => {
+      this._glowRafId = 0;
+      this._redrawGlowFrame();
+    });
+  }
+
+  /** Hover state that changes the scatter canvas itself (crisp dot/rings). */
+  private _hoverCrispKey(): string {
+    return [
+      this.hoveredIdx,
+      this.hoveredPath ?? "",
+      this.hoverTarget?.kind === "track" ? this.hoverTarget.path : "",
+    ].join("\u0000");
+  }
+
+  /** Glow-only frame: reuse the baked scatter, re-render just the glow canvas. */
+  private _redrawGlowFrame(): void {
+    if (this._hoverCrispKey() !== this._drawnCrispKey) {
+      this.scheduleDraw();
+      return;
+    }
+    this._prepareHoverTarget();
+    this._prepareHoverBloom();
+    this._renderGlow(this.model.tracks);
+    this._syncHoverHighlight();
+    this._syncPulseLoop();
+  }
+
   /* ── Viewport pan clamping ──────────────────────────────── */
 
   private _clampVP(): void {
@@ -1112,6 +1164,10 @@ export class CanvasView {
   }
 
   draw(): void {
+    if (this._glowRafId) {
+      cancelAnimationFrame(this._glowRafId);
+      this._glowRafId = 0;
+    }
     this._beginDrawFrame();
     try {
     this._clampVP();
@@ -1155,9 +1211,9 @@ export class CanvasView {
     this._drawLensGuide();
     this._drawDragGhosts();
     this._drawScatter(tracks);
-    // Glow is light behind the dots: blit it into the scatter canvas before any
-    // dot is drawn, so dots (crisp and background) always stay on top.
-    if (this._renderGlow(tracks)) this._blitGlow();
+    // Glow lives on its own WebGL canvas stacked beneath the transparent scatter
+    // canvas, so it reads as light behind the dots without a per-frame blit.
+    this._renderGlow(tracks);
     if (this.model.shows3d) {
       this._renderDiscs(true);
       this._drawCrispDots(tracks);
@@ -1174,9 +1230,10 @@ export class CanvasView {
     this._drawModeBadge(w, h, this._topTabsBottom + 8);
     this._updateTooltip(tracks);
     this._syncHoverHighlight();
-    if (this._focusedPulsing) this.scheduleDraw();
     } finally {
+      this._drawnCrispKey = this._hoverCrispKey();
       this._endDrawFrame();
+      this._syncPulseLoop();
     }
   }
 
@@ -1379,7 +1436,7 @@ export class CanvasView {
     const selected = this.model.selected;
     if (!selected.size) return [];
     const rgb = parseColor(SELECTED_COLOR);
-    const points: GlowPoint[] = [];
+    let n = 0;
     const halo = (
       pos: { idx: number; sx: number; sy: number; depth: number },
       fade: number,
@@ -1392,19 +1449,31 @@ export class CanvasView {
       ) {
         return;
       }
-      points.push({
-        x: pos.sx,
-        y: pos.sy,
-        radius: SELECTION_GLOW_R,
-        core: SELECTION_GLOW_CORE,
-        color: rgb,
-        alpha: SELECTION_GLOW_ALPHA * fade,
-      });
+      let point = this._selectionGlowPool[n];
+      if (!point) {
+        point = {
+          x: 0,
+          y: 0,
+          radius: 0,
+          core: 0,
+          color: rgb,
+          alpha: 0,
+        };
+        this._selectionGlowPool[n] = point;
+      }
+      point.x = pos.sx;
+      point.y = pos.sy;
+      point.radius = SELECTION_GLOW_R;
+      point.core = SELECTION_GLOW_CORE;
+      point.color = rgb;
+      point.alpha = SELECTION_GLOW_ALPHA * fade;
+      point.pulse = undefined;
+      n++;
     };
     for (const pos of this.positions) halo(pos, 1);
     for (const pos of this._backgroundDots)
       halo(pos, 1 - FOG_FADE * pos.fog);
-    return points;
+    return this._selectionGlowPool.slice(0, n);
   }
 
   /** BPM from the track's raw chip, falling back to its cached tempo feature. */
@@ -1420,8 +1489,10 @@ export class CanvasView {
   }
 
   /**
-   * The focused track's stronger halo, pulsing at its BPM while its audio
-   * preview is playing. Reduced motion keeps a brighter static halo instead.
+   * The focused track's stronger halo. While its preview plays, the beat pulse
+   * is carried by the glow shader (static geometry + audio-time uniform) and a
+   * lightweight glow-only rAF loop, not a full-scene redraw. Reduced motion
+   * keeps a brighter static halo instead.
    */
   collectFocusedGlowPoints(tracks: Track[]): GlowPoint[] {
     this._focusedPulsing = false;
@@ -1434,6 +1505,7 @@ export class CanvasView {
     const rgb = parseColor(SELECTED_COLOR);
     let radius = FOCUSED_GLOW_R;
     let alpha = FOCUSED_GLOW_ALPHA;
+    let pulse: { radius: number; alpha: number; rate: number } | null = null;
     if (m.previewTrackPath === path && m.previewPlaying) {
       const bpm = this._trackBpm(track);
       if (bpm != null) {
@@ -1441,29 +1513,40 @@ export class CanvasView {
           radius += FOCUSED_PULSE_R * 0.5;
           alpha += FOCUSED_PULSE_ALPHA * 0.5;
         } else {
-          const seconds = this.previewClock?.() ?? m.previewTime;
-          const beat = bpmPulse(seconds * 1000, bpm);
-          radius += FOCUSED_PULSE_R * beat;
-          alpha += FOCUSED_PULSE_ALPHA * beat;
+          pulse = {
+            radius: FOCUSED_PULSE_R,
+            alpha: FOCUSED_PULSE_ALPHA,
+            rate: (Math.PI * 2 * bpm) / 60,
+          };
           this._focusedPulsing = true;
         }
       }
     }
     const points: GlowPoint[] = [];
+    const pointAt = (x: number, y: number, fade: number): GlowPoint => ({
+      x,
+      y,
+      radius,
+      core: FOCUSED_GLOW_CORE,
+      color: rgb,
+      alpha: Math.min(1, alpha * fade),
+      ...(pulse
+        ? {
+            pulse: {
+              radius: pulse.radius,
+              alpha: pulse.alpha * fade,
+              rate: pulse.rate,
+            },
+          }
+        : {}),
+    });
     const capture = this._inDrawFrame ? this._frameFocusGlow : undefined;
     if (capture !== undefined) {
       if (!capture) {
         this._focusedPulsing = false;
         return points;
       }
-      points.push({
-        x: capture.x,
-        y: capture.y,
-        radius,
-        core: FOCUSED_GLOW_CORE,
-        color: rgb,
-        alpha: Math.min(1, alpha * capture.fade),
-      });
+      points.push(pointAt(capture.x, capture.y, capture.fade));
       return points;
     }
     const halo = (
@@ -1472,14 +1555,7 @@ export class CanvasView {
     ): void => {
       const candidate = tracks[pos.idx];
       if (!candidate || candidate.path !== path) return;
-      points.push({
-        x: pos.sx,
-        y: pos.sy,
-        radius,
-        core: FOCUSED_GLOW_CORE,
-        color: rgb,
-        alpha: Math.min(1, alpha * fade),
-      });
+      points.push(pointAt(pos.sx, pos.sy, fade));
     };
     for (const pos of this.positions) halo(pos, 1);
     for (const pos of this._backgroundDots)
@@ -1497,41 +1573,80 @@ export class CanvasView {
     if (this.hoverTarget === null && this.hoveredBloomTrack === null) {
       return [];
     }
-    const points: GlowPoint[] = [];
+    const fixedRGB = this._frameHoverRGB;
+    let n = 0;
     const halo = (
       pos: { idx: number; sx: number; sy: number; depth: number },
       fade: number,
     ): void => {
       const track = tracks[pos.idx];
       if (!track || !this._inHoverGlow(track)) return;
-      points.push({
-        x: pos.sx,
-        y: pos.sy,
-        radius: HOVER_GLOW_R,
-        core: HOVER_GLOW_CORE,
-        color: parseColor(this._hoverGlowColor(track)),
-        alpha: HOVER_GLOW_ALPHA * fade,
-      });
+      let point = this._hoverGlowPool[n];
+      if (!point) {
+        point = {
+          x: 0,
+          y: 0,
+          radius: 0,
+          core: 0,
+          color: [0, 0, 0],
+          alpha: 0,
+        };
+        this._hoverGlowPool[n] = point;
+      }
+      point.x = pos.sx;
+      point.y = pos.sy;
+      point.radius = HOVER_GLOW_R;
+      point.core = HOVER_GLOW_CORE;
+      point.color = fixedRGB ?? parseColor(this._hoverGlowColor(track));
+      point.alpha = HOVER_GLOW_ALPHA * fade;
+      point.pulse = undefined;
+      n++;
     };
     for (const pos of this.positions) halo(pos, 1);
     for (const pos of this._backgroundDots)
       halo(pos, 1 - FOG_FADE * pos.fog);
-    return points;
+    return this._hoverGlowPool.slice(0, n);
   }
 
-  /** Splat every glow for this frame in one pass. Returns whether the glow
-   * layer has anything to blit into the scatter canvas. */
-  private _renderGlow(tracks: Track[]): boolean {
+  /** Splat every glow for this frame in one pass on the under-canvas layer. */
+  private _renderGlow(tracks: Track[]): void {
     const points = [
       ...this.collectSelectionGlowPoints(tracks),
       ...this.collectFocusedGlowPoints(tracks),
       ...this.collectSearchGlowPoints(),
       ...this.collectHoverGlowPoints(tracks),
     ];
-    if (!points.length) return false;
+    this.glow.setAudioTime?.(this.previewClock?.() ?? this.model.previewTime);
     this.glow.render(points);
-    return true;
   }
+
+  /** Run a glow-only animation frame while the focused halo is beat-pulsing. */
+  private _syncPulseLoop(): void {
+    const active = this._focusedPulsing && this.glow.supported;
+    if (!active) {
+      if (this._pulseRafId) {
+        cancelAnimationFrame(this._pulseRafId);
+        this._pulseRafId = 0;
+      }
+      return;
+    }
+    if (!this._pulseRafId) {
+      this._pulseRafId = requestAnimationFrame(this._pulseFrame);
+    }
+  }
+
+  private _pulseFrame = (): void => {
+    this._pulseRafId = 0;
+    if (!this._focusedPulsing) return;
+    const m = this.model;
+    if (!m.previewPlaying) {
+      this._focusedPulsing = false;
+      return;
+    }
+    const seconds = this.previewClock?.() ?? m.previewTime;
+    this.glow.advanceTime(seconds);
+    this._pulseRafId = requestAnimationFrame(this._pulseFrame);
+  };
 
   /* ── Scatter plot (filter-aware) ────────────────────────── */
 
@@ -2156,13 +2271,6 @@ export class CanvasView {
     this._drawCrispDots(tracks);
   }
 
-  /** Blit the glow canvas into the scatter canvas (before the dots). */
-  private _blitGlow(): void {
-    const w = this._frameW || this.$canvas.clientWidth;
-    const h = this._frameH || this.$canvas.clientHeight;
-    this.ctx.drawImage(this.glow.canvas, 0, 0, w, h);
-  }
-
   /** The crisp hover/selected dots on top of the point layer. */
   private _drawCrispDots(tracks: Track[]): void {
     if (!this.points.supported) return;
@@ -2269,6 +2377,37 @@ export class CanvasView {
     return this.hoverHighlightLevel(track) !== null;
   }
 
+  /**
+   * Bulk highlight sets for row lists: the single full-strength hovered path and
+   * the weak category/bloom member paths. Lets a large list update only the rows
+   * whose membership changed instead of calling `hoverHighlightLevel` per row.
+   */
+  hoverHighlightSets(): { fullPath: string | null; weakPaths: Set<string> | null } {
+    const m = this.model;
+    let fullPath: string | null = null;
+    if (this.hoveredIdx >= 0) {
+      fullPath = m.tracks[this.hoveredIdx]?.path ?? null;
+    }
+    if (!fullPath && this.hoveredPath) fullPath = this.hoveredPath;
+    if (!fullPath && this.hoverTarget?.kind === "track") {
+      fullPath = this.hoverTarget.path;
+    }
+    let weakPaths: Set<string> | null = null;
+    if (this.hoverTarget !== null) {
+      if (this.hoverTarget.kind !== "track") {
+        weakPaths = this._hoverPathsForTarget(this.hoverTarget);
+      }
+    } else if (this.hoveredBloomTrack !== null) {
+      if (this._inDrawFrame && this._frameBloomPaths !== null) {
+        weakPaths = this._frameBloomPaths;
+      } else {
+        this._prepareHoverBloom();
+        weakPaths = this._frameBloomPaths;
+      }
+    }
+    return { fullPath, weakPaths };
+  }
+
   /** Broadcast hover-highlight changes once per frame when the state actually changed. */
   private _syncHoverHighlight(): void {
     const target = this.hoverTarget;
@@ -2298,14 +2437,10 @@ export class CanvasView {
   /** Tracks that get the halo: sidebar/card hover, or the hovered dot's bloom family. */
   private _inHoverGlow(track: Track): boolean {
     if (this.hoverTarget !== null) {
-      if (
-        this._inDrawFrame &&
-        this.hoverTarget.kind === "cluster" &&
-        this._frameHoverPaths !== null
-      ) {
+      if (this._inDrawFrame && this._frameHoverPaths !== null) {
         return this._frameHoverPaths.has(track.path);
       }
-      return this.model.trackMatchesHoverTarget(track, this.hoverTarget);
+      return this._hoverPathsForTarget(this.hoverTarget).has(track.path);
     }
     const hovered = this.hoveredBloomTrack;
     if (hovered === null) return false;
@@ -2315,46 +2450,99 @@ export class CanvasView {
     return this.model.trackBloomsWith(track, hovered);
   }
 
-  /** Cache the hovered cluster's membership set once per level map/target. */
+  /** Cached target membership set, reused across frames and row-list syncing. */
+  private _hoverPathsForTarget(t: HoverTarget): Set<string> {
+    const m = this.model;
+    let key: string;
+    let mapRef: Map<string, number> | null = null;
+    let tracksRef: Track[] | null = null;
+    let listRef: string[] | null = null;
+    if (t.kind === "cluster") {
+      const res = t.resolution ?? m.clusterResolution;
+      mapRef = m.clusterAssignmentsAt(res);
+      key = `cluster|${res}|${t.id}`;
+      if (
+        this._hoverPathsRef === mapRef &&
+        this._hoverPathsKey === key &&
+        this._hoverPathsCache !== null
+      ) {
+        return this._hoverPathsCache;
+      }
+      const set = new Set<string>();
+      for (const [path, cid] of mapRef) if (cid === t.id) set.add(path);
+      this._hoverPathsRef = mapRef;
+      this._hoverPathsTracksRef = null;
+      this._hoverPathsListRef = null;
+      this._hoverPathsKey = key;
+      this._hoverPathsCache = set;
+      return set;
+    }
+    if (t.kind === "paths") {
+      listRef = t.paths;
+      key = "paths";
+      if (
+        this._hoverPathsListRef === listRef &&
+        this._hoverPathsKey === key &&
+        this._hoverPathsCache !== null
+      ) {
+        return this._hoverPathsCache;
+      }
+      const set = new Set(listRef);
+      this._hoverPathsRef = null;
+      this._hoverPathsTracksRef = null;
+      this._hoverPathsListRef = listRef;
+      this._hoverPathsKey = key;
+      this._hoverPathsCache = set;
+      return set;
+    }
+    tracksRef = m.allTracks;
+    key = `${t.kind}|${t.kind === "folder" ? t.prefix : t.kind === "track" ? t.path : t.value}`;
+    if (
+      this._hoverPathsTracksRef === tracksRef &&
+      this._hoverPathsKey === key &&
+      this._hoverPathsCache !== null
+    ) {
+      return this._hoverPathsCache;
+    }
+    const set = new Set<string>();
+    for (const track of tracksRef) {
+      if (m.trackMatchesHoverTarget(track, t)) set.add(track.path);
+    }
+    this._hoverPathsRef = null;
+    this._hoverPathsTracksRef = tracksRef;
+    this._hoverPathsListRef = null;
+    this._hoverPathsKey = key;
+    this._hoverPathsCache = set;
+    return set;
+  }
+
+  /** Prepare frame-constant hover membership/colour once per draw. */
   private _prepareHoverTarget(): void {
     const t = this.hoverTarget;
     this._frameHoverPaths = null;
     this._frameHoverColor = null;
+    this._frameHoverRGB = null;
     if (!t) {
       this._hoverPathsRef = null;
+      this._hoverPathsTracksRef = null;
+      this._hoverPathsListRef = null;
       this._hoverPathsKey = "";
+      this._hoverPathsCache = null;
       return;
     }
+    this._frameHoverPaths = this._hoverPathsForTarget(t);
     if (t.kind === "cluster") {
-      const res = t.resolution ?? this.model.clusterResolution;
-      const assignments = this.model.clusterAssignmentsAt(res);
-      const key = `${res}:${t.id}`;
-      if (
-        this._hoverPathsRef === assignments &&
-        this._hoverPathsKey === key &&
-        this._hoverPathsCache !== null
-      ) {
-        this._frameHoverPaths = this._hoverPathsCache;
-      } else {
-        const set = new Set<string>();
-        for (const [path, cid] of assignments) {
-          if (cid === t.id) set.add(path);
-        }
-        this._hoverPathsCache = set;
-        this._hoverPathsRef = assignments;
-        this._hoverPathsKey = key;
-        this._frameHoverPaths = set;
-      }
-      this._frameHoverColor = clusterColor(t.id, res);
-      return;
-    }
-    this._hoverPathsRef = null;
-    this._hoverPathsKey = "";
-    this._hoverPathsCache = null;
-    if (t.kind === "paths") {
+      this._frameHoverColor = clusterColor(
+        t.id,
+        t.resolution ?? this.model.clusterResolution,
+      );
+    } else if (t.kind === "paths") {
       this._frameHoverColor = t.color ?? TARGET_GLOW_COLOR;
     } else if (t.kind === "key" || t.kind === "bpm" || t.kind === "track") {
       this._frameHoverColor = TARGET_GLOW_COLOR;
+    }
+    if (this._frameHoverColor !== null) {
+      this._frameHoverRGB = parseColor(this._frameHoverColor);
     }
   }
 
@@ -3601,7 +3789,10 @@ export class CanvasView {
       // any pending hide from the previous track before returning early.
       if (track) this._cancelTooltipHide();
       if (!this._inDrawFrame) {
-        this.scheduleDraw();
+        // Refresh from playback state must not repaint the whole map just to
+        // hide an already-absent tooltip; only a pending anchor needs a frame.
+        if (track) this.scheduleDraw();
+        else this._hideTooltipElements();
         return;
       }
       // Crossing the gap between two dots should not tear the hover card out of

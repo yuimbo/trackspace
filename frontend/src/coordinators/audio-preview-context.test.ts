@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TrackStructure } from "../model";
 import {
   AudioPreviewContext,
+  HOVER_PREVIEW_DEBOUNCE_MS,
   type AudioElementLike,
+  type AudioPreloadElement,
   type AudioPreviewState,
 } from "./audio-preview-context";
 
@@ -38,6 +40,16 @@ class FakeAudio implements AudioElementLike {
   }
 }
 
+class FakePreload implements AudioPreloadElement {
+  preload = "";
+  src = "";
+  load = vi.fn(() => {});
+  pause = vi.fn(() => {});
+  removeAttribute = vi.fn((name: string) => {
+    if (name === "src") this.src = "";
+  });
+}
+
 function makeContext(opts: {
   structures?: Map<string, TrackStructure>;
   searchSections?: Map<string, number>;
@@ -45,17 +57,33 @@ function makeContext(opts: {
   const audio = new FakeAudio();
   const states: AudioPreviewState[] = [];
   const ended: AudioPreviewState[] = [];
+  const preloads: FakePreload[] = [];
   const structures = opts.structures ?? new Map<string, TrackStructure>();
   const searchSections = opts.searchSections ?? new Map<string, number>();
   const ctx = new AudioPreviewContext({
     audio,
     getStructure: (path) => structures.get(path),
     getSearchSection: (path) => searchSections.get(path),
+    createPreload: () => {
+      const p = new FakePreload();
+      preloads.push(p);
+      return p;
+    },
   });
   ctx.subscribe((s) => states.push(s));
   ctx.onEnded((s) => ended.push(s));
-  return { audio, ctx, states, ended, structures, searchSections };
+  return { audio, ctx, states, ended, structures, searchSections, preloads };
 }
+
+/** Hover *path* and let the dwell debounce elapse. */
+function hover(ctx: AudioPreviewContext, path: string): void {
+  ctx.preview(path);
+  vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 describe("AudioPreviewContext", () => {
   it("uses one audio element, suspends playlist playback for a hover and restores it", () => {
@@ -71,7 +99,7 @@ describe("AudioPreviewContext", () => {
       time: 30,
     });
 
-    ctx.preview("b.mp3");
+    hover(ctx, "b.mp3");
     expect(ctx.state).toMatchObject({
       path: "b.mp3",
       owner: "hover",
@@ -94,7 +122,7 @@ describe("AudioPreviewContext", () => {
 
   it("promotes a hovered playlist row to playlist playback without restarting", () => {
     const { audio, ctx } = makeContext();
-    ctx.preview("b.mp3");
+    hover(ctx, "b.mp3");
     audio.loadMetadata(120);
     audio.currentTime = 42;
     audio.emit("timeupdate");
@@ -122,8 +150,8 @@ describe("AudioPreviewContext", () => {
     audio.loadMetadata(100);
     audio.currentTime = 15;
     audio.emit("timeupdate");
-    ctx.preview("b.mp3");
-    ctx.preview("a.mp3");
+    hover(ctx, "b.mp3");
+    hover(ctx, "a.mp3");
     expect(ctx.state).toMatchObject({
       path: "a.mp3",
       owner: "playlist",
@@ -136,7 +164,7 @@ describe("AudioPreviewContext", () => {
   it("promotes a hovered dot to selection playback without restarting when focused", () => {
     const { audio, ctx } = makeContext();
     ctx.playSelection("a.mp3");
-    ctx.preview("b.mp3");
+    hover(ctx, "b.mp3");
     audio.loadMetadata(120);
     audio.currentTime = 37;
     audio.emit("timeupdate");
@@ -169,7 +197,7 @@ describe("AudioPreviewContext", () => {
     audio.loadMetadata(100);
     audio.currentTime = 64;
     ctx.seekToSection("drop", 64);
-    ctx.preview("b.mp3");
+    hover(ctx, "b.mp3");
     expect(ctx.state.path).toBe("b.mp3");
     expect(ctx.state.owner).toBe("hover");
 
@@ -207,7 +235,7 @@ describe("AudioPreviewContext", () => {
   it("starts previews at the detected drop and applies structure that arrives later", () => {
     const structures = new Map<string, TrackStructure>();
     const { audio, ctx } = makeContext({ structures });
-    ctx.preview("a.mp3");
+    hover(ctx, "a.mp3");
     audio.loadMetadata(100);
     expect(ctx.state.section).toBeNull();
     expect(audio.currentTime).toBe(0);
@@ -245,5 +273,96 @@ describe("AudioPreviewContext", () => {
     audio.emit("ended");
     expect(ctx.state.playing).toBe(false);
     expect(ended.at(-1)).toMatchObject({ path: "a.mp3", owner: "selection" });
+  });
+
+  it("preloads a grazed track immediately but waits to interrupt playback", () => {
+    const { audio, ctx, preloads } = makeContext();
+    ctx.playPlaylist("a.mp3");
+    audio.loadMetadata(120);
+    audio.currentTime = 30;
+    audio.emit("timeupdate");
+    const playsBefore = audio.play.mock.calls.length;
+
+    ctx.preview("b.mp3");
+    expect(preloads).toHaveLength(1);
+    expect(preloads[0].preload).toBe("auto");
+    expect(preloads[0].src).toBe("/api/audio/b.mp3");
+    expect(preloads[0].load).toHaveBeenCalled();
+    // Playback is still the playlist track: the graze did not interrupt it.
+    expect(ctx.state).toMatchObject({
+      path: "a.mp3",
+      owner: "playlist",
+      playing: true,
+      time: 30,
+    });
+    expect(audio.play).toHaveBeenCalledTimes(playsBefore);
+
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS - 1);
+    expect(ctx.state.path).toBe("a.mp3");
+    vi.advanceTimersByTime(1);
+    expect(ctx.state).toMatchObject({
+      path: "b.mp3",
+      owner: "hover",
+      playing: true,
+    });
+  });
+
+  it("preloads every crossed track but only plays the one the cursor settles on", () => {
+    const { audio, ctx, preloads } = makeContext();
+    ctx.playPlaylist("a.mp3");
+    audio.loadMetadata(120);
+
+    ctx.preview("b.mp3");
+    vi.advanceTimersByTime(20);
+    ctx.preview("c.mp3");
+    vi.advanceTimersByTime(20);
+    ctx.preview("d.mp3");
+    expect(preloads).toHaveLength(1);
+    expect(preloads[0].src).toBe("/api/audio/d.mp3");
+    expect(preloads[0].load).toHaveBeenCalledTimes(3);
+    expect(ctx.state).toMatchObject({ path: "a.mp3", owner: "playlist" });
+
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
+    expect(ctx.state).toMatchObject({
+      path: "d.mp3",
+      owner: "hover",
+      playing: true,
+    });
+  });
+
+  it("cancels a pending hover preview when the pointer leaves or a click takes over", () => {
+    const { audio, ctx } = makeContext();
+    ctx.playPlaylist("a.mp3");
+    audio.loadMetadata(120);
+
+    ctx.preview("b.mp3");
+    ctx.endPreview();
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
+    expect(ctx.state).toMatchObject({ path: "a.mp3", owner: "playlist" });
+
+    ctx.preview("b.mp3");
+    ctx.playPlaylist("c.mp3");
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
+    expect(ctx.state).toMatchObject({
+      path: "c.mp3",
+      owner: "playlist",
+      playing: true,
+    });
+  });
+
+  it("reuses one preload element and retargets it when the hovered track changes", () => {
+    const { audio, ctx, preloads } = makeContext();
+    ctx.playPlaylist("a.mp3");
+    audio.loadMetadata(120);
+
+    ctx.preview("b.mp3");
+    ctx.preview("b.mp3");
+    expect(preloads).toHaveLength(1);
+    expect(preloads[0].src).toBe("/api/audio/b.mp3");
+
+    ctx.preview("c.mp3");
+    expect(preloads).toHaveLength(1);
+    expect(preloads[0].src).toBe("/api/audio/c.mp3");
+    expect(preloads[0].load).toHaveBeenCalledTimes(2);
   });
 });

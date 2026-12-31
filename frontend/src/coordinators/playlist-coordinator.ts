@@ -35,6 +35,11 @@ export interface PlaylistDeps {
   trackColor(track: Track): string;
   /** Full for the specifically hovered track, weak for a category/bloom match. */
   highlightLevel(track: Track): "full" | "weak" | null;
+  /** Bulk hover membership sets, so large lists patch only changed rows. */
+  hoverHighlightSets?(): {
+    fullPath: string | null;
+    weakPaths: Set<string> | null;
+  };
 }
 
 export class PlaylistCoordinator {
@@ -53,6 +58,11 @@ export class PlaylistCoordinator {
   private _rowByPath = new Map<string, { row: HTMLElement; track: Track }>();
   /** Active-path + playing signature; skips row sweeps on playback time ticks. */
   private _syncSig = "";
+  private _syncActivePath: string | null = null;
+  private _syncPlaying = false;
+  /** Rows currently carrying the two hover classes, for delta updates. */
+  private _hoverMatchedRows = new Set<HTMLElement>();
+  private _hoverTargetRow: HTMLElement | null = null;
   /** Generation for chunked large-list renders; stale frames bail out. */
   private _renderSeq = 0;
   private _renderRaf = 0;
@@ -143,6 +153,8 @@ export class PlaylistCoordinator {
     if (hidden) {
       this._clearHover();
       this._rowByPath.clear();
+      this._hoverMatchedRows.clear();
+      this._hoverTargetRow = null;
       this._syncSig = "";
       this.deps.list.innerHTML = "";
       this._sync();
@@ -152,7 +164,11 @@ export class PlaylistCoordinator {
     const scrollTop = this.deps.list.scrollTop;
     this._scrolledHoverPath = null;
     this._rowByPath.clear();
+    this._hoverMatchedRows.clear();
+    this._hoverTargetRow = null;
     this._syncSig = "";
+    this._syncActivePath = null;
+    this._syncPlaying = false;
     this.deps.list.replaceChildren();
     let rendered = Math.min(tracks.length, PlaylistCoordinator.SYNC_ROWS);
     this.deps.list.appendChild(this._buildRows(tracks, 0, rendered));
@@ -224,17 +240,52 @@ export class PlaylistCoordinator {
   /** Mirror the map's hover highlight onto the matching playlist rows. */
   syncHover(): void {
     let targetRow: HTMLElement | null = null;
-    for (const { row, track } of this._rowByPath.values()) {
-      const level = this.deps.highlightLevel(track);
-      const match = level !== null;
-      const target = level === "full";
-      if (row.classList.contains("hover-match") !== match) {
-        row.classList.toggle("hover-match", match);
+    if (this.deps.hoverHighlightSets) {
+      const { fullPath, weakPaths } = this.deps.hoverHighlightSets();
+      const next = new Set<HTMLElement>();
+      if (weakPaths) {
+        for (const path of weakPaths) {
+          const entry = this._rowByPath.get(path);
+          if (entry) next.add(entry.row);
+        }
       }
-      if (row.classList.contains("hover-target") !== target) {
-        row.classList.toggle("hover-target", target);
+      if (fullPath) {
+        const entry = this._rowByPath.get(fullPath);
+        if (entry) {
+          next.add(entry.row);
+          targetRow = entry.row;
+        }
       }
-      if (target) targetRow = row;
+      for (const row of this._hoverMatchedRows) {
+        if (!next.has(row)) row.classList.remove("hover-match");
+      }
+      for (const row of next) {
+        if (!this._hoverMatchedRows.has(row)) row.classList.add("hover-match");
+      }
+      this._hoverMatchedRows = next;
+      if (
+        this._hoverTargetRow &&
+        this._hoverTargetRow !== targetRow
+      ) {
+        this._hoverTargetRow.classList.remove("hover-target");
+      }
+      if (targetRow && this._hoverTargetRow !== targetRow) {
+        targetRow.classList.add("hover-target");
+      }
+      this._hoverTargetRow = targetRow;
+    } else {
+      for (const { row, track } of this._rowByPath.values()) {
+        const level = this.deps.highlightLevel(track);
+        const match = level !== null;
+        const target = level === "full";
+        if (row.classList.contains("hover-match") !== match) {
+          row.classList.toggle("hover-match", match);
+        }
+        if (row.classList.contains("hover-target") !== target) {
+          row.classList.toggle("hover-target", target);
+        }
+        if (target) targetRow = row;
+      }
     }
     // Scrolling the list under a hovering pointer retriggers row mouseenter
     // and causes hover feedback flicker; only follow map/sidebar hovers and
@@ -245,14 +296,14 @@ export class PlaylistCoordinator {
       this._scrolledHoverPath = null;
       return;
     }
-    const pointerInPanel =
-      this.deps.panel.matches(":hover") ||
-      (this.deps.card?.matches(":hover") ?? false);
-    if (pointerInPanel) {
-      this._scrolledHoverPath = null;
-      return;
-    }
     if (targetPath !== this._scrolledHoverPath) {
+      const pointerInPanel =
+        this.deps.panel.matches(":hover") ||
+        (this.deps.card?.matches(":hover") ?? false);
+      if (pointerInPanel) {
+        this._scrolledHoverPath = null;
+        return;
+      }
       if (this._scrollRowIntoView(targetRow)) {
         this._scrolledHoverPath = targetPath;
       }
@@ -350,9 +401,13 @@ export class PlaylistCoordinator {
     const playing = this._playing();
     const sig = `${this._activePath ?? ""}\u0000${playing ? 1 : 0}`;
     // Playback time ticks emit on every timeupdate; only the active track and
-    // playing state change the rows, so skip the full DOM sweep otherwise.
+    // playing state change the rows, so skip the sweep otherwise.
     if (sig === this._syncSig) return;
+    const prevActive = this._syncActivePath;
+    const prevPlaying = this._syncPlaying;
     this._syncSig = sig;
+    this._syncActivePath = this._activePath;
+    this._syncPlaying = playing;
     const label = playing
       ? "Pause playlist"
       : this._activePath
@@ -361,12 +416,23 @@ export class PlaylistCoordinator {
     this.deps.playBtn.textContent = playing ? "⏸" : "▶";
     this.deps.playBtn.setAttribute("aria-label", label);
 
-    for (const { row, track } of this._rowByPath.values()) {
-      const active = track.path === this._activePath;
-      row.classList.toggle("active", active);
-      row.classList.toggle("playing", active && playing);
-      if (active) row.setAttribute("aria-current", "true");
-      else row.removeAttribute("aria-current");
+    if (prevActive !== null && prevActive !== this._activePath) {
+      const prev = this._rowByPath.get(prevActive)?.row;
+      if (prev) {
+        prev.classList.remove("active", "playing");
+        prev.removeAttribute("aria-current");
+      }
+    }
+    if (this._activePath !== null) {
+      const row = this._rowByPath.get(this._activePath)?.row;
+      if (row) {
+        const active = true;
+        if (prevActive !== this._activePath || prevPlaying !== playing) {
+          row.classList.toggle("active", active);
+          row.classList.toggle("playing", active && playing);
+          if (active) row.setAttribute("aria-current", "true");
+        }
+      }
     }
   }
 }

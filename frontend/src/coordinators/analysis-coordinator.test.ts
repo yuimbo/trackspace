@@ -213,6 +213,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -921,6 +922,7 @@ describe("AnalysisCoordinator cluster fetch", () => {
   });
 
   it("glows a cluster's points on row hover and clears on leave", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { coord, canvas, scheduleDraw } = makeHarness((url) =>
       url.startsWith("/api/clusters")
         ? {
@@ -948,11 +950,15 @@ describe("AnalysisCoordinator cluster fetch", () => {
 
     scheduleDraw.mockClear();
     items[0].dispatchEvent(new Event("mouseleave"));
+    // The clear waits out a short grace so moving between rows stays seamless.
+    expect(canvas.hoverTarget).not.toBeNull();
+    vi.advanceTimersByTime(60);
     expect(canvas.hoverTarget).toBeNull();
     expect(scheduleDraw).toHaveBeenCalled();
   });
 
   it("auditions the centroid track on cluster row hover and ends it on leave", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const previewTrack = vi.fn();
     const endPreview = vi.fn();
     const model = new Model();
@@ -993,6 +999,7 @@ describe("AnalysisCoordinator cluster fetch", () => {
     items[0].dispatchEvent(new Event("mouseenter"));
     expect(previewTrack).toHaveBeenCalledWith("a.mp3");
     items[0].dispatchEvent(new Event("mouseleave"));
+    vi.advanceTimersByTime(60);
     expect(endPreview).toHaveBeenCalledTimes(1);
   });
 

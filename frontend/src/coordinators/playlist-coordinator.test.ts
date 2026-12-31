@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Model, type Track } from "../model";
 import {
   AudioPreviewContext,
+  HOVER_PREVIEW_DEBOUNCE_MS,
   type AudioElementLike,
 } from "./audio-preview-context";
 import { PlaylistCoordinator } from "./playlist-coordinator";
@@ -264,6 +265,7 @@ describe("PlaylistCoordinator", () => {
   });
 
   it("mirrors playlist playback state while a hover audition suspends another track", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { audio, list, playBtn, playback } = makeHarness(
       [
         makeTrack({ path: "a.mp3", title: "A" }),
@@ -281,6 +283,7 @@ describe("PlaylistCoordinator", () => {
     // Hovering another track suspends playlist playback; the row stays active
     // but loses its playing marker, and the shared context owns the hover track.
     playback.preview("a.mp3");
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
     expect(playback.state).toMatchObject({ path: "a.mp3", owner: "hover" });
     expect(rowB.classList.contains("active")).toBe(true);
     expect(rowB.classList.contains("playing")).toBe(false);
@@ -297,6 +300,7 @@ describe("PlaylistCoordinator", () => {
 
     // Hovering the active track itself does not double-play or pause it.
     playback.preview("b.mp3");
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
     expect(playback.state).toMatchObject({
       path: "b.mp3",
       owner: "playlist",

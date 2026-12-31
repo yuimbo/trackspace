@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model, type Track } from "./model";
 import { Controller, parseLibraryProgressEvent } from "./controller";
+import { HOVER_PREVIEW_DEBOUNCE_MS } from "./coordinators/audio-preview-context";
 import { setEvalReadOnly } from "./lib/eval-readonly";
 import type {
   CanvasView,
@@ -290,6 +291,7 @@ describe("Controller playlist hover", () => {
   });
 
   it("continues a hovered playlist track in the inspector after clicking it", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const h = makeHarness();
     vi.stubGlobal(
       "fetch",
@@ -326,6 +328,7 @@ describe("Controller playlist hover", () => {
       '#playlist-list [data-playlist-path="b.mp3"]',
     )!;
     rowB.dispatchEvent(new MouseEvent("mouseenter"));
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
     expect(internals.audio.state).toMatchObject({
       path: "b.mp3",
       owner: "hover",
@@ -452,6 +455,7 @@ describe("Controller selection inspector", () => {
   });
 
   it("continues a clicked hovered selected track after the pointer leaves its dot", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const h = makeHarness();
     vi.stubGlobal(
       "fetch",
@@ -492,6 +496,7 @@ describe("Controller selection inspector", () => {
     // Hover B's dot: B auditions while A's selected preview is suspended.
     h.canvas.hoveredIdx = 1;
     internals._handlePreview();
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
     expect(internals.audio.state).toMatchObject({
       path: "b.mp3",
       owner: "hover",

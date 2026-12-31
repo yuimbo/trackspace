@@ -117,6 +117,8 @@ export class Controller {
   private _lastPlaybackPath: string | null = null;
   /** Paths queued for one batched structure request across a hover burst. */
   private structureQueue = new Set<string>();
+  /** Tracks with no cached structure yet (skip refetch churn for a short while). */
+  private _structureMissing = new Map<string, number>();
   private structureFlushTimer: number | null = null;
   /** Slider drags apply at most once per 100 ms; persistence waits for quiet. */
   private _filterRangeApply = throttle(
@@ -245,6 +247,7 @@ export class Controller {
       status: statusView,
       canvas: canvasView,
       scheduleDraw: () => this.canvas.scheduleDraw(),
+      scheduleGlowDraw: () => this.canvas.scheduleGlowDraw(),
       // Deferred: `embedding` is constructed just below. View options folds and
       // panel visibility have one owner, the embedding coordinator.
       syncViewOptions: () => this.embedding.syncLensChrome(),
@@ -474,7 +477,7 @@ export class Controller {
     // sidebar row.
     inspectorView.onHoverTarget = (target) => {
       canvasView.hoverTarget = target;
-      canvasView.scheduleDraw();
+      canvasView.scheduleGlowDraw();
     };
     // A Describe-tab term is a semantic search: show the Search tab and run it.
     inspectorView.onSearchTerm = (term) => {
@@ -547,6 +550,11 @@ export class Controller {
       card: document.getElementById("tooltip") ?? undefined,
       trackColor: (track) => canvasView.trackColor(track, model.colorMode),
       highlightLevel: (track) => canvasView.hoverHighlightLevel(track),
+      hoverHighlightSets: () =>
+        canvasView.hoverHighlightSets?.() ?? {
+          fullPath: null,
+          weakPaths: null,
+        },
     });
     canvasView.onHoverHighlightChange = () => {
       // Hover never changes colours; only mirror the highlight state. Colours
@@ -614,10 +622,17 @@ export class Controller {
     // behaves like a canvas hover: glow the dot, show the info card, and audition
     // it. Playlist rows dock the card as a nested panel to the right.
     const setHoverTrack = (path: string, docked: boolean, audition: boolean) => {
-      this.canvas.hoveredPath = path;
-      this.canvas.hoveredPathDock = docked;
-      this.canvas.hoverTarget = { kind: "track", path };
-      this.canvas.scheduleDraw();
+      const same =
+        this.canvas.hoveredPath === path &&
+        this.canvas.hoveredPathDock === docked &&
+        this.canvas.hoverTarget?.kind === "track" &&
+        this.canvas.hoverTarget.path === path;
+      if (!same) {
+        this.canvas.hoveredPath = path;
+        this.canvas.hoveredPathDock = docked;
+        this.canvas.hoverTarget = { kind: "track", path };
+        this.canvas.scheduleDraw();
+      }
       if (!audition || !m.hoverPreview) return;
       const t = m.trackByPath(path);
       if (t) this._startPreview(t);
@@ -1145,6 +1160,8 @@ export class Controller {
     if (this.model.trackStructure.has(path) || this.structureQueue.has(path)) {
       return;
     }
+    const missedAt = this._structureMissing.get(path);
+    if (missedAt !== undefined && Date.now() - missedAt < 30_000) return;
     this.structureQueue.add(path);
     if (this.structureFlushTimer !== null) return;
     this.structureFlushTimer = setTimeout(() => {
@@ -1173,11 +1190,18 @@ export class Controller {
       const res = await api<{
         tracks?: (TrackStructure & { path: string })[];
       }>(`/api/tracks/structure?${query}`, undefined, true);
+      const returned = new Set<string>();
       for (const entry of res?.tracks ?? []) {
         const { path: entryPath, ...structure } = entry;
         this.model.trackStructure.set(entryPath, structure);
+        returned.add(entryPath);
+        this._structureMissing.delete(entryPath);
       }
-      for (const path of queued) this._applyStructureEffect(path);
+      const now = Date.now();
+      for (const path of queued) {
+        if (!returned.has(path)) this._structureMissing.set(path, now);
+        this._applyStructureEffect(path);
+      }
     } catch {
       /* A missing row is the normal "not analysed yet" case; keep the fallback. */
     }

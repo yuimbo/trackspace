@@ -1128,13 +1128,19 @@ export class CanvasInteractionController {
         ctrlKey: false,
         metaKey: false,
       } as MouseEvent);
+    const hadBox = cv.boxSel !== null || cv.intersectMode;
     cv.boxSel = null;
     cv.intersectMode = false;
     this._pointerOverCanvas = false;
     this._cancelHoverClear();
+    const hadHover =
+      cv.hoveredIdx >= 0 ||
+      cv.hoveredPath !== null ||
+      cv.hoveredBloomTrack !== null;
     cv.clearHover();
     this._setCursor("");
     this._setCanvasTitle("");
+    if (!hadHover && !hadBox) return;
     // The audition lasts while the pointer is over the track or its preview;
     // otherwise the selected track resumes as the default preview.
     const toTip = cv.$tip.contains((e?.relatedTarget as Node | null) ?? null);

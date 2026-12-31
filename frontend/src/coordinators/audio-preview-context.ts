@@ -52,11 +52,35 @@ export interface AudioElementLike {
   addEventListener(type: string, listener: () => void): void;
 }
 
+/** Detached element used only to pull a hovered track's bytes into cache. */
+export interface AudioPreloadElement {
+  preload: string;
+  src: string;
+  load(): void;
+  pause(): void;
+  removeAttribute(name: string): void;
+}
+
 export interface AudioPreviewDeps {
   audio: AudioElementLike;
   getStructure(path: string): TrackStructure | undefined;
   /** Best-matching search segment centre as a fraction of the duration. */
   getSearchSection(path: string): number | undefined;
+  /** Injectable preload element factory (unit tests stay audio-free). */
+  createPreload?: () => AudioPreloadElement;
+}
+
+/** Quiet time before a hovered track takes over playback. */
+export const HOVER_PREVIEW_DEBOUNCE_MS = 50;
+
+function audioSrc(path: string): string {
+  return `/api/audio/${encodeURIComponent(path)}`;
+}
+
+function createAudioPreload(): AudioPreloadElement {
+  const audio = new Audio();
+  audio.preload = "auto";
+  return audio;
 }
 
 interface StartOptions {
@@ -89,9 +113,15 @@ export class AudioPreviewContext {
   private _generation = 0;
   private _listeners = new Set<(state: AudioPreviewState) => void>();
   private _endedListeners = new Set<(state: AudioPreviewState) => void>();
+  private _createPreload: () => AudioPreloadElement;
+  /** One detached element warming the currently hovered track. */
+  private _preloadAudio: AudioPreloadElement | null = null;
+  private _preloadedPath: string | null = null;
+  private _hoverTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private deps: AudioPreviewDeps) {
     this._audio = deps.audio;
+    this._createPreload = deps.createPreload ?? createAudioPreload;
     this._audio.addEventListener("loadedmetadata", () => this._onLoadedMetadata());
     this._audio.addEventListener("timeupdate", () => this._onTimeUpdate());
     this._audio.addEventListener("ended", () => this._onEnded());
@@ -146,11 +176,23 @@ export class AudioPreviewContext {
   /* ── Transient hover audition ───────────────────────────── */
 
   /**
-   * Audition *path* while the pointer is over it. Starting a new hover while a
-   * primary plays suspends that primary first; hovering the suspended track
-   * itself restores it instead of starting a duplicate.
+   * Audition *path* while the pointer is over it. The audio bytes start
+   * preloading immediately so a graze is cheap and a settle is instant, while
+   * the actual playback switch waits out a short dwell so crossing tracks never
+   * interrupts what is already playing.
    */
   preview(path: string): void {
+    if (!path) return;
+    if (this._path === path && this._owner) return;
+    this._preload(path);
+    this._cancelHoverTimer();
+    this._hoverTimer = setTimeout(() => {
+      this._hoverTimer = null;
+      this._previewNow(path);
+    }, HOVER_PREVIEW_DEBOUNCE_MS);
+  }
+
+  private _previewNow(path: string): void {
     if (!path) return;
     if (this._path === path) return;
     if (this._suspended?.path === path) {
@@ -176,6 +218,8 @@ export class AudioPreviewContext {
 
   /** Pointer left the hovered track: restore the suspended primary, if any. */
   endPreview(): void {
+    this._cancelHoverTimer();
+    this._releasePreload();
     if (this._owner !== "hover") return;
     if (this._suspended) this._restoreSuspended();
     else this._stopCurrent();
@@ -187,6 +231,8 @@ export class AudioPreviewContext {
    * A hover that only suspended the playlist restores it.
    */
   stopPreview(): void {
+    this._cancelHoverTimer();
+    this._releasePreload();
     if (this._owner === "hover") {
       const base = this._suspended;
       this._suspended = null;
@@ -213,6 +259,7 @@ export class AudioPreviewContext {
 
   /** Default preview of the selected/primary track. */
   playSelection(path: string): void {
+    this._cancelHoverTimer();
     if (!path) return;
     if (this._path === path) {
       if (this._owner === "selection" || this._owner === "playlist") return;
@@ -245,6 +292,7 @@ export class AudioPreviewContext {
     path: string,
     opts: { resume?: { time: number; section: PreviewSection | null } } = {},
   ): void {
+    this._cancelHoverTimer();
     if (!path) return;
     if (this._path === path) {
       if (this._owner === "playlist") {
@@ -276,6 +324,7 @@ export class AudioPreviewContext {
 
   /** Pause the current playback, preserving its position and owner. */
   pause(): void {
+    this._cancelHoverTimer();
     if (!this._path || !this._playing) return;
     this._audio.pause();
     this._playing = false;
@@ -284,6 +333,7 @@ export class AudioPreviewContext {
 
   /** Resume the current (or suspended primary) playback from its position. */
   resume(): void {
+    this._cancelHoverTimer();
     if (this._suspended && (!this._path || this._owner === "hover")) {
       this._restoreSuspended({ playing: true });
       return;
@@ -309,6 +359,7 @@ export class AudioPreviewContext {
 
   /** Play/pause a specific track from the inspector's play button. */
   toggleTrack(path: string): void {
+    this._cancelHoverTimer();
     if (!path) return;
     if (this._path === path) {
       this.toggle();
@@ -323,6 +374,7 @@ export class AudioPreviewContext {
 
   /** Seek the inspector/hover timeline to *fraction* of *path* and play. */
   seek(path: string, fraction: number): void {
+    this._cancelHoverTimer();
     if (!path) return;
     const f = Math.max(0, Math.min(1, fraction));
     if (this._path === path) {
@@ -376,11 +428,60 @@ export class AudioPreviewContext {
 
   /* ── Internals ──────────────────────────────────────────── */
 
+  private _cancelHoverTimer(): void {
+    if (this._hoverTimer !== null) {
+      clearTimeout(this._hoverTimer);
+      this._hoverTimer = null;
+    }
+  }
+
+  /**
+   * Start fetching *path* in the single detached element; never touches
+   * playback. Retargeting aborts the previous fetch so grazing many dots never
+   * stacks concurrent audio connections against live playback.
+   */
+  private _preload(path: string): void {
+    if (this._path === path && this._owner) return;
+    if (this._preloadedPath === path) return;
+    try {
+      let el = this._preloadAudio;
+      if (!el) {
+        el = this._createPreload();
+        el.preload = "auto";
+        this._preloadAudio = el;
+      }
+      this._preloadedPath = path;
+      el.pause();
+      el.src = audioSrc(path);
+      el.load();
+    } catch {
+      this._preloadedPath = null;
+    }
+  }
+
+  /** Stop and clear the detached preload element, aborting any fetch. */
+  private _releasePreload(): void {
+    const el = this._preloadAudio;
+    if (this._preloadedPath === null) return;
+    this._preloadedPath = null;
+    if (!el) return;
+    try {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    } catch {
+      /* detached element already torn down */
+    }
+  }
+
   private _start(
     path: string,
     owner: PlaybackSource,
     opts: StartOptions,
   ): void {
+    // A different primary replaced whatever was warming; only keep the preload
+    // for the path we are about to load, then release it once metadata lands.
+    if (this._preloadedPath !== path) this._releasePreload();
     if (!opts.preserveSuspended) this._suspended = null;
     this._generation++;
     const gen = this._generation;
@@ -403,7 +504,7 @@ export class AudioPreviewContext {
       /* an unloaded element can throw on pause in some engines */
     }
     audio.removeAttribute("src");
-    audio.src = `/api/audio/${encodeURIComponent(path)}`;
+    audio.src = audioSrc(path);
     try {
       audio.currentTime = 0;
     } catch {
@@ -445,6 +546,8 @@ export class AudioPreviewContext {
   }
 
   private _stopCurrent(): void {
+    this._cancelHoverTimer();
+    this._releasePreload();
     this._generation++;
     this._pending = null;
     this._path = null;
@@ -505,6 +608,7 @@ export class AudioPreviewContext {
   private _onLoadedMetadata(): void {
     const pending = this._pending;
     if (!pending || !this._path) return;
+    if (this._preloadedPath === this._path) this._releasePreload();
     this._pending = null;
     const duration = Number.isFinite(this._audio.duration)
       ? this._audio.duration

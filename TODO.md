@@ -328,15 +328,9 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
 
 ### Interaction hot paths & pipeline throughput
 
-- [ ] **Hover audition still reloads audio on every row crossed.** With hover
-      preview on, each playlist/search/inspector row `mouseenter` calls
-      `AudioPreviewContext.preview`, resetting `audio.src` and issuing a fresh
-      `/api/audio` GET; add a short dwell debounce (~60–80 ms) before a hover
-      audition while keeping clicks immediate. Also consider whether the tooltip
-      `offsetWidth/offsetHeight` measurement in `canvas-view._updateTooltip` can be
-      avoided on docked card changes. Files:
-      `frontend/src/coordinators/audio-preview-context.ts`,
-      `frontend/src/controller.ts`, `frontend/src/components/canvas-view.ts`.
+- [ ] **Tooltip measurement in `canvas-view._updateTooltip`.** Consider whether
+      the `offsetWidth/offsetHeight` read can be avoided on docked card changes.
+      File: `frontend/src/components/canvas-view.ts`.
 - [ ] **Remaining rendering hot-path follow-ups (from the parallel audit).**
       (a) Server: raise idle worker sleep / pre-check before `BEGIN IMMEDIATE`
       (`idle_sleep 1.0`), run projection fits off the request thread (currently

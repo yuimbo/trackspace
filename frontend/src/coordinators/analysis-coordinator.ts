@@ -14,6 +14,7 @@ import {
   type Model,
   type QueueKindStatus,
   type QueueStatus,
+  type Track,
   DEFAULT_CLUSTER_WEIGHTS,
   CLUSTER_WEIGHT_LABELS,
   CLUSTER_WEIGHT_DESCRIPTIONS,
@@ -40,6 +41,8 @@ export interface AnalysisDeps {
   status: { update(m: Model): void };
   /** Repaint the canvas after cluster assignments change. */
   scheduleDraw(): void;
+  /** Request a glow-only hover redraw (falls back to a full draw when needed). */
+  scheduleGlowDraw?(): void;
   /** Canvas hover state — hovering a cluster row glows its member points. */
   canvas: {
     hoverTarget: HoverTarget | null;
@@ -167,6 +170,9 @@ interface CoverageRow {
  * children for the finer level to appear in the tree. Levels below this are
  * treated as barely distinguishing anything and skipped in the display.
  */
+/** Grace before clearing a cluster-row hover so moving between rows is seamless. */
+const CLUSTER_HOVER_LEAVE_GRACE_MS = 60;
+
 const CLUSTER_TREE_MIN_SPLIT_RATIO = 0.1;
 const CLUSTER_RES_EPS = 1e-6;
 
@@ -218,6 +224,8 @@ export class AnalysisCoordinator {
   private _fillingClusterLevels = false;
   /** Centroid track being auditioned by a hovered cluster row, if any. */
   private _clusterPreviewPath: string | null = null;
+  /** Pending delayed clear for the hovered cluster row (cancelled on next enter). */
+  private _clusterHoverLeaveTimer = 0;
   /** Cached rendered row handles keyed by `resolution:cluster`. */
   private _clusterRows = new Map<
     string,
@@ -241,8 +249,11 @@ export class AnalysisCoordinator {
     columnCount: number;
     counts: Map<string, number>;
   } | null = null;
-  /** Last state reflected on cluster rows; skips redundant highlight sweeps. */
+  /** Last selection/cluster state reflected on cluster rows. */
   private _highlightKey = "";
+  /** Last hovered-track state (for delta hover-row updates). */
+  private _highlightHoverKey = "";
+  private _hoveredClusterKeys = new Set<string>();
   /** True while the on-screen positions are an approximate genre-draft preview.
    *  Reset/applying restores the exact baseline, clearing it. Used to keep the
    *  draft note truthful: when a preview is already held, a later failed
@@ -2089,6 +2100,11 @@ export class AnalysisCoordinator {
     this._renderClusterPanel();
   }
 
+  /** Schedule a cluster hover redraw; glow-only when the view supports it. */
+  private _scheduleClusterHoverDraw(): void {
+    (this.deps.scheduleGlowDraw ?? this.deps.scheduleDraw)();
+  }
+
   /** Render the microgenre hierarchy across every resolution. */
   private _renderClusterPanel(): void {
     const m = this.deps.model;
@@ -2098,9 +2114,13 @@ export class AnalysisCoordinator {
 
     // Rows are recreated below, so no mouseleave fires for a row that was
     // hovered across a re-render; drop the stale highlight explicitly.
+    if (this._clusterHoverLeaveTimer) {
+      window.clearTimeout(this._clusterHoverLeaveTimer);
+      this._clusterHoverLeaveTimer = 0;
+    }
     if (this.deps.canvas.hoverTarget?.kind === "cluster") {
       this.deps.canvas.hoverTarget = null;
-      this.deps.scheduleDraw();
+      this._scheduleClusterHoverDraw();
     }
     if (this._clusterPreviewPath) {
       this._clusterPreviewPath = null;
@@ -2198,6 +2218,22 @@ export class AnalysisCoordinator {
     return counts;
   }
 
+  /** Cluster row keys (`resolution:id`) containing *hovered* at every level. */
+  private _clusterKeysForHovered(hovered: Track | undefined): Set<string> {
+    const keys = new Set<string>();
+    if (!hovered) return keys;
+    const m = this.deps.model;
+    for (const [res, assignments] of m.clusterLevelAssignments) {
+      const id = assignments.get(hovered.path);
+      if (id !== undefined) keys.add(`${res}:${id}`);
+    }
+    if (!m.clusterLevelAssignments.has(m.clusterResolution)) {
+      const id = m.clusterAssignments.get(hovered.path);
+      if (id !== undefined) keys.add(`${m.clusterResolution}:${id}`);
+    }
+    return keys;
+  }
+
   /** Apply the folder-tree selection glow and selected/total counts to cluster rows. */
   private _applyClusterHighlights(
     selectedCounts = this._selectedClusterCounts(),
@@ -2206,16 +2242,8 @@ export class AnalysisCoordinator {
     const keys = new Set(selectedCounts.keys());
     const hoveredIdx = this.deps.canvas.hoveredIdx ?? -1;
     const hovered = hoveredIdx >= 0 ? m.tracks[hoveredIdx] : undefined;
-    if (hovered) {
-      for (const [res, assignments] of m.clusterLevelAssignments) {
-        const id = assignments.get(hovered.path);
-        if (id !== undefined) keys.add(`${res}:${id}`);
-      }
-      if (!m.clusterLevelAssignments.has(m.clusterResolution)) {
-        const id = m.clusterAssignments.get(hovered.path);
-        if (id !== undefined) keys.add(`${m.clusterResolution}:${id}`);
-      }
-    }
+    this._hoveredClusterKeys = this._clusterKeysForHovered(hovered);
+    for (const key of this._hoveredClusterKeys) keys.add(key);
     for (const [key, { row, count }] of this._clusterRows) {
       const on = keys.has(key);
       if (row.classList.contains("folder-sel") !== on) {
@@ -2258,12 +2286,34 @@ export class AnalysisCoordinator {
       m.clusterRevision ?? "",
       m.clusterResolution,
       m.clusterAssignments.size,
-      this.deps.canvas.hoveredIdx ?? -1,
       this._collapsedClusterNodes.size,
       this._autoExpandedClusterNodes.size,
     ].join("|");
-    if (key === this._highlightKey) return;
+    const hoveredIdx = this.deps.canvas.hoveredIdx ?? -1;
+    const hovered = hoveredIdx >= 0 ? m.tracks[hoveredIdx] : undefined;
+    const hoverKey = hovered?.path ?? "";
+    if (key === this._highlightKey && hoverKey === this._highlightHoverKey) {
+      return;
+    }
+    if (key === this._highlightKey) {
+      // Hover-only change: patch only the rows whose hovered membership flipped.
+      this._highlightHoverKey = hoverKey;
+      const selectedCounts = this._selectedClusterCounts();
+      const nextHover = this._clusterKeysForHovered(hovered);
+      for (const clusterKey of this._hoveredClusterKeys) {
+        if (nextHover.has(clusterKey) || selectedCounts.has(clusterKey)) continue;
+        this._clusterRows.get(clusterKey)?.row.classList.remove("folder-sel");
+      }
+      for (const clusterKey of nextHover) {
+        if (this._hoveredClusterKeys.has(clusterKey)) continue;
+        if (selectedCounts.has(clusterKey)) continue;
+        this._clusterRows.get(clusterKey)?.row.classList.add("folder-sel");
+      }
+      this._hoveredClusterKeys = nextHover;
+      return;
+    }
     this._highlightKey = key;
+    this._highlightHoverKey = hoverKey;
     const selectedCounts = this._selectedClusterCounts();
     const selectedKeys = new Set(selectedCounts.keys());
     const expandable = this._expandableClusterKeys();
@@ -2442,8 +2492,21 @@ export class AnalysisCoordinator {
         resolution: node.resolution,
       };
       row.addEventListener("mouseenter", () => {
-        this.deps.canvas.hoverTarget = target;
-        this.deps.scheduleDraw();
+        if (this._clusterHoverLeaveTimer) {
+          window.clearTimeout(this._clusterHoverLeaveTimer);
+          this._clusterHoverLeaveTimer = 0;
+        }
+        const current = this.deps.canvas.hoverTarget;
+        if (
+          !(
+            current?.kind === "cluster" &&
+            current.id === node.cluster &&
+            current.resolution === node.resolution
+          )
+        ) {
+          this.deps.canvas.hoverTarget = target;
+          this._scheduleClusterHoverDraw();
+        }
         if (!m.hoverPreview) return;
         const centroid = m.clusterCentroidPathAt(node.resolution, node.cluster);
         if (centroid) {
@@ -2458,12 +2521,24 @@ export class AnalysisCoordinator {
           current.id === node.cluster &&
           current.resolution === node.resolution;
         if (!wasHovered) return;
-        this.deps.canvas.hoverTarget = null;
-        this.deps.scheduleDraw();
-        if (this._clusterPreviewPath) {
-          this._clusterPreviewPath = null;
-          this.deps.endPreview?.();
+        if (this._clusterHoverLeaveTimer) {
+          window.clearTimeout(this._clusterHoverLeaveTimer);
         }
+        this._clusterHoverLeaveTimer = window.setTimeout(() => {
+          this._clusterHoverLeaveTimer = 0;
+          const latest = this.deps.canvas.hoverTarget;
+          const stillHovered =
+            latest?.kind === "cluster" &&
+            latest.id === node.cluster &&
+            latest.resolution === node.resolution;
+          if (!stillHovered) return;
+          this.deps.canvas.hoverTarget = null;
+          this._scheduleClusterHoverDraw();
+          if (this._clusterPreviewPath) {
+            this._clusterPreviewPath = null;
+            this.deps.endPreview?.();
+          }
+        }, CLUSTER_HOVER_LEAVE_GRACE_MS);
       });
       row.addEventListener("click", () => void this._activateClusterNode(node));
       li.appendChild(row);

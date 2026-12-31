@@ -123,6 +123,7 @@ export interface FolderTreeDeps {
     hoverTarget: HoverTarget | null;
     hoveredBloomTrack: Track | null;
     scheduleDraw(): void;
+    scheduleGlowDraw?(): void;
   };
   /** True while a canvas drag/transform is in progress (hover clearing is suppressed). */
   isPointerBusy(): boolean;
@@ -182,8 +183,13 @@ export class FolderTreeCoordinator {
   private _overlaySyncKey = "";
   /** Last folder whose active label class was applied. */
   private _lastActiveFolder: string | null = null;
-  /** Last state reflected on folder rows; skips redundant highlight sweeps. */
+  /** Last selection/visibility state reflected on folder rows. */
   private _highlightKey = "";
+  /** Last hovered-track state; lets hover updates patch only changed rows. */
+  private _highlightHoverKey = "";
+  /** Hover-only highlighted folder paths from the last update. */
+  private _hoverHighlightFolders = new Set<string>();
+  private _hoverLeafPath: string | null = null;
   /** Folder totals, cached until the loaded track array is replaced. */
   private _folderTotalsCache: {
     tracks: Track[];
@@ -487,16 +493,21 @@ export class FolderTreeCoordinator {
     this._actionsEl?.classList.add("hidden");
   }
 
+  /** Redraw only the glow layer for a category-hover change when possible. */
+  private _scheduleHoverDraw(): void {
+    (this.deps.canvas.scheduleGlowDraw ?? this.deps.canvas.scheduleDraw)();
+  }
+
   /** Point the canvas hover at a folder row (or clear it when *row* is null). */
   private _setHoveredRow(row: HTMLElement | null): void {
     const path = row?.dataset.folderPath;
     if (row == null || path == null) return;
+    const prefix = path === "." ? "" : path;
+    const current = this.deps.canvas.hoverTarget;
     this.deps.canvas.hoveredBloomTrack = null;
-    this.deps.canvas.hoverTarget = {
-      kind: "folder",
-      prefix: path === "." ? "" : path,
-    };
-    this.deps.canvas.scheduleDraw();
+    if (current?.kind === "folder" && current.prefix === prefix) return;
+    this.deps.canvas.hoverTarget = { kind: "folder", prefix };
+    this._scheduleHoverDraw();
   }
 
   /**
@@ -534,7 +545,7 @@ export class FolderTreeCoordinator {
     this.$folderTree.addEventListener("mouseleave", () => {
       if (this.deps.isPointerBusy()) return;
       this.deps.canvas.hoverTarget = null;
-      this.deps.canvas.scheduleDraw();
+      this._scheduleHoverDraw();
     });
   }
 
@@ -580,7 +591,7 @@ export class FolderTreeCoordinator {
     $overlay?.addEventListener("mouseleave", () => {
       if (this.deps.isPointerBusy()) return;
       this.deps.canvas.hoverTarget = null;
-      this.deps.canvas.scheduleDraw();
+      this._scheduleHoverDraw();
     });
   }
 
@@ -600,7 +611,7 @@ export class FolderTreeCoordinator {
           return;
         }
         this.deps.canvas.hoverTarget = null;
-        this.deps.canvas.scheduleDraw();
+        this._scheduleHoverDraw();
         this._scheduleHideActions();
       });
     }
@@ -1288,31 +1299,103 @@ export class FolderTreeCoordinator {
     const m = this.deps.model;
     const key = [
       m.selectionVersion,
-      this.deps.canvas.hoveredIdx ?? -1,
       m.hasExclusions ? 1 : 0,
       m.hiddenPaths.size,
       m.hiddenFolderPrefixes.size,
       m.showExternal ? 1 : 0,
       m.allTracks.length,
     ].join("|");
-    if (!force && key === this._highlightKey) return;
-    this._highlightKey = key;
-    const $tree = this.$folderTree;
-    this._updateTreeCounts();
-    const foldersWithSel = this._getFoldersWithSelection();
     const hoveredTrack =
       this.deps.canvas.hoveredIdx >= 0
         ? m.tracks[this.deps.canvas.hoveredIdx]
         : null;
-    const hoveredLeafPath =
-      hoveredTrack != null ? (hoveredTrack.folder || ".") : null;
-    const highlighted = new Set(foldersWithSel);
-    if (hoveredTrack) {
-      this._addFolderAndAncestors(highlighted, hoveredTrack.folder ?? "");
+    const hoverKey = hoveredTrack?.path ?? "";
+    if (!force && key === this._highlightKey && hoverKey === this._highlightHoverKey) {
+      return;
     }
     const setClass = (el: HTMLElement, name: string, on: boolean): void => {
       if (el.classList.contains(name) !== on) el.classList.toggle(name, on);
     };
+    const setFolderRowsClass = (
+      folderPath: string,
+      inOverlay: boolean,
+      name: string,
+      on: boolean,
+    ): void => {
+      const selector = inOverlay
+        ? `#selected-folders-overlay .folder-row[data-folder-path="${CSS.escape(folderPath)}"]`
+        : `#folder-tree .folder-row[data-folder-path="${CSS.escape(folderPath)}"]`;
+      for (const row of document.querySelectorAll<HTMLElement>(selector)) {
+        if (row.classList.contains("folder-row-create")) continue;
+        setClass(row, name, on);
+      }
+    };
+
+    if (!force && key === this._highlightKey) {
+      // Hover-only change: patch the symmetric difference of the old/new
+      // hovered folder chains instead of sweeping every row in the DOM.
+      this._highlightHoverKey = hoverKey;
+      const foldersWithSel = this._getFoldersWithSelection();
+      const nextHover = new Set<string>();
+      if (hoveredTrack) {
+        this._addFolderAndAncestors(nextHover, hoveredTrack.folder ?? "");
+      }
+      for (const folderPath of this._hoverHighlightFolders) {
+        if (nextHover.has(folderPath)) continue;
+        if (!foldersWithSel.has(folderPath)) {
+          setFolderRowsClass(folderPath, false, "folder-sel", false);
+        }
+      }
+      for (const folderPath of nextHover) {
+        if (this._hoverHighlightFolders.has(folderPath)) continue;
+        if (!foldersWithSel.has(folderPath)) {
+          setFolderRowsClass(folderPath, false, "folder-sel", true);
+        }
+      }
+      const hoveredLeafPath =
+        hoveredTrack != null ? (hoveredTrack.folder || ".") : null;
+      if (this._hoverLeafPath !== hoveredLeafPath) {
+        if (this._hoverLeafPath !== null) {
+          setFolderRowsClass(
+            this._hoverLeafPath,
+            true,
+            "folder-hover-track",
+            false,
+          );
+        }
+        if (hoveredLeafPath !== null) {
+          setFolderRowsClass(
+            hoveredLeafPath,
+            true,
+            "folder-hover-track",
+            true,
+          );
+        }
+        this._hoverLeafPath = hoveredLeafPath;
+      }
+      this._hoverHighlightFolders = nextHover;
+      return;
+    }
+
+    this._highlightKey = key;
+    this._highlightHoverKey = hoverKey;
+    const $tree = this.$folderTree;
+    this._updateTreeCounts();
+    const foldersWithSel = this._getFoldersWithSelection();
+    const hoveredLeafPath =
+      hoveredTrack != null ? (hoveredTrack.folder || ".") : null;
+    this._hoverLeafPath = hoveredLeafPath;
+    this._hoverHighlightFolders = new Set<string>();
+    if (hoveredTrack) {
+      this._addFolderAndAncestors(
+        this._hoverHighlightFolders,
+        hoveredTrack.folder ?? "",
+      );
+    }
+    const highlighted = new Set([
+      ...foldersWithSel,
+      ...this._hoverHighlightFolders,
+    ]);
 
     // Update glow class on every folder row in tree and selected-folders overlay.
     for (const row of document.querySelectorAll<HTMLElement>(
@@ -1848,7 +1931,7 @@ export class FolderTreeCoordinator {
       }
       this.deps.canvas.hoveredBloomTrack = null;
       this.deps.canvas.hoverTarget = item.hover;
-      this.deps.canvas.scheduleDraw();
+      this._scheduleHoverDraw();
     });
     row.addEventListener("mouseleave", (e) => {
       row.classList.remove("folder-hover");
@@ -1859,7 +1942,7 @@ export class FolderTreeCoordinator {
         return;
       }
       this.deps.canvas.hoverTarget = null;
-      this.deps.canvas.scheduleDraw();
+      this._scheduleHoverDraw();
       if (isFolder) this._scheduleHideActions();
     });
     if (!isFolder) {

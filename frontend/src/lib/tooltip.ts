@@ -1021,6 +1021,7 @@ export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): v
   root.appendChild(head);
   root.appendChild(seekbar(card.seek, card.activeSection));
   host.replaceChildren(root);
+  seekNodesCache.delete(host);
 }
 
 /** 0–100 % of *time* through *duration*, clamped and finite-safe. */
@@ -1151,6 +1152,16 @@ export function updateSeekbar(
   updateSeekProgress(host, seek.time, seek.duration);
 }
 
+/** Cached seekbar child nodes per card host, refreshed if the card is replaced. */
+const seekNodesCache = new WeakMap<
+  HTMLElement,
+  {
+    fill: HTMLElement | null;
+    head: HTMLElement | null;
+    readout: HTMLElement | null;
+  }
+>();
+
 /** Advance the rendered seekbar fill, playhead, and readout without rebuilding. */
 export function updateSeekProgress(
   host: HTMLElement,
@@ -1159,12 +1170,19 @@ export function updateSeekProgress(
 ): void {
   const pct = progressPct(time, duration);
   const width = `${pct}%`;
-  const fill = host.querySelector<HTMLElement>(".tt-seek-fill");
+  let nodes = seekNodesCache.get(host);
+  if (!nodes || (nodes.fill && !host.contains(nodes.fill))) {
+    nodes = {
+      fill: host.querySelector<HTMLElement>(".tt-seek-fill"),
+      head: host.querySelector<HTMLElement>(".tt-seek-head"),
+      readout: host.querySelector<HTMLElement>(".tt-seek-time"),
+    };
+    seekNodesCache.set(host, nodes);
+  }
+  const { fill, head, readout } = nodes;
   if (fill && fill.style.width !== width) fill.style.width = width;
-  const head = host.querySelector<HTMLElement>(".tt-seek-head");
   if (head && head.style.left !== width) head.style.left = width;
   const text = seekReadout(time, duration);
-  const readout = host.querySelector<HTMLElement>(".tt-seek-time");
   if (readout && readout.textContent !== text) readout.textContent = text;
 }
 
