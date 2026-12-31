@@ -138,7 +138,6 @@ export interface Track {
   path: string;
   filename: string;
   folder: string;
-  tags: Record<string, number>;
   artist: string;
   title: string;
   fingerprint?: string | null;
@@ -168,11 +167,6 @@ const LEGACY_LIBROSA_AXIS_MAP: Record<string, string> = {
   "audio:danceability": "danceability",
 };
 
-function _migrateLibrosaAxisId(axis: string | null): string | null {
-  if (!axis) return null;
-  return LEGACY_LIBROSA_AXIS_MAP[axis] ?? axis;
-}
-
 /** True when *r* keeps every value, so it is not an active filter. */
 export function isFullFilterRange(r: [number, number]): boolean {
   return r[0] <= 0 && r[1] >= 1;
@@ -185,8 +179,9 @@ function _migrateFilterRanges(
   const out: Record<string, [number, number]> = {};
   for (const [k, v] of Object.entries(raw)) {
     const nk = LEGACY_LIBROSA_AXIS_MAP[k] ?? k;
-    // Old saves persisted the identity range for tags whose slider was reset;
-    // it filters nothing, so drop it instead of resurrecting stale chips.
+    // Feature-axis filters only. Persisted custom-tag keys are stale and the
+    // range is ignored when it keeps every value anyway.
+    if (!isAudioFeatureAxisId(nk)) continue;
     if (Array.isArray(v) && isFullFilterRange(v)) continue;
     out[nk] = v;
   }
@@ -361,8 +356,6 @@ function _migrateLensPresets(raw: unknown): LensPreset[] {
   return out;
 }
 
-export type ViewMode = "tags" | "embeddings";
-
 /** Left-sidebar view tabs, in tab-strip order. */
 export const SIDEBAR_TABS = ["search", "folders", "clusters"] as const;
 export type SidebarTab = (typeof SIDEBAR_TABS)[number];
@@ -472,13 +465,11 @@ export interface ViewModifier {
  * One active view rule: a view modifier that may also filter visibility. A rule
  * without ``matches`` (a search fade, a scope re-layout) only changes what the
  * canvas draws; one with it also decides whether a track is shown. ``matches``
- * returns true to *keep* the track, and ``scope`` says which view it applies to
- * (a tag filter only applies in tags mode). See `design-patterns.md` → *Active
- * view modifiers*.
+ * returns true to *keep* the track. See `design-patterns.md` → *Active view
+ * modifiers*.
  */
 export interface ViewRule extends ViewModifier {
   matches?(track: Track): boolean;
-  scope?: "tags" | "all";
 }
 
 export interface Viewport {
@@ -715,8 +706,6 @@ export class Model extends EventBus {
    */
   folder = "";
   recursive = true;
-  axisX: string | null = null;
-  axisY: string | null = null;
   filterRanges: Record<string, [number, number]> = {};
   private _selectionVersion = 0;
   private _selected: Set<string> = trackedSelection(new Set(), () => {
@@ -782,13 +771,12 @@ export class Model extends EventBus {
   colorContrast = DEFAULT_COLOR_CONTRAST;
   /** 3-D cel-shading state fed to the point shader; persisted. */
   shading: ShadingTune = { ...DEFAULT_SHADING };
-  _knownTags: string[] = [];
 
   /**
-   * Active lens id (built-in or preset). "tags" is the tag-axis lens; every other
-   * built-in is an embedding-space lens. See `lib/lenses.ts`.
+   * Active lens id (built-in or preset). Every built-in is an embedding-space
+   * lens. See `lib/lenses.ts`.
    */
-  private _lensId = "tags";
+  private _lensId = "genre_full";
   /** User presets: a base lens plus saved display options. Persisted. */
   lensPresets: LensPreset[] = [];
 
@@ -844,34 +832,10 @@ export class Model extends EventBus {
   }
 
   /**
-   * Derived compatibility view of the lens: "tags" for the tag-axis lens,
-   * "embeddings" for every map/feature lens. Keeping this as the *read* surface
-   * means all the existing embedding-mode gating (transform handles, tag drag,
-   * hiding unanalysed tracks) needs no per-lens branch.
-   *
-   * During the read-only eval gallery the view is forced to the embedding map
-   * *without* touching ``_lensId`` — so the user's normal mode is never persisted
-   * or clobbered by a ``saveLS`` that happens mid-eval.
-   */
-  get viewMode(): ViewMode {
-    if (this.evalMode) return "embeddings";
-    return getLens(this._lensId).kind === "tags" ? "tags" : "embeddings";
-  }
-
-  set viewMode(mode: ViewMode) {
-    this._lensId =
-      mode === "embeddings"
-        ? getLens(this._lensId).kind === "tags"
-          ? defaultMapLensId(this.genreFullEnabled)
-          : this._lensId
-        : "tags";
-  }
-
-  /**
    * True when the canvas should draw the 3-D orbit view: the client-side toggle
    * is on, the eval gallery is not active, and the lens is a projection lens
-   * (only those have a z axis — tags/deterministic lenses and the eval gallery
-   * stay 2-D).
+   * (only those have a z axis — deterministic lenses and the eval gallery stay
+   * 2-D).
    */
   get is3d(): boolean {
     if (this.evalMode) return this.evalDims === 3;
@@ -886,7 +850,7 @@ export class Model extends EventBus {
    * *mode* flag is replaced by "armed or still blending": true while the 2-D↔3-D
    * camera tween is mid-flight (``view3dBlend > 0``), so the collapse tween
    * keeps drawing the rotated view until it reaches head-on. ``is3d`` stays the
-   * *mode* gate (query string, interactions, scope/tag rules); this is the
+   * *mode* gate (query string, interactions, scope rules); this is the
    * *rendering* gate.
    */
   get shows3d(): boolean {
@@ -997,7 +961,7 @@ export class Model extends EventBus {
     }
   }
 
-  /** The map lens the "tags → embeddings" toggle lands on: genre when enabled. */
+  /** The default map lens: genre when enabled, else legacy combined. */
   defaultMapLensId(): string {
     return defaultMapLensId(this.genreFullEnabled);
   }
@@ -1028,7 +992,7 @@ export class Model extends EventBus {
 
   deleteLensPreset(id: string): void {
     this.lensPresets = this.lensPresets.filter((p) => p.id !== id);
-    if (this._lensId === id) this._lensId = "tags";
+    if (this._lensId === id) this._lensId = this.defaultMapLensId();
   }
 
   embeddingPositions: Map<string, MapPos> = new Map();
@@ -1299,7 +1263,6 @@ export class Model extends EventBus {
     if (!this.viewRules.length) return true;
     for (const r of this.viewRules) {
       if (!r.matches) continue;
-      if (r.scope === "tags" && this.viewMode !== "tags") continue;
       if (!r.matches(t)) return false;
     }
     return true;
@@ -1346,43 +1309,8 @@ export class Model extends EventBus {
     return result;
   }
 
-  get tags(): string[] {
-    const s = new Set(this._knownTags);
-    for (const t of this.allTracks)
-      for (const k of Object.keys(t.tags)) s.add(k);
-    const withVals = new Set<string>();
-    for (const t of this.tracks)
-      for (const k of Object.keys(t.tags)) withVals.add(k);
-    return [...s]
-      .filter((tag) => !isAudioFeatureAxisId(tag))
-      .sort((a, b) => {
-        const ha = withVals.has(a),
-          hb = withVals.has(b);
-        if (ha !== hb) return ha ? -1 : 1;
-        return a < b ? -1 : a > b ? 1 : 0;
-      });
-  }
-
-  tagHasValuesInView(tag: string): boolean {
-    if (isAudioFeatureAxisId(tag))
-      return this.tracks.some(
-        (t) =>
-          this._audioFeatureScalar(t, tag) !== undefined ||
-          t.tags[tag] !== undefined,
-      );
-    return this.tracks.some((t) => t.tags[tag] !== undefined);
-  }
-
   axisDisplayName(axis: string): string {
     return _LIBROSA_AXIS_DISPLAY[axis] ?? axis;
-  }
-
-  /** World-axis value in [0, 1] for tag mode (ID3 tags or cached audio features). */
-  axisScalar(track: Track, axis: string | null): number {
-    if (!axis) return 0.5;
-    const af = this._audioFeatureScalar(track, axis);
-    if (af !== undefined) return af;
-    return track.tags[axis] ?? 0.5;
   }
 
   private _audioFeatureScalar(track: Track, axis: string): number | undefined {
@@ -1402,15 +1330,13 @@ export class Model extends EventBus {
     return this._pathMap.get(path);
   }
 
-  /** True when *track*'s *tag* value is inside its active filter range. */
+  /** True when *track*'s feature-axis value is inside its active filter range. */
   passesFilterTag(track: Track, tag: string): boolean {
     const r = this.filterRanges[tag];
     if (!r) return true;
+    if (!isAudioFeatureAxisId(tag)) return true;
     const [lo, hi] = r;
-    let v: number | undefined;
-    if (isAudioFeatureAxisId(tag))
-      v = this._audioFeatureScalar(track, tag) ?? track.tags[tag];
-    else v = track.tags[tag];
+    const v = this._audioFeatureScalar(track, tag);
     if (v === undefined) return true;
     return v >= lo && v <= hi;
   }
@@ -2098,18 +2024,8 @@ export class Model extends EventBus {
     this.hiddenPaths = next;
   }
 
-  toggleAxis(which: "axisX" | "axisY", tag: string): void {
-    this[which] = this[which] === tag ? null : tag;
-    this.emit("change");
-  }
-
-  setViewMode(mode: ViewMode): void {
-    if (this.viewMode === mode) return;
-    this.viewMode = mode;
-    this.emit("change");
-  }
-
   setFilterRange(tag: string, r: [number, number]): void {
+    if (!isAudioFeatureAxisId(tag)) return;
     if (isFullFilterRange(r)) delete this.filterRanges[tag];
     else this.filterRanges[tag] = r;
     this.emit("change");
@@ -2186,43 +2102,6 @@ export class Model extends EventBus {
     this.selectOnlyHoverTarget({ kind: "folder", prefix: norm });
   }
 
-  /* ── Tags ─────────────────────────────────────────────────── */
-
-  addKnownTag(name: string): void {
-    if (!this._knownTags.includes(name)) {
-      this._knownTags.push(name);
-      this._knownTags.sort();
-    }
-  }
-
-  renameTag(oldName: string, newName: string): void {
-    if (isAudioFeatureAxisId(oldName)) return;
-    // Update tag values in every track
-    for (const t of this.allTracks) {
-      if (oldName in t.tags) {
-        t.tags[newName] = t.tags[oldName];
-        delete t.tags[oldName];
-      }
-    }
-    // Update known-tags list
-    const idx = this._knownTags.indexOf(oldName);
-    if (idx !== -1) this._knownTags[idx] = newName;
-    if (!this._knownTags.includes(newName)) this._knownTags.push(newName);
-    this._knownTags = [...new Set(this._knownTags)].sort();
-
-    // Update axis assignments
-    if (this.axisX === oldName) this.axisX = newName;
-    if (this.axisY === oldName) this.axisY = newName;
-
-    // Migrate filter range
-    if (oldName in this.filterRanges) {
-      this.filterRanges[newName] = this.filterRanges[oldName];
-      delete this.filterRanges[oldName];
-    }
-
-    this._dirty();
-  }
-
   /* ── Track mutations ──────────────────────────────────────── */
 
   applyFolderRename(oldRel: string, newRel: string): void {
@@ -2290,8 +2169,6 @@ export class Model extends EventBus {
       JSON.stringify({
         folder: this.folder,
         recursive: this.recursive,
-        axisX: this.axisX,
-        axisY: this.axisY,
         filterRanges: this.filterRanges,
         hoverPreview: this.hoverPreview,
         previewVolume: this.previewVolume,
@@ -2324,7 +2201,6 @@ export class Model extends EventBus {
         moodSpread: this.moodSpread,
       }),
     );
-    localStorage.setItem(LS_KEY + "_tags", JSON.stringify(this._knownTags));
   }
 
   loadLS(): void {
@@ -2340,8 +2216,6 @@ export class Model extends EventBus {
         // focus resets to root until you click a folder label.
         this.folder = "";
         this.recursive = true;
-        this.axisX = _migrateLibrosaAxisId(d.axisX ?? null);
-        this.axisY = _migrateLibrosaAxisId(d.axisY ?? null);
         this.filterRanges = _migrateFilterRanges(d.filterRanges);
         this.hoverPreview = d.hoverPreview ?? false;
         // A stored 0 is indistinguishable from "never set" and reads as a broken,
@@ -2365,13 +2239,9 @@ export class Model extends EventBus {
           typeof d.lensId === "string"
             ? _migrateLegacyMapLensId(d.lensId)
             : // A fresh startup (no saved lens) lands on the Genre map, the
-              // user-agreed default. A legacy ``viewMode: "tags"`` choice is
-              // preserved; everything else defaults to the genre map and the
-              // coordinator reconciles it to the combined fallback if the server
-              // did not enable genre.
-              d.viewMode === "tags"
-              ? "tags"
-              : "genre_full";
+              // user-agreed default; the coordinator reconciles it to the
+              // combined fallback if the server did not enable genre.
+              "genre_full";
         this.lensPresets = _migrateLensPresets(
           (d as { lensPresets?: unknown }).lensPresets,
         );
@@ -2582,11 +2452,5 @@ export class Model extends EventBus {
     // The camera blend is transient: after a reload the view is fully 3-D or
     // fully 2-D — never mid-tween, which would look like a torn frame.
     this.view3dBlend = this.view3d.on ? 1 : 0;
-    try {
-      this._knownTags =
-        JSON.parse(localStorage.getItem(LS_KEY + "_tags") ?? "null") || [];
-    } catch {
-      this._knownTags = [];
-    }
   }
 }

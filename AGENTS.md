@@ -1,8 +1,7 @@
 # Trackspace — Agent & Contributor Guidelines
 
-Trackspace organises music in a 2D/3D embedding space. Tags are stored as private ID3
-frames (`TXXX:trackspace:*`) directly in the mp3 files; audio similarity comes
-from cached embeddings.
+Trackspace organises music in a 2D/3D embedding space; audio similarity comes
+from cached embeddings, and standard ID3 metadata (artist/title) is read for display.
 
 **This file is the entry point.** Read it first, then follow the link for the area
 you are touching.
@@ -12,7 +11,7 @@ you are touching.
 | Doc | Covers |
 |-----|--------|
 | `architecture.md` | Where things live, frontend MVC + event bus, backend conventions, lifecycle, HTTP API, non-goals |
-| `ui_conventions.md` | Frontend interaction rules: canvas, tags, batch, selection, folder tree, commands, hotkeys |
+| `ui_conventions.md` | Frontend interaction rules: canvas, selection, folder tree, commands, hotkeys |
 | `design-system.md` | Visual principles, tokens, shared primitives, progressive disclosure, scenario affordance map |
 | `design-patterns.md` | Shared interaction patterns: navigation targets, hover state, coordinators, input controls |
 | `audio_pipeline.md` | Fingerprinting → embeddings → projection → clustering, the analysis job queue, plus the WS2 scheduler/draft-map design brief and projection ADR rationale |
@@ -75,11 +74,11 @@ The rules most likely to be violated. Each links to its full explanation.
    (`onPickFolder`, …) that the controller implements. The controller and its
    coordinators are the only places that read DOM events and call API endpoints.
    → `architecture.md`
-3. **Two event granularities.** Structural changes emit `"change"`; in-flight tag
-   mutations emit `"tags-dirty"`. Never emit `"change"` inside an animation loop.
-   → `architecture.md`
-4. **Never write tags to disk synchronously** in an event handler: mutate in memory →
-   emit `"tags-dirty"` → debounced POST. → `ui_conventions.md`
+3. **Structural changes emit `"change"`; visual repaints do not.** Never emit
+   `"change"` inside an animation loop — call `scheduleDraw()` /
+   `scheduleHoverDraw()` directly. → `architecture.md`
+4. **Optimistic mutations go through the controller's CommandManager.** Views expose
+   callbacks; commands own execute/undo and the server commit. → `ui_conventions.md`
 5. **One animation frame for all position animations.** New position animations route
    through `EmbeddingCoordinator`, never their own `requestAnimationFrame` loop.
    → `ui_conventions.md`

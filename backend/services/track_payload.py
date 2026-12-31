@@ -48,7 +48,6 @@ def track_dict_from_read(
         "path": rel_path,
         "filename": os.path.basename(path),
         "folder": folder_rel,
-        "tags": info.get("tags", {}),
         "artist": info.get("artist", ""),
         "title": info.get("title", ""),
         "fingerprint": info.get("fingerprint"),

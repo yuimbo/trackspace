@@ -1,10 +1,9 @@
 // ─── CanvasInteractionController ──────────────────────────────
 //
-// Owns all canvas pointer gestures (click/box/lasso select, tag drag, transform
-// handles, pan/zoom, folder-drop drag) and the scope gesture. Extracted from
-// `Controller` — gestures are a self-contained input layer whose outward effects are
-// model mutations, tag writes (via the controller's debounced queue), and view
-// repaints.
+// Owns all canvas pointer gestures (click/box/lasso select, pan/zoom,
+// folder-drop drag) and the scope gesture. Extracted from `Controller` —
+// gestures are a self-contained input layer whose outward effects are model
+// mutations and view repaints.
 //
 // Deps are structural interfaces so the gesture state machine is unit-testable with
 // a fake canvas and without the DOM-heavy component classes.
@@ -15,11 +14,10 @@ import {
   type RuleChip,
   type Scope,
   type Track,
-  isAudioFeatureAxisId,
   scopeContains,
   scopeHalfExtents,
 } from "../model";
-import type { CanvasView, TxHandle } from "../components";
+import type { CanvasView } from "../components";
 import { hotkeyCode, hotkeyKey, isTextEntryTarget } from "../hotkeys";
 import { scopeLenses, type ColorMode } from "../lib/lenses";
 import { orbitDrag } from "../lib/camera3d";
@@ -48,10 +46,6 @@ const SCOPE_SELECTION_MIN = 0.02;
 /** Tiny numeric pad so a fitted boundary never excludes an extreme selected dot. */
 const SCOPE_SELECTION_PAD = 1e-6;
 
-function axisWritable(axis: string | null): boolean {
-  return !!(axis && !isAudioFeatureAxisId(axis));
-}
-
 function pointInPoly(
   px: number,
   py: number,
@@ -71,25 +65,6 @@ function pointInPoly(
 }
 
 // ─── Internal types ──────────────────────────────────────────
-interface DragSnap {
-  track: Track;
-  x: number;
-  y: number;
-}
-
-interface TxFormSnap {
-  wx: number;
-  wy: number;
-  track: Track;
-}
-
-interface TxBounds {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-}
-
 type MouseMode =
   | "idle"
   | "pan"
@@ -98,7 +73,6 @@ type MouseMode =
   | "boxsel"
   | "pending"
   | "drag"
-  | "txform"
   | "scope"
   | "scope-lasso";
 
@@ -111,17 +85,10 @@ interface MouseState {
   hitIdx: number;
   /** Was the hit track already in the selection when mousedown fired? */
   hitWasSelected: boolean;
-  /** Did mousedown land inside the selection bounding box (but not on a dot)? */
-  hitInSelectionBox: boolean;
-  /** What a pending dot/selection press becomes once past DRAG_THRESH. */
+  /** What a pending dot press becomes once past DRAG_THRESH. */
   pendingDrag: "box" | "lasso" | "doc";
-  snap: Map<string, DragSnap> | null;
   draggingOutside: boolean;
   highlightedFolder: HTMLElement | null;
-  txHandle: string | null;
-  txSnap: Map<string, TxFormSnap> | null;
-  txBounds: TxBounds | null;
-  txStart: { wx: number; wy: number } | null;
   /** 3-D orbit pivot pin: world point near the grab, kept at its start screen px and size. */
   orbitPivot: {
     wx: number;
@@ -140,10 +107,6 @@ export interface CanvasInteractionDeps {
   model: Model;
   canvas: CanvasView;
   status: { update(m: Model): void };
-  /** Queue one optimistic tag write for the debounced batch flush. */
-  queueTagWrite(path: string, tag: string, value: number): void;
-  /** Flush queued tag writes to the server now. */
-  flushTagWrites(): void;
   /** Move the current selection into a folder (undoable command). */
   moveSelectionToFolder(dest: string): void;
   /** Focus a track in the inspector without changing the selection. */
@@ -222,15 +185,9 @@ export class CanvasInteractionController {
       ly: 0,
       hitIdx: -1,
       hitWasSelected: false,
-      hitInSelectionBox: false,
       pendingDrag: "box",
-      snap: null,
       draggingOutside: false,
       highlightedFolder: null,
-      txHandle: null,
-      txSnap: null,
-      txBounds: null,
-      txStart: null,
       orbitPivot: null,
     };
   }
@@ -243,11 +200,10 @@ export class CanvasInteractionController {
     this._bindBloomKeys();
   }
 
-  /** True while a drag/transform gesture is in progress (hover clearing is suppressed). */
+  /** True while a drag gesture is in progress (hover clearing is suppressed). */
   isPointerBusy(): boolean {
     return (
       this.mouse.mode === "drag" ||
-      this.mouse.mode === "txform" ||
       this.mouse.mode === "scope" ||
       this.mouse.mode === "scope-lasso"
     );
@@ -297,7 +253,6 @@ export class CanvasInteractionController {
     mouse.lx = sx;
     mouse.ly = sy;
     mouse.hitWasSelected = false;
-    mouse.hitInSelectionBox = false;
     mouse.pendingDrag = e.shiftKey
       ? "lasso"
       : e.ctrlKey || e.metaKey
@@ -448,18 +403,6 @@ export class CanvasInteractionController {
       }
     }
 
-    // Resize handles always take priority (disabled in embedding mode).
-    // A scope re-lays out its tracks, so their on-screen positions no longer
-    // match tag values; tag drag/transform is disabled while one is open.
-    const txh =
-      m.selected.size > 0 && m.viewMode !== "embeddings" && !m.scope
-        ? cv.hitTestTransform(sx, sy)
-        : null;
-    if (txh && txh.type !== "move") {
-      this._startTxform(txh.type, sx, sy);
-      return;
-    }
-
     const tracks = m.tracks;
     // Match the sticky hover target the user sees.
     const hit = cv.hitTest(sx, sy, cv.hoveredIdx);
@@ -470,8 +413,8 @@ export class CanvasInteractionController {
       this.deps.stopPreview();
     }
 
-    // Shift on empty space (no dot, not inside selection box) → lasso.
-    if (e.shiftKey && hit < 0 && !(txh?.type === "move")) {
+    // Shift on empty space → lasso.
+    if (e.shiftKey && hit < 0) {
       mouse.mode = "lasso";
       cv.lassoPoints = [[sx, sy]];
       cv.intersectMode = e.ctrlKey || e.metaKey;
@@ -482,29 +425,14 @@ export class CanvasInteractionController {
 
     if (hit >= 0) {
       // Clicked on a track dot. A plain drag boxes and Shift+drag lassos even from
-      // on/near a dot; only the legacy Mod+drag keeps the tag/folder drag path.
+      // on/near a dot; Mod+drag starts the folder-drop drag.
       const hitPath = tracks[hit].path;
       mouse.hitWasSelected = m.selected.has(hitPath);
       if (!mouse.hitWasSelected) {
         if (!additive) m.selected.clear();
         m.selected.add(hitPath);
       }
-      // In embedding mode allow pending so a threshold drag can trigger folder-drop,
-      // but skip the tag-position snap (embedding positions are used for ghosts instead).
       mouse.mode = "pending";
-      if (m.viewMode !== "embeddings" && mouse.pendingDrag === "doc") {
-        this._fillDragSnapFromSelection();
-      }
-    } else if (
-      txh?.type === "move" &&
-      m.viewMode !== "embeddings" &&
-      (axisWritable(m.axisX) || axisWritable(m.axisY))
-    ) {
-      // Clicked inside the selection bounding box — plain drag boxes, Shift lassos,
-      // Mod drags the selection.
-      mouse.hitInSelectionBox = true;
-      mouse.mode = "pending";
-      if (mouse.pendingDrag === "doc") this._fillDragSnapFromSelection();
     } else {
       // Clicked on empty background → box selection.
       mouse.mode = "boxsel";
@@ -516,141 +444,31 @@ export class CanvasInteractionController {
     this.deps.status.update(m);
   }
 
-  /** Tag-drag snapshot for the current selection; used for canvas drag and folder-drop drag. */
-  private _fillDragSnapFromSelection(): void {
-    const m = this.deps.model;
-    const mouse = this.mouse;
-    mouse.snap = new Map();
-    for (const path of m.selected) {
-      const t = m.trackByPath(path);
-      if (t)
-        mouse.snap.set(path, {
-          track: t,
-          x: m.axisX ? m.axisScalar(t, m.axisX) : 0.5,
-          y: m.axisY ? m.axisScalar(t, m.axisY) : 0.5,
-        });
-    }
-  }
-
-  /** Shared path: tag drag on canvas + drop on folder tree (from track pending or box-select). */
+  /** Start the folder-drop drag for the current selection. */
   private _startDocDragFromSelection(): void {
     const m = this.deps.model;
     const cv = this.deps.canvas;
     const mouse = this.mouse;
-    this._fillDragSnapFromSelection();
     mouse.mode = "drag";
     this._setCursor("move");
     const ghosts = new Map<
       string,
       { wx: number; wy: number; wz?: number; folder: string }
     >();
-    for (const [path, snap] of mouse.snap!) {
-      // In embedding mode use the embedding position for the ghost dot so it sits
-      // on top of the dot the user clicked rather than at the (invisible) tag position.
-      const ep = m.viewMode === "embeddings" ? m.embeddingPositions.get(path) : null;
+    for (const path of m.selected) {
+      const t = m.trackByPath(path);
+      if (!t) continue;
+      const ep = m.embeddingPositions.get(path);
       ghosts.set(path, {
-        wx: ep ? ep.x : snap.x,
-        wy: ep ? ep.y : snap.y,
+        wx: ep ? ep.x : 0.5,
+        wy: ep ? ep.y : 0.5,
         wz: ep?.z,
-        folder: snap.track.folder ?? "",
+        folder: t.folder ?? "",
       });
     }
     cv.dragGhosts = ghosts;
     document.addEventListener("mousemove", this._onDocDragMove);
     document.addEventListener("mouseup", this._onDocDragUp);
-  }
-
-  private _startTxform(
-    handleType: string,
-    sx: number,
-    sy: number,
-  ): void {
-    const m = this.deps.model;
-    const cv = this.deps.canvas;
-    const mouse = this.mouse;
-    const [wx, wy] = cv.s2w(sx, sy);
-
-    mouse.mode = "txform";
-    mouse.txHandle = handleType;
-    mouse.txStart = { wx, wy };
-    mouse.txBounds = cv._txWorld
-      ? { ...cv._txWorld }
-      : { minX: 0, maxX: 1, minY: 0, maxY: 1 };
-    mouse.txSnap = new Map();
-
-    for (const path of m.selected) {
-      const t = m.trackByPath(path);
-      if (t)
-        mouse.txSnap.set(path, {
-          wx: m.axisX ? m.axisScalar(t, m.axisX) : 0.5,
-          wy: m.axisY ? m.axisScalar(t, m.axisY) : 0.5,
-          track: t,
-        });
-    }
-
-    const cursor =
-      handleType === "move"
-        ? "move"
-        : handleType === "n" || handleType === "s"
-          ? "ns-resize"
-          : handleType === "e" || handleType === "w"
-            ? "ew-resize"
-            : handleType === "nw" || handleType === "se"
-              ? "nwse-resize"
-              : "nesw-resize";
-    this._setCursor(cursor);
-  }
-
-  private _applyTxform(wx: number, wy: number): void {
-    const m = this.deps.model;
-    const mouse = this.mouse;
-    const h = mouse.txHandle!;
-    const { minX, maxX, minY, maxY } = mouse.txBounds!;
-
-    if (h === "move") {
-      const dx = wx - mouse.txStart!.wx;
-      const dy = wy - mouse.txStart!.wy;
-      for (const [, snap] of mouse.txSnap!) {
-        if (axisWritable(m.axisX))
-          snap.track.tags[m.axisX!] = clamp(snap.wx + dx);
-        if (axisWritable(m.axisY))
-          snap.track.tags[m.axisY!] = clamp(snap.wy + dy);
-      }
-      m.emit("tags-dirty");
-      return;
-    }
-
-    const affectsX = m.axisX && /e|w/.test(h);
-    const affectsY = m.axisY && /n|s/.test(h);
-
-    let scaleX = 1,
-      axAnchor = minX;
-    if (affectsX) {
-      const isLeft = /w/.test(h);
-      axAnchor = isLeft ? maxX : minX;
-      const origEdge = isLeft ? minX : maxX;
-      const edgeDist = origEdge - axAnchor;
-      scaleX = edgeDist !== 0 ? (wx - axAnchor) / edgeDist : 1;
-    }
-
-    let scaleY = 1,
-      ayAnchor = minY;
-    if (affectsY) {
-      const isTop = /n/.test(h);
-      ayAnchor = isTop ? minY : maxY;
-      const origEdge = isTop ? maxY : minY;
-      const edgeDist = origEdge - ayAnchor;
-      scaleY = edgeDist !== 0 ? (wy - ayAnchor) / edgeDist : 1;
-    }
-
-    for (const [, snap] of mouse.txSnap!) {
-      const t = snap.track;
-      if (affectsX && axisWritable(m.axisX))
-        t.tags[m.axisX!] = clamp(axAnchor + (snap.wx - axAnchor) * scaleX);
-      if (affectsY && axisWritable(m.axisY))
-        t.tags[m.axisY!] = clamp(ayAnchor + (snap.wy - ayAnchor) * scaleY);
-    }
-    m.emit("tags-dirty");
   }
 
   /**
@@ -832,13 +650,6 @@ export class CanvasInteractionController {
       return;
     }
 
-    if (mouse.mode === "txform") {
-      const [wx, wy] = cv.s2w(sx, sy);
-      this._applyTxform(wx, wy);
-      cv.scheduleDraw();
-      return;
-    }
-
     if (mouse.mode === "pending") {
       if (Math.hypot(sx - mouse.sx, sy - mouse.sy) > DRAG_THRESH) {
         if (mouse.pendingDrag === "box") {
@@ -863,13 +674,7 @@ export class CanvasInteractionController {
           cv.scheduleDraw();
           return;
         }
-        if (
-          m.selected.size > 0 &&
-          !m.scope &&
-          (m.viewMode === "embeddings" ||
-            axisWritable(m.axisX) ||
-            axisWritable(m.axisY))
-        ) {
+        if (m.selected.size > 0 && !m.scope) {
           this._startDocDragFromSelection();
         }
       }
@@ -877,21 +682,6 @@ export class CanvasInteractionController {
     }
 
     if (mouse.mode === "drag") {
-      // In embedding mode the drag is only for folder-drop; skip tag mutations.
-      // A scope re-lays out its tracks, so skip them there too.
-      if (m.viewMode !== "embeddings" && !m.scope) {
-        const [swx, swy] = cv.s2w(mouse.sx, mouse.sy);
-        const [cwx, cwy] = cv.s2w(sx, sy);
-        const dx = cwx - swx,
-          dy = cwy - swy;
-        for (const [, snap] of mouse.snap!) {
-          if (axisWritable(m.axisX))
-            snap.track.tags[m.axisX!] = clamp(snap.x + dx);
-          if (axisWritable(m.axisY))
-            snap.track.tags[m.axisY!] = clamp(snap.y + dy);
-        }
-        m.emit("tags-dirty");
-      }
       cv.scheduleDraw();
       return;
     }
@@ -906,14 +696,7 @@ export class CanvasInteractionController {
       return;
     }
     this._setCanvasTitle("");
-
-    const txh: TxHandle | { type: string; cursor: string } | null =
-      m.selected.size > 0 ? cv.hitTestTransform(sx, sy) : null;
-    if (txh) {
-      this._setCursor(txh.cursor);
-    } else {
-      this._setCursor("");
-    }
+    this._setCursor("");
   }
 
   private _onUp(e: MouseEvent): void {
@@ -1009,24 +792,6 @@ export class CanvasInteractionController {
       return;
     }
 
-    if (mouse.mode === "txform") {
-      for (const path of m.selected) {
-        const t = m.trackByPath(path);
-        if (!t) continue;
-        if (axisWritable(m.axisX) && t.tags[m.axisX!] !== undefined)
-          this.deps.queueTagWrite(path, m.axisX!, t.tags[m.axisX!]);
-        if (axisWritable(m.axisY) && t.tags[m.axisY!] !== undefined)
-          this.deps.queueTagWrite(path, m.axisY!, t.tags[m.axisY!]);
-      }
-      this.deps.flushTagWrites();
-      mouse.mode = "idle";
-      mouse.txSnap = null;
-      this._setCursor("");
-      cv.scheduleDraw();
-      this.deps.status.update(m);
-          return;
-    }
-
     if (mouse.mode === "scope-lasso") {
       const lassoPts = cv.lassoPoints;
       cv.lassoPoints = [];
@@ -1071,9 +836,7 @@ export class CanvasInteractionController {
         mouse.hitIdx >= 0 ? tracks[mouse.hitIdx]?.path : null;
       const additive = e.ctrlKey || e.metaKey || e.shiftKey;
 
-      if (mouse.hitInSelectionBox) {
-        // Released inside the selection box without dragging: keep selection unchanged.
-      } else if (additive) {
+      if (additive) {
         if (hitPath && mouse.hitWasSelected) {
           // Toggle off a track that was already selected.
           m.selected.delete(hitPath);
@@ -1109,7 +872,6 @@ export class CanvasInteractionController {
   private _finalizeSelection(): void {
     this.mouse.mode = "idle";
     this.mouse.pendingDrag = "box";
-    this.mouse.snap = null;
     this._setCursor("");
     this.deps.model.emit("change");
   }
@@ -1117,7 +879,7 @@ export class CanvasInteractionController {
   private _onLeave(e?: MouseEvent): void {
     const mouse = this.mouse;
     const cv = this.deps.canvas;
-    if (mouse.mode === "drag" || mouse.mode === "txform") {
+    if (mouse.mode === "drag") {
       mouse.draggingOutside = true;
       return;
     }
@@ -1293,17 +1055,9 @@ export class CanvasInteractionController {
       el?.closest<HTMLElement>(".folder-label[data-path]") ?? null;
     this._cleanupDocDrag();
 
-    if (folderEl) {
-      this._revertDragSnapToBaseline();
-    } else {
-      this._commitDrag();
-    }
-
-
     // Reset interaction state immediately so that any canvas mousemove events
     // fired during the async network call below are ignored.
     this.mouse.mode = "idle";
-    this.mouse.snap = null;
     this.deps.canvas.dragGhosts = null;
     this._setCursor("");
     this.deps.canvas.scheduleDraw();
@@ -1315,33 +1069,6 @@ export class CanvasInteractionController {
       this.deps.moveSelectionToFolder(dest);
     }
   };
-
-  /* ── Debounced tag writes ───────────────────────────────── */
-
-  /** Undo in-viewport tag offsets when the drag ends with a folder drop instead of a canvas commit. */
-  private _revertDragSnapToBaseline(): void {
-    const m = this.deps.model;
-    // In embedding mode no tag values were mutated during the drag, nothing to revert.
-    if (m.viewMode === "embeddings") return;
-    for (const [, snap] of this.mouse.snap ?? []) {
-      if (axisWritable(m.axisX)) snap.track.tags[m.axisX!] = snap.x;
-      if (axisWritable(m.axisY)) snap.track.tags[m.axisY!] = snap.y;
-    }
-    m.emit("tags-dirty");
-  }
-
-  private _commitDrag(): void {
-    const m = this.deps.model;
-    // In embedding mode no tag values were changed during the drag; nothing to persist.
-    if (m.viewMode === "embeddings") return;
-    for (const [path, snap] of this.mouse.snap ?? []) {
-      if (axisWritable(m.axisX))
-        this.deps.queueTagWrite(path, m.axisX!, snap.track.tags[m.axisX!]);
-      if (axisWritable(m.axisY))
-        this.deps.queueTagWrite(path, m.axisY!, snap.track.tags[m.axisY!]);
-    }
-    this.deps.flushTagWrites();
-  }
 
   /* ── Fit view to visible track bounds ───────────────────── */
 
@@ -1675,10 +1402,8 @@ export class CanvasInteractionController {
     const cv = this.deps.canvas;
     const mouse = this.mouse;
     if (mouse.mode === "drag") {
-      this._revertDragSnapToBaseline();
       this._cleanupDocDrag();
       mouse.mode = "idle";
-      mouse.snap = null;
       cv.dragGhosts = null;
       this._setCursor("");
       cv.scheduleDraw();

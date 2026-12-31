@@ -146,7 +146,7 @@ interface Harness {
 }
 
 function makeTrack(path: string): Track {
-  return { path, filename: path, folder: "", tags: {}, artist: "", title: "" };
+  return { path, filename: path, folder: "", artist: "", title: "" };
 }
 
 /** Route a URL to its response body (default: `{}`). */
@@ -2266,6 +2266,7 @@ describe("AnalysisCoordinator source weights", () => {
 
   it("resetWeightDefaults restores both vectors and commits the active lens vector", async () => {
     const { model, coord, fetchSpy, refreshProjection } = makeHarness();
+    model.lensId = "combined";
     model.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS, rhythm: 0.9 };
     model.genreWeights = { ...model.genreWeights, rhythm: 0.4 };
     model.genreDraft = { ...model.genreWeights };

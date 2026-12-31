@@ -7,13 +7,13 @@ afterEach(() => setEvalReadOnly(false));
 describe("eval-readonly guard", () => {
   it("is inert by default", () => {
     expect(isEvalReadOnly()).toBe(false);
-    expect(() => assertWritable("edit tags")).not.toThrow();
+    expect(() => assertWritable("move tracks")).not.toThrow();
   });
 
   it("throws once enabled", () => {
     setEvalReadOnly(true);
     expect(isEvalReadOnly()).toBe(true);
-    expect(() => assertWritable("edit tags")).toThrow(/read-only layout evaluation/i);
+    expect(() => assertWritable("move tracks")).toThrow(/read-only layout evaluation/i);
   });
 });
 
@@ -23,7 +23,7 @@ describe("owned HTTP layer gate", () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
     const { postJSON } = await import("./api");
-    await expect(postJSON("/api/tracks/tags", { updates: [] })).rejects.toThrow(
+    await expect(postJSON("/api/tracks/move", { paths: [], dest: "" })).rejects.toThrow(
       /read-only layout evaluation/i,
     );
     expect(fetchSpy).not.toHaveBeenCalled();

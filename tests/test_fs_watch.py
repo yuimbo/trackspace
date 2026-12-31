@@ -236,7 +236,7 @@ def test_ingest_missing_file_never_reads(monkeypatch, tmp_path):
 def test_ingest_without_fingerprint_not_enqueued(monkeypatch, tmp_path):
     _no_settle(monkeypatch)
     path = _mp3(tmp_path)
-    h = _Harness(read_result={"tags": {}})
+    h = _Harness(read_result={})
     h.handler._ingest_new(path)
 
     assert h.read_calls == [path]

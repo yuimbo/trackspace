@@ -15,7 +15,6 @@ function makeTrack(over: Partial<Track> = {}): Track {
     path: "a.mp3",
     filename: "a.mp3",
     folder: "",
-    tags: {},
     artist: "",
     title: "",
     ...over,
@@ -44,9 +43,7 @@ interface FakeCanvas {
     { wx: number; wy: number; wz?: number; folder: string }
   > | null;
   positions: { sx: number; sy: number; idx: number }[];
-  _txWorld: { minX: number; maxX: number; minY: number; maxY: number } | null;
   hitTest: ReturnType<typeof vi.fn>;
-  hitTestTransform: ReturnType<typeof vi.fn>;
   s2w: ReturnType<typeof vi.fn>;
   minZoom: ReturnType<typeof vi.fn>;
   viewportAspect: ReturnType<typeof vi.fn>;
@@ -86,9 +83,7 @@ function makeCanvas(): FakeCanvas {
     scopeDrag: null,
     dragGhosts: null,
     positions: [],
-    _txWorld: null,
     hitTest: vi.fn(() => -1),
-    hitTestTransform: vi.fn(() => null),
     // 1 px == 0.001 world units; keeps drag deltas small but > DRAG_THRESH in px.
     s2w: vi.fn((sx: number, sy: number) => [sx / 1000, sy / 1000]),
     minZoom: vi.fn(() => 0.1),
@@ -136,8 +131,6 @@ function makeHarness(): Harness {
     model,
     canvas: canvas as unknown as CanvasView,
     status: { update: vi.fn() },
-    queueTagWrite: vi.fn(),
-    flushTagWrites: vi.fn(),
     moveSelectionToFolder: vi.fn(),
     onPrimaryTrack: vi.fn(),
     onHoverFolderChanged: vi.fn(),
@@ -301,64 +294,6 @@ describe("CanvasInteractionController selection", () => {
   });
 });
 
-// ─── Tag drag ─────────────────────────────────────────────
-
-describe("CanvasInteractionController tag drag", () => {
-  it("starts a document drag past the threshold and mutates tag values", () => {
-    const { model, canvas, deps, coord } = makeHarness();
-    model.setAllTracks([makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } })]);
-    model.axisX = "tagA";
-    canvas.hitTest.mockReturnValue(0);
-
-    down(canvas, 10, 10, { ctrlKey: true });
-    move(canvas, 30, 30); // beyond DRAG_THRESH
-    expect(coord.isPointerBusy()).toBe(true);
-    move(canvas, 40, 40);
-    // dx in world units = (40 - 10) / 1000 = 0.03
-    expect(model.trackByPath("a.mp3")!.tags.tagA).toBeCloseTo(0.53, 5);
-  });
-
-  it("queues and flushes tag writes when a drag commits", () => {
-    const { model, canvas, deps } = makeHarness();
-    model.setAllTracks([makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } })]);
-    model.axisX = "tagA";
-    canvas.hitTest.mockReturnValue(0);
-
-    down(canvas, 10, 10, { ctrlKey: true });
-    move(canvas, 30, 30);
-    move(canvas, 40, 40);
-    document.dispatchEvent(mouseEvent("mouseup", { x: 900, y: 900 }));
-
-    expect(deps.queueTagWrite).toHaveBeenCalledWith(
-      "a.mp3",
-      "tagA",
-      expect.closeTo(0.53, 5),
-    );
-    expect(deps.flushTagWrites).toHaveBeenCalled();
-  });
-});
-
-// ─── Transforms ───────────────────────────────────────────
-
-describe("CanvasInteractionController transforms", () => {
-  it("scales tag values with a resize handle", () => {
-    const { model, canvas, deps } = makeHarness();
-    model.setAllTracks([makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } })]);
-    model.selected.add("a.mp3");
-    model.axisX = "tagA";
-    canvas._txWorld = { minX: 0, maxX: 1, minY: 0, maxY: 1 };
-    canvas.hitTestTransform.mockReturnValue({ type: "e", cursor: "ew-resize" });
-
-    down(canvas, 10, 10);
-    // East handle anchored at minX=0, original edge maxX=1 → scale = wx.
-    move(canvas, 800, 10);
-    expect(model.trackByPath("a.mp3")!.tags.tagA).toBeCloseTo(0.4, 5);
-    up(canvas, 800, 10);
-    expect(deps.queueTagWrite).toHaveBeenCalledWith("a.mp3", "tagA", 0.4);
-    expect(deps.flushTagWrites).toHaveBeenCalled();
-  });
-});
-
 // ─── Wheel ────────────────────────────────────────────────
 
 describe("CanvasInteractionController wheel", () => {
@@ -396,8 +331,7 @@ describe("CanvasInteractionController wheel", () => {
 describe("CanvasInteractionController folder drop", () => {
   it("moves the selection into a dropped-on folder", () => {
     const { model, canvas, deps } = makeHarness();
-    model.setAllTracks([makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } })]);
-    model.axisX = "tagA";
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
     canvas.hitTest.mockReturnValue(0);
 
     down(canvas, 10, 10, { ctrlKey: true });
@@ -411,10 +345,7 @@ describe("CanvasInteractionController folder drop", () => {
 
     document.dispatchEvent(mouseEvent("mouseup", { x: 900, y: 900 }));
 
-    // Baseline reverted before the move command fires.
-    expect(model.trackByPath("a.mp3")!.tags.tagA).toBe(0.5);
     expect(deps.moveSelectionToFolder).toHaveBeenCalledWith("House");
-    expect(deps.flushTagWrites).not.toHaveBeenCalled();
   });
 });
 
@@ -422,9 +353,8 @@ describe("CanvasInteractionController folder drop", () => {
 
 describe("CanvasInteractionController gesture state", () => {
   it("reports pointer busy during a drag", () => {
-    const { model, canvas, deps, coord } = makeHarness();
-    model.setAllTracks([makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } })]);
-    model.axisX = "tagA";
+    const { model, canvas, coord } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
     canvas.hitTest.mockReturnValue(0);
     expect(coord.isPointerBusy()).toBe(false);
     down(canvas, 10, 10, { ctrlKey: true });
@@ -435,10 +365,9 @@ describe("CanvasInteractionController gesture state", () => {
   it("box-selects on a plain drag even when starting on a dot", () => {
     const { model, canvas, deps, coord } = makeHarness();
     model.setAllTracks([
-      makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } }),
-      makeTrack({ path: "b.mp3", tags: { tagA: 0.6 } }),
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
     ]);
-    model.axisX = "tagA";
     canvas.hitTest.mockReturnValue(0);
     // Cursor snapped to dot 0 even though it starts slightly off the dot centre.
     canvas.positions = [
@@ -454,17 +383,15 @@ describe("CanvasInteractionController gesture state", () => {
 
     expect(canvas.boxSel).toBeNull();
     expect([...model.selected].sort()).toEqual(["a.mp3", "b.mp3"]);
-    expect(model.trackByPath("a.mp3")!.tags.tagA).toBe(0.5);
     expect(deps.moveSelectionToFolder).not.toHaveBeenCalled();
   });
 
   it("lassos on Shift+drag even when starting on a snapped dot", () => {
     const { model, canvas, deps } = makeHarness();
     model.setAllTracks([
-      makeTrack({ path: "a.mp3", tags: { tagA: 0.5 } }),
-      makeTrack({ path: "b.mp3", tags: { tagA: 0.6 } }),
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
     ]);
-    model.axisX = "tagA";
     // Snapped to dot a, which sits far outside the lasso polygon around b.
     canvas.hitTest.mockReturnValue(0);
     canvas.positions = [
@@ -480,7 +407,6 @@ describe("CanvasInteractionController gesture state", () => {
     up(canvas, 10, 80, { shiftKey: true });
 
     expect([...model.selected]).toEqual(["b.mp3"]);
-    expect(model.trackByPath("a.mp3")!.tags.tagA).toBe(0.5);
     expect(deps.moveSelectionToFolder).not.toHaveBeenCalled();
   });
 
@@ -552,9 +478,10 @@ describe("CanvasInteractionController gesture state", () => {
 
   it("retargets hover on a non-projection lens even with a stale 3-D blend", () => {
     const { model, canvas } = makeHarness();
+    model.lensId = "camelot";
     model.setAllTracks([makeTrack({ path: "a.mp3" })]);
     expect(model.lens().kind).not.toBe("projection");
-    model.view3dBlend = 1; // e.g. after toggling 3-D on tags and switching lenses
+    model.view3dBlend = 1; // e.g. after toggling 3-D on a projection lens and switching to a deterministic lens
     canvas.hitTest.mockReturnValue(0);
     move(canvas, 10, 10);
     expect(canvas.hoveredIdx).toBe(0);
@@ -1376,7 +1303,6 @@ describe("CanvasInteractionController fit view", () => {
 
   it("fits the embedding map's real bounds instead of forcing the unit viewport", () => {
     const { model, canvas, deps, coord } = makeHarness();
-    model.viewMode = "embeddings";
     model.setAllTracks([
       makeTrack({ path: "a.mp3" }),
       makeTrack({ path: "b.mp3" }),
@@ -1397,7 +1323,6 @@ describe("CanvasInteractionController fit view", () => {
   it("uses the viewport aspect when fitting wide bounds, without stretching", () => {
     const { model, canvas, deps, coord } = makeHarness();
     canvas.viewportAspect.mockReturnValue(2);
-    model.viewMode = "embeddings";
     model.setAllTracks([
       makeTrack({ path: "a.mp3" }),
       makeTrack({ path: "b.mp3" }),

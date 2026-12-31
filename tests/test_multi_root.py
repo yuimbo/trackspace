@@ -197,7 +197,7 @@ def _make_client(
 
     def cached_read_all(path: str) -> dict:
         name = os.path.basename(path)
-        return {"fingerprint": f"fp-{name}", "tags": {"energy": 0.5}, "title": name}
+        return {"fingerprint": f"fp-{name}", "title": name}
 
     def list_mp3s_fn(folder: str, recursive: bool) -> list[str]:
         return list_mp3s(folder, roots_map, recursive)
@@ -250,7 +250,6 @@ def _make_client(
         features_version=1,
         audio_features_mod=_FakeAudioFeatures(),
         read_paths_parallel=read_paths_parallel,
-        iter_parallel_reads=iter_parallel_reads,
         track_dict_from_read_service=track_dict_from_read,
         build_track_list_service=build_track_list,
         emit_scan_progress_events=lambda *a, **k: None,
@@ -334,12 +333,6 @@ def test_tracks_empty_folder_returns_empty(client):
     r = client.get("/api/tracks?folder=a/empty")
     assert r.status_code == 200
     assert r.get_json() == []
-
-
-def test_tags_empty_folder_union_across_roots(client):
-    r = client.get("/api/tags")
-    assert r.status_code == 200
-    assert r.get_json() == ["energy"]
 
 
 # ─── embeddings status / projection across roots ──────────────

@@ -1,15 +1,15 @@
 # Trackspace — UI conventions
 
-Frontend interaction rules and invariants: the canvas, tag persistence, selection,
-batch editing, folder tree, commands, and hotkeys. System shape lives in
-`architecture.md`; the audio/ML pipeline in `audio_pipeline.md`.
+Frontend interaction rules and invariants: the canvas, selection, folder tree,
+commands, and hotkeys. System shape lives in `architecture.md`; the audio/ML
+pipeline in `audio_pipeline.md`.
 
 ---
 
 ## Canvas viewport
 
 The canvas works in a **normalised world space (0 – 1 × 0 – 1)**.
-All tag values live in this space; `w2s` / `s2w` convert between world and screen pixels.
+All lens coordinates live in this space; `w2s` / `s2w` convert between world and screen pixels.
 
 **Aspect is isotropic.** `w2s` / `s2w` use one scale for both axes: at zoom 1 the
 unit world square maps to a centred square of side `min(w, h) − 2·PAD` (same
@@ -26,12 +26,11 @@ directly to avoid triggering sidebar re-renders on every scroll tick.
 ### Position animations (`animPositions`)
 
 `CanvasView.animPositions` is a single overlay that *all* position animations write
-(tag-axis change, tags↔embedding transitions, incremental layout updates). Because they
-share one map, they must also share **one** `requestAnimationFrame` handle so that starting
-a new animation cancels the previous one — otherwise two loops interleave and the dots
-flicker. `EmbeddingCoordinator` owns that frame and the overlay; the tag-axis animation
-(`animateAxisChange`) lives there too, precisely because it writes the same overlay. New
-position animations must be routed through the coordinator, not start their own rAF loop.
+(lens transitions, incremental layout updates, scope re-layouts). Because they share one
+map, they must also share **one** `requestAnimationFrame` handle so that starting a new
+animation cancels the previous one — otherwise two loops interleave and the dots flicker.
+`EmbeddingCoordinator` owns that frame and the overlay. New position animations must be
+routed through the coordinator, not start their own rAF loop.
 
 ### Scatter points
 
@@ -88,7 +87,7 @@ neighbourhood (only when it holds at least two points, so a far lone dot is neve
 
 `model.view3d {on, yaw, pitch}` is a client-side view option, persisted in localStorage.
 Two gates read it: `model.is3d` (the *mode*: production **3-D** on a projection lens, or
-the eval gallery's selected artifact being 3-D — query string, interactions, scope/tag
+the eval gallery's selected artifact being 3-D — query string, interactions, scope
 rules) and `model.shows3d` (the *rendering*: `is3d`'s gate that stays true while the
 collapse tween runs). Toggle: the `3D` tab beside the lens tabs, or the **3** key
 (`EmbeddingCoordinator.setView3D` in production, which refetches with `dims=3` — a true
@@ -214,42 +213,9 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
 - **Weight sliders** work live in 3-D: the landmark Jacobian is dimension-agnostic and the
   frontend approximates z like x/y; a Jacobian fetched for the other dimensionality is never
   applied (`_jacobianKey` carries `dims`).
-- **Off in 3-D:** tag drag/transform.
-
----
-
-## Tag values and persistence
-
-> **Queued for removal:** the custom-tags UI is queued to be hidden/removed (see
-> `TODO.md` → *User feedback*). The audio-feature axes in the Features panel
-> (`featuresPanel`) remain. Retire this note with the feature.
-
-Tag values are floats clamped to `[0, 1]`.  They live in MP3 ID3 frames on disk.
-
-Mutations flow: **drag → update `track.tags[name]` in memory → emit `"tags-dirty"` →
-enqueue in `pending` map → debounced POST to `/api/tracks/tags`**.
-
-The debounce collapses rapid drag updates into one network round-trip.
-Never write to disk synchronously inside an event handler.
 
 Gallery mode (`?layout_eval=1`) blocks every write client-side and never persists
 view settings; see layout-evaluation.md. Hover-to-play works unchanged in it.
-
----
-
-## BatchView snapshots
-
-> **Queued for removal:** the custom-tags UI (including this batch editor) is queued
-> to be hidden/removed; see `TODO.md` → *User feedback*.
-
-`BatchView` keeps a `_snapshots` map (tag → Map<path, originalValue>) that records the
-state of selected tracks at the start of a slider interaction.
-This is what makes "scale/translate the whole selection" possible.
-
-- Snapshots are **cleared when the selection changes** (different `_selHash`).
-- Snapshots are **cleared on `renderDirty()`** so that after a viewport drag the sliders
-  reset their baseline to the newly dragged-to values.
-- The `_dragging` flag prevents any render while the user is actively dragging a batch slider.
 
 ---
 
@@ -264,9 +230,9 @@ On the canvas a **plain drag always box-selects**, from empty background or from
 directly on (or snapped to) a dot; a plain click on an unselected dot selects just
 that dot, while a plain click on a dot already in the selection keeps the whole
 selection and only focuses that track in the inspector. Modified drags keep their
-meanings (Shift lasso, Ctrl/Cmd box-intersect, Alt pan/orbit); **Mod+drag** over a
-selection starts the legacy tag/folder drag.
-`CanvasInteractionController` treats a pending dot/selection press as a click until
+meanings (Shift lasso, Ctrl/Cmd box-intersect, Alt pan/orbit); **Mod+drag** on a dot
+starts the folder-drop drag: releasing over a folder row moves the selected files there.
+`CanvasInteractionController` treats a pending dot press as a click until
 the pointer moves past `DRAG_THRESH`, then becomes a box selection (plain drag) or a
 lasso (Shift+drag) from any start point. → *Hotkey system* (`MOUSE_HINTS`).
 
@@ -287,8 +253,7 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
 1. Add a callback slot to the relevant View (`onFoo: ((…) => void) | null = null`).
 2. Implement it in `Controller._wireViewCallbacks`.
 3. If it changes model state structurally → call `m.emit("change")`.
-4. If it only mutates in-memory tag values → call `m.emit("tags-dirty")`.
-5. For hover, bloom or preview-only changes use `canvas.scheduleHoverDraw()`.
+4. For hover, bloom or preview-only changes use `canvas.scheduleHoverDraw()`.
    Category highlights can use `scheduleGlowDraw()`. Use `scheduleDraw()` for any
    change to positions, visibility, selection, camera, colours or search. A full
    draw takes priority when requests share a frame.
@@ -443,9 +408,8 @@ re-measures its top-tabber reserve when the inspector toggles:
   (with a *click a phrase to search* hint); then a two-column grid — left is
   **Placement** (Current folder / Predicted folder / Cluster navigation chips; the
   predicted row carries a short explanation and, when it differs, a confirmed,
-  undoable **Move here** action; an in-place match says so), **Audio features** (bar
-  rows only) and **Your tags** (a compact chip cloud, visibly distinct from feature
-  bars); right is a single **Similar tracks** group holding the quiet segmented
+  undoable **Move here** action; an in-place match says so) and **Audio features** (bar
+  rows only); right is a single **Similar tracks** group holding the quiet segmented
   `Nearest | Farthest` ranking control, the `Show nearest/farthest` slider and a
   labelled ranked result list (`Top N nearest/farthest` + `similarity` column). A
   full-width **Coordinates** gauge grid and then a full-width **Steer** block close
@@ -462,9 +426,8 @@ re-measures its top-tabber reserve when the inspector toggles:
   coverage bars, **Analyse selected**, per-stage retrigger, broken files, and the
   Folder head tooling directly (no Advanced-analysis fold); all existing ids stay
   the same so `AnalysisCoordinator` / `HeadCoordinator` are unaffected.
-- The old **Tracks** tab (batch edit, Features editor, Personal tags editor) is
-  removed from the UI, along with its right-panel tab strip and persisted tab
-  state. The view options live on the canvas edge as before (`#view-options`).
+- The right panel holds only the selection-driven inspector; there is no tag/batch
+  editor or tab strip. The view options live on the canvas edge (`#view-options`).
 - **Search is not here.** It is the **Search** tab of the left sidebar (see *Search panel
   and map highlight*), and commits to an **active view modifier** chip.
 - **View options are not here either.** Lens and colour live in the persistent top
@@ -524,16 +487,13 @@ The main actions are *Analyze* (`.btn-primary`) → *Review plan* → *Apply mov
 - `execute(m)` / `undo(m)` — sync model mutations (inverse of each other).
 - `commit()` — async API call; throws on failure to trigger auto-rollback.
 - `undoCommit()` — optional reverse API call fired when the user hits Ctrl+Z.
-- `effect` — declares which post-apply side-effects to run (`"change"`, `"tags-dirty"`, or `"change+htmx"`).
+- `effect` — declares which post-apply side-effects to run (`"change"` or `"change+htmx"`).
 
 **CommandManager** lives on the Controller. The `afterEffect` callback (set up in the
 constructor) maps effects to event emission, HTMX refresh, and `saveLS()`. Undo stack is
 linear, capped at 50 entries. Undo is blocked while a `commit()` is in flight.
 
-**Concrete commands:** `RenameTagCommand`, `RenameFolderCommand`, `MoveTracksCommand`.
-
-**Not covered:** Tag value drags — the existing debounced `pending` queue + `_flushPending`
-already provides optimistic behavior for that hot path.
+**Concrete commands:** `RenameFolderCommand`, `MoveTracksCommand`.
 
 **Adding a new command:**
 1. Implement the `Command` interface in `command.ts`.
@@ -567,8 +527,8 @@ already provides optimistic behavior for that hot path.
 - **`renderShortcutOverlay(container)` / `layoutShortcutOverlay(container)`** — populate and position
   the F1 overlay. The overlay is a non-modal, pointer-transparent HUD: each zone is a compact floating
   card glued near the real UI affordance it describes (folders beside the sidebar, lens/colour below the
-  canvas tabbers, filters by the active-filter chips, properties over the right panel, statusbar hints
-  above the statusbar, canvas gestures around the viewport edges). Every chord renders as icon caps —
+  canvas tabbers, filters by the active-filter chips, statusbar hints above the statusbar, canvas
+  gestures around the viewport edges). Every chord renders as icon caps —
   modifiers (⌘/Ctrl, ⌥/Alt, ⇧) in fixed slots, the key, and a dashed gesture cap (`drag`, `scroll`, …).
   **Sibling** entries (same key or gesture, different modifiers) listed next to each other in a group
   form one `.shortcut-cluster` with a left rule and aligned cap slots, so the modifier — not text —
@@ -690,17 +650,15 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 ### Lenses
 
 - `model.lensId` selects the lens. The built-ins (`BUILTIN_LENSES` in `lib/lenses.ts`,
-  in **E**-cycle order) are `tags`, `combined`, `maest`, `supervised`, `timbre`,
-  `rhythm`, `mood`, `mood_axes`, `harmony`, `camelot`, `tagging`, `tempo`; the genre
-  lens `genre_full` replaces `combined` when enabled (`availableLenses`; `maest` and
+  in **E**-cycle order) are `combined`, `maest`, `supervised`, `timbre`, `rhythm`,
+  `mood`, `mood_axes`, `harmony`, `camelot`, `tagging`, `tempo`; the genre lens
+  `genre_full` replaces `combined` when enabled (`availableLenses`; `maest` and
   `supervised` are dropped from the cycle via `GENRE_HIDDEN_IDS`), and legacy ids resolve
-  through `legacyToGenreLensId` (`clap` → `timbre`). `mood_axes` is a deterministic
-  lens whose positions come from `/api/lenses/mood` (`positionsUrl`), with the
-  selected `x`/`y` contrasts in the query; the View options panel exposes the
-  pair as selects and clicking an on-canvas pole label opens a list picker for
-  that axis. Hover over a pole label never snaps to a dot beneath it. `model.viewMode`
-  is a derived getter — `"tags"` for the tag lens, `"embeddings"` for every other — so
-  the embedding-mode rules below need no per-lens branch.
+  through `legacyToGenreLensId` (`clap` → `timbre`, removed `tags` → `genre_full`).
+  `mood_axes` is a deterministic lens whose positions come from `/api/lenses/mood`
+  (`positionsUrl`), with the selected `x`/`y` contrasts in the query; the View options
+  panel exposes the pair as selects and clicking an on-canvas pole label opens a list
+  picker for that axis. Hover over a pole label never snaps to a dot beneath it.
 - Hotkey **E** cycles the available lenses forward; **Shift+E** cycles backward. The
   **top lens tabber** always shows them with the active lens highlighted, so the
   change is legible without a separate selector and a tab can be clicked directly.
@@ -747,15 +705,14 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 - The deterministic lenses are a pure function of the cached audio features and are
   computed client-side with no server round-trip. They draw their guide under the
   dots: the Camelot rings + key labels, or the tempo spiral.
-- In embedding mode: canvas positions come from the selected lens, transform handles and
-  tag-drag are disabled.  Tracks without embedding
-  data are **hidden** (not shown at tag-space positions).
+- Canvas positions come from the selected lens; tracks without embedding data are
+  **hidden**.
 - Mode transitions animate: positions lerp over ~340 ms via `canvas.animPositions`.
   During animation, tracks have interpolated positions; after animation completes,
   `animPositions` is cleared and the canvas falls through to embedding positions.
-- The controller auto-triggers embedding generation when switching to embedding mode
-  for the first time (`EmbeddingCoordinator.ensureAndProject()`).  If required models are still
-  loading in the background, the frontend polls every 3 s until ready.
+- On startup the controller requests the map layout (`EmbeddingCoordinator.ensureAndProject()`),
+  which may trigger embedding generation. If required models are still loading in the
+  background, the frontend polls every 3 s until ready.
 - During generation the controller opens an `EventSource` on `/api/embeddings/stream`.
   As embeddings complete, PCA is re-fetched at intervals (roughly every 10 % of the
   batch) so dots appear progressively on canvas rather than all at once.
@@ -823,7 +780,7 @@ so a cluster can be read in a different space without leaving the map.
   region: a circle and a sphere fill their **disc** (the FG-squircle mapping bends the square
   onto the disc, so the layout reaches the rim on every ray), a box fills its full extent (so a
   wide or tall box is used). A deterministic scope lens is instant, a projection scope lens
-  reuses its cached global layout. The tab bar lists the built-ins except the tag lens.
+  reuses its cached global layout. The tab bar lists all built-in lenses.
 - **Semantic scopes refine their own subset.** When the scope lens is a projection
   lens (Timbre, Genre, Rhythm, …), `openScope` / `setScopeLens` / resize POST the
   in-scope paths to `/api/embeddings/projection` and fit a fresh PCA→t-SNE on just
@@ -851,8 +808,7 @@ so a cluster can be read in a different space without leaving the map.
   into the inset region (`SCOPE_VIEW_MARGIN = 10%`), leaving a visual margin inside
   the outline. Newly opened scopes expand their region by `SCOPE_OPEN_SCALE = 1.5`
   (clamped to the existing min/max scope extents).
-- While a scope is open, in-scope dots behave like embedding-mode dots: tag
-  drag/transform is disabled. Switching the outer lens drops the scope.
+- While a scope is open, switching the outer lens drops the scope.
 
 ### Left sidebar tabs (Search, Folder, Clusters)
 
@@ -913,8 +869,8 @@ model, so text hits are instant, cover tracks without AllMusicCaps embeddings, a
 when the semantic request fails (the result list notes that similarity is
 unavailable). Matching normalises case, diacritics, ligatures/lookalike characters,
 punctuation and separators (`&` reads as `and`, apostrophes vanish), requires every
-query token to match somewhere across title / artist / filename / folder / tag names,
-and ranks whole-word title/artist matches above folder/tag substrings. A hit found by
+query token to match somewhere across title / artist / filename / folder,
+and ranks whole-word title/artist matches above folder substrings. A hit found by
 both sources is deduplicated and keeps the better relevance score.
 
 - All canvas glow — the search-result halos and the hover halo — is one WebGL pass in
@@ -945,8 +901,8 @@ both sources is deduplicated and keeps the better relevance score.
 - Result rows have a dedicated **source** column (`text`, `similar`, or `both`),
   highlight the matching substrings in the displayed title/artist/field value
   (`findMatchSpans` maps normalised matches back to original spans), and show a
-  context line (`folder: …`, `filename: …`, `tag: …`) when the match is in a field
-  not already on the title/artist lines.
+  context line (`folder: …`, `filename: …`) when the match is in a field not already
+  on the title/artist lines.
 - t-SNE only preserves local neighbourhoods, so the semantic ranking is a retrieval
   order, not a calibrated distance; the map highlight always shows the actual hits.
 
@@ -991,7 +947,7 @@ future surface; nothing in the UI reaches them yet.)
 ### Active view modifiers
 
 The corner chip stack (`#view-modifiers`) shows the **active view modifiers** — search,
-proximity, scope, exclusions, tag filters, shown externals. The stack, its coordinator,
+proximity, scope, exclusions, feature-axis filters, shown externals. The stack, its coordinator,
 permanent chips, Esc-dismissal and clear-callback contract are canonical in
 `design-patterns.md` → *Active view modifiers*; each owner pushes/updates its own chip:
 
@@ -1014,8 +970,8 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   chip's hover title. A second **S** stacks another entry rather than updating the first.
   When no exclusions remain (**Alt+s**, or a chip's ×) the stale chips are dropped. It
   deliberately does **not** count the distance filter's hides.
-- **Filters** — one chip per active `filterRanges` tag; its `×` drops that range.
-  (Custom-tags UI is queued for hide/removal; see `TODO.md` → *User feedback*.)
+- **Filters** — one chip per active `filterRanges` audio-feature axis; its `×` drops
+  that range.
 - **External** — one **permanent** chip, never dismissed: it reads *Library +
   External* while `showExternal` is on and *Library Only* while off, and clicking it
   (or **V**) toggles. It carries an inline *Refit* toggle (**R**) on a second line,
@@ -1071,8 +1027,8 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
 - The hover **tooltip** is a deliberately lightweight preview (`buildHoverPreview` +
   `renderHoverPreview`): a **title/artist header** (collapsing to the filename when
   metadata is missing) plus the **preview seekbar** only. The rich card — location
-  chips, Personal tags, Features and exploration — lives in the right-panel
-  inspector for the selected track (`buildTooltip` + `renderTooltip`); see
+  chips, Features and exploration — lives in the right-panel inspector for the
+  selected track (`buildTooltip` + `renderTooltip`); see
   *Selected-track inspector*. The **seekbar** (`tt-seek`) is always rendered — the structure
   sections never render as chips: a timeline filled to the current position/duration with
   a **playhead** at the leading edge and a `pos / total` readout (`0:32 / 4:16`), and
@@ -1107,19 +1063,14 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   **S** / **H** / **F** act on them like a sidebar row. The compact hover preview
   keeps no location tags. The inspector (and the hover surfaces around it) carry no
   native browser `title` tooltips, which would overlap the custom card. The
-  predictions are fetched the first time a track is selected. Feature axis ids never
-  render as tags, and BPM/key
-  are **not** duplicated near the title: both render as **chips** in Features
+  predictions are fetched the first time a track is selected. BPM/key are **not**
+  duplicated near the title: both render as **chips** in Features
   (`TooltipBar.chip`) because a key or a BPM has no magnitude to bar. The BPM and key
   chips are **filled** with the same colours as the tempo/key colour modes
   (`tempoColor` / `keyColor`), so the card reads with the map's palette. **Mode** is
   folded into the Key chip — `musical_key` already carries the major/minor suffix
-  ("Am" = minor, "A" = major) — so it stays a canvas axis/filter but has no tooltip
-  row of its own.
-  Personal tags are **sorted by label** so the card does not jump as you move between
-  dots. (Custom-tags UI, including this stat section, is queued for hide/removal; see
-  `TODO.md` → *User feedback*.) The card has a **fixed width** (300 px) so rows wrap the same way for every
-  track. `buildHoverPreview` / `buildTooltip` return a `key`; the canvas / inspector
+  ("Am" = minor, "A" = major) — so it has no tooltip row of its own. The card has a
+  **fixed width** (300 px) so rows wrap the same way for every track. `buildHoverPreview` / `buildTooltip` return a `key`; the canvas / inspector
   re-render the DOM only when that key changes, so pan/zoom and preview progress
   frames do not rebuild the card.
 

@@ -4,9 +4,8 @@
 
 Trackspace turns a folder of MP3s into an interactive 2D/3D map of your music: genre,
 timbre, mood, rhythm, key and tempo decide where each track lands. Explore clusters,
-search by sound, find similar tracks, tag and move files — personal tags are stored as
-private ID3 frames (`TXXX:trackspace:*`) directly in the MP3s, so your organisation
-travels with your music. Everything runs locally.
+search by sound, find similar tracks and move files between folders. Everything runs
+locally.
 
 ![Trackspace — Camelot wheel lens, tracks coloured by key](screenshots/hero.png)
 
@@ -54,8 +53,8 @@ setup lives in `requirements-cuda.txt`.
 
 - **Explore musical maps** — switch lenses with `E`: Genre (default), Timbre, Rhythm,
   Mood, Mood axes, Harmony, Camelot wheel, Tagging and Tempo spiral; toggle 3-D with `3`.
-- **Organise without leaving the map** — drag tag axes, batch-edit a selection, move
-  files between folders. Personal tags are written into the MP3s (`TXXX:trackspace:*`).
+- **Organise without leaving the map** — drag a selection onto a folder to move its
+  files, and sort unsorted folders with the folder head.
 - **Search by sound or text** — one box for title/artist/folder and descriptions like
   "warm dub techno".
 - **Find similar & describe** — nearest / anti-tracks and phrase descriptions for a
@@ -76,9 +75,9 @@ scan → fingerprint → features, rhythm, structure
      → weighted vectors → t-SNE map + Leiden clusters
 ```
 
-Analysis only reads your audio. Files are written only when you save tags or apply
-moves. Caches live in `data/` (override with `TRACKSPACE_DATA_DIR`); embeddings and
-queries never leave your machine.
+Analysis only reads your audio. Files are written only when you apply moves. Caches
+live in `data/` (override with `TRACKSPACE_DATA_DIR`); embeddings and queries never
+leave your machine.
 
 **Flags:** `--trust-remote-code` enables MERT's pinned modeling code (required for the
 Timbre, Rhythm, Mood, Harmony and Tagging lenses); `--allow-download` lets it fetch
@@ -91,7 +90,7 @@ Run `python -m backend.app --help` for everything.
 
 - `AGENTS.md` — contributor entry point and core invariants.
 - `architecture.md` — structure, frontend MVC, backend packages, HTTP API.
-- `ui_conventions.md` — interaction rules: canvas, tags, folders, hotkeys.
+- `ui_conventions.md` — interaction rules: canvas, selection, folders, hotkeys.
 - `design-system.md` / `design-patterns.md` — visual system and shared interaction patterns.
 - `audio_pipeline.md` — fingerprinting → embeddings → projection → clustering.
 - `musical-lenses.md` — musical lenses and source mapping.

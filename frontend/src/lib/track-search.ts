@@ -1,9 +1,9 @@
 // ─── Metadata text search ────────────────────────────────────
 //
 // Cmd+F is hybrid: semantic AllMusicCaps ranking from `/api/search` plus local text
-// matching over the library's metadata (title, artist, filename, folder, and
-// custom tag names). The metadata is already loaded in the model, so matching
-// is instant, covers tracks without AllMusicCaps embeddings, and needs no server work.
+// matching over the library's metadata (title, artist, filename, folder). The
+// metadata is already loaded in the model, so matching is instant, covers tracks
+// without AllMusicCaps embeddings, and needs no server work.
 //
 // Matching is forgiving but predictable: diacritics are folded, common
 // lookalike/ligature characters transliterated, punctuation and separators
@@ -15,7 +15,7 @@
 
 import type { Track } from "../model";
 
-export type MetadataField = "title" | "artist" | "filename" | "folder" | "tag";
+export type MetadataField = "title" | "artist" | "filename" | "folder";
 
 export interface MetadataHit {
   path: string;
@@ -187,7 +187,6 @@ const FIELD_WEIGHTS: Record<MetadataField, number> = {
   artist: 0.95,
   filename: 0.85,
   folder: 0.65,
-  tag: 0.55,
 };
 
 const fieldCache = new WeakMap<Track, CachedFields>();
@@ -211,10 +210,7 @@ function trackFields(track: Track): NormalizedField[] {
   const artist = track.artist ?? "";
   const filename = track.filename ?? "";
   const folder = track.folder ?? "";
-  const tagNames = Object.keys(track.tags ?? {});
-  const key = [title, artist, filename, folder, tagNames.join("\u001f")].join(
-    "\u0000",
-  );
+  const key = [title, artist, filename, folder].join("\u0000");
   const cached = fieldCache.get(track);
   if (cached && cached.key === key) return cached.fields;
 
@@ -224,7 +220,6 @@ function trackFields(track: Track): NormalizedField[] {
     makeField("artist", artist, normalizeSearchText(artist)),
     makeField("filename", filename, normalizeSearchText(stem)),
     makeField("folder", folder, normalizeSearchText(folder)),
-    makeField("tag", tagNames.join(" "), normalizeSearchText(tagNames.join(" "))),
   ].filter((f) => f.text.length > 0);
   fieldCache.set(track, { key, fields });
   return fields;

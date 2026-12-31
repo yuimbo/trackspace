@@ -3,7 +3,7 @@ import { toast } from "./lib/toast";
 import { postJSON } from "./lib/api";
 
 // ─── Types ───────────────────────────────────────────────────
-export type PostEffect = "change" | "tags-dirty" | "change+htmx";
+export type PostEffect = "change" | "change+htmx";
 
 export interface Command {
   readonly description: string;

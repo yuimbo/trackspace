@@ -45,7 +45,7 @@ from backend.services.analysis_pipeline import (  # noqa: E402
     AnalysisDeps,
     make_features_handler,
 )
-from backend.tags import read_all  # noqa: E402
+from backend.metadata import read_all  # noqa: E402
 
 
 def _pick_sample(root: str, count: int) -> list[str]:

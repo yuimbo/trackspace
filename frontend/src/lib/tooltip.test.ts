@@ -16,7 +16,6 @@ function makeTrack(over: Partial<Track> = {}): Track {
     path: "a.mp3",
     filename: "a.mp3",
     folder: "",
-    tags: {},
     artist: "",
     title: "",
     ...over,
@@ -204,17 +203,6 @@ describe("buildTooltip", () => {
     expect(buildTooltip(makeTrack(), m).key).not.toBe(before);
   });
 
-  it("renders user tags as bars and excludes feature axis ids", () => {
-    const card = buildTooltip(
-      makeTrack({ tags: { "4x": 0.25, energy: 0.5, mood: 1 } }),
-      new Model(),
-    );
-    expect(card.tags).toEqual([
-      { label: "4x", value: 0.25, readout: "0.25" },
-      { label: "mood", value: 1, readout: "1.00" },
-    ]);
-  });
-
   it("chips key and BPM and bars the remaining features", () => {
     const card = buildTooltip(
       makeTrack({
@@ -351,10 +339,6 @@ describe("buildTooltip", () => {
     expect(row("Energy")?.target).toBeUndefined();
   });
 
-  it("marks user tag bars without a target", () => {
-    const card = buildTooltip(makeTrack({ tags: { "4x4": 0.5 } }), new Model());
-    expect(card.tags[0].target).toBeUndefined();
-  });
 });
 
 describe("renderTooltip", () => {
@@ -374,13 +358,27 @@ describe("renderTooltip", () => {
     m.previewTrackPath = "a.mp3";
     m.previewSection = "drop";
     const host = document.createElement("div");
-    renderTooltip(host, buildTooltip(makeTrack({ tags: { "4x": 0.5 } }), m));
+    renderTooltip(
+      host,
+      buildTooltip(
+        makeTrack({
+          audio_features: {
+            tempo: 0.5,
+            key: 0.3,
+            mode: 1,
+            energy: 0.5,
+            danceability: 0.5,
+          },
+        }),
+        m,
+      ),
+    );
 
     expect(host.querySelector(".tt-seek-marker.active")?.getAttribute("data-section")).toBe(
       "drop",
     );
     expect(host.querySelector(".tt-seek-marker[data-section='intro']")).not.toBeNull();
-    expect(host.querySelectorAll(".tt-stat-bar i").length).toBe(1);
+    expect(host.querySelectorAll(".tt-stat-bar i").length).toBe(2);
     expect(host.querySelector(".tt-stat-value")?.textContent).toBe("0.50");
   });
 
@@ -496,7 +494,7 @@ describe("renderTooltip", () => {
     renderTooltip(
       host,
       buildTooltip(
-        makeTrack({ bpm: 128.4, musical_key: "Am", tags: { tempo: 0.5 } }),
+        makeTrack({ bpm: 128.4, musical_key: "Am" }),
         new Model(),
       ),
     );
@@ -547,16 +545,6 @@ describe("renderTooltip", () => {
     const norm = (c: string) => c.replace(/\s/g, "");
     expect(norm(tempo.style.background)).toBe(norm(tempoColor(0.5)));
     expect(norm(key.style.background)).toBe(norm(keyColor(0.3, 1)));
-  });
-
-  it("uses textContent for tag names (no HTML injection)", () => {
-    const host = document.createElement("div");
-    renderTooltip(
-      host,
-      buildTooltip(makeTrack({ tags: { "<img src=x>": 0.5 } }), new Model()),
-    );
-    expect(host.querySelector("img")).toBeNull();
-    expect(host.querySelector(".tt-stat-label")?.textContent).toBe("<img src=x>");
   });
 
   it("renders a play/pause transport button in the inspector seekbar", () => {
@@ -940,19 +928,6 @@ describe("placement actions", () => {
     );
   });
 
-  it("renders personal tags as a distinct chip cloud in the inspector", () => {
-    const host = document.createElement("div");
-    renderTooltip(
-      host,
-      buildTooltip(
-        makeTrack({ tags: { mood: 0.35, glithy: 0.8 } }),
-        new Model(),
-        pinned(),
-      ),
-    );
-    expect(host.querySelectorAll(".tt-tags .chip")).toHaveLength(2);
-    expect(host.querySelector(".tt-tags .tt-stat")).toBeNull();
-  });
 });
 
 describe("genres list (pinned card)", () => {
@@ -1037,7 +1012,6 @@ describe("hover preview", () => {
       folder: "House",
       bpm: 128,
       musical_key: "Am",
-      tags: { mood: 0.5 },
     });
     const card = buildHoverPreview(track, m);
     expect(card.title).toBe("Song");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trackspace – organise music in a linear tag space.  Flask backend."""
+"""Trackspace – organise music in an embedding space.  Flask backend."""
 
 import hashlib
 import os
@@ -24,7 +24,7 @@ from backend.runtime_logging import configure_runtime_logging
 
 from watchdog.observers import Observer
 
-from backend.tags import read_all
+from backend.metadata import read_all
 from backend.fingerprint import compute_fingerprint, fpcalc_slots
 from backend import audio_features
 from backend import embeddings
@@ -540,11 +540,11 @@ def build_app(
     _cached_inflight: dict[tuple[str, float], Any] = {}
 
     def _cached_read_all(path: str) -> dict:
-        """Read ID3 tags + metadata + fingerprint for *path*, consulting cache first.
+        """Read ID3 metadata + fingerprint for *path*, consulting cache first.
 
         Cache key is (path, mtime).  Any write to the file changes mtime, so stale
         entries are never returned — no explicit invalidation is needed.
-        The chromaprint fingerprint is computed once and stored alongside tags.
+        The chromaprint fingerprint is computed once and stored alongside metadata.
         Concurrent scans of the same track (library stream + status/generate at
         cold start) share one in-flight read instead of each spawning fpcalc.
         """
@@ -1282,7 +1282,6 @@ def build_app(
             cached_read_all=_cached_read_all,
             executor=state.thread_pool,
             read_paths_parallel=read_paths_parallel,
-            iter_parallel_reads=iter_parallel_reads,
             track_dict_from_read_service=track_dict_from_read_service,
             build_track_list_service=build_track_list_service,
             emit_scan_progress_events=emit_scan_progress_events,

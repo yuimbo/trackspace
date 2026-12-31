@@ -83,7 +83,7 @@ instead of decoding the same file twice (`features_worker.compute_track_features
 
 | Cache | File | Key | Stores |
 |-------|------|-----|--------|
-| `TrackCache` | `data/track_cache.db` | `(path, mtime)` | ID3 tags, metadata, chromaprint fingerprint hash |
+| `TrackCache` | `data/track_cache.db` | `(path, mtime)` | ID3 metadata (artist/title), chromaprint fingerprint hash |
 | `FeatureCache` | `data/audio_features.db` | `fingerprint` (SHA-256 of chromaprint) | one row per source: vectors + version |
 
 Identical audio content shares one embedding entry across filenames. `TrackCache`
@@ -995,7 +995,7 @@ queue epoch so a terminal failure while idle invalidates.
 ### Job kinds (pipeline order)
 
 ```
-scan      → ID3 tags + Chromaprint fingerprint   (CPU, batch max(8, 3×slots))
+scan      → ID3 metadata + Chromaprint fingerprint   (CPU, batch max(8, 3×slots))
 features  → classical 6-D + rhythm 14-D          (CPU, N processes, batch = 6×N)
 structure → intro/drop/break timestamps          (CPU, N threads, batch = 3×N)
 maest     → MAEST embedding + 519 logits + layer-7 + excerpts (GPU, batch 4, gated on model)

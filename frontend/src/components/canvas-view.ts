@@ -17,11 +17,7 @@ import {
   type Camera,
   type OrbitTrig,
 } from "../lib/camera3d";
-import {
-  isAudioFeatureAxisId,
-  scopeContains,
-  scopeHalfExtents,
-} from "../model";
+import { scopeContains, scopeHalfExtents } from "../model";
 import {
   bloomFolderLevels,
   bloomRangeKey,
@@ -119,32 +115,11 @@ export interface TabHit {
   title?: string;
 }
 
-export interface TxHandle {
-  type: string;
-  sx: number;
-  sy: number;
-  cursor: string;
-}
-
 export interface BoxSel {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
-}
-
-interface TxBox {
-  sl: number;
-  sr: number;
-  st: number;
-  sb: number;
-}
-
-interface TxWorld {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
 }
 
 // ─── Constants ───────────────────────────────────────────────
@@ -174,8 +149,6 @@ const HIT_CELL = 24;
 const CULL_MARGIN = 64;
 /** A 3-D scope gesture snaps to the nearest on-screen dot within this many px. */
 const SNAP_PX = 20;
-const TX_PAD = 14;
-const TX_KNOB_HIT = 9;
 /**
  * Depth of the front-most splat is scaled into [DEPTH_FLOOR, 1]; the floor keeps a
  * point's depth strictly positive, because 0 means "no point" in the depth pre-pass.
@@ -613,12 +586,6 @@ export class CanvasView {
     typeof location !== "undefined" ? location.search : "",
   );
 
-  txHandles: TxHandle[] = [];
-  _txBox: TxBox | null = null;
-  _txWorld: TxWorld | null = null;
-  /** False when both axes are analysis features — box interior is not a drag target. */
-  _txAllowBoxDrag = false;
-
   /** Transient per-track positions used during animated mode transitions. */
   animPositions: Map<string, MapPos> | null = null;
 
@@ -680,7 +647,6 @@ export class CanvasView {
    * computing them once avoids thousands of DOM reads / trig calls per frame.
    */
   private _frame3d = false;
-  private _frameEmbeddings = false;
   private _frameW = 0;
   private _frameH = 0;
   /** Px side of the centred unit-world square at zoom 1 (aspect-preserving base scale). */
@@ -1180,34 +1146,12 @@ export class CanvasView {
     return best;
   }
 
-  hitTestTransform(sx: number, sy: number): TxHandle | { type: "move"; cursor: "move" } | null {
-    for (const h of this.txHandles) {
-      if (
-        Math.abs(sx - h.sx) < TX_KNOB_HIT &&
-        Math.abs(sy - h.sy) < TX_KNOB_HIT
-      )
-        return h;
-    }
-    const b = this._txBox;
-    if (
-      this._txAllowBoxDrag &&
-      b &&
-      sx > b.sl &&
-      sx < b.sr &&
-      sy > b.st &&
-      sy < b.sb
-    )
-      return { type: "move", cursor: "move" };
-    return null;
-  }
-
   /* ── Main draw ──────────────────────────────────────────── */
 
   /** Capture frame-constant size / camera values at the start of a draw. */
   private _beginDrawFrame(): void {
     this._inDrawFrame = true;
     this._frame3d = this.model.shows3d;
-    this._frameEmbeddings = this.model.viewMode === "embeddings";
     const w = this.$canvas.clientWidth;
     const h = this.$canvas.clientHeight;
     this._frameW = w;
@@ -1260,15 +1204,11 @@ export class CanvasView {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
     if (!reuse) this.positions = [];
-    this.txHandles = [];
     this.scopeTabs = [];
     this.lensTabs = [];
     this.viewTabs = [];
     this.colorTabs = [];
     if (!reuse) this.moodAxisHits = [];
-    this._txBox = null;
-    this._txWorld = null;
-    this._txAllowBoxDrag = false;
 
     const base = this._scatterCtx;
     if (!reuse) {
@@ -1351,7 +1291,6 @@ export class CanvasView {
         this._dot(p.sx, p.sy, t, p.idx, p.scale);
       }
     }
-    this._drawTransformBox();
     this._drawBoxSel();
     this._drawLasso();
     this._drawScope();
@@ -1368,7 +1307,7 @@ export class CanvasView {
     const m = this.model;
     const lens = m.lens();
     // Eval maps are arbitrary precomputed layouts, so no lens guide fits.
-    if (m.viewMode !== "embeddings" || m.evalMode || !lens.guide) return;
+    if (m.evalMode || !lens.guide) return;
     const ctx = this.ctx;
     ctx.save();
     ctx.strokeStyle = tokenAlpha("--canvas-guide-stroke", 0.16);
@@ -1494,9 +1433,9 @@ export class CanvasView {
 
   /**
    * Glow halos behind the active search's matched tracks, shown in every lens
-   * (including the tags view) because they are anchored to the result dots
-   * themselves — never to a layout-independent sample — so they stay aligned
-   * through pan/zoom, scopes, animation, and the 2-D↔3-D camera.
+   * because they are anchored to the result dots themselves — never to a
+   * layout-independent sample — so they stay aligned through pan/zoom, scopes,
+   * animation, and the 2-D↔3-D camera.
    */
   collectSearchGlowPoints(): GlowPoint[] {
     const m = this.model;
@@ -1825,16 +1764,6 @@ export class CanvasView {
 
   /* ── Scatter plot (filter-aware) ────────────────────────── */
 
-  private _tagPos(t: Track): { wx: number; wy: number } {
-    const m = this.model;
-    const tx = m.axisX,
-      ty = m.axisY;
-    return {
-      wx: tx ? m.axisScalar(t, tx) : 0.5,
-      wy: ty ? m.axisScalar(t, ty) : 0.5,
-    };
-  }
-
   /**
    * World (normalised) position for fit / tooling; not clamped. In 3-D the
    * returned position is the *rotated* view-frame position (perspective
@@ -1944,22 +1873,16 @@ export class CanvasView {
     return outer;
   }
 
-  /** Position ignoring any scope: the embedding lens or the tag axes. */
+  /** Position ignoring any scope: the active lens layout. */
   private _outerTrackWPos(t: Track): ResolvedTrackPos | null {
     const m = this.model;
-    if (this._inDrawFrame ? this._frameEmbeddings : m.viewMode === "embeddings") {
-      const ep = m.embeddingPositions.get(t.path);
-      if (ep) {
-        const spread = m.moodSpread
-          ? m.moodSpreadPositions.get(t.path)
-          : undefined;
-        if (spread) return { wx: spread.x, wy: spread.y, wz: ep.z };
-        return { wx: ep.x, wy: ep.y, wz: ep.z };
-      }
-      // No embedding → hide the track (don't fall back to tag positions)
-      return null;
-    }
-    return this._tagPos(t);
+    const ep = m.embeddingPositions.get(t.path);
+    if (!ep) return null;
+    const spread = m.moodSpread
+      ? m.moodSpreadPositions.get(t.path)
+      : undefined;
+    if (spread) return { wx: spread.x, wy: spread.y, wz: ep.z };
+    return { wx: ep.x, wy: ep.y, wz: ep.z };
   }
 
   private _drawScatter(tracks: Track[]): void {
@@ -2991,104 +2914,10 @@ export class CanvasView {
     return `#${hex(r)}${hex(g)}${hex(b)}`;
   }
 
-  /* ── Transform bounding box ─────────────────────────────── */
-
-  private _drawTransformBox(): void {
-    const m = this.model;
-    if (!m.selected.size) return;
-    if (m.viewMode === "embeddings") return;
-    if (!m.axisX && !m.axisY) return;
-
-    let minX = Infinity,
-      maxX = -Infinity,
-      minY = Infinity,
-      maxY = -Infinity;
-    for (const path of m.selected) {
-      const t = m.trackByPath(path);
-      if (!t || !m.isVisible(t)) continue;
-      const wx = m.axisX ? m.axisScalar(t, m.axisX) : 0.5;
-      const wy = m.axisY ? m.axisScalar(t, m.axisY) : 0.5;
-      if (wx < minX) minX = wx;
-      if (wx > maxX) maxX = wx;
-      if (wy < minY) minY = wy;
-      if (wy > maxY) maxY = wy;
-    }
-    if (!isFinite(minX)) return;
-
-    const canTxX = !!(m.axisX && !isAudioFeatureAxisId(m.axisX));
-    const canTxY = !!(m.axisY && !isAudioFeatureAxisId(m.axisY));
-    this._txAllowBoxDrag = canTxX || canTxY;
-
-    this._txWorld = { minX, maxX, minY, maxY };
-
-    const [sx0] = this.w2s(minX, 0);
-    const [sx1] = this.w2s(maxX, 0);
-    const [, sy0] = this.w2s(0, minY);
-    const [, sy1] = this.w2s(0, maxY);
-
-    const sl = sx0 - TX_PAD;
-    const sr = sx1 + TX_PAD;
-    const st = sy1 - TX_PAD;
-    const sb = sy0 + TX_PAD;
-
-    const cx = (sl + sr) / 2,
-      cy = (st + sb) / 2;
-    const bsl = cx - Math.max((sr - sl) / 2, 16);
-    const bsr = cx + Math.max((sr - sl) / 2, 16);
-    const bst = cy - Math.max((sb - st) / 2, 16);
-    const bsb = cy + Math.max((sb - st) / 2, 16);
-
-    this._txBox = { sl: bsl, sr: bsr, st: bst, sb: bsb };
-
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.strokeStyle = tokenAlpha("--canvas-transform-stroke", 0.35);
-    ctx.lineWidth = 1;
-    ctx.setLineDash([5, 4]);
-    ctx.strokeRect(bsl, bst, bsr - bsl, bsb - bst);
-    ctx.setLineDash([]);
-
-    const hasRange = maxX - minX >= 0.005 || maxY - minY >= 0.005;
-    const mx = (bsl + bsr) / 2,
-      my = (bst + bsb) / 2;
-
-    this.txHandles = [];
-    if (hasRange) {
-      if (m.axisX && m.axisY && canTxX && canTxY) {
-        this.txHandles.push(
-          { type: "nw", sx: bsl, sy: bst, cursor: "nw-resize" },
-          { type: "ne", sx: bsr, sy: bst, cursor: "ne-resize" },
-          { type: "sw", sx: bsl, sy: bsb, cursor: "sw-resize" },
-          { type: "se", sx: bsr, sy: bsb, cursor: "se-resize" },
-        );
-      }
-      if (m.axisY && canTxY)
-        this.txHandles.push(
-          { type: "n", sx: mx, sy: bst, cursor: "n-resize" },
-          { type: "s", sx: mx, sy: bsb, cursor: "s-resize" },
-        );
-      if (m.axisX && canTxX)
-        this.txHandles.push(
-          { type: "e", sx: bsr, sy: my, cursor: "e-resize" },
-          { type: "w", sx: bsl, sy: my, cursor: "w-resize" },
-        );
-    }
-
-    for (const h of this.txHandles) {
-      ctx.fillStyle = tokenAlpha("--canvas-transform-handle", 0.9);
-      ctx.fillRect(h.sx - 4, h.sy - 4, 8, 8);
-      ctx.strokeStyle = tokenAlpha("--canvas-handle-outline", 0.55);
-      ctx.lineWidth = 1;
-      ctx.strokeRect(h.sx - 4, h.sy - 4, 8, 8);
-    }
-    ctx.restore();
-  }
-
   /* ── Mode badge ─────────────────────────────────────────── */
 
   /** Centred pill while embedding space has nothing to plot yet or layout is in flight. */
   private _embeddingWait(m: Model): { label: string; fraction: number | null } | null {
-    if (m.viewMode !== "embeddings") return null;
     // The analysis pipeline owns its own progress pill (see _drawPipelinePill), so
     // these fallbacks only cover states the queue cannot describe.
     if (m.projectionPending) {
@@ -3292,7 +3121,6 @@ export class CanvasView {
   /** Top-right badge and the docked status pills, starting at *top*. */
   private _drawModeBadge(w: number, h: number, top: number): void {
     const m = this.model;
-    if (m.viewMode !== "embeddings") return;
     const ctx = this.ctx;
     ctx.save();
 

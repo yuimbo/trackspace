@@ -12,7 +12,6 @@ function track(over: Partial<Track> = {}): Track {
     path: "Artist - Title.mp3",
     filename: "Artist - Title.mp3",
     folder: "GENRES/Deep House",
-    tags: {},
     artist: "Artist",
     title: "Title",
     ...over,
@@ -99,7 +98,7 @@ describe("searchTracksByMetadata", () => {
     expect(searchTracksByMetadata(tracks, "daft", 10)[0].path).toBe("a.mp3");
   });
 
-  it("matches folder, filename stem and tag names", () => {
+  it("matches folder and filename stem", () => {
     const tracks = [
       track({
         path: "p.mp3",
@@ -107,14 +106,12 @@ describe("searchTracksByMetadata", () => {
         artist: "",
         filename: "track_07_final.mp3",
         folder: "GENRES/Deep House",
-        tags: { moody: 0.5 },
       }),
     ];
     expect(searchTracksByMetadata(tracks, "deep house", 10)[0].field).toBe(
       "folder",
     );
     expect(searchTracksByMetadata(tracks, "track 7", 10)).toHaveLength(1);
-    expect(searchTracksByMetadata(tracks, "moody", 10)[0].field).toBe("tag");
   });
 
   it("requires every token, but allows them across fields", () => {

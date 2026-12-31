@@ -251,7 +251,7 @@ export class StatusView {
 <div class="status-detail-title">Library scan</div>
 <div class="status-detail-kv"><span>Progress</span><span>${p.done} / ${p.total} (${pct}%)</span></div>
 ${last}
-<div class="status-detail-note">Each track loads ID3 tags and a Chromaprint fingerprint. SQLite caches results by path and file modification time; cache hits avoid opening the MP3.</div>`;
+<div class="status-detail-note">Each track loads ID3 metadata and a Chromaprint fingerprint. SQLite caches results by path and file modification time; cache hits avoid opening the MP3.</div>`;
   }
 
   private _colorsPanelHtml(model: Model): string {

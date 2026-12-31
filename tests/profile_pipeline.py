@@ -85,7 +85,7 @@ from backend.services.analysis_pipeline import (  # noqa: E402
     make_structure_handler,
     make_supervised_handler,
 )
-from backend.tags import read_all  # noqa: E402
+from backend.metadata import read_all  # noqa: E402
 
 #: Per-track stages, in pipeline order.
 PER_TRACK_STAGES: tuple[str, ...] = (

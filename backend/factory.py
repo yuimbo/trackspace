@@ -25,7 +25,6 @@ from backend.routes.api_supervised import create_api_supervised_blueprint
 from backend.routes.api_search import create_api_search_blueprint
 from backend.routes.api_similar import create_api_similar_blueprint
 from backend.routes.api_structure import create_api_structure_blueprint
-from backend.routes.api_tags import create_api_tags_blueprint
 from backend.routes.static_audio import create_static_audio_blueprint
 from backend.services.request_validation import ApiValidationError
 
@@ -139,7 +138,6 @@ class TrackspaceBlueprintDeps:
     cached_read_all: Callable[[str], dict[str, Any]]
     executor: Executor
     read_paths_parallel: Callable[..., Any]
-    iter_parallel_reads: Callable[..., Any]
     track_dict_from_read_service: Callable[..., Any]
     build_track_list_service: Callable[..., Any]
     emit_scan_progress_events: Callable[..., None]
@@ -272,7 +270,6 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             track_cache=deps.track_cache,
             audio_features_mod=deps.audio_features_mod,
             read_paths_parallel=deps.read_paths_parallel,
-            iter_parallel_reads=deps.iter_parallel_reads,
             track_dict_from_read_service=deps.track_dict_from_read_service,
             build_track_list_service=deps.build_track_list_service,
             emit_scan_progress_events=deps.emit_scan_progress_events,
@@ -297,12 +294,6 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             dir_color_fn=deps.dir_color_fn,
             dir_anchors_fn=deps.dir_anchors_fn,
             on_library_changed=deps.on_library_changed,
-        )
-    )
-    app.register_blueprint(
-        create_api_tags_blueprint(
-            list_mp3s=deps.list_mp3s,
-            resolve_virtual_path=deps.resolve_virtual_path,
         )
     )
     app.register_blueprint(

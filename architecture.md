@@ -18,7 +18,7 @@ backend/
   trackspace_state.py     TrackspaceState: caches, roots, queue, workers, clusters, similarity, broadcaster, status cache, observer
   cache.py                TrackCache (path+mtime → metadata, LRU + SQLite)
   fingerprint.py          Chromaprint audio fingerprinting (fpcalc)
-  tags.py                 ID3 tag read/write via mutagen
+  metadata.py             ID3 metadata (artist/title) read via mutagen
   decode_stderr.py        serialised native MP3 open + resilient decode helpers
   sqlite_conn.py          ClosingConnection — every cache `_conn()` returns this
   fs_watch.py / process_limits.py / runtime_logging.py / sse.py / tuning.py
@@ -61,13 +61,13 @@ frontend/src/
                             embedding-coordinator  layout cache + SSE + position animations
                             folder-tree-coordinator HTMX tree, roots, highlights, overlay
                             playlist-coordinator   selection playlist + sequential playback
-                            canvas-interaction     pointer gestures + transforms + fit view
+                            canvas-interaction     pointer gestures + folder-drop drag + fit view
                             options-panel          status-bar hover-preview control
                             search-coordinator     hybrid search: metadata text + semantic fetch, selection, results panel
                             evaluation-coordinator read-only eval gallery: manifest + artifacts + ratings
                             view-modifier-coordinator active-view-modifier stack + chips
                             inspect-coordinator    selected-track inspector data/wiring
-  components/             one view per file: canvas, inspector, properties, status, search, eval-toolbar, view-modifier
+  components/             one view per file: canvas, inspector, status, search, eval-toolbar, view-modifier
   lib/
     api.ts                shared fetch / postJSON
     async.ts              debounce / throttle / seq / in-flight / SSE helpers
@@ -91,7 +91,7 @@ data/                     SQLite caches (gitignored, created at runtime)
 The frontend uses **Vite + TypeScript**, **Alpine.js**, and **HTMX**.
 
 - **UI modules:** `frontend/src/components/` — one `*-view.ts` per view (canvas,
-  tags, properties, batch, status, search, eval-toolbar, view-modifier). Shared DOM
+  inspector, status, search, eval-toolbar, view-modifier). Shared DOM
   helpers (`el`, `Modal`, `placeAt`, `buildTabStrip`) live in `lib/dom.ts`; toast UI in
   `lib/toast.ts`; folder/cluster/tempo/key colours in `lib/colors.ts`; the max-blended
   glow overlay is `lib/glow-layer.ts`; the WebGL point scatter pass is `lib/point-layer.ts`
@@ -143,18 +143,12 @@ See layout-evaluation.md.
 - **Tested module naming**: tests live beside their module (`*.test.ts` for vitest,
   `tests/test_*.py` for pytest) and name the implementation module they exercise.
 
-### Event bus: two granularities of change
+### Event bus: structural change vs visual repaint
 
-The model is its own event bus (`on` / `emit`). Two event levels are used:
-
-| Event | When | Who listens |
-|-------|------|-------------|
-| `"change"` | Selection changed, folder switched, tracks loaded — anything that needs a full UI refresh | All views |
-| `"tags-dirty"` | Tag values mutated in memory during an in-flight drag — no structural change | BatchView only (`renderDirty`) |
-
-**Rule:** if you mutate tag values without committing to disk (e.g. live drag), emit
-`"tags-dirty"` — not `"change"`. Emitting `"change"` during every animation frame is
-expensive and resets state (e.g. BatchView snapshots, props scroll position).
+The model is its own event bus (`on` / `emit`). Structural changes — selection,
+folder switch, tracks loaded, view rules — emit `"change"`, which refreshes all views.
+Purely visual changes (hover, animation frames, viewport pan/zoom) do **not** emit:
+they call `canvas.scheduleDraw()` / `scheduleHoverDraw()` directly.
 
 Never emit `"change"` inside a tight animation loop.
 
@@ -235,7 +229,7 @@ helpers, workers, and blueprints around it.
 Roots are registered by absolute path in `data/roots.json`; ids are short hashes
 recomputed on load (`services/roots_registry.py`). Each root carries a role:
 
-- **`library`** (default) — the user's own tracks; the canvas, tags, search and the
+- **`library`** (default) — the user's own tracks; the canvas, search and the
   supervised head's *labels* all use these.
 - **`external`** — downloads, reference material, or an imprint target. External roots
   are scanned, analysed and embedded exactly like library roots (the fingerprint-keyed
@@ -279,9 +273,9 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   `ApiValidationError` → 400, `HTTPException` → its status, `OSError` → 500, and any
   other exception → 500, always as `{"ok": false, "error": "…"}`. Do not add
   per-route HTML error paths; raise (or `abort`) and let the handler shape it.
-- **Batch IO keeps partial success.** A per-file failure (unwritable ID3 frame, missing
-  file) is collected in an `errors` array and the rest of the batch still commits — see
-  `/api/tracks/tags` and `/api/tracks/move`. The frontend's `api()` / `postJSON` read
+- **Batch IO keeps partial success.** A per-file failure (missing file, failed move)
+  is collected in an `errors` array and the rest of the batch still commits — see
+  `/api/tracks/move`. The frontend's `api()` / `postJSON` read
   `error` from the JSON body into the toast, so messages must stay client-safe (never
   include a traceback or absolute paths).
 - **Analysis reads are read-only over `FeatureCache`.** `/api/search` (AllMusicCaps text

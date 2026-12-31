@@ -5,7 +5,7 @@ same strings without importing each other.
 
 Pipeline order (each stage's output feeds the next):
 
-    scan      → ID3 tags + Chromaprint fingerprint (cheap, CPU, parallel)
+    scan      → ID3 metadata + Chromaprint fingerprint (cheap, CPU, parallel)
     features  → classical DSP / rhythm descriptors (CPU, librosa + madmom)
     structure → intro/drop/break timestamps (CPU, whole-track loudness envelope)
     maest     → MAEST embedding + 519 genre logits (GPU, batched)

@@ -6,7 +6,6 @@ import {
   type Track,
   type TrackStructure,
   DEFAULT_EXTERNAL_OPACITY,
-  isAudioFeatureAxisId,
   isFullFilterRange,
   previewGain,
 } from "./model";
@@ -28,7 +27,6 @@ import { sectionStartSeconds } from "./lib/structure";
 import { displayFolderPath } from "./lib/path-presenter";
 import { mostCentralSelectedTrack } from "./lib/selected-tracks";
 import { cycle, clamp, clamp01, confirmAction } from "./lib/util";
-import { debounce, throttle } from "./lib/async";
 import { bloomRangeLabel } from "./lib/bloom";
 import {
   CommandManager,
@@ -67,16 +65,8 @@ import { EvaluationCoordinator } from "./coordinators/evaluation-coordinator";
 import { EvalToolbarView } from "./components/eval-toolbar-view";
 
 // ─── Constants ───────────────────────────────────────────────
-const FLUSH_MS = 500;
 /** Range added per D + scroll step, at the gesture's clamped max (±0.4 → ±0.2). */
 const BLOOM_RANGE_SCROLL_STEP = 0.5;
-
-// ─── Internal types ──────────────────────────────────────────
-interface PendingUpdate {
-  path: string;
-  tag: string;
-  value: number | null;
-}
 
 // ═════════════════════════════════════════════════════════════
 //  Controller
@@ -120,17 +110,8 @@ export class Controller {
   /** Tracks with no cached structure yet (skip refetch churn for a short while). */
   private _structureMissing = new Map<string, number>();
   private structureFlushTimer: number | null = null;
-  /** Slider drags apply at most once per 100 ms; persistence waits for quiet. */
-  private _filterRangeApply = throttle(
-    (tag: string, range: [number, number]) => {
-      this.model.setFilterRange(tag, range);
-    },
-    100,
-  );
-  private _filterSave = debounce(() => this.model.saveLS(), 250);
   /** Filter-tag → its chip id, so each active range filter has one chip. */
   private filterModifierIds = new Map<string, string>();
-  private pending = new Map<string, PendingUpdate>();
   private cmdMgr: CommandManager;
   readonly hotkeyMgr = new HotkeyManager();
 
@@ -208,11 +189,7 @@ export class Controller {
     });
 
     this.cmdMgr = new CommandManager((effect) => {
-      if (effect === "tags-dirty") {
-        model.emit("tags-dirty");
-      } else {
-        model.emit("change");
-      }
+      model.emit("change");
       if (effect === "change+htmx") {
         void this.folders.refresh();
       }
@@ -296,7 +273,7 @@ export class Controller {
       status: statusView,
       canvas: canvasView,
       viewMods: this.viewMods,
-      // Lens switches change `viewMode`, which scopes the tag-filter chips.
+      // Lens switches re-sync the active view-modifier chips.
       syncViewModifiers: () => this._syncViewModifierChips(),
       // The influences panel reuses the analysis weight builder and shared
       // labels; this coordinator only supplies the backend's effective config.
@@ -339,12 +316,6 @@ export class Controller {
       model,
       canvas: canvasView,
       status: statusView,
-      queueTagWrite: (path, tag, value) => {
-        // Read-only eval gallery: never queue a write.
-        if (isEvalReadOnly()) return;
-        this.pending.set(`${path}|${tag}`, { path, tag, value });
-      },
-      flushTagWrites: () => this._flushPending(),
       moveSelectionToFolder: (dest) => {
         // Read-only eval gallery: never run a mutation command.
         if (isEvalReadOnly()) return;
@@ -692,7 +663,7 @@ export class Controller {
 
   /**
    * Mirror the visibility-filtering model state into the modifier chip stack:
-   * exclusions, per-tag range filters, and shown external tracks.
+   * exclusions, feature-axis range filters, and shown external tracks.
    */
   private _syncViewModifierChips(): void {
     this._syncExclusionsModifier();
@@ -713,14 +684,9 @@ export class Controller {
 
   private _syncFilterModifiers(): void {
     const m = this.model;
-    // Tag filters only apply in tags mode (ViewRule.scope = "tags"), so their
-    // chips must not appear as active filters on the map/feature lenses.
-    const tags =
-      m.viewMode === "tags"
-        ? Object.keys(m.filterRanges).filter(
-            (tag) => !isFullFilterRange(m.filterRanges[tag]),
-          )
-        : [];
+    const tags = Object.keys(m.filterRanges).filter(
+      (tag) => !isFullFilterRange(m.filterRanges[tag]),
+    );
     for (const [tag, id] of [...this.filterModifierIds]) {
       if (tags.includes(tag)) continue;
       this.filterModifierIds.delete(tag);
@@ -740,7 +706,6 @@ export class Controller {
               kind: "filters",
               label: m.axisDisplayName(tag),
               detail,
-              scope: "tags",
               matches: (t) => m.passesFilterTag(t, tag),
             },
             () => {
@@ -905,9 +870,7 @@ export class Controller {
     // The head panel checks for an imprint a closed browser left behind.
     this.head.start();
 
-    if (this.model.viewMode === "embeddings") {
-      void this.embedding.ensureAndProject();
-    }
+    void this.embedding.ensureAndProject();
   }
 
   private async _reloadLibraryAndTree(): Promise<void> {
@@ -922,36 +885,8 @@ export class Controller {
     this.playlist.render();
     this.canvas.scheduleDraw();
     this.status.update(this.model);
-    if (this.model.viewMode === "embeddings") {
-      void this.embedding.ensureAndProject();
-    }
+    void this.embedding.ensureAndProject();
   }
-
-  /* ── Debounced tag writes ───────────────────────────────── */
-
-  private _flushPending = debounce(async () => {
-    // Read-only eval gallery: nothing may reach the server from the tag queue.
-    if (isEvalReadOnly()) return;
-    const updates = [...this.pending.values()];
-    this.pending.clear();
-    if (!updates.length) return;
-    try {
-      const res = await postJSON<{
-        count?: number;
-        errors?: { path: string; error: string }[];
-      }>("/api/tracks/tags", { updates });
-      if (res?.errors?.length) {
-        toast(
-          `Saved ${res.count ?? updates.length} of ${updates.length} tag values; ${res.errors.length} failed`,
-          "error",
-        );
-      } else {
-        toast(`Saved ${updates.length} tag values`, "ok");
-      }
-    } catch {
-      /* Only transport/HTTP failures land here; postJSON already toasted them. */
-    }
-  }, FLUSH_MS);
 
   /* ── Hover preview ──────────────────────────────────────── */
 

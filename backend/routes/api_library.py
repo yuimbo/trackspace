@@ -22,7 +22,6 @@ def create_api_library_blueprint(
     features_version: int,
     audio_features_mod: Any,
     read_paths_parallel: Callable[..., dict[str, dict[str, Any]]],
-    iter_parallel_reads: Callable[..., Any],
     track_dict_from_read_service: Callable[..., dict[str, Any]],
     build_track_list_service: Callable[..., list[dict[str, Any]]],
     emit_scan_progress_events: Callable[..., None],
@@ -98,16 +97,5 @@ def create_api_library_blueprint(
                     break
 
         return sse_response(generate())
-
-    @bp.route("/api/tags")
-    def api_tags():
-        rel = request.args.get("folder", "")
-        recursive = request.args.get("recursive", "1") == "1"
-        paths = list_mp3s(rel, recursive)
-        prefetch_track_cache(track_cache, paths)
-        names: set[str] = set()
-        for _, info in iter_parallel_reads(paths, read_fn=cached_read_all, executor=executor):
-            names.update(info.get("tags", {}).keys())
-        return jsonify(sorted(names))
 
     return bp

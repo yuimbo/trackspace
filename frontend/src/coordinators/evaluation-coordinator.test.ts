@@ -11,7 +11,7 @@ import type { EvalToolbarView } from "../components/eval-toolbar-view";
 // ─── Fakes ───────────────────────────────────────────────────
 
 function makeTrack(path: string): Track {
-  return { path, filename: path, folder: "", tags: {}, artist: "", title: "" };
+  return { path, filename: path, folder: "", artist: "", title: "" };
 }
 
 const MANIFEST = {

@@ -10,12 +10,6 @@ and finally refactors and housekeeping.
 
 ## P0 — Fix or decide first
 
-- [ ] **Finish removing the custom-tags UI.** The right-panel Tracks tab (batch/tag
-  editors) and `BatchView`/`TagPanelView` are removed, but tags still remain on the map:
-  drop the `tags` lens + E-cycle slot (`lenses.ts`), the canvas axis labels + transform
-  box (`canvas-view.ts`), tag drag/txform and tag writes (`canvas-interaction.ts`,
-  `controller.ts`), then remove the backend surface (`model.ts`, `backend/routes/api_tags.py`,
-  `backend/tags.py`) and stale tests. Keep `isAudioFeatureAxisId` feature guards.
 - [ ] **Clustering still includes external roots.** `/api/clusters` and `ClusterStore`
       build over every root, while the default 2-D layout is library-only. Decide
       whether cluster assignments and cluster colouring should follow the projection
@@ -227,9 +221,9 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       `frontend/src/components/canvas-view.ts`,
       `frontend/src/coordinators/inspect-coordinator.ts`,
       `frontend/src/components/view-modifier-view.ts`.
-- [ ] **Filter-chip range editing.** A `filters` chip is still read-only — its old tag
-      panel slider was removed with the Tracks tab, so add a compact range control to the
-      chip itself. (Keyboard navigation of the `⌘F` search rows is done in
+- [ ] **Filter-chip range editing.** A `filters` chip is still read-only — there is no
+      slider UI for feature-axis ranges, so add a compact range control to the chip
+      itself. (Keyboard navigation of the `⌘F` search rows is done in
       `search-view.ts`.) Files: `frontend/src/components/view-modifier-view.ts`,
       `frontend/src/controller.ts` (`_syncFilterModifiers`).
 - [ ] **Proximity ranking is pinned to the last inspected track.** The `proximity` chip
@@ -268,9 +262,8 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   `frontend/src/components/canvas-view.ts` (`showBloomHud`).
 - [ ] **Box scope resize is uniform.** X + scroll scales a box scope's half-width and
   half-height by the same factor, so a wide box can only be grown proportionally.
-  Edge/corner drag handles on the box outline would resize each axis independently
-  (the way the tag-selection transform handles do). Files:
-  `frontend/src/coordinators/embedding-coordinator.ts` (`_scaleScope`),
+  Edge/corner drag handles on the box outline would resize each axis independently.
+  Files: `frontend/src/coordinators/embedding-coordinator.ts` (`_scaleScope`),
   `frontend/src/coordinators/canvas-interaction.ts`.
 - [ ] **Multiple scopes.** Only one scope is open at a time; a second X + drag
   replaces it. Multiple non-overlapping scopes (and a per-scope close) would let a

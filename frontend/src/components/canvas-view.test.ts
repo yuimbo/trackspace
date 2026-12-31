@@ -38,7 +38,6 @@ function makeTrack(over: Partial<Track> = {}): Track {
     path: "a.mp3",
     filename: "a.mp3",
     folder: "",
-    tags: {},
     artist: "",
     title: "",
     ...over,
@@ -149,9 +148,14 @@ describe("CanvasView cluster hover glow", () => {
 
   function makeCanvas(): CanvasView {
     const m = new Model();
+    m.lensId = "combined";
     m.setAllTracks([
       makeTrack({ path: "a.mp3" }),
       makeTrack({ path: "b.mp3", folder: "House" }),
+    ]);
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.4, y: 0.5 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
     ]);
     return new CanvasView(m);
   }
@@ -681,7 +685,6 @@ describe("CanvasView scope positions", () => {
       ["b.mp3", { x: 0.52, y: 0.5 }],
       ["c.mp3", { x: 0.95, y: 0.95 }],
     ]);
-    m.viewMode = "embeddings";
 
     // In scope → its scope position.
     expect(cv.worldPosForTrack(m.trackByPath("a.mp3")!)).toEqual({
@@ -705,7 +708,6 @@ describe("CanvasView scope positions", () => {
     // scale, so the world circle keeps its aspect on screen.
     Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
     Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
-    m.viewMode = "embeddings";
     m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
     m.scope = { shape: "circle", cx: 0.5, cy: 0.5, r: 0.2, lensId: "camelot" };
     m.scopePositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
@@ -729,7 +731,6 @@ describe("CanvasView scope positions", () => {
     const cv = new CanvasView(m);
     Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
     Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
-    m.viewMode = "embeddings";
     m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
     m.scope = {
       shape: "box",
@@ -1130,7 +1131,6 @@ describe("CanvasView sphere scope", () => {
   it("returns the scope position's z for an in-scope track", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);
-    m.viewMode = "embeddings";
     m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
     m.scope = {
       shape: "sphere",
@@ -1155,7 +1155,6 @@ describe("CanvasView sphere scope", () => {
       makeTrack({ path: "a.mp3" }),
       makeTrack({ path: "b.mp3" }),
     ]);
-    m.viewMode = "embeddings";
     // Both sit at the sphere's xy centre; only b's z falls inside the sphere.
     m.embeddingPositions = new Map([
       ["a.mp3", { x: 0.5, y: 0.5, z: 0.1 }],
@@ -3042,7 +3041,9 @@ describe("CanvasView top tabbers", () => {
       ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
 
     const m = new Model();
+    m.lensId = "combined";
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
     const cv = new CanvasView(m);
     Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
     Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });

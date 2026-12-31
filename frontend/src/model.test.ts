@@ -7,7 +7,7 @@ import {
 } from "./lib/camera3d";
 
 function track(path: string, folder: string): Track {
-  return { path, filename: path, folder, tags: {}, artist: "", title: "" };
+  return { path, filename: path, folder, artist: "", title: "" };
 }
 
 describe("Model external-root view", () => {
@@ -22,7 +22,7 @@ describe("Model external-root view", () => {
     ]);
     m.setExternalRoots(["ext"]);
     expect(m.tracks.map((t) => t.path)).toEqual(["a.mp3"]);
-    // External tracks stay loaded (they have positions and tags), just not drawn.
+    // External tracks stay loaded (they have positions), just not drawn.
     expect(m.allTracks).toHaveLength(3);
   });
 
@@ -243,18 +243,10 @@ describe("Model sidebar tab", () => {
 describe("Model lens", () => {
   beforeEach(() => localStorage.clear());
 
-  it("defaults to the tags lens", () => {
+  it("defaults to the Genre map lens", () => {
     const m = new Model();
-    expect(m.lensId).toBe("tags");
-    expect(m.viewMode).toBe("tags");
-  });
-
-  it("derives viewMode from the lens kind", () => {
-    const m = new Model();
-    m.lensId = "camelot";
-    expect(m.viewMode).toBe("embeddings");
-    m.viewMode = "tags";
-    expect(m.lensId).toBe("tags");
+    expect(m.lensId).toBe("genre_full");
+    expect(m.lens().kind).toBe("projection");
   });
 
   it("migrates a legacy viewMode", () => {
@@ -277,19 +269,18 @@ describe("Model lens", () => {
     }
   });
 
-  it("a fresh loadLS lands on the Genre map, not tags", () => {
+  it("a fresh loadLS lands on the Genre map", () => {
     localStorage.clear();
     const m = new Model();
     m.loadLS();
     expect(m.lensId).toBe("genre_full");
-    expect(m.viewMode).toBe("embeddings");
   });
 
-  it("preserves an explicitly saved tags lens on reload", () => {
+  it("migrates a saved tags lens to the Genre map", () => {
     localStorage.setItem("trackspace", JSON.stringify({ lensId: "tags" }));
     const m = new Model();
     m.loadLS();
-    expect(m.lensId).toBe("tags");
+    expect(m.lensId).toBe("genre_full");
   });
 
   it("migrates saved musical lenses, presets and scopes together", () => {
@@ -447,11 +438,11 @@ describe("Model lens", () => {
     expect(m.clusterResolution).toBe(3);
   });
 
-  it("deleting the active preset falls back to tags", () => {
+  it("deleting the active preset falls back to the default map lens", () => {
     const m = new Model();
     const p = m.addLensPreset("x");
     m.deleteLensPreset(p.id);
-    expect(m.lensId).toBe("tags");
+    expect(m.lensId).toBe("combined");
     expect(m.lensPresets).toEqual([]);
   });
 });
@@ -462,8 +453,7 @@ describe("Model selection bloom", () => {
       path: "a.mp3",
       filename: "a.mp3",
       folder: "",
-      tags: {},
-      artist: "",
+        artist: "",
       title: "",
       ...over,
     };
@@ -598,8 +588,7 @@ describe("Model selectPaths", () => {
       path: "a.mp3",
       filename: "a.mp3",
       folder: "",
-      tags: {},
-      artist: "",
+        artist: "",
       title: "",
       ...over,
     };
@@ -685,7 +674,6 @@ describe("Model view rules", () => {
         id: "vm-1",
         kind: "filters",
         label: "Tempo",
-        scope: "tags",
         matches: (t) => t.path === "a.mp3",
       },
     ];
@@ -693,24 +681,6 @@ describe("Model view rules", () => {
     expect(m.isVisible(b)).toBe(false);
     // The explicit-hidden predicate is untouched by the rule.
     expect(m.isTrackHidden(b)).toBe(false);
-  });
-
-  it("applies a tags-scoped rule only in tags mode", () => {
-    const m = new Model();
-    const b = track("b.mp3", "lib");
-    m.setAllTracks([b]);
-    m.viewRules = [
-      {
-        id: "vm-1",
-        kind: "filters",
-        label: "Tempo",
-        scope: "tags",
-        matches: () => false,
-      },
-    ];
-    expect(m.isVisible(b)).toBe(false);
-    m.viewMode = "embeddings";
-    expect(m.isVisible(b)).toBe(true);
   });
 
   it("keeps a rule without a matcher from hiding anything", () => {
@@ -722,7 +692,7 @@ describe("Model view rules", () => {
   });
 });
 
-describe("Model tag filter ranges", () => {
+describe("Model feature filter ranges", () => {
   beforeEach(() => localStorage.clear());
 
   it("does not store a full-range filter as active", () => {
@@ -733,12 +703,20 @@ describe("Model tag filter ranges", () => {
     expect(m.filterRanges).toEqual({});
   });
 
-  it("drops persisted identity ranges on load", () => {
+  it("only stores audio-feature axes", () => {
+    const m = new Model();
+    m.setFilterRange("moody", [0.2, 0.8]);
+    expect(m.filterRanges).toEqual({});
+    m.setFilterRange("energy", [0.2, 0.8]);
+    expect(m.filterRanges).toEqual({ energy: [0.2, 0.8] });
+  });
+
+  it("drops persisted identity ranges and legacy custom tags on load", () => {
     localStorage.setItem(
       "trackspace",
       JSON.stringify({
         filterRanges: {
-          old_tag: [0, 1],
+          old_tag: [0.1, 0.9],
           energy: [0.2, 0.8],
         },
       }),
@@ -1071,9 +1049,6 @@ describe("Model 3-D orbit view", () => {
     const m = new Model();
     expect(m.is3d).toBe(false);
     m.view3d = { on: true, yaw: 0.6, pitch: 0.35, persp: DEFAULT_PERSPECTIVE };
-    // Tags lens: no z axis.
-    m.lensId = "tags";
-    expect(m.is3d).toBe(false);
     // Projection lens: 3-D.
     m.lensId = "combined";
     expect(m.is3d).toBe(true);
@@ -1113,7 +1088,7 @@ describe("Model 3-D orbit view", () => {
 
   it("shows3d honours the lens and eval gates, not just the blend", () => {
     const m = new Model();
-    m.lensId = "tags";
+    m.lensId = "camelot";
     m.view3dBlend = 0.5;
     expect(m.shows3d).toBe(false);
     m.lensId = "combined";
@@ -1134,7 +1109,7 @@ describe("Model 3-D orbit view", () => {
     expect(m.is3d).toBe(true);
     expect(m.shows3d).toBe(true);
     // The eval dimensionality does not depend on the production lens kind.
-    m.lensId = "tags";
+    m.lensId = "camelot";
     expect(m.is3d).toBe(true);
 
     m.view3dBlend = 0.4;

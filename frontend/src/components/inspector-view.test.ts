@@ -7,7 +7,6 @@ function makeTrack(over: Partial<Track> = {}): Track {
     path: "a.mp3",
     filename: "a.mp3",
     folder: "",
-    tags: {},
     artist: "",
     title: "",
     ...over,

@@ -232,16 +232,14 @@ describe("SearchView live search", () => {
         path: "a.mp3",
         filename: "a.mp3",
         folder: "GENRES/Deep House",
-        tags: {},
-        artist: "The Artist",
+            artist: "The Artist",
         title: "Beyoncé Cabaret",
       },
       {
         path: "b.mp3",
         filename: "b.mp3",
         folder: "GENRES/Deep House",
-        tags: {},
-        artist: "Someone",
+            artist: "Someone",
         title: "Unrelated",
       },
     ]);

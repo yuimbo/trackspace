@@ -292,7 +292,7 @@ def _fingerprint_for(deps: AnalysisDeps, virtual_path: str) -> tuple[str | None,
 
 
 def make_scan_handler(deps: AnalysisDeps) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
-    """Read ID3 tags + compute the Chromaprint fingerprint for each track.
+    """Read ID3 metadata + compute the Chromaprint fingerprint for each track.
 
     ``fpcalc`` subprocesses release the GIL and are already capped by
     ``fingerprint.fpcalc_slots()``; the thread pool is sized to those slots so a

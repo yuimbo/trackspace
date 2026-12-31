@@ -19,7 +19,6 @@ function makeTrack(over: Partial<Track> = {}): Track {
     path: "a.mp3",
     filename: "a.mp3",
     folder: "",
-    tags: {},
     artist: "",
     title: "",
     ...over,
@@ -30,7 +29,6 @@ const SHELL_HTML = `
   <div id="toast-container"></div>
   <div id="eval-toolbar"></div>
   <audio id="preview-audio"></audio>
-  <button id="btn-add-tag"></button>
   <div id="folder-section"><div id="folder-tree"></div></div>
   <div id="root-drop-zone" class="hidden"></div>
   <div id="selected-folders-overlay" class="hidden"></div>
@@ -67,13 +65,11 @@ interface FakeCanvas {
   lassoPoints: unknown[];
   intersectMode: boolean;
   dragGhosts: unknown;
-  _txWorld: unknown;
   hoveredPath: string | null;
   hoveredPathDock: boolean;
   searchField: unknown;
   searchActive: boolean;
   hitTest: ReturnType<typeof vi.fn>;
-  hitTestTransform: ReturnType<typeof vi.fn>;
   s2w: ReturnType<typeof vi.fn>;
   minZoom: ReturnType<typeof vi.fn>;
   viewportAspect: ReturnType<typeof vi.fn>;
@@ -109,13 +105,11 @@ function makeCanvas(): FakeCanvas {
     lassoPoints: [],
     intersectMode: false,
     dragGhosts: null,
-    _txWorld: null,
     hoveredPath: null,
     hoveredPathDock: false,
     searchField: null,
     searchActive: false,
     hitTest: vi.fn(() => -1),
-    hitTestTransform: vi.fn(() => null),
     s2w: vi.fn((sx: number, sy: number) => [sx / 1000, sy / 1000]),
     minZoom: vi.fn(() => 0.1),
     viewportAspect: vi.fn(() => 1),
@@ -631,23 +625,24 @@ describe("Controller selected-track preview", () => {
   });
 });
 
-describe("Controller tag filter chips", () => {
-  it("shows filter chips only in tags mode, not on the embedding lens", async () => {
+describe("Controller feature filter chips", () => {
+  it("shows one active filter chip per feature-axis range", () => {
     const h = makeHarness();
-    h.model.filterRanges = { energy: [0.05, 1], glithy: [0.01, 1] };
-    h.model.lensId = "genre_full";
+    h.model.filterRanges = { energy: [0.05, 1], tempo: [0.2, 0.8] };
     h.model.emit("change");
-    const hasFilters = () =>
-      (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[]).some(
-        (m) => m.kind === "filters",
-      );
-    expect(hasFilters()).toBe(false);
+    const mods = h.viewModifiers.render.mock.lastCall?.[0] as {
+      kind: string;
+      label?: string;
+    }[];
+    const filters = mods.filter((m) => m.kind === "filters");
+    expect(filters.map((m) => m.label)).toEqual(["Energy", "Tempo"]);
 
-    await (h.ctrl as unknown as { embedding: { switchToLens(id: string): Promise<void> } }).embedding.switchToLens("tags");
-    expect(hasFilters()).toBe(true);
-
-    await (h.ctrl as unknown as { embedding: { switchToLens(id: string): Promise<void> } }).embedding.switchToLens("camelot");
-    expect(hasFilters()).toBe(false);
+    // Dismissing one removes only its filter range.
+    h.model.filterRanges = { energy: [0.05, 1] };
+    h.model.emit("change");
+    const after = (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[])
+      .filter((m) => m.kind === "filters");
+    expect(after).toHaveLength(1);
   });
 });
 
@@ -802,7 +797,7 @@ describe("Controller Load defaults", () => {
   });
 });
 
-describe("Controller eval read-only tag-write guard", () => {
+describe("Controller eval read-only write guard", () => {
   it("does not move tracks while eval read-only is active", async () => {
     const h = makeHarness();
     const { model, canvas } = h;
@@ -816,8 +811,6 @@ describe("Controller eval read-only tag-write guard", () => {
     setEvalReadOnly(true);
 
     // Folder drop: no move command runs (paths and folders stay put).
-    model.axisX = "tagA";
-    a.tags = { tagA: 0.5 };
     model.selected.clear();
     model.selected.add("a.mp3");
     canvas.hitTest.mockReturnValue(0);
@@ -827,7 +820,7 @@ describe("Controller eval read-only tag-write guard", () => {
 
     // No write of any kind reached the server (read-only structure GETs are fine).
     const writeCalls = fetchSpy.mock.calls.filter(([url]) =>
-      /\/api\/(tracks\/(move|tags)|folders\/|embeddings\/generate|supervised\/(train|imprint|fanout))/.test(
+      /\/api\/(tracks\/move|folders\/|embeddings\/generate|supervised\/(train|imprint|fanout))/.test(
         String(url),
       ),
     );
@@ -851,9 +844,7 @@ describe("Controller eval read-only tag-write guard", () => {
     });
     vi.stubGlobal("fetch", fetchSpy);
 
-    // Folder drop runs the move command (a writable tag axis arms the drag).
-    model.axisX = "tagA";
-    a.tags = { tagA: 0.5 };
+    // Folder drop runs the move command.
     model.selected.clear();
     model.selected.add("a.mp3");
     canvas.hitTest.mockReturnValue(0);

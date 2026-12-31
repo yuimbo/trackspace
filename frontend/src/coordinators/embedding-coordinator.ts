@@ -3,14 +3,12 @@
 // Owns the embedding-space view: layout fetch/cache, the generation SSE stream,
 // the model-ready poll, and every canvas *position* animation. Extracted from
 // `Controller` — the embedding view is a self-contained mode whose state (layout
-// cache, stream handles, animation frame) otherwise does not touch tag-space
-// controller logic.
+// cache, stream handles, animation frame) otherwise does not touch controller
+// logic.
 //
 // Position animations all write the single `canvas.animPositions` overlay and
 // share one requestAnimationFrame handle, so "a new animation cancels the
-// previous one" is an invariant that must have exactly one owner. That is why
-// `animateAxisChange` (a tag-space animation) lives here too: it writes the same
-// overlay and must cancel the same frame.
+// previous one" is an invariant that must have exactly one owner.
 //
 // One camera-only exception to the one-frame rule: the 2-D↔3-D blend tween
 // (`_blendFrame`) writes `model.view3dBlend` — a camera parameter, never a dot
@@ -1050,7 +1048,7 @@ export class EmbeddingCoordinator {
 
   /**
    * Toggle the 3-D orbit view. A projection lens is refetched so the positions
-   * carry z; tags/deterministic lenses stay 2-D and the flag just flips without
+   * carry z; deterministic lenses stay 2-D and the flag just flips without
    * a fetch. Layouts are cached by query string (with vs. without `dims=3`), so
    * a back-and-forth toggle is instant. The camera blend tween and the position
    * lerp start together, at the same length, once the toggled layout is in hand
@@ -1091,13 +1089,13 @@ export class EmbeddingCoordinator {
         if (target !== null) this._tweenBlend(target);
       }
     } else {
-      // Tags/deterministic lenses never render 3-D: flip the blend instantly.
+      // Deterministic lenses never render 3-D: flip the blend instantly.
       this._tweenBlend(on ? 1 : 0);
     }
     // Convert and re-lay out an open scope over the new outer positions. Only a
     // projection lens ever renders 3-D, so `is3d` (not the bare flag) picks the
-    // shape: on a tags/deterministic lens the toggle is a no-op and the scope
-    // keeps its 2-D shape.
+    // shape: on a deterministic lens the toggle is a no-op and the scope keeps
+    // its 2-D shape.
     if (m.scope) {
       const next = this._convertScopeShape(m.scope);
       if (next !== m.scope) {
@@ -1293,7 +1291,6 @@ export class EmbeddingCoordinator {
     const m = this.deps.model;
     if (this._evalInert) return;
     const lens = m.lens();
-    if (lens.kind === "tags") return;
     if (lens.kind === "deterministic") {
       await this._applyDeterministic(lens);
       return;
@@ -1451,9 +1448,7 @@ export class EmbeddingCoordinator {
     } catch {
       /* api() already toasted */
     } finally {
-      if (this.deps.model.viewMode !== "embeddings") {
-        this.deps.model.embeddingModelsLoading = false;
-      }
+      m.embeddingModelsLoading = false;
     }
   }
 
@@ -2071,7 +2066,7 @@ export class EmbeddingCoordinator {
       const newPositions = toPositionMap(positions);
       m.embeddingsReady = true;
 
-      if (isFirst && m.viewMode === "embeddings") {
+      if (isFirst) {
         m.embeddingPositions = newPositions;
         this._animateToEmbeddings();
       } else {
@@ -2159,7 +2154,7 @@ export class EmbeddingCoordinator {
 
     // --- Client-side cache check ---
     const cached = this._layoutCache.get(qs);
-    if (cached && m.viewMode === "embeddings" && m.embeddingPositions.size > 0) {
+    if (cached && m.embeddingPositions.size > 0) {
       let rev = opts?.status?.layout_revision;
       if (rev === undefined) {
         if (m.embeddingsGenerating) {
@@ -2249,18 +2244,14 @@ export class EmbeddingCoordinator {
     if (m.scope) this._invalidateScopeCaches();
     const target = this._toggleTarget;
     this._toggleTarget = null;
-    if (m.viewMode === "embeddings") {
-      if (m.embeddingPositions.size > 0) {
-        this._animatePositionUpdate(
-          newPositions,
-          target !== null ? TOGGLE_MS : undefined,
-        );
-      } else {
-        m.embeddingPositions = newPositions;
-        this._animateToEmbeddings();
-      }
+    if (m.embeddingPositions.size > 0) {
+      this._animatePositionUpdate(
+        newPositions,
+        target !== null ? TOGGLE_MS : undefined,
+      );
     } else {
       m.embeddingPositions = newPositions;
+      this._animateToEmbeddings();
     }
     if (target !== null) this._tweenBlend(target, TOGGLE_MS);
     if (m.lens().guide === "mood") this._scheduleMoodSpread();
@@ -2273,15 +2264,9 @@ export class EmbeddingCoordinator {
     // Capture current screen positions as starting points
     const startPos = new Map<string, MapPos>();
     for (const t of m.tracks) {
-      if (m.viewMode === "embeddings" && m.embeddingPositions.has(t.path)) {
+      if (m.embeddingPositions.has(t.path)) {
         const existing = cv.animPositions?.get(t.path);
-        if (existing) {
-          startPos.set(t.path, { ...existing });
-        } else {
-          const wx = m.axisX ? m.axisScalar(t, m.axisX) : 0.5;
-          const wy = m.axisY ? m.axisScalar(t, m.axisY) : 0.5;
-          startPos.set(t.path, { x: wx, y: wy });
-        }
+        if (existing) startPos.set(t.path, { ...existing });
       }
     }
 
@@ -2311,118 +2296,6 @@ export class EmbeddingCoordinator {
     this._animFrame = requestAnimationFrame(step);
   }
 
-  private _animateToTags(): void {
-    const cv = this.deps.canvas;
-    const m = this.deps.model;
-
-    // Capture current embedding positions as starting points
-    const startPos = new Map<string, { x: number; y: number }>();
-    for (const t of m.tracks) {
-      const ep = m.embeddingPositions.get(t.path);
-      const existing = cv.animPositions?.get(t.path);
-      if (existing) {
-        startPos.set(t.path, { ...existing });
-      } else if (ep) {
-        startPos.set(t.path, { x: ep.x, y: ep.y });
-      }
-    }
-
-    cv.animPositions = startPos;
-    const DURATION = 340;
-    const t0 = performance.now();
-
-    cancelAnimationFrame(this._animFrame);
-    const step = () => {
-      const elapsed = performance.now() - t0;
-      const t = Math.min(1, elapsed / DURATION);
-      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-
-      for (const track of m.tracks) {
-        const start = startPos.get(track.path);
-        if (!start) continue;
-        const tx = m.axisX ? m.axisScalar(track, m.axisX) : 0.5;
-        const ty = m.axisY ? m.axisScalar(track, m.axisY) : 0.5;
-        cv.animPositions!.set(track.path, {
-          x: start.x + (tx - start.x) * ease,
-          y: start.y + (ty - start.y) * ease,
-        });
-      }
-      cv.scheduleDraw();
-      if (t < 1) {
-        this._animFrame = requestAnimationFrame(step);
-      } else {
-        cv.animPositions = null;
-        cv.scheduleDraw();
-      }
-    };
-    this._animFrame = requestAnimationFrame(step);
-  }
-
-  /**
-   * Animate tag-space dots from their current positions to the positions they
-   * will occupy after changing an axis.  Must only be called in "tags" mode.
-   *
-   * Lives here (not in the controller) because it drives the shared
-   * `canvas.animPositions` overlay and must cancel any embedding animation
-   * already in flight.
-   */
-  animateAxisChange(which: "axisX" | "axisY", tag: string): void {
-    const cv = this.deps.canvas;
-    const m = this.deps.model;
-
-    // Snapshot where every track currently sits (mid-animation positions take
-    // priority, otherwise use current tag values with the old axes).
-    const startPos = new Map<string, { x: number; y: number }>();
-    for (const t of m.tracks) {
-      const existing = cv.animPositions?.get(t.path);
-      if (existing) {
-        startPos.set(t.path, { ...existing });
-      } else {
-        startPos.set(t.path, {
-          x: m.axisX ? m.axisScalar(t, m.axisX) : 0.5,
-          y: m.axisY ? m.axisScalar(t, m.axisY) : 0.5,
-        });
-      }
-    }
-
-    // Apply the axis change (emits "change" → scheduleDraw).
-    m.toggleAxis(which, tag);
-
-    // Override the canvas with our start snapshot so the change-event draw
-    // shows the old positions — the animation will take it from here.
-    cv.animPositions = startPos;
-
-    const DURATION = 340;
-    const t0 = performance.now();
-
-    cancelAnimationFrame(this._animFrame);
-    const step = () => {
-      const elapsed = performance.now() - t0;
-      const t = Math.min(1, elapsed / DURATION);
-      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-
-      for (const [path, start] of startPos) {
-        const track = m.trackByPath(path);
-        if (!track) continue;
-        // Target is the new tag position (axes are already updated).
-        const tx = m.axisX ? m.axisScalar(track, m.axisX) : 0.5;
-        const ty = m.axisY ? m.axisScalar(track, m.axisY) : 0.5;
-        cv.animPositions!.set(path, {
-          x: start.x + (tx - start.x) * ease,
-          y: start.y + (ty - start.y) * ease,
-        });
-      }
-      cv.scheduleDraw();
-      if (t < 1) {
-        this._animFrame = requestAnimationFrame(step);
-      } else {
-        cv.animPositions = null;
-        cv.scheduleDraw();
-      }
-    };
-    this._animFrame = requestAnimationFrame(step);
-  }
-
   /** Advance the lens cycle; *dir* is +1 for **E**, -1 for **Shift+E**. */
   async cycleLens(dir: 1 | -1 = 1): Promise<void> {
     if (this._evalInert) return;
@@ -2433,9 +2306,9 @@ export class EmbeddingCoordinator {
   /**
    * Switch to a lens (built-in id or preset id), animating the transition.
    *
-   * The camera stays where it is across the switch. Tag-space ↔ map transitions
-   * animate through the shared `animPositions` overlay; map → map and feature →
-   * feature animate between their stored positions.
+   * The camera stays where it is across the switch. Map → map and feature →
+   * feature animate through the shared `animPositions` overlay between their
+   * stored positions.
    */
   async switchToLens(target: string): Promise<void> {
     const m = this.deps.model;
@@ -2472,11 +2345,7 @@ export class EmbeddingCoordinator {
     this.deps.status.update(m);
     this.syncLensChrome();
 
-    if (lens.kind === "tags") {
-      this._projectionFetchPending = false;
-      this._settleProjection(this._projectionSeq.next());
-      this._animateToTags();
-    } else if (lens.kind === "deterministic") {
+    if (lens.kind === "deterministic") {
       await this._applyDeterministic(lens);
     } else if (m.embeddingPositions.size === 0) {
       // First entry into map space: fetch the layout (may trigger analysis).
@@ -2485,15 +2354,6 @@ export class EmbeddingCoordinator {
       // Map → map: animate from the current positions to the new lens's layout.
       await this._fetchProjection();
     }
-  }
-
-  /** Switch to a specific view mode (tags ↔ the default map lens). */
-  async switchToMode(target: "tags" | "embeddings"): Promise<void> {
-    if (this._evalInert) return;
-    if (this.deps.model.viewMode === target) return;
-    await this.switchToLens(
-      target === "tags" ? "tags" : this.deps.model.defaultMapLensId(),
-    );
   }
 
   /** Sync every View options fold and the panel's visibility. Single owner so

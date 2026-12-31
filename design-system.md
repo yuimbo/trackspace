@@ -20,7 +20,7 @@ groups, reveals, and responds**.
 3. **Similar functions live together.** Anything that acts on the same object
    or answers the same question sits in one place:
    - Selection + selected-track details → Inspector (Selection list + flattened two-column
-     selected-track card: placement/features/tags/coordinates + Navigate/Describe).
+     selected-track card: placement/features/coordinates + Navigate/Describe).
    - Analysis status → status-bar **Analysis** button → floating analysis popout
      (coverage + problems + Analyse selected).
    - Clusters / folder head / weights / layout mode / perplexity / iteration budgets → collapsed Advanced.

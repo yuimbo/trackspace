@@ -1,10 +1,7 @@
 // ─── Lenses ──────────────────────────────────────────────────
 //
-// A lens is *what the canvas is showing*. The old model had a single binary
-// toggle (`viewMode`: tag axes vs the combined embedding map); a lens generalises
-// that to:
+// A lens is *what the canvas is showing*:
 //
-// - **tags** — the user-tag / audio-feature axes (the original tag view).
 // - **projection** — a t-SNE layout over a set of source blocks. The combined
 //   lens projects every frozen source; a per-source lens projects one block (or the
 //   MAEST pair) so each embedding space can be inspected on its own.
@@ -37,7 +34,7 @@ export interface Polar {
   radius: number;
 }
 
-export type LensKind = "tags" | "projection" | "deterministic";
+export type LensKind = "projection" | "deterministic";
 
 /** How dots are coloured; mirrors the folder/cluster palettes and the two feature
  *  lenses (`camelot`, `tempo`), whose polar geometry drives the hue/brightness.
@@ -216,9 +213,8 @@ export function spiralGuide(steps = 180): { x: number; y: number }[] {
   return out;
 }
 
-/** Built-ins, in **E**-cycle order: tags → map lenses → feature lenses → tags. */
+/** Built-ins, in **E**-cycle order. */
 export const BUILTIN_LENSES: readonly Lens[] = [
-  { id: "tags", label: "Tags", kind: "tags" },
   { id: "combined", label: "Combined map", kind: "projection" },
   { id: "maest", label: "MAEST genre", kind: "projection", sources: ["maest_logits", "maest"] },
   { id: "supervised", label: "Folder head", kind: "projection", sources: ["supervised"] },
@@ -290,18 +286,24 @@ const GENRE_HIDDEN_IDS = new Set(["maest", "supervised"]);
 export function musicalLensId(id: string): string {
   if (id === "clap") return "timbre";
   if (id === "genre_l23") return "genre_full";
+  if (id === "tags") return GENRE_FULL_LENS.id;
   return id;
 }
 
 /** Map a legacy lens id to its genre replacement, or pass it through.
  *
- *  ``combined`` (the old combined map) and the single-source MAEST / Folder-head
- *  probes (``maest``/``supervised``) all resolve to the genre map when it is
- *  enabled. Used by preset migration and the E-cycle so a saved legacy id never
- *  wraps to an invalid (or surprising) target.
+ *  ``combined`` (the old combined map), the single-source MAEST / Folder-head
+ *  probes (``maest``/``supervised``) and the removed tag-axis view (``tags``) all
+ *  resolve to the genre map when it is enabled. Used by preset migration and the
+ *  E-cycle so a saved legacy id never wraps to an invalid (or surprising) target.
  */
 export function legacyToGenreLensId(id: string): string {
-  if (id === "combined" || id === "maest" || id === "supervised") {
+  if (
+    id === "combined" ||
+    id === "maest" ||
+    id === "supervised" ||
+    id === "tags"
+  ) {
     return GENRE_FULL_LENS.id;
   }
   return musicalLensId(id);
@@ -312,12 +314,11 @@ export function legacyToGenreLensId(id: string): string {
  *  The single-source MAEST / Folder-head probes are gone from the cycle. With
  *  genre enabled the ``combined`` map slot is taken by ``genre_full`` (the genre
  *  map is the default); with genre disabled ``combined`` remains as the fallback
- *  default map. ``tags`` and the feature lenses are always present, so the map
- *  slot always sits right after ``tags`` in the **E** cycle.
+ *  default map. The feature lenses are always present.
  */
 export function availableLenses(genreFullEnabled: boolean): readonly Lens[] {
   // BUILTIN minus the redundant single-source probes, keeping ``combined`` in
-  // the map slot so the E-cycle order (tags → map → features) stays stable.
+  // the map slot so the E-cycle order (map → features) stays stable.
   const base = BUILTIN_LENSES.filter((l) => !GENRE_HIDDEN_IDS.has(l.id));
   if (!genreFullEnabled) return base;
   // Replace the combined-map slot with the genre map.
@@ -338,11 +339,10 @@ export function getLens(id: string): Lens {
   );
 }
 
-/** Lenses a scope can use: the tag lens has no positions to lay out, and the
- *  genre recipe (or the legacy ``combined`` fallback) is a valid scope projection
- *  kind. ``genreFullEnabled`` selects which map lens is on the list. */
+/** Lenses a scope can use. ``genreFullEnabled`` selects which map lens is on
+ *  the list (the genre recipe or the legacy ``combined`` fallback). */
 export function scopeLenses(genreFullEnabled = false): Lens[] {
-  return availableLenses(genreFullEnabled).filter((l) => l.kind !== "tags");
+  return [...availableLenses(genreFullEnabled)];
 }
 
 /** Next built-in lens id for the **E** cycle; a preset cycles from its base lens. */
@@ -372,7 +372,7 @@ function stepLensId(
   let from = musicalLensId(baseLens ?? id);
   // A legacy map id that the genre map replaced resolves to the genre map when it
   // is present, so E from a saved legacy lens (a preset base) lands on a valid map
-  // target rather than wrapping to tags.
+  // target instead of an unknown id.
   if (available.some((l) => l.id === GENRE_FULL_LENS.id)) {
     from = legacyToGenreLensId(from);
   }
@@ -386,7 +386,7 @@ function stepLensId(
 const MAEST_REQUIRED: readonly string[] = ["maest_logits", "maest"];
 
 /**
- * Lens source names for the "wait for analysis" gate; tags waits on nothing.
+ * Lens source names for the "wait for analysis" gate.
  *
  * Mirrors the backend's ``required_sources_for``: a single-source lens requires
  * exactly its own source, and any multi-source lens (combined, maest, genre_full)
@@ -395,7 +395,7 @@ const MAEST_REQUIRED: readonly string[] = ["maest_logits", "maest"];
  * slowest optional stage (MERT/layer-7) finishes.
  */
 export function lensWaitSources(lens: Lens): readonly string[] {
-  if (lens.kind === "tags" || lens.positionsUrl || lens.musical) return [];
+  if (lens.positionsUrl || lens.musical) return [];
   if (lens.kind === "deterministic") return ["features"];
   const sources = lens.sources;
   if (!sources) return MAEST_REQUIRED;

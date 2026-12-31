@@ -97,7 +97,7 @@ export const HOTKEY_MAP: HotkeyBinding[] = [
   { action: "select-all",      key: "a",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}A`,         title: "Select all",      description: "Select all tracks" },
   { action: "undo",            key: "z",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}Z`,         title: "Undo",            description: "Undo last action" },
   { action: "deselect",        key: "Escape", mod: false, shift: false, alt: false, label: "Esc",                    title: "Close / deselect", description: "Close the inspect card, else clear the newest filter, else deselect" },
-  { action: "toggle-view",     key: "e",      mod: false, shift: false, alt: false, label: "E",                      title: "Next lens",       description: "Cycle lenses: tags → combined → per-source maps → feature wheels" },
+  { action: "toggle-view",     key: "e",      mod: false, shift: false, alt: false, label: "E",                      title: "Next lens",       description: "Cycle lenses: map → per-source maps → feature wheels" },
   { action: "toggle-view-prev", key: "e",      mod: false, shift: true,  alt: false, label: "Shift+E",              title: "Previous lens",   description: "Cycle lenses backward" },
   { action: "toggle-clusters", key: "c",      mod: false, shift: false, alt: false, label: "C",                      title: "Next colour",     description: "Cycle dot colour: folder → predicted folder → cluster → tempo → key" },
   { action: "toggle-clusters-prev", key: "c", mod: false, shift: true,  alt: false, label: "Shift+C",              title: "Previous colour", description: "Cycle dot colour backward" },
@@ -155,7 +155,6 @@ export const MOUSE_HINTS: MouseHint[] = [
   { id: "alt-click-folder",   chords: [gesture("click", "alt")],           title: "Exclude folder",   description: "Hide this folder from the view" },
   { id: "click-away",         chords: [gesture("click")],                  title: "Close scope",      description: "Click far from the open scope" },
   { id: "drag-to-folder",     chords: [gesture("drag", "mod")],            title: "Move to folder",   description: "Move dragged files into a folder" },
-  { id: "dblclick-tag",       chords: [gesture("dblclick")],               title: "Rename tag",       description: "Edit the tag’s name in place" },
 ];
 
 /**
@@ -302,14 +301,6 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
     groups: [
       { items: [act("fit-view"), mouse("click-away")] },
     ],
-  },
-  {
-    area: "properties",
-    title: "Properties",
-    anchors: [
-      { selector: "#right-panel", at: [0, 0], cardAt: [0, 0], dx: 8, dy: 8 },
-    ],
-    groups: [{ items: [mouse("dblclick-tag")] }],
   },
   {
     area: "status",

@@ -1,9 +1,9 @@
 // ─── Hover preview + Inspector card ──────────────────────────
 //
 // The hover card is only a lightweight preview: title/artist plus the audition
-// seekbar. Everything richer — placement, features, personal tags, nearest /
-// anti-track exploration and AllMusicCaps descriptions — belongs to the
-// right-panel inspector for the selected track.
+// seekbar. Everything richer — placement, features, nearest / anti-track
+// exploration and AllMusicCaps descriptions — belongs to the right-panel
+// inspector for the selected track.
 //
 // `buildTooltip` (kept as the rich model builder) and `renderTooltip` render the
 // inspector; `buildHoverPreview`/`renderHoverPreview` render the simple hover
@@ -17,7 +17,6 @@ import {
   type Track,
   type TrackAudioFeatures,
   LIBROSA_FEATURE_AXIS_IDS,
-  isAudioFeatureAxisId,
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
 import { chip as buildChip, type ChipParts } from "./chip";
@@ -223,7 +222,6 @@ export interface TooltipCard {
   /** True while the selected track's preview is actually playing. */
   previewPlaying: boolean;
   genre: TooltipGenre | null;
-  tags: TooltipBar[];
   features: TooltipBar[];
   /** Section currently auditioned by the hover preview (highlighted chip). */
   activeSection: PreviewSection | null;
@@ -327,30 +325,14 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
       continue;
     }
     const fromAudio = row ? row[k as keyof TrackAudioFeatures] : undefined;
-    const v = typeof fromAudio === "number" ? fromAudio : track.tags[k];
-    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    if (typeof fromAudio !== "number" || !Number.isFinite(fromAudio)) continue;
     rows.push({
       label: m.axisDisplayName(k),
-      value: clamp01(v),
-      readout: v.toFixed(2),
+      value: clamp01(fromAudio),
+      readout: fromAudio.toFixed(2),
     });
   }
   return rows;
-}
-
-/** User tags (ID3), one bar each — feature axis ids are rendered separately.
- *
- * Sorted by label: the object's key order is not stable across tracks, and an
- * arbitrary order makes the card jump around as you move between dots.
- */
-function tagRows(track: Track): TooltipBar[] {
-  const rows: TooltipBar[] = [];
-  for (const [k, v] of Object.entries(track.tags)) {
-    if (isAudioFeatureAxisId(k)) continue;
-    if (typeof v !== "number" || !Number.isFinite(v)) continue;
-    rows.push({ label: k, value: clamp01(v), readout: v.toFixed(2) });
-  }
-  return rows.sort((a, b) => a.label.localeCompare(b.label));
 }
 
 /**
@@ -416,7 +398,6 @@ export function buildTooltip(
           target: { kind: "cluster", id: cid },
         };
 
-  const tags = tagRows(track);
   const features = audioFeatureRows(track, m);
   // Descriptions are fetched per track: if a response for another track lands
   // after another track was selected, drop it rather than label this track with it.
@@ -437,7 +418,6 @@ export function buildTooltip(
     track.artist,
     track.title,
     track.folder ?? "",
-    tags.map((t) => `${t.label}:${t.readout}`).join("|"),
     features.map((f) => `${f.label}:${f.readout}:${f.value}`).join("|"),
     cid ?? "",
     m.clusterResolution,
@@ -472,7 +452,6 @@ export function buildTooltip(
     artist,
     seek,
     genre,
-    tags,
     features,
     activeSection,
     previewPlaying,
@@ -700,18 +679,6 @@ function statSection(
   return section;
 }
 
-/** Your tags as a compact chip cloud, visually distinct from audio feature bars. */
-function tagSection(rows: TooltipBar[]): HTMLElement {
-  const section = el("div", "tt-block tt-section tt-tags");
-  section.appendChild(el("div", "tt-section-title", "Your tags"));
-  const list = el("div", "tt-tag-list");
-  for (const r of rows) {
-    list.appendChild(chip({ label: r.label, value: r.readout, colors: [] }));
-  }
-  section.appendChild(list);
-  return section;
-}
-
 /** Header meta chips (BPM / Key) kept out of the feature-bar block. */
 function featureChips(rows: TooltipBar[]): HTMLElement | null {
   const chips = rows.filter((r) => r.chip);
@@ -766,7 +733,6 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
   if (card.genre) location.appendChild(clusterTag(card.genre));
   root.appendChild(location);
   root.appendChild(seekbar(card.seek, card.activeSection));
-  if (card.tags.length) root.appendChild(statSection("Personal tags", card.tags));
   if (card.features.length)
     root.appendChild(statSection("Features", card.features, "tt-features"));
   host.replaceChildren(root);
@@ -788,7 +754,6 @@ function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
     details.appendChild(
       statSection("Audio features", featureBars, "tt-features"),
     );
-  if (card.tags.length) details.appendChild(tagSection(card.tags));
 
   explore.appendChild(similarTracksBlock(inspect, card.results));
 

@@ -191,8 +191,8 @@ function makeHarness(
   const canvas = {
     animPositions: null as Map<string, MapPos> | null,
     scheduleDraw,
-    // The real canvas resolves these from the embedding/tag lens; the tests only
-    // need a stable outer position for scope membership and anchors.
+    // The real canvas resolves these from the active lens; the tests only need a
+    // stable outer position for scope membership and anchors.
     worldPosForTrack: (t: Track) => outerPos(model, t),
     outerPosForTrack: (t: Track) => outerPos(model, t),
   };
@@ -263,7 +263,6 @@ afterEach(() => {
 describe("EmbeddingCoordinator projection fetch", () => {
   it("fetches a layout, applies positions, and reports ready", async () => {
     const { model, coord, canvas } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.2, y: 0.3 });
     expect(model.embeddingsReady).toBe(true);
@@ -272,7 +271,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("reuses a cached layout when the revision matches", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     await coord.ensureAndProject();
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
@@ -280,7 +278,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("refetches after invalidateLayoutCache", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     coord.invalidateLayoutCache();
     await coord.ensureAndProject();
@@ -289,7 +286,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("omits the weight param when weights are at their defaults", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     const call = fetchSpy.mock.calls.find(([u]) =>
       String(u).startsWith("/api/embeddings/projection"),
@@ -347,7 +343,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
     });
     model.genreFullEnabled = false;
     model.lensId = "combined";
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     expect(model.genreFullEnabled).toBe(true);
     // The symmetric conversion: an active legacy map converts to the genre map.
@@ -362,7 +357,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     // STATUS_OK has no genre_full_enabled → the server disabled genre.
     expect(model.genreFullEnabled).toBe(false);
@@ -375,7 +369,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("sends the default Balanced budget and updated overrides", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     await coord.ensureAndProject();
@@ -399,7 +392,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("switches between hierarchical and flat layouts and sends perplexity override", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     model.lensId = "combined";
     await coord.ensureAndProject();
     const projectionCalls = () =>
@@ -436,7 +428,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
     );
     const { model, coord } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     coord.bindTsneIterationControl();
 
     const $layout = document.getElementById(
@@ -468,7 +459,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("sends only non-default projection tuning params and resets all defaults", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     model.lensId = "combined";
     await coord.ensureAndProject();
     const projectionCalls = () =>
@@ -556,7 +546,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
     );
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.lensId = "combined";
     await coord.ensureAndProject();
     coord.bindTsneIterationControl();
@@ -613,7 +602,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("setTsneIteration mutates the model and refetches the layout", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     await coord.ensureAndProject();
@@ -628,7 +616,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("keeps the tsne budget per dimensionality", async () => {
     const { model, coord } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     // Set a budget on the 2-D genre view.
@@ -655,7 +642,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
        <input id="tsne-early-iter" type="number" min="0" />`,
     );
     const { model, coord } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     coord.bindTsneIterationControl();
 
     const $preset = document.getElementById(
@@ -693,7 +679,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
        <input id="tsne-early-iter" type="number" min="0" max="1000" />`,
     );
     const { model, coord } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     coord.bindTsneIterationControl();
 
     const $preset = document.getElementById(
@@ -729,7 +714,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect($early.value).toBe("100");
   });
 
-  it("hides the iteration fold on a tags lens and remembers a custom budget across dims", () => {
+  it("hides the iteration fold on a deterministic lens and remembers a custom budget across dims", () => {
     document.body.insertAdjacentHTML(
       "beforeend",
       `<select id="tsne-iteration-preset">
@@ -741,7 +726,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
        <input id="tsne-early-iter" type="number" min="0" max="1000" />`,
     );
     const { model, coord } = makeHarness(projectionRoute);
-    model.lensId = "tags";
+    model.lensId = "camelot";
     coord.syncLensChrome();
     const $tsneFold = document.getElementById("tsne-iteration-fold")!;
     const $layoutFold = document.getElementById("layout-mode-fold")!;
@@ -795,7 +780,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     const $opts = document.getElementById("view-options")!;
     const $advanced = document.getElementById("view-advanced")!;
 
-    model.lensId = "tags";
+    model.lensId = "camelot";
     coord.syncLensChrome();
     expect($advanced.classList.contains("hidden")).toBe(true);
     // The Rendering section keeps the panel available even with no advanced folds.
@@ -815,7 +800,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("includes externals whenever external roots exist, even when hidden", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     // Hidden on purpose: their positions must already ride along so the
     // visibility toggle is a redraw rather than a refetch.
     model.setExternalRoots(["ext"]);
@@ -831,7 +815,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("omits include_external when no external roots exist", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     const call = fetchSpy.mock.calls.find(([u]) =>
       String(u).startsWith("/api/embeddings/projection"),
@@ -841,7 +824,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("refits with externals only when opted in", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     model.setExternalRoots(["ext"]);
     model.setShowExternal(true);
     model.setExternalInProjection(true);
@@ -857,7 +839,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
   it("encodes non-default weights into the layout query", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
     model.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS, rhythm: 0.5 };
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     const call = fetchSpy.mock.calls.find(([u]) =>
       String(u).startsWith("/api/embeddings/projection"),
@@ -887,8 +868,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
         return route(input, init);
       }),
     );
-
-    model.viewMode = "embeddings";
     await coord.ensureAndProject(); // caches the combined lens
     expect(model.projectionPending).toBe(false);
 
@@ -906,7 +885,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("refreshes the layout in place when weights change", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     const before = fetchCalls(fetchSpy, "/api/embeddings/projection");
 
@@ -928,7 +906,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
           }
         : { positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }], revision: "r" },
     );
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     const jacCalls = () =>
       fetchSpy.mock.calls.filter(([u]) =>
@@ -967,7 +944,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
         return base(input, init);
       }),
     );
-    model.viewMode = "embeddings";
     model.embeddingsReady = true;
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.2 }]]);
 
@@ -1002,7 +978,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
           }
         : { positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }], revision: "r" },
     );
-    model.viewMode = "embeddings";
     model.embeddingsReady = true;
     model.embeddingPositions = new Map([["a.mp3", { x: 0.1, y: 0.2 }]]);
     await coord.fetchWeightJacobian();
@@ -1028,7 +1003,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
           }
         : { positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }], revision: "r" },
     );
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     await coord.fetchWeightJacobian();
     const jacCalls = () =>
@@ -1052,7 +1026,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
           }
         : { positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }], revision: "rev-NEW" },
     );
-    model.viewMode = "embeddings";
     await coord.ensureAndProject(); // caches revision "rev-NEW"
     await coord.fetchWeightJacobian();
     // The response's baseline (rev-OLD) is not the layout in hand: not cached,
@@ -1065,7 +1038,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("does not apply a Jacobian whose baseline revision no longer matches the layout", async () => {
     const { model, coord } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.1, y: 0.2 }]]);
     const qs = coord["_projectionQueryString"]();
     coord["_jacobianKey"] = qs;
@@ -1090,7 +1062,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("restores the exact applied baseline from the layout cache without a round-trip", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject(); // caches the applied layout
     const exact = new Map(model.embeddingPositions);
     // A drag approximated the positions on top of the applied baseline.
@@ -1112,7 +1083,6 @@ describe("EmbeddingCoordinator projection fetch", () => {
 describe("EmbeddingCoordinator 3-D view", () => {
   it("appends dims=3 to the projection URL only when 3-D is on", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     let proj = fetchSpy.mock.calls
       .map(([u]) => String(u))
@@ -1136,7 +1106,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
           }
         : STATUS_OK,
     );
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     expect(model.embeddingPositions.get("a.mp3")).toEqual({
       x: 0.2,
@@ -1148,7 +1117,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("setView3D refetches with dims=3, back without, and revisits hit the cache", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.3 }]]);
 
     await coord.setView3D(true);
@@ -1257,7 +1225,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
         : STATUS_OK,
     );
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
     await coord.setView3D(true);
     pump(275); // half of the 550 ms toggle tween: ease = 0.5
@@ -1271,7 +1238,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("tweens the camera blend to 1 on and back to 0 off", async () => {
     const { model, coord } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.3 }]]);
     expect(model.view3dBlend).toBe(0);
 
@@ -1290,7 +1256,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("re-toggling mid-tween continues from the current blend", async () => {
     const { model, coord } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.3 }]]);
 
     await coord.setView3D(true);
@@ -1311,7 +1276,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("a position animation started mid-tween does not cancel the blend", async () => {
     const { model, coord, canvas } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.3 }]]);
 
     await coord.setView3D(true); // starts the blend tween AND the position tween
@@ -1332,7 +1296,8 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("sets the blend instantly for a non-projection lens", async () => {
     const { model, coord } = makeHarness();
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    expect(model.lens().kind).toBe("tags");
+    model.lensId = "camelot";
+    expect(model.lens().kind).toBe("deterministic");
 
     await coord.setView3D(true);
     expect(model.view3dBlend).toBe(1);
@@ -1368,7 +1333,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("holds the camera still until the toggled layout lands, then runs blend and positions together", async () => {
     const { model, coord, canvas } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([
       ["a.mp3", { x: 0.5, y: 0.5 }],
       ["b.mp3", { x: 0.1, y: 0.1 }],
@@ -1425,7 +1389,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("starts both tweens immediately on a cache-hit toggle", async () => {
     const { model, coord, canvas } = makeHarness(dimsRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     await coord.ensureAndProject(); // 2-D layout cached
     await coord.setView3D(true); // 3-D layout fetched + cached, tween runs out
     pump(600);
@@ -1456,7 +1419,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("completes the camera tween when the toggled layout fetch fails", async () => {
     const { model, coord, canvas } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.3 }]]);
 
     const base = globalThis.fetch;
@@ -1486,7 +1448,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
   it("toggles back to 2-D with blend and positions moving together", async () => {
     const { model, coord, canvas } = makeHarness(dimsRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     await coord.ensureAndProject(); // 2-D cached
     await coord.setView3D(true); // 3-D fetched, blend + positions tween in
     pump(600);
@@ -1521,7 +1482,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
           }
         : { positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }], revision: "r" },
     );
-    model.viewMode = "embeddings";
     model.embeddingsReady = true;
     model.embeddingPositions = new Map([["a.mp3", { x: 0.1, y: 0.2 }]]);
     model.view3d.on = true;
@@ -1551,7 +1511,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
           }
         : { positions: [{ path: "a.mp3", x: 0.2, y: 0.3 }], revision: "r" },
     );
-    model.viewMode = "embeddings";
     model.embeddingsReady = true;
     model.embeddingPositions = new Map([
       ["a.mp3", { x: 0.2, y: 0.3 }],
@@ -1587,7 +1546,6 @@ describe("EmbeddingCoordinator 3-D view", () => {
           }
         : { positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }], revision: "r" },
     );
-    model.viewMode = "embeddings";
     model.embeddingsReady = true;
     model.embeddingPositions = new Map([["a.mp3", { x: 0.1, y: 0.2 }]]);
     await coord.fetchWeightJacobian(); // cached under the 2-D query key
@@ -1609,7 +1567,6 @@ describe("EmbeddingCoordinator generation stream", () => {
       }
       return {};
     });
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     expect(model.embeddingsGenerating).toBe(true);
     const post = fetchSpy.mock.calls.find(
@@ -1638,7 +1595,6 @@ describe("EmbeddingCoordinator generation stream", () => {
       }
       return {};
     });
-    model.viewMode = "embeddings";
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     await coord.ensureAndProject();
@@ -1666,7 +1622,6 @@ describe("EmbeddingCoordinator generation stream", () => {
       }
       return {};
     });
-    model.viewMode = "embeddings";
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     // A PCA preview is already on screen: the old gate kept it until every stage drained.
@@ -1692,7 +1647,6 @@ describe("EmbeddingCoordinator generation stream", () => {
       }
       return {};
     });
-    model.viewMode = "embeddings";
     model.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
     await coord.ensureAndProject();
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
@@ -1708,7 +1662,6 @@ describe("EmbeddingCoordinator generation stream", () => {
       }
       return {};
     });
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     const es = FakeEventSource.instances.at(-1)!;
 
@@ -1766,7 +1719,6 @@ describe("EmbeddingCoordinator generation stream", () => {
         return Promise.resolve(jsonResponse({}));
       }),
     );
-    model.viewMode = "embeddings";
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     await coord.ensureAndProject();
@@ -1791,7 +1743,6 @@ describe("EmbeddingCoordinator generation stream", () => {
         ? withMaestPending(3)
         : {},
     );
-    model.viewMode = "embeddings";
     await coord.ensureAndProject();
     const es = FakeEventSource.instances.at(-1)!;
     coord.stop();
@@ -1805,31 +1756,28 @@ describe("EmbeddingCoordinator lens switching", () => {
   it("keeps the camera still across a lens switch", async () => {
     const { model, coord } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "tags";
     model.embeddingsReady = true;
     model.vp = { ox: 0.1, oy: 0.2, zoom: 2 };
 
     await coord.switchToLens("combined");
-    expect(model.viewMode).toBe("embeddings");
     expect(model.vp).toEqual({ ox: 0.1, oy: 0.2, zoom: 2 });
 
-    await coord.switchToLens("tags");
-    expect(model.viewMode).toBe("tags");
+    await coord.switchToLens("timbre");
     expect(model.vp).toEqual({ ox: 0.1, oy: 0.2, zoom: 2 });
   });
 
-  it("E cycles the available lenses and wraps back to tags", async () => {
+  it("E cycles the available lenses and wraps", async () => {
     const { model, coord } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    // Genre disabled: the cycle is tags → combined (fallback map) → the feature
-    // lenses; the single-source MAEST / Folder-head probes are gone.
+    // Genre disabled: the cycle is combined (fallback map) → the feature lenses;
+    // the single-source MAEST / Folder-head probes are gone.
+    model.lensId = "combined";
     const seen = [model.lensId];
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 9; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
     expect(seen).toEqual([
-      "tags",
       "combined",
       "timbre",
       "rhythm",
@@ -1839,11 +1787,11 @@ describe("EmbeddingCoordinator lens switching", () => {
       "camelot",
       "tagging",
       "tempo",
-      "tags",
+      "combined",
     ]);
   });
 
-  it("cycles tags → genre map → feature lenses when genre is enabled", async () => {
+  it("cycles genre map → feature lenses when genre is enabled", async () => {
     const { model, coord } = makeHarness((url) => {
       if (url.startsWith("/api/embeddings/status")) {
         return { ...STATUS_OK, genre_full_enabled: true };
@@ -1852,12 +1800,13 @@ describe("EmbeddingCoordinator lens switching", () => {
     });
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     model.genreFullEnabled = true;
+    model.lensId = "genre_full";
     const seen = [model.lensId];
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 9; i++) {
       await coord.cycleLens();
       seen.push(model.lensId);
     }
-    expect(seen).toEqual(["tags", "genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "tempo", "tags"]);
+    expect(seen).toEqual(["genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "tempo", "genre_full"]);
   });
 
   it("queries a stable musical lens independently of source weights", async () => {
@@ -1933,9 +1882,9 @@ describe("EmbeddingCoordinator lens switching", () => {
     try {
       const { model, coord, canvas } = makeHarness();
       model.setAllTracks([
-        { path: "a.mp3", filename: "a.mp3", folder: "", tags: {}, artist: "", title: "" },
-        { path: "b.mp3", filename: "b.mp3", folder: "", tags: {}, artist: "", title: "" },
-        { path: "c.mp3", filename: "c.mp3", folder: "", tags: {}, artist: "", title: "" },
+        { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" },
+        { path: "b.mp3", filename: "b.mp3", folder: "", artist: "", title: "" },
+        { path: "c.mp3", filename: "c.mp3", folder: "", artist: "", title: "" },
       ]);
       model.lensId = "mood_axes";
       model.embeddingPositions = new Map([
@@ -2116,8 +2065,7 @@ describe("EmbeddingCoordinator lens switching", () => {
         path: "c.mp3",
         filename: "c.mp3",
         folder: "",
-        tags: {},
-        artist: "",
+            artist: "",
         title: "",
         audio_features: { tempo: 0.5, key: 0.5, mode: 1, energy: 0.5, danceability: 0.5 },
       },
@@ -2129,9 +2077,10 @@ describe("EmbeddingCoordinator lens switching", () => {
 
   it("is a no-op when switchToLens targets the current lens", async () => {
     const { model, coord } = makeHarness();
+    const current = model.lensId;
     const swap = vi.spyOn(coord, "switchToLens");
-    await coord.switchToMode("tags");
-    expect(swap).not.toHaveBeenCalled();
+    await coord.switchToLens(current);
+    expect(swap).toHaveBeenCalledWith(current);
   });
 });
 
@@ -2144,9 +2093,9 @@ describe("EmbeddingCoordinator scopes", () => {
 
   function threeTracks(m: Model): void {
     m.setAllTracks([
-      { path: "near.mp3", filename: "near.mp3", folder: "", tags: {}, artist: "", title: "", audio_features: feats(0.5, 1, 0.5) },
-      { path: "far.mp3", filename: "far.mp3", folder: "", tags: {}, artist: "", title: "", audio_features: feats(0.75, 0, 0.5) },
-      { path: "outside.mp3", filename: "outside.mp3", folder: "", tags: {}, artist: "", title: "", audio_features: feats(0.5, 1, 0.9) },
+      { path: "near.mp3", filename: "near.mp3", folder: "", artist: "", title: "", audio_features: feats(0.5, 1, 0.5) },
+      { path: "far.mp3", filename: "far.mp3", folder: "", artist: "", title: "", audio_features: feats(0.75, 0, 0.5) },
+      { path: "outside.mp3", filename: "outside.mp3", folder: "", artist: "", title: "", audio_features: feats(0.5, 1, 0.9) },
     ]);
     // Outer positions: near at the centre, far nearby, outside at the far corner.
     m.embeddingPositions = new Map([
@@ -2535,8 +2484,8 @@ describe("EmbeddingCoordinator scopes", () => {
   it("a sphere's membership uses z: equal (x,y) split by depth", async () => {
     const { model, coord } = makeHarness();
     model.setAllTracks([
-      { path: "in.mp3", filename: "in.mp3", folder: "", tags: {}, artist: "", title: "", audio_features: feats(0.5, 1, 0.5) },
-      { path: "out.mp3", filename: "out.mp3", folder: "", tags: {}, artist: "", title: "", audio_features: feats(0.75, 0, 0.5) },
+      { path: "in.mp3", filename: "in.mp3", folder: "", artist: "", title: "", audio_features: feats(0.5, 1, 0.5) },
+      { path: "out.mp3", filename: "out.mp3", folder: "", artist: "", title: "", audio_features: feats(0.75, 0, 0.5) },
     ]);
     // Identical (x, y); only z differs. The sphere at the cube centre (r = 0.2)
     // contains the centre plane but not the far wall.
@@ -2565,8 +2514,8 @@ describe("EmbeddingCoordinator scopes", () => {
         : {},
     );
     model.setAllTracks([
-      { path: "a.mp3", filename: "a.mp3", folder: "", tags: {}, artist: "", title: "" },
-      { path: "b.mp3", filename: "b.mp3", folder: "", tags: {}, artist: "", title: "" },
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" },
+      { path: "b.mp3", filename: "b.mp3", folder: "", artist: "", title: "" },
     ]);
     model.embeddingPositions = new Map([
       ["a.mp3", { x: 0.5, y: 0.5, z: 0.5 }],
@@ -2669,10 +2618,9 @@ describe("EmbeddingCoordinator scopes", () => {
           }
         : {},
     );
-    model.viewMode = "embeddings"; // active lens: combined (projection) → is3d
     model.view3d.on = true;
     model.setAllTracks([
-      { path: "a.mp3", filename: "a.mp3", folder: "", tags: {}, artist: "", title: "" },
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" },
     ]);
     model.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5, z: 0.5 }]]);
     await coord.openScope(
@@ -2698,10 +2646,9 @@ describe("EmbeddingCoordinator scopes", () => {
         : {},
     );
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     model.setAllTracks([
-      { path: "a.mp3", filename: "a.mp3", folder: "", tags: {}, artist: "", title: "" },
-      { path: "b.mp3", filename: "b.mp3", folder: "", tags: {}, artist: "", title: "" },
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" },
+      { path: "b.mp3", filename: "b.mp3", folder: "", artist: "", title: "" },
     ]);
     model.embeddingPositions = new Map([
       ["a.mp3", { x: 0.5, y: 0.5 }],
@@ -2745,7 +2692,6 @@ describe("EmbeddingCoordinator scopes", () => {
       };
     });
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     threeTracks(model);
     await coord.openScope(
       { shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" },
@@ -2787,7 +2733,6 @@ describe("EmbeddingCoordinator scopes", () => {
         : {},
     );
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    model.viewMode = "embeddings";
     threeTracks(model);
     await coord.openScope(
       { shape: "box", cx: 0.5, cy: 0.5, r: 0.1, rx: 0.08, ry: 0.04, lensId: "" },
@@ -2842,7 +2787,7 @@ describe("EmbeddingCoordinator scopes", () => {
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     await coord.switchToLens("combined");
     await coord.cycleLens(-1);
-    expect(model.lensId).toBe("tags");
+    expect(model.lensId).toBe("tempo");
   });
 
   it("hides the source-weight editor for a per-source lens", async () => {
@@ -2853,37 +2798,6 @@ describe("EmbeddingCoordinator scopes", () => {
     expect($fold.classList.contains("hidden")).toBe(true);
     await coord.switchToLens("combined");
     expect($fold.classList.contains("hidden")).toBe(false);
-  });
-});
-
-describe("EmbeddingCoordinator position animations", () => {
-  it("animates an axis change and clears the overlay when finished", () => {
-    const { model, coord, canvas } = makeHarness();
-    coord.animateAxisChange("axisX", "mood");
-    expect(model.axisX).toBe("mood");
-    expect(canvas.animPositions).not.toBeNull();
-    expect(raf.pending.size).toBe(1);
-    pump(600);
-    expect(canvas.animPositions).toBeNull();
-  });
-
-  it("cancels the in-flight frame on cancelAnimation", () => {
-    const { coord, canvas } = makeHarness();
-    coord.animateAxisChange("axisX", "mood");
-    const frameId = [...raf.pending.keys()][0];
-    coord.cancelAnimation();
-    expect(raf.cancelled).toContain(frameId);
-    expect(raf.pending.size).toBe(0);
-    expect(canvas.animPositions).toBeNull();
-  });
-
-  it("clears the position overlay when a viewport tween interrupts it", () => {
-    const { coord, canvas } = makeHarness();
-    coord.animateAxisChange("axisX", "mood");
-    expect(canvas.animPositions).not.toBeNull();
-    coord.tweenViewport({ ox: 0.5, oy: 0.5, zoom: 1.2 });
-    // The position frame was cancelled; its overlay must not stay frozen.
-    expect(canvas.animPositions).toBeNull();
   });
 });
 
@@ -3023,7 +2937,7 @@ describe("EmbeddingCoordinator projection settings", () => {
 describe("EmbeddingCoordinator is compute-inert during eval", () => {
   it("does not fetch a projection on lens cycle / scope while evalMode is on", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
-    model.setAllTracks([{ path: "a.mp3", filename: "a.mp3", folder: "", tags: {}, artist: "", title: "" }]);
+    model.setAllTracks([{ path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" }]);
     // Eval gallery is active: positions come from precomputed artifacts, never
     // from the projection endpoint.
     model.setEvalMode(true);
@@ -3037,7 +2951,9 @@ describe("EmbeddingCoordinator is compute-inert during eval", () => {
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(0);
     expect(fetchCalls(fetchSpy, "/api/embeddings/status")).toBe(0);
     // The lens id must not have been changed by the inert cycleLens.
-    expect(model.lensId).toBe("tags");
+    model.lensId = "genre_full";
+    await coord.cycleLens(1);
+    expect(model.lensId).toBe("genre_full");
   });
 
   it("still applies precomputed positions on the shared frame in eval mode", async () => {

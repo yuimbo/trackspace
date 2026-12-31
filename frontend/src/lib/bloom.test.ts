@@ -17,7 +17,6 @@ function track(key: number, mode: number): Track {
     path: "a.mp3",
     filename: "a.mp3",
     folder: "",
-    tags: {},
     artist: "",
     title: "",
     audio_features: { tempo: 0.5, key, mode, energy: 0.5, danceability: 0.5 },
@@ -60,8 +59,7 @@ describe("bloom range", () => {
       path: "b.mp3",
       filename: "b.mp3",
       folder: "",
-      tags: {},
-      artist: "",
+        artist: "",
       title: "",
     };
     expect(camelotSteps(track(0, 0), bare)).toBeNull();
@@ -73,7 +71,6 @@ describe("bloom clustering", () => {
     path,
     filename: path,
     folder: "",
-    tags: {},
     artist: "",
     title: "",
     bpm,

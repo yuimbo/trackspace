@@ -14,7 +14,6 @@ from backend.factory import _register_error_handlers
 from backend.routes.api_embeddings import create_api_embeddings_blueprint
 from backend.routes.api_folders import create_api_folders_blueprint
 from backend.routes.api_jobs import create_api_jobs_blueprint
-from backend.routes.api_tags import create_api_tags_blueprint
 from backend.services.projection_request import parse_projection_params
 from backend.services.request_validation import ApiValidationError
 
@@ -69,115 +68,6 @@ def test_error_handlers_return_json():
     r = c.get("/boom-unexpected")
     assert r.status_code == 500
     assert r.get_json() == {"ok": False, "error": "Internal server error"}
-
-
-# ─── tags blueprint ─────────────────────────────────────────
-
-
-@pytest.fixture
-def tags_client(monkeypatch):
-    written: list[tuple] = []
-    monkeypatch.setattr(
-        "backend.routes.api_tags.write_tag",
-        lambda p, t, v: written.append((p, t, v)),
-    )
-    monkeypatch.setattr(
-        "backend.routes.api_tags.delete_tag",
-        lambda p, t: written.append((p, t, None)),
-    )
-    monkeypatch.setattr(
-        "backend.routes.api_tags.rename_tag", lambda p, o, n: True
-    )
-
-    def resolve(rel: str) -> str:
-        if rel == "bad":
-            raise ApiValidationError("unresolvable path")
-        return f"/music/{rel}"
-
-    bp = create_api_tags_blueprint(
-        list_mp3s=lambda folder, recursive: ["a.mp3", "bad.mp3"],
-        resolve_virtual_path=resolve,
-    )
-    return _app(bp).test_client(), written
-
-
-def test_update_tags_missing_path_is_400(tags_client):
-    client, _ = tags_client
-    r = client.post("/api/tracks/tags", json={"updates": [{"tag": "e", "value": 0.5}]})
-    assert r.status_code == 400
-    assert "path" in r.get_json()["error"]
-
-
-def test_update_tags_missing_tag_is_400(tags_client):
-    client, _ = tags_client
-    r = client.post("/api/tracks/tags", json={"updates": [{"path": "a", "value": 0.5}]})
-    assert r.status_code == 400
-    assert "tag" in r.get_json()["error"]
-
-
-def test_update_tags_bad_value_type_is_400(tags_client):
-    client, _ = tags_client
-    r = client.post(
-        "/api/tracks/tags", json={"updates": [{"path": "a", "tag": "e", "value": "loud"}]}
-    )
-    assert r.status_code == 400
-
-
-def test_update_tags_value_out_of_range_is_400(tags_client):
-    client, _ = tags_client
-    r = client.post(
-        "/api/tracks/tags", json={"updates": [{"path": "a", "tag": "e", "value": 2.0}]}
-    )
-    assert r.status_code == 400
-
-
-def test_update_tags_malformed_body_is_400(tags_client):
-    client, _ = tags_client
-    r = client.post("/api/tracks/tags", data="not json", content_type="application/json")
-    assert r.status_code == 400
-
-
-def test_update_tags_null_value_deletes(tags_client):
-    client, written = tags_client
-    r = client.post(
-        "/api/tracks/tags", json={"updates": [{"path": "a", "tag": "e", "value": None}]}
-    )
-    assert r.status_code == 200
-    assert r.get_json() == {"ok": True, "count": 1, "errors": []}
-    assert written == [("/music/a", "e", None)]
-
-
-def test_update_tags_partial_success(tags_client):
-    client, written = tags_client
-    r = client.post(
-        "/api/tracks/tags",
-        json={
-            "updates": [
-                {"path": "a", "tag": "e", "value": 0.5},
-                {"path": "bad", "tag": "e", "value": 0.5},
-            ]
-        },
-    )
-    assert r.status_code == 200
-    body = r.get_json()
-    assert body["ok"] is True
-    assert body["count"] == 1
-    assert len(body["errors"]) == 1
-    assert body["errors"][0]["path"] == "bad"
-    assert written == [("/music/a", "e", 0.5)]
-
-
-def test_rename_tag_missing_field_is_400(tags_client):
-    client, _ = tags_client
-    r = client.post("/api/tags/rename", json={"old": "e"})
-    assert r.status_code == 400
-    assert "new" in r.get_json()["error"]
-
-
-def test_delete_tag_missing_name_is_400(tags_client):
-    client, _ = tags_client
-    r = client.post("/api/tags/delete", json={"folder": ""})
-    assert r.status_code == 400
 
 
 # ─── jobs blueprint ─────────────────────────────────────────

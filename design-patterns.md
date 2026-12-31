@@ -1,7 +1,7 @@
 # Trackspace — design patterns & interaction affordances
 
 How interaction is modelled, so a new element behaves like the ones already there.
-`ui_conventions.md` states the rules for specific surfaces (canvas, tags, folders,
+`ui_conventions.md` states the rules for specific surfaces (canvas, folders,
 hotkeys); this file names the *patterns* those surfaces share. Visual principles,
 progressive disclosure and shared primitives live in `design-system.md`. When you
 add a UI element, find the pattern it belongs to and implement it through the same seam.
@@ -164,8 +164,8 @@ flash disappears exactly when the user wants to confirm the state.
 ## Pattern: active view modifiers
 
 **The problem.** Several affordances change *what the canvas shows* without being a
-mode: a semantic search, a neighbourhood-proximity filter, a scope, the exclusions, a
-tag filter, the shown externals. Each was surfaced differently — search lived in the
+mode: a semantic search, a neighbourhood-proximity filter, a scope, the exclusions,
+a feature-axis filter, the shown externals. Each was surfaced differently — search lived in the
 right panel, "Show all" was a lone button, the proximity slider only existed inside
 the inspector, a scope only had its on-canvas region — so there was no one
 place that answered "what is currently constraining my view?", and no one key that
@@ -180,7 +180,6 @@ type ViewModifierKind =
 interface ViewModifier { id: string; kind: ViewModifierKind; label: string; detail?: string; value?: number; checked?: boolean; permanent?: boolean; glyph?: string; rule?: RuleChip; }
 interface ViewRule extends ViewModifier {
   matches?(track: Track): boolean;      // true = keep; absent = no visibility effect
-  scope?: "tags" | "all";              // a tag filter only applies in tags mode
 }
 ```
 
@@ -197,7 +196,7 @@ size.
   carries `matches` also decides visibility, so the chip stack and the visible set
   share one source: `Model.isVisible(track)` ANDs the view union, the explicit
   exclusions and the distance filter, then every active rule's `matches`. The
-  exclusions, proximity, tag-filter and external chips each carry their own
+  exclusions, proximity, feature-axis filter and external chips each carry their own
   `matches`; a search fade or a scope re-layout has none. Session-only, like the
   exclusions and the scope it may describe.
 - `ViewModifierCoordinator` owns the stack operations and a `Map<id, clear>`:
@@ -227,9 +226,8 @@ it without running the callback, for a path that already reverted the state.
 1. Add the kind to `VIEW_MODIFIER_KINDS`.
 2. Push/update it from the owner as its state changes (`ViewModifierSink`), and
    register a clear callback that reverts the underlying model state. If the kind
-   *filters* tracks, give the descriptor a `matches(track)` predicate (and a
-   `scope: "tags"` when it only applies in tags mode), so `Model.isVisible`
-   consults it without a parallel branch.
+   *filters* tracks, give the descriptor a `matches(track)` predicate, so
+   `Model.isVisible` consults it without a parallel branch.
 3. On the owner's direct-close path, call `viewMods.remove(id)` so the chip never
    goes stale.
 4. Refresh in place (`update`) rather than re-pushing on every step, so a slider drag
@@ -246,8 +244,8 @@ the selection clears.
 
 1. Is it a *set of tracks* under the pointer? Make it a `HoverTarget` (above) — do
    not add a parallel hover field.
-2. Does it change the model structurally? `m.emit("change")`. Only in-memory tag
-   values? `m.emit("tags-dirty")`. Purely visual? `canvas.scheduleDraw()` only.
+2. Does it change the model structurally? `m.emit("change")`. Purely visual?
+   `canvas.scheduleDraw()` only (never emit `"change"` in an animation loop).
 3. Is it a key binding? Add it to `HOTKEY_MAP`, register a handler in
    `Controller._bindKeyboard`, and it appears in F1 automatically.
 4. Is it a click on a list element? It needs the pointer cursor and a hover
