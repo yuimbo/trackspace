@@ -69,6 +69,8 @@ interface CoverageSource {
   done: number;
   pending: number;
   failed: number;
+  /** Pending count restricted to library roots (the default map's fit scope). */
+  library_pending?: number;
 }
 
 /**
@@ -1368,8 +1370,13 @@ export class EmbeddingCoordinator {
       }
 
       // One pending count per coverage source, deduped across lens sources that
-      // share one (maest_logits and maest are the same stage).
-      const pending = new Map<string, { pending: number; label: string }>();
+      // share one (maest_logits and maest are the same stage). The default map
+      // fits library roots only, so the layout gate follows ``library_pending``
+      // while pending external roots keep analysing in the background.
+      const pending = new Map<
+        string,
+        { pending: number; libraryPending: number; label: string }
+      >();
       for (const s of waitSources) {
         const row = this._coverageSource(status, s);
         if (!row) {
@@ -1388,10 +1395,15 @@ export class EmbeddingCoordinator {
         const cur = pending.get(row.id);
         pending.set(row.id, {
           pending: (cur?.pending ?? 0) + row.pending,
+          libraryPending:
+            (cur?.libraryPending ?? 0) + (row.library_pending ?? row.pending),
           label: row.label,
         });
       }
       const needsWork = [...pending.values()].some((v) => v.pending > 0);
+      const libraryNeedsWork = [...pending.values()].some(
+        (v) => v.libraryPending > 0,
+      );
 
       if (needsWork && !status.generating) {
         const total = Math.max(...[...pending.values()].map((v) => v.pending));
@@ -1410,6 +1422,10 @@ export class EmbeddingCoordinator {
           priority_paths: this._priorityPaths(),
         });
         this._listenEmbeddingStream();
+        if (libraryNeedsWork) return;
+        // Only external roots still need work: fetch the library layout rather
+        // than holding a PCA preview until they finish.
+        await this._fetchProjection({ status });
         return;
       }
 
@@ -1419,12 +1435,13 @@ export class EmbeddingCoordinator {
         this._listenEmbeddingStream();
         // Keep showing the last stable layout while embeddings regenerate; only
         // fetch a layout when we have no positions yet (first-time progressive PCA)
-        // or once this lens's required sources are satisfied while optional blocks
-        // (e.g. MERT/layer-7) are still running — the layout revision's optional
-        // coverage token refits the map when those rows arrive.
+        // or once this lens's required sources are satisfied for the library fit
+        // while optional blocks (e.g. MERT/layer-7) or external roots are still
+        // running — the layout revision's optional coverage token refits the map
+        // when those rows arrive.
         if (m.embeddingPositions.size === 0) {
           void this._fetchProjection();
-        } else if (!needsWork) {
+        } else if (!libraryNeedsWork) {
           await this._fetchProjection({ status });
         }
         return;

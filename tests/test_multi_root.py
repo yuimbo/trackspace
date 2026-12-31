@@ -373,6 +373,8 @@ def test_status_empty_folder_covers_all_roots(client):
     maest = next(s for s in body["sources"] if s["id"] == "maest")
     assert maest["done"] == 0
     assert maest["pending"] == 6
+    # Only library root "a" counts toward the default map's readiness gate.
+    assert maest["library_pending"] == 3
 
 
 def test_status_tolerates_disabled_genre_recipe(client):

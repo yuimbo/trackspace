@@ -429,6 +429,7 @@ def create_api_embeddings_blueprint(
                 failed_by_source=_failed_fingerprints(infos),
                 genre_full_enabled=genre_full_enabled,
                 mert_enabled=mert_enabled,
+                library_root_ids=library_root_ids(),
             )
             coverage["required_sources"] = list(proj.required_sources)
             return (

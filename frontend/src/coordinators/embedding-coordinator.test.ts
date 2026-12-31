@@ -1675,6 +1675,29 @@ describe("EmbeddingCoordinator generation stream", () => {
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
   });
 
+  it("fetches the library layout while only external roots are pending", async () => {
+    const statusExternalPending = {
+      ...STATUS_OK,
+      generating: true,
+      sources: STATUS_OK.sources.map((s) =>
+        s.id === "maest"
+          ? { ...s, pending: 12, library_pending: 0 }
+          : { ...s, library_pending: 0 },
+      ),
+    };
+    const { model, coord, fetchSpy } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return statusExternalPending;
+      if (url.startsWith("/api/embeddings/projection")) {
+        return { positions: [{ path: "a.mp3", x: 0.2, y: 0.3 }], revision: "rev-2" };
+      }
+      return {};
+    });
+    model.viewMode = "embeddings";
+    model.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
+    await coord.ensureAndProject();
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
+  });
+
   it("tracks progress and refetches the layout on done", async () => {
     const { model, coord, update, fetchSpy } = makeHarness((url) => {
       if (url.startsWith("/api/embeddings/status")) {

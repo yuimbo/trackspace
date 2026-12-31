@@ -16,12 +16,6 @@ and finally refactors and housekeeping.
   box (`canvas-view.ts`), tag drag/txform and tag writes (`canvas-interaction.ts`,
   `controller.ts`), then remove the backend surface (`model.ts`, `backend/routes/api_tags.py`,
   `backend/tags.py`) and stale tests. Keep `isAudioFeatureAxisId` feature guards.
-- [ ] **The map's "analysis ready" gate spans external roots.** `ensureAndProject`
-      (`frontend/src/coordinators/embedding-coordinator.ts`) keys the pending gate on
-      `tracks_pending_maest/rhythm` across *all* roots, while the default layout is
-      library-only (the layout revision is already library-scoped). A large external
-      root being analysed still holds the map on the PCA preview even though none of
-      its tracks are in the default fit. Scope the pending gate to library tracks.
 - [ ] **Clustering still includes external roots.** `/api/clusters` and `ClusterStore`
       build over every root, while the default 2-D layout is library-only. Decide
       whether cluster assignments and cluster colouring should follow the projection

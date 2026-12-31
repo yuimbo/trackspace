@@ -6,7 +6,7 @@ Cache rows are keyed by *fingerprint*; API stats and job queues are defined in
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -206,6 +206,7 @@ def coverage_payload(
     failed_by_source: Mapping[str, set[str]] | None = None,
     genre_full_enabled: bool = False,
     mert_enabled: bool = False,
+    library_root_ids: Sequence[str] | None = None,
 ) -> dict:
     """Stats for ``/api/embeddings/status``.
 
@@ -216,6 +217,11 @@ def coverage_payload(
     job terminally failed (see :func:`failed_track_count`); those tracks are
     reported as failed, not pending.
 
+    ``library_pending`` is the same count restricted to *library_root_ids* (all
+    tracks when omitted). The default map fits library roots only, so the map's
+    readiness gate uses that subset instead of letting a pending external root
+    hold the map on the PCA preview; the coverage panel still shows all roots.
+
     The opt-in ``genre_full`` blocks are only reported when their stage is wired:
     ``maest_layer7`` when *genre_full_enabled*, ``mert_l19`` only when
     *mert_enabled* (genre_full AND not ``--no-mert``). A disabled block is never
@@ -224,6 +230,14 @@ def coverage_payload(
     total = len(infos)
     fingerprinted = sum(1 for t in infos if t.get("fingerprint"))
     failed = failed_by_source or {}
+    if library_root_ids is None:
+        library_infos = infos
+    else:
+        lib_ids = set(library_root_ids)
+        library_infos = [
+            t for t in infos if t["path"].split("/", 1)[0] in lib_ids
+        ]
+    library_fingerprinted = sum(1 for t in library_infos if t.get("fingerprint"))
 
     def _enabled(source: str) -> bool:
         if source == "mert_l19":
@@ -238,6 +252,10 @@ def coverage_payload(
     for source, label in rows:
         done = tracks_with_fp_in_maps(infos, maps, source)
         failed_n = failed_track_count(infos, maps, source, failed.get(source))
+        library_done = tracks_with_fp_in_maps(library_infos, maps, source)
+        library_failed = failed_track_count(
+            library_infos, maps, source, failed.get(source)
+        )
         sources.append(
             {
                 "id": source,
@@ -245,6 +263,9 @@ def coverage_payload(
                 "done": done,
                 "pending": pending_tracks_for_source(fingerprinted, done, failed_n),
                 "failed": failed_n,
+                "library_pending": pending_tracks_for_source(
+                    library_fingerprinted, library_done, library_failed
+                ),
             }
         )
 

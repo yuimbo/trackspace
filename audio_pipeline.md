@@ -1191,10 +1191,12 @@ numbers; re-profile to compare. Two conclusions hold:
    `force`) and the startup version-purge backfill set `requeue_failed`.
 
 **Terminal failures are not pending work.** Coverage reports `pending = fingerprinted −
-analysed − terminally-failed` (per source, deduped by fingerprint). The "analysis ready"
-gate keys on `tracks_pending_maest/rhythm`: a permanently broken track counted as pending
-would keep the gate closed and strand the frontend on the PCA preview. The broken-files
-panel lists `tracks_failed_*`.
+analysed − terminally-failed` (per source, deduped by fingerprint), plus
+`library_pending` restricted to library roots. The "analysis ready" gate keys on
+`library_pending` for the lens's required sources: a permanently broken or external
+track counted as pending would keep the gate closed and strand the frontend on the PCA
+preview even though the default map fits library roots only. The broken-files panel
+lists unreadable and terminally failed tracks.
 
 All `--no-*` flags skip eager model loading and their enqueues. Flask runs with
 `use_reloader=False` (the reloader would fork a second set of workers competing for the

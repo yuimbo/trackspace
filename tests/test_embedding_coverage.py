@@ -152,6 +152,30 @@ def test_coverage_failure_covered_by_duplicate_is_not_a_gap():
     assert _source(p, "clap")["failed"] == 0
 
 
+def test_coverage_library_pending_excludes_external_roots():
+    """The map gate follows library_pending, not the all-root pending count."""
+    maps = CachedSourceMaps(clap={"fp1": object()}, features={})
+    infos = [
+        {"path": "lib/a.mp3", "fingerprint": "fp1"},
+        {"path": "ext/b.mp3", "fingerprint": "fp2"},
+    ]
+    p = coverage_payload(
+        infos, maps, SourceVersions(2, 1, 1), library_root_ids=["lib"]
+    )
+    clap = _source(p, "clap")
+    assert clap["done"] == 1
+    assert clap["pending"] == 1
+    assert clap["library_pending"] == 0
+    feats = _source(p, "features")
+    assert feats["pending"] == 2
+    assert feats["library_pending"] == 1
+    # No library filter: the library count matches the all-root count.
+    unfiltered = _source(
+        coverage_payload(infos, maps, SourceVersions(2, 1, 1)), "clap"
+    )
+    assert unfiltered["library_pending"] == unfiltered["pending"]
+
+
 def test_eligible_paths_requires_all_sources():
     maps = CachedSourceMaps(
         clap={"fp1": object()},
