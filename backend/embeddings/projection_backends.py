@@ -111,10 +111,24 @@ def _pca_ref_store(paths: list[str], coords: np.ndarray) -> None:
         _pca_ref_stats["evict"] += 1
 
 
+def _pca_basis(centred: np.ndarray, dims: int) -> np.ndarray:
+    """Top-*dims* PCA directions, randomized on the live hot path."""
+    n_rows, n_features = centred.shape
+    k = int(dims)
+    if k >= 1 and min(n_rows, n_features) > k + 4:
+        try:
+            from sklearn.utils.extmath import randomized_svd
+
+            return randomized_svd(centred, n_components=k, random_state=42)[2][:k]
+        except (ImportError, np.linalg.LinAlgError, ValueError):
+            pass
+    return svd_singular(centred)[2][:k]
+
+
 def _project_pca(mat: np.ndarray, paths: list[str] | None = None, dims: int = 2) -> np.ndarray:
     centred = mat - mat.mean(axis=0)
-    _, _, Vt = svd_singular(centred)
-    coords = centred @ Vt[:dims].T
+    Vt = _pca_basis(centred, dims)
+    coords = centred @ Vt.T
     if coords.shape[1] < dims:
         coords = np.pad(coords, ((0, 0), (0, dims - coords.shape[1])))
 

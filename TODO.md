@@ -469,12 +469,6 @@ neighbourhood sweeps) are not re-listed; measured conclusions live in
       `landmark_projection.py:178-180`); evaluate replacing with e-means (EM-based
       clustering / assignment) wherever it applies, gate on cluster purity, landmark
       representativeness and wall-clock before switching.
-- [ ] **Replace PCA with randomized SVD where possible.** `projection_backends.py:502`,
-      `clustering.py:239` and `layout_evaluation.py:1270` already use randomized
-      `svd_solver="randomized"` / `randomized_svd`, but
-      `hierarchical_layout._pca_coords` (`hierarchical_layout.py:388`) and any other
-      default `PCA(...)` calls still compute the full SVD; swap those to randomized SVD
-      and verify the reduced coordinates still match within tolerance.
 - [ ] **Weighted t-SNE surrogate for coarse cluster levels.** The prototype uses
       equal-mass openTSNE fits on cluster centroids and only a quadratic
       affinity pull for expansion; evaluate a mass-weighted objective validated

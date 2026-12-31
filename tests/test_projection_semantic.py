@@ -914,6 +914,43 @@ def test_pca_ref_aligns_revisited_view():
     assert pb.pca_ref_stats()["hit"] == 1
 
 
+def test_project_pca_randomized_matches_exact_and_is_deterministic():
+    from backend.embeddings import projection_backends as pb
+    from backend.embeddings.linalg_utils import svd_singular
+
+    rng = np.random.default_rng(5)
+    n, d = 120, 24
+    signal = (
+        rng.standard_normal((n, 4))
+        @ np.diag([12.0, 5.0, 2.0, 0.4])
+        @ rng.standard_normal((4, d))
+    )
+    mat = (signal + 0.05 * rng.standard_normal((n, d))).astype(np.float32)
+    centred = mat - mat.mean(axis=0)
+    expected = centred @ svd_singular(centred)[2][:2].T
+
+    first = pb._project_pca(mat, dims=2)
+    again = pb._project_pca(mat, dims=2)
+    assert first.shape == (120, 2)
+    assert np.allclose(first, again)
+    # Same 2-D plane up to rotation/reflection: pairwise distances agree.
+    diff_a = first[:, None, :] - first[None, :, :]
+    diff_e = expected[:, None, :] - expected[None, :, :]
+    np.testing.assert_allclose(
+        np.linalg.norm(diff_a, axis=-1),
+        np.linalg.norm(diff_e, axis=-1),
+        rtol=1e-4,
+        atol=1e-5,
+    )
+
+    # Tiny matrices use the exact SVD fallback and still pad when dims > rank.
+    tiny = rng.standard_normal((3, 4)).astype(np.float32)
+    out = pb._project_pca(tiny, dims=5)
+    assert out.shape == (3, 5)
+    assert np.isfinite(out).all()
+    assert np.all(out[:, 3:] == 0.0)
+
+
 def _two_folder_library(seed: int = 11):
     """A CLAP-only library with two well-populated folders."""
     rng = np.random.default_rng(seed)
