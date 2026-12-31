@@ -363,15 +363,6 @@ function _migrateLensPresets(raw: unknown): LensPreset[] {
 
 export type ViewMode = "tags" | "embeddings";
 
-/**
- * Right-panel tab ids, in tab-strip order. Properties stays pinned above the
- * strip; these three tabs own the lower sections so the panel no longer scrolls to
- * the brim. The view options live on the canvas edge instead. See
- * `ui_conventions.md` → *Right panel*.
- */
-export const RIGHT_PANEL_TABS = ["analysis", "tracks"] as const;
-export type RightPanelTab = (typeof RIGHT_PANEL_TABS)[number];
-
 /** Left-sidebar view tabs, in tab-strip order. */
 export const SIDEBAR_TABS = ["search", "folders", "clusters"] as const;
 export type SidebarTab = (typeof SIDEBAR_TABS)[number];
@@ -699,6 +690,8 @@ export class Model extends EventBus {
   previewTime = 0;
   /** Duration of the auditioned track, in seconds; ``0`` until metadata loads. */
   previewDuration = 0;
+  /** True while the preview audio element is playing (in-memory only). */
+  previewPlaying = false;
   vp: Viewport = { ox: 0, oy: 0, zoom: 1 };
   /**
    * Client-side 3-D orbit view option; persisted. Only a projection lens with
@@ -1189,8 +1182,6 @@ export class Model extends EventBus {
    * onto it by Nyström extension, so toggling visibility never moves the map.
    */
   externalInProjection = false;
-  /** Active right-panel tab (persisted); selection stays pinned. */
-  rightPanelTab: RightPanelTab = "analysis";
   /** Active left-sidebar view tab (persisted). */
   sidebarTab: SidebarTab = "folders";
 
@@ -2214,7 +2205,6 @@ export class Model extends EventBus {
         trainFolders: this.trainFolders,
         showExternal: this.showExternal,
         externalInProjection: this.externalInProjection,
-        rightPanelTab: this.rightPanelTab,
         sidebarTab: this.sidebarTab,
         view3d: this.view3d,
         motionExposureMs: this.motionExposureMs,
@@ -2322,10 +2312,6 @@ export class Model extends EventBus {
         this.externalInProjection = Boolean(
           (d as { externalInProjection?: boolean }).externalInProjection,
         );
-        const rpTab = (d as { rightPanelTab?: unknown }).rightPanelTab;
-        this.rightPanelTab = RIGHT_PANEL_TABS.includes(rpTab as RightPanelTab)
-          ? (rpTab as RightPanelTab)
-          : "analysis";
         const sbTab = (d as { sidebarTab?: unknown }).sidebarTab;
         this.sidebarTab = SIDEBAR_TABS.includes(sbTab as SidebarTab)
           ? (sbTab as SidebarTab)

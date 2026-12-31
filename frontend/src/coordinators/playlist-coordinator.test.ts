@@ -135,24 +135,45 @@ describe("PlaylistCoordinator", () => {
     expect(playBtn.textContent).toBe("▶");
   });
 
-  it("starts at a clicked row and toggles pause/resume on the active row", () => {
-    const { audio, list } = makeHarness(
+  it("starts at a clicked row, reports it as primary, and toggles pause/resume", () => {
+    const { audio, list, coord } = makeHarness(
       [
         makeTrack({ path: "a.mp3", title: "A" }),
         makeTrack({ path: "b.mp3", title: "B" }),
       ],
       ["a.mp3", "b.mp3"],
     );
+    const primary = vi.fn();
+    coord.onPrimaryTrack = primary;
     const rowB = list.querySelector<HTMLElement>(
       '[data-playlist-path="b.mp3"]',
     )!;
     rowB.click();
     expect(audio.src).toBe("/api/audio/b.mp3");
+    expect(primary).toHaveBeenCalledWith("b.mp3");
 
+    primary.mockClear();
     rowB.click();
     expect(audio.paused).toBe(true);
+    expect(primary).toHaveBeenCalledWith("b.mp3");
     rowB.click();
     expect(audio.paused).toBe(false);
+  });
+
+  it("reports the track as primary when playback starts or advances", () => {
+    const { playBtn, audio, coord } = makeHarness(
+      [
+        makeTrack({ path: "a.mp3", title: "A" }),
+        makeTrack({ path: "b.mp3", title: "B" }),
+      ],
+      ["a.mp3", "b.mp3"],
+    );
+    const primary = vi.fn();
+    coord.onPrimaryTrack = primary;
+    playBtn.click();
+    expect(primary).toHaveBeenLastCalledWith("a.mp3");
+    audio.emit("ended");
+    expect(primary).toHaveBeenLastCalledWith("b.mp3");
   });
 
   it("suspends full playback while another track is hover-previewed", () => {
@@ -290,5 +311,19 @@ describe("PlaylistCoordinator", () => {
     expect(onHoverEnd).not.toHaveBeenCalled();
     card.dispatchEvent(new MouseEvent("mouseleave"));
     expect(onHoverEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports that playback blocks the selected preview while active or suspended", () => {
+    const { playBtn, coord } = makeHarness(
+      [makeTrack({ path: "a.mp3" }), makeTrack({ path: "b.mp3" })],
+      ["a.mp3", "b.mp3"],
+    );
+    expect(coord.blocksPreview()).toBe(false);
+    playBtn.click();
+    expect(coord.blocksPreview()).toBe(true);
+    expect(coord.beginHoverPreview("b.mp3")).toBe(true);
+    expect(coord.blocksPreview()).toBe(true);
+    coord.endHoverPreview();
+    expect(coord.blocksPreview()).toBe(true);
   });
 });

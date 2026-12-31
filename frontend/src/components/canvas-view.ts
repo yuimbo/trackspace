@@ -66,15 +66,11 @@ import {
   type MotionSample,
 } from "../lib/screen-motion";
 import {
-  buildTooltip,
-  describeKey,
-  emptyDescribe,
-  renderDescribePanel,
-  renderTooltip,
+  buildHoverPreview,
+  renderHoverPreview,
   updateSeekbar,
   updateSeekProgress,
-  type InspectState,
-  type TooltipCard,
+  type HoverPreviewCard,
 } from "../lib/tooltip";
 
 
@@ -413,8 +409,6 @@ export class CanvasView {
   $canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   $tip: HTMLElement;
-  /** Popped-out coordinate panel, shown beside the pinned card on Describe. */
-  $coords: HTMLElement;
 
   positions: DotPosition[] = [];
   hoveredIdx = -1;
@@ -442,7 +436,7 @@ export class CanvasView {
   searchResults: Set<string> | null = null;
   /**
    * Hovered navigation element — a folder row, cluster row, or card chip (key/BPM).
-   * Owned by whichever list renders it (sidebar tree, cluster panel, inspect card);
+   * Owned by whichever list renders it (sidebar tree, cluster panel, inspector);
    * the canvas only reads it to glow matching dots. Purely visual, so it lives here
    * rather than on the model (see `ui_conventions.md` → *Adding new interaction surfaces*).
    */
@@ -457,28 +451,19 @@ export class CanvasView {
   private _lastHoverTargetKey = "";
   /** Identity of the rendered tooltip card, so pan/zoom frames do not rebuild it. */
   private _tipKey = "";
-  /** Memoized buildTooltip result; rebuilt only when its model inputs change. */
+  /** Memoized hover-preview result; rebuilt only when its model inputs change. */
   private _tipCardCache: {
     track: Track;
     revision: number;
-    inspect: InspectState | null;
     structure: unknown;
     previewTrackPath: string | null;
     previewSection: PreviewSection | null;
     previewDuration: number;
-    clusterAssignments: Map<string, number>;
-    clusterNames: Map<number, string>;
-    clusterRevision: string | null;
-    folderPredictions: Map<string, string>;
-    folderPredictionsLoaded: boolean;
-    folderPredictionsAvailable: boolean;
-    card: TooltipCard;
+    card: HoverPreviewCard;
   } | null = null;
   /** Identity of the rendered seekbar portion (metadata / preview state). */
   private _seekKey = "";
-  /** Identity of the rendered Describe panel (``""`` while hidden). */
-  private _describeKey = "";
-  /** Anchor of the hovered/pinned track captured during this frame's scatter. */
+  /** Anchor of the hovered track captured during this frame's scatter. */
   private _frameAnchor: { path: string; sx: number; sy: number } | null = null;
   /** Memoized tempo/key dot colours (OKLCH conversion is expensive per frame). */
   private _tempoColorCache = new Map<string, { tnorm: number; color: string }>();
@@ -493,11 +478,9 @@ export class CanvasView {
   private _bloomPredictionsRef: Map<string, string> | null = null;
   private _bloomClustersRef: Map<string, number> | null = null;
   private _inDrawFrame = false;
-  /** Cached tooltip/describe panel sizes; refreshed only when their content changes. */
+  /** Cached tooltip size; refreshed only when its content changes. */
   private _tipW = 0;
   private _tipH = 0;
-  private _coordsW = 0;
-  private _coordsH = 0;
   private _tipDocked = false;
   private _tipHideTimer = 0;
   private _tipSide: "left" | "right" | "" = "";
@@ -505,26 +488,6 @@ export class CanvasView {
   private _canvasRect: DOMRect | null = null;
   /** Cached width reserved by the View options panel for the top tabbers. */
   private _viewOptionsReserve: number | null = null;
-  /**
-   * Pinned inspect card state (Shift over a track). ``null`` = the plain hover
-   * tooltip; while set, the card is interactive and ignores hover changes.
-   */
-  inspect: InspectState | null = null;
-  /** Anchor (page coords) captured when the card was pinned. */
-  private _pinPos: { left: number; top: number } | null = null;
-  /** True while the pinned inspect card is nested in the selection dock. */
-  private _inspectDocked = false;
-  /** Result row currently auditioning on hover (dedupes repeated mouseover). */
-  private _previewRow: HTMLElement | null = null;
-  /** Inspect-card action clicked (``anti``/``near``/``proximity``/``focus``/``close``). */
-  onInspectAction: ((action: string, path: string, value?: number) => void) | null =
-    null;
-  /** A Describe-tab term clicked: run it as a AllMusicCaps search for similar tracks. */
-  onSearchTerm: ((term: string) => void) | null = null;
-  /** Seekbar clicked or dragged: seek the audition to *fraction* of the track. */
-  onSeek: ((path: string, fraction: number) => void) | null = null;
-  /** True while the pointer is dragging the card's seekbar. */
-  private _seekDragging = false;
   lassoPoints: [number, number][] = [];
   boxSel: BoxSel | null = null;
   /** True while a lasso/box drag is in intersect (AND) mode — shown in cyan. */
@@ -669,20 +632,6 @@ export class CanvasView {
     );
     this.points = new PointLayer();
     this.$tip = document.getElementById("tooltip")!;
-    this.$coords = document.getElementById("coords-panel")!;
-    this.$tip.addEventListener("click", (e) => this._onTipClick(e));
-    this.$tip.addEventListener("mousedown", (e) => this._onTipSeekDown(e));
-    this.$tip.addEventListener("input", (e) => this._onTipInput(e));
-    this.$tip.addEventListener("mouseover", (e) => this._onTipOver(e));
-    this.$tip.addEventListener("mouseout", (e) => this._onTipOut(e));
-    // The Describe panel is a sibling of the card, so its term rows (a AllMusicCaps
-    // search on click) need the same click routing as the card's own controls.
-    this.$coords.addEventListener("click", (e) => this._onTipClick(e));
-    // Leaving the open card ends the audition it owns (the card is
-    // `pointer-events: none` until pinned, so this only fires while open).
-    this.$tip.addEventListener("mouseleave", () =>
-      this.onInspectAction?.("leave", this.inspect?.path ?? ""),
-    );
     if (typeof ResizeObserver !== "undefined") {
       const opts = document.getElementById("view-options");
       if (opts) {
@@ -696,8 +645,6 @@ export class CanvasView {
       document.fonts.addEventListener?.("loadingdone", () => {
         this._tipW = 0;
         this._tipH = 0;
-        this._coordsW = 0;
-        this._coordsH = 0;
         this.scheduleDraw();
       });
     }
@@ -935,8 +882,6 @@ export class CanvasView {
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       this._tipW = 0;
       this._tipH = 0;
-      this._coordsW = 0;
-      this._coordsH = 0;
       this._viewOptionsReserve = null;
     }
     this.glow.sync();
@@ -1623,11 +1568,8 @@ export class CanvasView {
     this._hitGrid.clear();
     this._frameAnchor = null;
     this._prepareHoverBloom();
-    const anchorPath = this.inspect
-      ? this.inspect.path
-      : this.hoveredPath;
-    const anchorIdx =
-      !this.inspect && !this.hoveredPath ? this.hoveredIdx : -1;
+    const anchorPath = this.hoveredPath;
+    const anchorIdx = !this.hoveredPath ? this.hoveredIdx : -1;
     const now = typeof performance !== "undefined" ? performance.now() : 0;
     const dt = this._motionLast > 0 ? (now - this._motionLast) / 1000 : 0;
     this._motionLast = now;
@@ -1685,7 +1627,7 @@ export class CanvasView {
       sample.radius = POINT_RADIUS * scale;
       this._motionSamples.push(sample);
       motionSampleCount += 1;
-      // Anchor the hover/pinned card before fog/depth reachability decisions:
+      // Anchor the hovered track's preview before fog/depth reachability decisions:
       // a dot fading into 3-D fog or a ghost must not make its card flash.
       if (
         i === anchorIdx ||
@@ -3050,6 +2992,11 @@ export class CanvasView {
    * at the top of the canvas. Their active tab tracks the model, so they are the
    * always-visible feedback for **E** / **C** (and a click switches directly).
    */
+  /** Re-measure chrome overlays after a DOM layout change (inspector open/close). */
+  invalidateChromeLayout(): void {
+    this._viewOptionsReserve = null;
+  }
+
   /**
    * Rightmost x the top tab rows may use: the canvas edge, minus the visible
    * View options panel (and a gap) so the tabbers never run under it.
@@ -3340,8 +3287,7 @@ export class CanvasView {
   /* ── Tooltip ────────────────────────────────────────────── */
 
   private _updateTooltip(tracks: Track[]): void {
-    const pinned = this.inspect !== null;
-    const docked = pinned ? this._inspectDocked : this.hoveredPathDock;
+    const docked = this.hoveredPathDock;
     let track: Track | undefined;
     let anchor: { left: number; top: number } | null = null;
     const anchorFor = (path: string): { left: number; top: number } | null => {
@@ -3351,23 +3297,9 @@ export class CanvasView {
       return { left: rect.left + a.sx, top: rect.top + a.sy };
     };
 
-    if (pinned) {
-      track = this.model.trackByPath(this.inspect!.path);
-      if (!track) {
-        this.unpinInspect();
-        this.$tip.classList.add("hidden");
-        return;
-      }
-      if (!docked) {
-        // Follow the track: a tweened viewport move must carry the card with it,
-        // not leave it pinned to a stale screen position.
-        const live = anchorFor(track.path);
-        if (live) this._pinPos = live;
-        anchor = live ?? this._pinPos;
-      }
-    } else if (this.hoveredPath) {
-      // A search hit / Properties row hovered: show the same card a canvas hover
-      // would. Playlist rows render it as a nested dock panel instead of at the dot.
+    if (this.hoveredPath) {
+      // A search hit / Properties row / playlist row hovered: show the same simple
+      // preview a canvas hover would. Playlist rows dock it as a nested panel.
       track = this.model.trackByPath(this.hoveredPath);
       if (!docked && track) anchor = anchorFor(track.path);
     } else if (this.hoveredIdx >= 0) {
@@ -3380,10 +3312,6 @@ export class CanvasView {
       // any pending hide from the previous track before returning early.
       if (track) this._cancelTooltipHide();
       if (!this._inDrawFrame) {
-        // A hover/preview refresh can fire synchronously between frames, before
-        // the next _drawScatter has projected the newly hovered track. Hiding
-        // here would strobe the card out and back in on every hover change;
-        // leave it visible and let the queued draw recompute the real anchor.
         this.scheduleDraw();
         return;
       }
@@ -3391,14 +3319,13 @@ export class CanvasView {
       // the compositor for one frame; keep it briefly and cancel if a new dot
       // arrives, otherwise hide after the grace period.
       if (
-        !pinned &&
         !docked &&
         !this.$tip.classList.contains("hidden") &&
         !this._tipHideTimer
       ) {
         this._tipHideTimer = window.setTimeout(() => {
           this._tipHideTimer = 0;
-          if (!this.inspect && this.hoveredIdx < 0 && !this.hoveredPath) {
+          if (this.hoveredIdx < 0 && !this.hoveredPath) {
             this._hideTooltipElements();
           }
         }, 90);
@@ -3413,48 +3340,29 @@ export class CanvasView {
     const m = this.model;
     const structure = m.trackStructure.get(track.path);
     const c = this._tipCardCache;
-    let card: TooltipCard;
+    let card: HoverPreviewCard;
     if (
       c &&
       c.track === track &&
       c.revision === m.revision &&
-      c.inspect === this.inspect &&
       c.structure === structure &&
       c.previewTrackPath === m.previewTrackPath &&
       c.previewSection === m.previewSection &&
-      c.previewDuration === m.previewDuration &&
-      c.clusterAssignments === m.clusterAssignments &&
-      c.clusterNames === m.clusterNames &&
-      c.clusterRevision === m.clusterRevision &&
-      c.folderPredictions === m.folderPredictions &&
-      c.folderPredictionsLoaded === m.folderPredictionsLoaded &&
-      c.folderPredictionsAvailable === m.folderPredictionsAvailable
+      c.previewDuration === m.previewDuration
     ) {
       card = c.card;
     } else {
-      card = buildTooltip(track, m, this.inspect);
+      card = buildHoverPreview(track, m);
       this._tipCardCache = {
         track,
         revision: m.revision,
-        inspect: this.inspect,
         structure,
         previewTrackPath: m.previewTrackPath,
         previewSection: m.previewSection,
         previewDuration: m.previewDuration,
-        clusterAssignments: m.clusterAssignments,
-        clusterNames: m.clusterNames,
-        clusterRevision: m.clusterRevision,
-        folderPredictions: m.folderPredictions,
-        folderPredictionsLoaded: m.folderPredictionsLoaded,
-        folderPredictionsAvailable: m.folderPredictionsAvailable,
         card,
       };
     }
-    // On the Describe tab the content folds out into a wide two-column panel
-    // beside the card (terms | coordinates), where it gets room the 300 px card
-    // cannot give. `card.inspect` is the path-guarded effective state.
-    const showPanel = pinned && this.inspect?.tab === "describe";
-    const describe = card.inspect?.describe ?? emptyDescribe("");
     const cardChanged = card.key !== this._tipKey;
     const dockedChanged = docked !== this._tipDocked;
     if (cardChanged) {
@@ -3462,51 +3370,18 @@ export class CanvasView {
       this._seekKey = card.seekKey;
       this._tipW = 0;
       this._tipH = 0;
-      renderTooltip(this.$tip, card);
-      // The old target elements are gone; a stale hover would keep glowing. An
-      // external row hover (search/Properties/playlist) owns its track glow,
-      // and a rebuild under the pointer (pinned card) must not flicker the
-      // target off and back on via the replacement elements' mouseover.
-      const pointerOverCard =
-        (pinned || docked) &&
-        typeof this.$tip.matches === "function" &&
-        this.$tip.matches(":hover");
-      if (
-        !pointerOverCard &&
-        !(
-          this.hoveredPath &&
-          this.hoverTarget?.kind === "track" &&
-          this.hoverTarget.path === this.hoveredPath
-        )
-      ) {
-        this.hoverTarget = null;
-      }
-      this._previewRow = null;
+      renderHoverPreview(this.$tip, card);
     } else if (card.seekKey !== this._seekKey) {
       this._seekKey = card.seekKey;
       updateSeekbar(this.$tip, card.seek, card.activeSection);
     }
     // Playback advances far faster than the card key changes, so the seekbar fill,
-    // playhead, and readout are moved directly each frame instead of rebuilding the
-    // card. Only the auditioning card follows the live position; every other card keeps
-    // the zeroed values it was rendered with.
+    // playhead, and readout are moved directly each frame instead of rebuilding.
     if (card.seek.playing)
       updateSeekProgress(this.$tip, this.model.previewTime, card.seek.duration);
-    // The panel is a sibling of the card, so it needs its own identity gate: a
-    // pan/zoom frame must not replace the term rows under the pointer.
-    const panelKey = showPanel ? describeKey(describe) : "";
-    if (panelKey !== this._describeKey) {
-      this._describeKey = panelKey;
-      this._coordsW = 0;
-      this._coordsH = 0;
-      renderDescribePanel(this.$coords, describe, showPanel);
-    }
     const tipClass = this.$tip.classList;
     if (tipClass.contains("docked") !== docked) {
       tipClass.toggle("docked", docked);
-    }
-    if (tipClass.contains("pinned") !== pinned) {
-      tipClass.toggle("pinned", pinned);
     }
     if (tipClass.contains("hidden")) tipClass.remove("hidden");
     // Measure once per content/dock change instead of forcing layout every frame.
@@ -3531,11 +3406,6 @@ export class CanvasView {
       if (this.$tip.style.transform !== "") this.$tip.style.transform = "";
       tx = 0;
       ty = 0;
-      if (showPanel) {
-        const rect = this.$tip.getBoundingClientRect();
-        tx = rect.left;
-        ty = rect.top;
-      }
     } else {
       // Keep the card inside the viewport, preferring the right of the anchor.
       // Keep the chosen side while a track moves during an animation so it
@@ -3565,23 +3435,6 @@ export class CanvasView {
         this.$tip.style.transform = transform;
       }
     }
-
-    if (showPanel) {
-      if (this._coordsW === 0 || this._coordsH === 0) {
-        this._coordsW = this.$coords.offsetWidth;
-        this._coordsH = this.$coords.offsetHeight;
-      }
-      const cw = this._coordsW;
-      const ch = this._coordsH;
-      let px = tx + tipW + 8;
-      if (px + cw > window.innerWidth) px = tx - cw - 8;
-      px = Math.max(4, Math.min(px, window.innerWidth - cw - 4));
-      const py = Math.max(4, Math.min(ty, window.innerHeight - ch - 4));
-      const coordsTransform = `translate3d(${px}px, ${py}px, 0)`;
-      if (this.$coords.style.transform !== coordsTransform) {
-        this.$coords.style.transform = coordsTransform;
-      }
-    }
   }
 
   private _cancelTooltipHide(): void {
@@ -3595,10 +3448,6 @@ export class CanvasView {
     if (!this.$tip.classList.contains("hidden")) {
       this.$tip.classList.add("hidden");
     }
-    if (!this.$coords.classList.contains("hidden")) {
-      this.$coords.classList.add("hidden");
-    }
-    this._describeKey = "";
   }
 
   /**
@@ -3608,219 +3457,6 @@ export class CanvasView {
    */
   refreshTooltip(): void {
     this._updateTooltip(this.model.tracks);
-  }
-
-  /* ── Inspect card (pinned, interactive) ──────────────────── */
-
-  /** Pin a track's card open and make it interactive (Shift or a docked card click). */
-  pinInspect(path?: string, opts: { docked?: boolean } = {}): void {
-    if (this.inspect) return;
-    const docked = opts.docked ?? false;
-    const targetPath =
-      path ?? (this.hoveredIdx >= 0 ? this.model.tracks[this.hoveredIdx]?.path : null);
-    if (!targetPath) return;
-    const track = this.model.trackByPath(targetPath);
-    if (!track) return;
-    let pinPos: { left: number; top: number } | null = null;
-    if (!docked) {
-      const idx = this.model.tracks.indexOf(track);
-      const pos = idx >= 0 ? this.positions.find((p) => p.idx === idx) : undefined;
-      if (!pos) return;
-      const r = this.$canvas.getBoundingClientRect();
-      pinPos = { left: r.left + pos.sx, top: r.top + pos.sy };
-    }
-    this._pinPos = pinPos;
-    this._inspectDocked = docked;
-    this.inspect = {
-      path: track.path,
-      busy: false,
-      message: null,
-      mode: null,
-      results: [],
-      proximity: 100,
-      tab: "navigate",
-      describe: emptyDescribe(track.path),
-    };
-    this._tipKey = "";
-    this.scheduleDraw();
-    // Load the zero-shot descriptions so the coordinates show next to the stats
-    // while the card is pinned, before the Describe tab is opened.
-    this.onInspectAction?.("open", track.path);
-  }
-
-  /** Close the inspect card; returns whether one was open. */
-  unpinInspect(): boolean {
-    if (!this.inspect) return false;
-    this.inspect = null;
-    this._inspectDocked = false;
-    this._pinPos = null;
-    this._previewRow = null;
-    this._tipKey = "";
-    this.hoverTarget = null;
-    if (this.$tip.classList.contains("pinned")) {
-      this.$tip.classList.remove("pinned");
-    }
-    if (this.$tip.classList.contains("docked")) {
-      this.$tip.classList.remove("docked");
-    }
-    this._hideTooltipElements();
-    this.scheduleDraw();
-    return true;
-  }
-
-  /** Shift toggles the hovered track's inspect card; true when it closed. */
-  toggleInspect(): boolean {
-    if (this.inspect) return this.unpinInspect();
-    this.pinInspect();
-    return false;
-  }
-
-  /** Merge a patch into the pinned inspect state (busy/results/…). */
-  setInspect(patch: Partial<InspectState>): void {
-    if (!this.inspect) return;
-    this.inspect = { ...this.inspect, ...patch };
-    // Let the card-key gate decide whether the rendered DOM really changed.
-    this.scheduleDraw();
-  }
-
-  /** The path of the card under the pointer: the pinned track, else the hover. */
-  private _cardPath(): string | null {
-    if (this.inspect) return this.inspect.path;
-    if (this.hoveredPath) return this.hoveredPath;
-    if (this.hoveredIdx >= 0)
-      return this.model.tracks[this.hoveredIdx]?.path ?? null;
-    return null;
-  }
-
-  /** Fraction of the track at the pointer's x within the seekbar track. */
-  private _seekFraction(track: HTMLElement, clientX: number): number {
-    const r = track.getBoundingClientRect();
-    return clamp01((clientX - r.left) / Math.max(1, r.width));
-  }
-
-  /** Start a seek drag on the card's seekbar; the first move seeks too. */
-  private _onTipSeekDown(e: MouseEvent): void {
-    const track = (e.target as HTMLElement).closest<HTMLElement>("[data-seek]");
-    if (!track) return;
-    const path = this._cardPath();
-    if (!path) return;
-    e.preventDefault();
-    this._seekDragging = true;
-    document.addEventListener("mousemove", this._onDocSeekMove);
-    document.addEventListener("mouseup", this._onDocSeekUp);
-    this.onSeek?.(path, this._seekFraction(track, e.clientX));
-  }
-
-  // The track is re-queried on each move: a seek rebuilds the card (its play
-  // state is part of the re-render key), so a held element would go stale.
-  private _onDocSeekMove = (e: MouseEvent): void => {
-    if (!this._seekDragging) return;
-    const track = this.$tip.querySelector<HTMLElement>("[data-seek]");
-    const path = this._cardPath();
-    if (!track || !path) return;
-    this.onSeek?.(path, this._seekFraction(track, e.clientX));
-  };
-
-  private _onDocSeekUp = (): void => {
-    this._seekDragging = false;
-    document.removeEventListener("mousemove", this._onDocSeekMove);
-    document.removeEventListener("mouseup", this._onDocSeekUp);
-  };
-
-  /** Delegated click handling for the inspect card's buttons and result rows. */
-  private _onTipClick(e: MouseEvent): void {
-    const t = e.target as HTMLElement;
-    if (!this.inspect && this.hoveredPathDock && this.hoveredPath) {
-      e.preventDefault();
-      const path = this.hoveredPath;
-      this.hoveredPath = null;
-      this.hoveredPathDock = false;
-      this.pinInspect(path, { docked: true });
-      return;
-    }
-    // A Describe-tab term is a search: clicking it runs the semantic query.
-    const term = t.closest<HTMLElement>("[data-search-term]");
-    if (term) {
-      this.onSearchTerm?.(term.dataset.searchTerm!);
-      return;
-    }
-    if (t.closest("[data-inspect-close]")) {
-      this.onInspectAction?.("close", this.inspect?.path ?? "");
-      return;
-    }
-    const focus = t.closest<HTMLElement>("[data-inspect-focus]");
-    if (focus) {
-      this.onInspectAction?.("focus", focus.dataset.inspectFocus!);
-      return;
-    }
-    const action = t.closest<HTMLElement>("[data-inspect-action]");
-    if (action) {
-      this.onInspectAction?.(
-        action.dataset.inspectAction!,
-        this.inspect?.path ?? "",
-      );
-    }
-  }
-
-  /**
-   * Neighbourhood-slider drag. The card is *not* re-rendered here (the slider is
-   * absent from the inspect re-render key), so the input keeps the pointer and the
-   * readout updates in place; the coordinator applies the new neighbourhood.
-   */
-  private _onTipInput(e: Event): void {
-    const t = e.target as HTMLElement;
-    const range = t.closest<HTMLInputElement>("[data-inspect-proximity]");
-    if (!range) return;
-    const value = Number(range.value);
-    if (!Number.isFinite(value)) return;
-    const readout = this.$tip.querySelector<HTMLElement>(
-      "[data-inspect-proximity-value]",
-    );
-    if (readout) readout.textContent = `${Math.round(value)}%`;
-    if (this.inspect) this.inspect.proximity = value;
-    this.onInspectAction?.("proximity", this.inspect?.path ?? "", value);
-  }
-
-  /**
-   * Card navigation-target hover: the card's folder/cluster/key/BPM elements set
-   * the same `hoverTarget` a sidebar row would, so the glow and S/H agree.
-   */
-  private _onTipOver(e: MouseEvent): void {
-    const t = e.target as HTMLElement;
-    // A result row auditions its track on hover, straight away.
-    const preview = t.closest<HTMLElement>("[data-preview]");
-    if (preview && preview !== this._previewRow) {
-      this._previewRow = preview;
-      this.onInspectAction?.("hover", preview.dataset.preview!);
-    }
-    const el = t.closest<HTMLElement>("[data-hover-target]");
-    const raw = el?.dataset.hoverTarget;
-    if (!raw) return;
-    try {
-      this.hoverTarget = JSON.parse(raw) as HoverTarget;
-      this.scheduleDraw();
-    } catch {
-      /* malformed attribute; ignore */
-    }
-  }
-
-  private _onTipOut(e: MouseEvent): void {
-    const t = e.target as HTMLElement;
-    // Leaving a result row does *not* stop its audition: the preview belongs to
-    // the open card, so it keeps playing until the card closes.
-    const preview = t.closest<HTMLElement>("[data-preview]");
-    const previewTo = (e.relatedTarget as HTMLElement | null)?.closest?.(
-      "[data-preview]",
-    );
-    if (preview && previewTo !== preview) this._previewRow = null;
-    const el = t.closest<HTMLElement>("[data-hover-target]");
-    if (!el) return;
-    const to = (e.relatedTarget as HTMLElement | null)?.closest?.(
-      "[data-hover-target]",
-    );
-    if (to === el) return;
-    this.hoverTarget = null;
-    this.scheduleDraw();
   }
 
   /**
@@ -3898,7 +3534,6 @@ export class CanvasView {
     this.hoveredPath = null;
     this.hoveredPathDock = false;
     this.hoveredBloomTrack = null;
-    // The pinned inspect card outlives the pointer leaving the canvas.
-    if (!this.inspect) this._hideTooltipElements();
+    this._hideTooltipElements();
   }
 }

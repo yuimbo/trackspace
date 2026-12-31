@@ -16,9 +16,7 @@ import { DEFAULT_COLOR_CONTRAST, setColorContrast } from "./lib/colors";
 import { MOTION_EXPOSURE_MS, MOTION_MAX_PX } from "./lib/screen-motion";
 import type {
   CanvasView,
-  TagPanelView,
-  PropertiesView,
-  BatchView,
+  InspectorView,
   StatusView,
   SearchView,
   ViewModifierView,
@@ -27,12 +25,12 @@ import { toast, showLoad, hideLoad, setLoadBar, clearLoadBar } from "./lib/toast
 import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
 import { previewStartSeconds, sectionStartSeconds } from "./lib/structure";
-import { cycle, clamp, clamp01 } from "./lib/util";
+import { displayFolderPath } from "./lib/path-presenter";
+import { cycle, clamp, clamp01, confirmAction } from "./lib/util";
 import { debounce, throttle } from "./lib/async";
 import { bloomRangeLabel } from "./lib/bloom";
 import {
   CommandManager,
-  RenameTagCommand,
   RenameFolderCommand,
   MoveTracksCommand,
 } from "./command";
@@ -46,7 +44,6 @@ import {
 } from "./coordinators/folder-tree-coordinator";
 import { CanvasInteractionController } from "./coordinators/canvas-interaction";
 import { OptionsPanelBinder } from "./coordinators/options-panel";
-import { RightPanelBinder } from "./coordinators/right-panel";
 import { LeftPanelBinder } from "./coordinators/left-panel";
 import { PlaylistCoordinator } from "./coordinators/playlist-coordinator";
 import { ViewModifierCoordinator } from "./coordinators/view-modifier-coordinator";
@@ -102,10 +99,7 @@ export function parseLibraryProgressEvent(raw: string): {
 export class Controller {
   private model: Model;
   private canvas: CanvasView;
-  private tagPanel: TagPanelView;
-  private featuresPanel: TagPanelView;
-  private props: PropertiesView;
-  private batch: BatchView;
+  private inspector: InspectorView;
   private status: StatusView;
   private searchView: SearchView;
   /** Corner stack of active view modifiers (search, proximity, scope, …). */
@@ -114,6 +108,12 @@ export class Controller {
   private previewPath: string | null = null;
   /** Fraction to seek to once a freshly-started preview's metadata lands. */
   private pendingSeekFraction: number | null = null;
+  /** Where the selected track's preview was interrupted by a hover audition. */
+  private _selectedPreviewResume: {
+    path: string;
+    time: number;
+    section: PreviewSection | null;
+  } | null = null;
   /** Paths queued for one batched structure request across a hover burst. */
   private structureQueue = new Set<string>();
   private structureFlushTimer: number | null = null;
@@ -153,8 +153,6 @@ export class Controller {
   /** Right-column Options panel controls. */
   private options: OptionsPanelBinder;
 
-  /** Right-panel tab strip (Analysis / Organise / Tracks / View). */
-  private rightPanel: RightPanelBinder;
   private leftPanel: LeftPanelBinder;
 
   /** Semantic search: query fetch, result selection, result panel. */
@@ -163,8 +161,12 @@ export class Controller {
   /** The stack of active view modifiers, shown as corner chips. */
   private viewMods: ViewModifierCoordinator;
 
-  /** Pinned inspect card: anti-track / nearest / solo-neighbourhood. */
+  /** Selected-track inspector: anti-track / nearest / solo-neighbourhood. */
   private inspect: InspectCoordinator;
+  /** Path currently shown in the inspector. */
+  private _inspectorPath: string | null = null;
+  /** The primary selected track (follows playlist clicks / falls back to selection). */
+  private _primaryPath: string | null = null;
 
   /** Read-only layout-evaluation gallery toolbar + coordinator (`?layout_eval=1`). */
   private evalToolbar: EvalToolbarView;
@@ -176,20 +178,14 @@ export class Controller {
   constructor(
     model: Model,
     canvasView: CanvasView,
-    tagPanelView: TagPanelView,
-    featuresPanelView: TagPanelView,
-    propsView: PropertiesView,
-    batchView: BatchView,
+    inspectorView: InspectorView,
     statusView: StatusView,
     searchView: SearchView,
     viewModifierView: ViewModifierView,
   ) {
     this.model = model;
     this.canvas = canvasView;
-    this.tagPanel = tagPanelView;
-    this.featuresPanel = featuresPanelView;
-    this.props = propsView;
-    this.batch = batchView;
+    this.inspector = inspectorView;
     this.status = statusView;
     this.searchView = searchView;
     this.viewModifiers = viewModifierView;
@@ -214,6 +210,18 @@ export class Controller {
     });
 
     this.$audio = document.getElementById("preview-audio") as HTMLAudioElement;
+    this.$audio.addEventListener("play", () => {
+      this.model.previewPlaying = true;
+      this._refreshHoverUi();
+    });
+    this.$audio.addEventListener("pause", () => {
+      this.model.previewPlaying = false;
+      this._refreshHoverUi();
+    });
+    this.$audio.addEventListener("ended", () => {
+      this.model.previewPlaying = false;
+      this._refreshHoverUi();
+    });
 
     this.head = new HeadCoordinator({
       model,
@@ -227,7 +235,6 @@ export class Controller {
       onRootsChanged: () => this._reloadLibraryAndTree(),
     });
 
-    this.rightPanel = new RightPanelBinder({ model });
     this.leftPanel = new LeftPanelBinder({ model });
 
     this.analysis = new AnalysisCoordinator({
@@ -304,9 +311,6 @@ export class Controller {
       model,
       canvas: canvasView,
       status: statusView,
-      props: propsView,
-      batch: batchView,
-      renderTagPanels: () => this._renderTagPanels(),
       queueTagWrite: (path, tag, value) => {
         // Read-only eval gallery: never queue a write.
         if (isEvalReadOnly()) return;
@@ -384,10 +388,7 @@ export class Controller {
 
     this.inspect = new InspectCoordinator({
       model,
-      view: {
-        setInspect: (patch) => canvasView.setInspect(patch),
-        unpinInspect: () => canvasView.unpinInspect(),
-      },
+      view: inspectorView,
       viewMods: this.viewMods,
       fetchSimilar: (path, mode, k) =>
         api<SimilarResponse>(
@@ -410,20 +411,41 @@ export class Controller {
       },
       stopPreview: () => this._stopPreview(),
     });
-    canvasView.onInspectAction = (action, path, value) => {
-      // The card shows the head's projected folder, so load the predictions the
-      // first time a card is pinned rather than waiting for that colour mode.
-      if (action === "open" && !model.folderPredictionsLoaded)
-        void this.analysis.fetchFolderPredictions();
+    inspectorView.onInspectAction = (action, path, value) => {
+      if (action === "close") {
+        // Deselect the primary track; another selected track becomes primary,
+        // or the inspector collapses when nothing remains selected.
+        if (path && model.selected.delete(path)) model.emit("change");
+        return;
+      }
+      // Leaving a result-row hover resumes the selected track's preview.
+      if (action === "leave") {
+        this._handlePreview();
+        return;
+      }
+      if (action === "toggle-playback") {
+        this._togglePreviewPlayback(path);
+        return;
+      }
+      if (action === "move-projected") {
+        this._moveSelectedToPredicted(path);
+        return;
+      }
       void this.inspect.action(action, path, value);
     };
+    // Navigation targets in the inspector glow matching dots exactly like a
+    // sidebar row.
+    inspectorView.onHoverTarget = (target) => {
+      canvasView.hoverTarget = target;
+      canvasView.scheduleDraw();
+    };
     // A Describe-tab term is a semantic search: show the Search tab and run it.
-    canvasView.onSearchTerm = (term) => {
+    inspectorView.onSearchTerm = (term) => {
       this.leftPanel.setTab("search");
       this.searchView.setQuery(term);
     };
-    // Clicking or dragging the card's seekbar seeks the audition and resumes it.
-    canvasView.onSeek = (path, fraction) => this._seekPreview(path, fraction);
+    // Clicking or dragging the inspector seekbar seeks the audition and resumes it.
+    inspectorView.onSeek = (path, fraction) => this._seekPreview(path, fraction);
 
     this.folders = new FolderTreeCoordinator({
       model,
@@ -432,7 +454,6 @@ export class Controller {
       renameFolder: (path, newName) => {
         void this.cmdMgr.run(new RenameFolderCommand(path, newName), model);
       },
-      renderTagPanels: () => this._renderTagPanels(),
       onRootsChanged: () => this._reloadLibraryAndTree(),
       refreshProjection: () => this.embedding.refreshProjection(),
       // "Imprint this root" on an external row prefills the head panel's target.
@@ -464,7 +485,7 @@ export class Controller {
         setColorContrast(contrast);
         this.folders.refreshSwatches();
         this.analysis.renderClusterPanel();
-        this.canvas.refreshTooltip();
+        this._refreshHoverUi();
         canvasView.scheduleDraw();
       },
       redraw: () => {
@@ -493,14 +514,15 @@ export class Controller {
     this.folders.bind();
     this.interaction.bind();
     this.options.bind();
+    this._bindAnalysisPopout();
     document
       .getElementById("btn-view-defaults")
       ?.addEventListener("click", () => this._loadViewDefaults());
-    this.rightPanel.bind();
     this.leftPanel.bind();
     this.playlist.bind();
     this.playlist.render();
-    this._bindTagControls();
+    this._syncRightPanelVisibility();
+    this._syncInspectorSelection();
     this.analysis.bindPanel();
     this.head.bindPanel();
     this._bindKeyboard();
@@ -512,20 +534,15 @@ export class Controller {
     this._syncViewModifierChips();
   }
 
-  private _renderTagPanels(): void {
-    this.tagPanel.render();
-    this.featuresPanel.render();
-  }
-
   /* ── Model events ───────────────────────────────────────── */
 
   private _wireModel(): void {
     this.model.on("change", () => {
       this.canvas.scheduleDraw();
       this.status.update(this.model);
-      this.props.render();
-      this.batch.render();
-      this._renderTagPanels();
+      this._syncRightPanelVisibility();
+      this._syncInspectorSelection();
+      this.inspector.render();
       this.options.sync();
       this.playlist.render();
       this.folders.updateHighlights();
@@ -536,7 +553,6 @@ export class Controller {
       // re-derived from the pointer after the next paint or hotkeys see a stale index.
       requestAnimationFrame(() => this.interaction.resyncHoverFromLastPointer());
     });
-    this.model.on("tags-dirty", () => this.batch.renderDirty());
   }
 
   /* ── View callbacks ─────────────────────────────────────── */
@@ -544,44 +560,6 @@ export class Controller {
   private _wireViewCallbacks(): void {
     const m = this.model;
 
-    const onTagAxis = (which: string, tag: string) => {
-      if (m.viewMode === "tags") {
-        this.embedding.animateAxisChange(which as "axisX" | "axisY", tag);
-      } else {
-        m.toggleAxis(which as "axisX" | "axisY", tag);
-        void this.embedding.switchToMode("tags");
-      }
-      this._renderTagPanels();
-      m.saveLS();
-    };
-    this.tagPanel.onAxisChange = onTagAxis;
-    this.featuresPanel.onAxisChange = onTagAxis;
-
-    const onTagFilter = (tag: string, range: [number, number]) => {
-      void this._filterRangeApply.call(tag, range);
-      this._filterSave();
-    };
-    this.tagPanel.onFilterChange = onTagFilter;
-    this.featuresPanel.onFilterChange = onTagFilter;
-
-    this.tagPanel.onTagRename = (oldName, newName) => {
-      void this.cmdMgr.run(new RenameTagCommand(oldName, newName), m);
-    };
-
-    this.props.onDeselect = (path) => {
-      m.selected.delete(path);
-      m.emit("change");
-    };
-    this.props.onRestore = (path) => {
-      m.selected.add(path);
-      m.emit("change");
-    };
-    this.props.onFocusRange = (keepPaths) => {
-      for (const p of [...m.selected])
-        if (!keepPaths.has(p)) m.selected.delete(p);
-      m.emit("change");
-    };
-    this.props.onFindSimilar = (path, k) => void this._findSimilar(path, k);
     // Hovering a selected track (Properties), a search hit or a playlist row
     // behaves like a canvas hover: glow the dot, show the info card, and audition
     // it. Playlist rows dock the card as a nested panel to the right.
@@ -602,10 +580,8 @@ export class Controller {
         this.canvas.hoverTarget = null;
       }
       this.canvas.scheduleDraw();
-      this._stopPreview();
+      this._handlePreview();
     };
-    this.props.onHoverTrack = onHoverTrack;
-    this.props.onHoverEnd = onHoverEnd;
     this.searchView.onHoverTrack = onHoverTrack;
     this.searchView.onHoverEnd = onHoverEnd;
     this.playlist.onHoverTrack = (path) => {
@@ -616,10 +592,11 @@ export class Controller {
       setHoverTrack(path, true, audition);
     };
     this.playlist.onHoverEnd = () => {
-      onHoverEnd();
       this.playlist.endHoverPreview();
+      onHoverEnd();
     };
     this.playlist.onPlaybackStart = () => this._stopPreview();
+    this.playlist.onPrimaryTrack = (path) => this._setPrimaryTrack(path);
 
     this.searchView.onSearch = (query) => {
       void this.search.search(query);
@@ -632,6 +609,7 @@ export class Controller {
       this.canvas.searchActive = active;
       this.canvas.scheduleDraw();
     };
+    this.searchView.onEmptyDismiss = () => this.leftPanel.restorePreviousTab();
 
     // Active-view-modifier chips: × dismisses one (the coordinator runs its
     // clear callback), the inline controls drive the same model state the panels do.
@@ -646,27 +624,6 @@ export class Controller {
       m.saveLS();
     };
 
-    this.batch.onApply = (tag, updates) => {
-      // Read-only eval gallery: never mutate or queue tag writes.
-      if (isEvalReadOnly()) return;
-      for (const [path, value] of updates) {
-        const t = m.trackByPath(path);
-        if (t) {
-          t.tags[tag] = value;
-          this.pending.set(`${path}|${tag}`, { path, tag, value });
-        }
-      }
-      this.canvas.scheduleDraw();
-      this._flushPending();
-    };
-
-    this.batch.onDragEnd = () => {
-      m.emit("change");
-    };
-
-    this.batch.onClearTagFromSelection = (tag: string) => {
-      void this._clearTagFromSelection(tag);
-    };
   }
 
   /**
@@ -862,9 +819,7 @@ export class Controller {
     } finally {
       hideLoad();
     }
-    this._renderTagPanels();
-    this.props.render();
-    this.batch.render();
+    this.inspector.render();
     this.playlist.render();
     this.canvas.resize();
     this.canvas.scheduleDraw();
@@ -895,9 +850,7 @@ export class Controller {
     } finally {
       hideLoad();
     }
-    this._renderTagPanels();
-    this.props.render();
-    this.batch.render();
+    this.inspector.render();
     this.playlist.render();
     this.canvas.scheduleDraw();
     this.status.update(this.model);
@@ -906,62 +859,7 @@ export class Controller {
     }
   }
 
-  /* ── Related-track discovery ─────────────────────────────── */
-
-  /** Select the nearest neighbours of *path* and fit the view to them. */
-  private async _findSimilar(path: string, k = 25): Promise<void> {
-    const limit = clamp(Math.round(k), 1, 200);
-    try {
-      const res = await api<SimilarResponse>(
-        `/api/tracks/similar?path=${encodeURIComponent(path)}&mode=near&k=${limit}`,
-        undefined,
-        true,
-      );
-      const paths = (res.results ?? [])
-        .map((r) => r.path)
-        .filter((p) => this.model.trackByPath(p));
-      if (!paths.length) {
-        toast("No similar tracks found yet — analyse more tracks first", "info");
-        return;
-      }
-      this.model.replaceSelection(paths);
-      this.interaction.fitViewToPaths(paths);
-      const track = this.model.trackByPath(path);
-      const name = track?.title || track?.filename || path;
-      toast(`Selected ${paths.length} tracks similar to ${name}`, "ok");
-    } catch {
-      /* api() already toasted */
-    }
-  }
-
   /* ── Debounced tag writes ───────────────────────────────── */
-
-  private async _clearTagFromSelection(tag: string): Promise<void> {
-    const m = this.model;
-    if (isAudioFeatureAxisId(tag)) return;
-    // Read-only eval gallery: never mutate or queue a tag removal.
-    if (isEvalReadOnly()) return;
-    const updates: PendingUpdate[] = [];
-    for (const path of m.selected) {
-      const t = m.trackByPath(path);
-      if (!t || t.tags[tag] === undefined) continue;
-      delete t.tags[tag];
-      updates.push({ path, tag, value: null });
-      this.pending.delete(`${path}|${tag}`);
-    }
-    if (!updates.length) {
-      m.emit("change");
-      return;
-    }
-    this.canvas.scheduleDraw();
-    try {
-      await postJSON("/api/tracks/tags", { updates });
-      toast(`Removed "${tag}" from ${updates.length} track(s)`, "ok");
-    } catch {
-      /* Only transport/HTTP failures land here; postJSON already toasted them. */
-    }
-    m.emit("change");
-  }
 
   private _flushPending = debounce(async () => {
     // Read-only eval gallery: nothing may reach the server from the tag queue.
@@ -1024,6 +922,23 @@ export class Controller {
     this.canvas.scheduleDraw();
   }
 
+  /** The primary selected track, which owns the default preview. */
+  private _selectedPreviewTrack(): Track | null {
+    const path = this._primaryPath;
+    if (path && this.model.selected.has(path)) {
+      const track = this.model.trackByPath(path);
+      if (track) return track;
+    }
+    const s = this.model.selected;
+    if (s.size === 1) return this.model.trackByPath([...s][0]) ?? null;
+    return null;
+  }
+
+  /**
+   * Pick the track to audition: an actively hovered track wins, otherwise the
+   * selected track keeps playing while it is selected. Playlist playback owns
+   * the audio while it is active, so the selection fallback stays silent then.
+   */
   private _handlePreview(): void {
     const m = this.model;
     const cv = this.canvas;
@@ -1031,21 +946,52 @@ export class Controller {
       this._stopPreview();
       return;
     }
-    if (cv.hoveredIdx < 0) {
-      // The pinned card owns the audition while it is open: moving off a dot (or
-      // across the gap to the card) must not end it. Closing the card does.
-      if (!cv.inspect) this._stopPreview();
+    let target: Track | undefined;
+    if (cv.hoveredPath) target = m.trackByPath(cv.hoveredPath) ?? undefined;
+    if (!target && cv.hoveredIdx >= 0) target = m.tracks[cv.hoveredIdx];
+    if (!target) {
+      if (this.playlist?.blocksPreview()) {
+        this._stopPreview();
+        return;
+      }
+      target = this._selectedPreviewTrack() ?? undefined;
+    }
+    if (!target) {
+      this._stopPreview();
       return;
     }
-    this._startPreview(m.tracks[cv.hoveredIdx]);
+    this._startPreview(target);
   }
 
   private _startPreview(track: Track): void {
     if (!track || this.previewPath === track.path) return;
+    // Remember where the selected track was when a hover takes over, so it
+    // resumes from that point instead of restarting.
+    const selected = this._selectedPreviewTrack();
+    if (
+      selected &&
+      this.previewPath === selected.path &&
+      selected.path !== track.path
+    ) {
+      const t = this.$audio.currentTime;
+      if (Number.isFinite(t) && t > 0) {
+        this._selectedPreviewResume = {
+          path: selected.path,
+          time: t,
+          section: this.model.previewSection,
+        };
+      }
+    }
+    const resume =
+      this._selectedPreviewResume?.path === track.path
+        ? this._selectedPreviewResume
+        : null;
+    if (resume) this._selectedPreviewResume = null;
     this.previewPath = track.path;
     this.model.previewTrackPath = track.path;
-    this.model.previewSection = null;
-    this.model.previewTime = 0;
+    this.model.previewPlaying = false;
+    this.model.previewSection = resume?.section ?? null;
+    this.model.previewTime = resume?.time ?? 0;
     this.model.previewDuration = 0;
     // A search hit auditions the section that matched the query; otherwise the
     // preview seeks to the detected drop (structure lands asynchronously).
@@ -1055,38 +1001,114 @@ export class Controller {
     this.$audio.onloadedmetadata = () => {
       if (this.previewPath !== track.path) return;
       const s = this.model.trackStructure.get(track.path);
-      this.model.previewDuration = Number.isFinite(this.$audio.duration)
+      const duration = Number.isFinite(this.$audio.duration)
         ? this.$audio.duration
         : 0;
-      // A seekbar click seeks to its fraction; otherwise the preview seeks to the
-      // detected drop (or the search hit's matching section).
+      this.model.previewDuration = duration;
+      // A seekbar click seeks to its fraction; a resumed selected preview keeps
+      // its saved position; otherwise seek to the detected drop (or search hit).
       const pending = this.pendingSeekFraction;
       this.pendingSeekFraction = null;
       if (pending != null) {
         this.model.previewSection = null;
-        this.model.previewTime = pending * this.$audio.duration;
+        this.model.previewTime = pending * duration;
         this.$audio.currentTime = this.model.previewTime;
+      } else if (resume && resume.time < duration - 0.15) {
+        this.model.previewSection = resume.section;
+        this.model.previewTime = resume.time;
+        this.$audio.currentTime = resume.time;
       } else {
         this.model.previewSection = s?.peak_start != null ? "drop" : null;
         this.$audio.currentTime = previewStartSeconds(
           s,
-          this.$audio.duration,
+          duration,
           matchSection,
         );
       }
-      this.canvas.refreshTooltip();
+      this._refreshHoverUi();
     };
     // The seekbar fill follows playback; update only the card, never the map.
     this.$audio.ontimeupdate = () => {
       if (this.previewPath !== track.path) return;
       this.model.previewTime = this.$audio.currentTime;
-      this.canvas.refreshTooltip();
+      this._refreshHoverUi();
     };
-    this.$audio.play().catch(() => {});
-    this.canvas.refreshTooltip();
+    const played = this.$audio.play();
+    if (played && typeof played.then === "function") {
+      void played
+        .then(() => {
+          if (this.previewPath !== track.path) return;
+          this.model.previewPlaying = true;
+          this._refreshHoverUi();
+        })
+        .catch(() => {
+          if (this.previewPath !== track.path) return;
+          this.model.previewPlaying = false;
+          this._refreshHoverUi();
+        });
+    }
+    this._refreshHoverUi();
     if (!this.model.trackStructure.has(track.path)) {
       this._fetchStructure(track.path);
     }
+  }
+
+  /** Play/pause the preview; starts the selected track if nothing is auditioning. */
+  private _togglePreviewPlayback(path?: string): void {
+    const m = this.model;
+    const targetPath =
+      path ||
+      this._selectedPreviewTrack()?.path ||
+      this.previewPath;
+    if (!targetPath) return;
+    if (!m.hoverPreview) {
+      m.hoverPreview = true;
+      this.options.sync();
+      m.saveLS();
+    }
+    if (this.previewPath !== targetPath) {
+      const track = m.trackByPath(targetPath);
+      if (track) this._startPreview(track);
+      return;
+    }
+    if (this.$audio.paused) {
+      m.previewPlaying = true;
+      const p = this.$audio.play();
+      if (p && typeof p.catch === "function") {
+        void p.catch(() => {
+          m.previewPlaying = false;
+          this._refreshHoverUi();
+        });
+      }
+    } else {
+      this.$audio.pause();
+      m.previewPlaying = false;
+    }
+    this._refreshHoverUi();
+  }
+
+  /** Move the selected track into its predicted folder (undoable, confirmed). */
+  private _moveSelectedToPredicted(path: string): void {
+    if (isEvalReadOnly()) return;
+    const m = this.model;
+    const track = m.trackByPath(path);
+    const predicted = m.folderPredictions.get(path);
+    if (
+      !track ||
+      predicted === undefined ||
+      predicted === null ||
+      predicted === (track.folder ?? "")
+    ) {
+      return;
+    }
+    if (
+      !confirmAction(
+        `Move "${track.filename}" to predicted folder "${displayFolderPath(predicted)}"?`,
+      )
+    ) {
+      return;
+    }
+    void this.cmdMgr.run(new MoveTracksCommand([path], predicted), m);
   }
 
   /**
@@ -1115,7 +1137,7 @@ export class Controller {
     this.$audio.currentTime = t;
     m.previewTime = t;
     if (this.$audio.paused) this.$audio.play().catch(() => {});
-    this.canvas.refreshTooltip();
+    this._refreshHoverUi();
   }
 
   /**
@@ -1144,7 +1166,7 @@ export class Controller {
       this.$audio.currentTime = start;
       m.previewTime = start;
     }
-    this.canvas.refreshTooltip();
+    this._refreshHoverUi();
   }
 
   /**
@@ -1214,17 +1236,19 @@ export class Controller {
     // rebuild the current card.
     if (
       this.previewPath === path ||
-      this.canvas.inspect?.path === path ||
+      this._inspectorPath === path ||
       this.canvas.hoveredPath === path
     ) {
-      this.canvas.refreshTooltip();
+      this._refreshHoverUi();
     }
   }
 
   private _stopPreview(): void {
     if (!this.previewPath) return;
     this.previewPath = null;
+    this._selectedPreviewResume = null;
     this.model.previewTrackPath = null;
+    this.model.previewPlaying = false;
     this.model.previewSection = null;
     this.model.previewTime = 0;
     this.model.previewDuration = 0;
@@ -1232,35 +1256,109 @@ export class Controller {
     this.$audio.pause();
     this.$audio.removeAttribute("src");
     this.$audio.load();
-    this.canvas.refreshTooltip();
+    this._refreshHoverUi();
   }
 
-  /* ── Tag controls ───────────────────────────────────────── */
+  /** Refresh both the hover preview and the right-panel inspector. */
+  private _refreshHoverUi(): void {
+    this.canvas.refreshTooltip();
+    this.inspector.render();
+  }
 
-  private _bindTagControls(): void {
+  /** Collapse the whole right panel until at least one track is selected. */
+  private _syncRightPanelVisibility(): void {
+    const panel = document.getElementById("right-panel");
+    if (!panel) return;
+    const hidden = this.model.selected.size === 0;
+    if (panel.classList.contains("hidden") === hidden) return;
+    panel.classList.toggle("hidden", hidden);
+    // The panel overlays the canvas (fixed), so the canvas itself never resizes;
+    // only canvas-drawn chrome (top tabbers) needs to re-measure its reserve.
+    this.canvas.invalidateChromeLayout();
+    this.canvas.scheduleDraw();
+  }
+
+  /** Choose which selected track the inspector shows (playlist clicks force it). */
+  private _syncInspectorSelection(): void {
     const m = this.model;
-    const $addT = document.getElementById("btn-add-tag")!;
+    let path = this._primaryPath;
+    if (path && (!m.selected.has(path) || !m.trackByPath(path))) path = null;
+    if (!path && m.selected.size) {
+      path =
+        [...m.selected].find((p) => Boolean(m.trackByPath(p))) ?? null;
+    }
+    this._primaryPath = path;
+    if (path === this._inspectorPath) return;
+    const prev = this._inspectorPath;
+    this._inspectorPath = path;
+    if (this._selectedPreviewResume?.path !== path) {
+      this._selectedPreviewResume = null;
+    }
+    if (!path) {
+      if (prev) void this.inspect.action("close", prev);
+      this._handlePreview();
+      return;
+    }
+    // The inspector shows the head's projected folder, so load predictions on
+    // first use rather than waiting for that colour mode.
+    if (!m.folderPredictionsLoaded) void this.analysis.fetchFolderPredictions();
+    void this.inspect.action("open", path);
+    this._handlePreview();
+  }
 
-    $addT.addEventListener("click", () => {
-      let name = "new_tag";
-      let n = 1;
-      while (m.tags.includes(name) || isAudioFeatureAxisId(name)) {
-        n++;
-        name = `new_tag_${n}`;
-      }
-      m.addKnownTag(name);
-      m.saveLS();
-      this.tagPanel.scheduleRenameAfterRender(name);
-      this._renderTagPanels();
+  /** Make *path* the primary selected track and show it in the inspector. */
+  private _setPrimaryTrack(path: string): void {
+    if (!this.model.selected.has(path) || !this.model.trackByPath(path)) return;
+    this._primaryPath = path;
+    this._syncInspectorSelection();
+  }
+
+  /* ── Analysis popout ────────────────────────────────────── */
+
+  /** Wire the tiny status-bar trigger + close button for the floating popout. */
+  private _bindAnalysisPopout(): void {
+    const btn = document.getElementById("analysis-toggle");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const pop = document.getElementById("analysis-popout");
+      const open = !!pop && pop.classList.contains("hidden");
+      this._setAnalysisPopout(open);
     });
+    document
+      .getElementById("analysis-popout-close")
+      ?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._setAnalysisPopout(false);
+      });
+    // Esc closes the popout first and never leaks to the map/selection.
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key !== "Escape") return;
+        const pop = document.getElementById("analysis-popout");
+        if (!pop || pop.classList.contains("hidden")) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this._setAnalysisPopout(false);
+      },
+      true,
+    );
+  }
 
+  private _setAnalysisPopout(open: boolean): void {
+    const pop = document.getElementById("analysis-popout");
+    const btn = document.getElementById("analysis-toggle");
+    if (!pop) return;
+    pop.classList.toggle("hidden", !open);
+    btn?.classList.toggle("active", open);
+    btn?.setAttribute("aria-expanded", String(open));
   }
 
   /* ── Keyboard shortcuts ─────────────────────────────────── */
 
   /**
    * Canvas actions shared by the global hotkeys and the folder-row popout.
-   * Each acts on the *effective hover target* — the pinned card's navigation
+   * Each acts on the *effective hover target* — the inspector's navigation
    * element wins over the pointer, exactly as the hotkeys always did.
    */
   /** Push one visibility-filter chip (solo / exclude), with its own reverse. */
@@ -1481,7 +1579,6 @@ export class Controller {
     hk.on("deselect", () => {
       // Transient surfaces first, then the newest view modifier, then selection.
       // (Esc inside the non-modal search box is handled by the input itself.)
-      if (this.canvas.unpinInspect()) return;
       if (this.interaction.cancelActiveGesture()) return;
       if (this.viewMods.popNewest()) return;
       m.clearSelection();

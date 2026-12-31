@@ -66,9 +66,8 @@ frontend/src/
                             search-coordinator     hybrid search: metadata text + semantic fetch, selection, results panel
                             evaluation-coordinator read-only eval gallery: manifest + artifacts + ratings
                             view-modifier-coordinator active-view-modifier stack + chips
-                            inspect-coordinator    track inspection panel data/wiring
-                            right-panel            right-side panel container/tabs
-  components/             one view per file: canvas, tags, properties, batch, status, search, eval-toolbar, view-modifier
+                            inspect-coordinator    selected-track inspector data/wiring
+  components/             one view per file: canvas, inspector, properties, status, search, eval-toolbar, view-modifier
   lib/
     api.ts                shared fetch / postJSON
     async.ts              debounce / throttle / seq / in-flight / SSE helpers
@@ -76,7 +75,7 @@ frontend/src/
     dom.ts                el / modal / popover / tab-strip / kbd seams
     toast.ts              toast notifications
     lenses.ts / projection-settings.ts / weight-jacobian.ts   lens registry + feature geometry + projection UI helpers
-    colors.ts / tokens.ts / chip.ts / tooltip.ts              shared visual primitives
+    colors.ts / tokens.ts / chip.ts / tooltip.ts              shared visual primitives (simple hover preview + rich inspector card)
     camera3d.ts / point-layer.ts / glow-layer.ts / webgl-layer.ts / screen-motion.ts / bloom.ts
     layout-eval.ts / eval-ratings.ts / eval-readonly.ts       eval gallery parsing, ratings, read-only gate
     pipeline.ts / structure.ts / track-search.ts / path-presenter.ts / selected-tracks.ts / procrustes.ts

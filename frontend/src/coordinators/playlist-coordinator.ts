@@ -46,6 +46,8 @@ export class PlaylistCoordinator {
   onHoverEnd: (() => void) | null = null;
   /** A full playlist play/resume started: stop any hover audition. */
   onPlaybackStart: (() => void) | null = null;
+  /** A row was clicked / became the playing track: make it the inspector's primary track. */
+  onPrimaryTrack: ((path: string) => void) | null = null;
 
   constructor(private deps: PlaylistDeps) {}
 
@@ -83,6 +85,7 @@ export class PlaylistCoordinator {
       const path = row?.dataset.playlistPath;
       if (!path) return;
       if (path === this._activePath) {
+        this.onPrimaryTrack?.(path);
         if (this._playing) this.deps.audio.pause();
         else this._resume();
       } else {
@@ -248,6 +251,11 @@ export class PlaylistCoordinator {
     return true;
   }
 
+  /** True while playlist audio owns the output (playing or suspended for a hover). */
+  blocksPreview(): boolean {
+    return this._playing || this._suspendedForPreview;
+  }
+
   /** Resume a playback that was only paused for hover audition. */
   endHoverPreview(): void {
     if (!this._suspendedForPreview) return;
@@ -262,6 +270,7 @@ export class PlaylistCoordinator {
     this.deps.audio.src = `/api/audio/${encodeURIComponent(path)}`;
     this.deps.audio.currentTime = 0;
     this._playing = true;
+    this.onPrimaryTrack?.(path);
     this._sync();
     const played = this.deps.audio.play();
     if (played && typeof played.catch === "function") {
@@ -276,6 +285,7 @@ export class PlaylistCoordinator {
     this.onPlaybackStart?.();
     this._suspendedForPreview = false;
     this._playing = true;
+    if (this._activePath) this.onPrimaryTrack?.(this._activePath);
     this._sync();
     const played = this.deps.audio.play();
     if (played && typeof played.catch === "function") {

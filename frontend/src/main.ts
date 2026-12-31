@@ -7,9 +7,7 @@ import htmx from "htmx.org";
 import { Model } from "./model";
 import {
   CanvasView,
-  TagPanelView,
-  PropertiesView,
-  BatchView,
+  InspectorView,
   StatusView,
   SearchView,
   ViewModifierView,
@@ -32,17 +30,10 @@ const model = new Model();
 model.loadLS();
 
 const canvas = new CanvasView(model);
-const tagPanel = new TagPanelView(model, document.getElementById("tag-list")!);
-const featuresPanel = new TagPanelView(
+const inspector = new InspectorView(
   model,
-  document.getElementById("feature-list")!,
-  "features",
+  document.getElementById("inspector-section")!,
 );
-const props = new PropertiesView(
-  model,
-  document.getElementById("properties-list")!,
-);
-const batch = new BatchView(model, document.getElementById("batch-list")!);
 const status = new StatusView();
 status.update(model);
 const search = new SearchView(
@@ -56,10 +47,7 @@ const viewModifiers = new ViewModifierView(
 const ctrl = new Controller(
   model,
   canvas,
-  tagPanel,
-  featuresPanel,
-  props,
-  batch,
+  inspector,
   status,
   search,
   viewModifiers,

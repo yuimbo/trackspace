@@ -132,9 +132,6 @@ function makeHarness(): Harness {
     model,
     canvas: canvas as unknown as CanvasView,
     status: { update: vi.fn() },
-    props: { render: vi.fn() },
-    batch: { render: vi.fn() },
-    renderTagPanels: vi.fn(),
     queueTagWrite: vi.fn(),
     flushTagWrites: vi.fn(),
     moveSelectionToFolder: vi.fn(),
@@ -982,55 +979,11 @@ describe("CanvasInteractionController gesture state", () => {
     expect(canvas.boxSel).not.toBeNull();
   });
 
-  it("toggles the inspect card on the Shift key without ending the audition", () => {
+  it("ends the hover audition on a plain background click", () => {
     const { canvas, deps } = makeHarness();
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Shift", bubbles: true }),
-    );
-    expect(canvas.toggleInspect).toHaveBeenCalled();
-    // Unpinning only releases the card's hold; the hover audition keeps playing.
-    expect(deps.stopPreview).not.toHaveBeenCalled();
-  });
-
-  it("ignores Shift while typing in a text field", () => {
-    const { canvas } = makeHarness();
-    const input = document.createElement("input");
-    input.type = "text";
-    document.body.appendChild(input);
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Shift", bubbles: true }),
-    );
-    expect(canvas.toggleInspect).not.toHaveBeenCalled();
-  });
-
-  it("unpins the inspect card on a plain background click", () => {
-    const { canvas } = makeHarness();
     canvas.hitTest.mockReturnValue(-1);
     down(canvas, 10, 10);
-    expect(canvas.unpinInspect).toHaveBeenCalled();
-  });
-
-  it("keeps the inspect card when shift-clicking to lasso", () => {
-    const { canvas } = makeHarness();
-    canvas.hitTest.mockReturnValue(-1);
-    down(canvas, 10, 10, { shiftKey: true });
-    expect(canvas.unpinInspect).not.toHaveBeenCalled();
-  });
-
-  it("pauses canvas hover while the inspect card is pinned", () => {
-    const { model, canvas, deps } = makeHarness();
-    model.setAllTracks([
-      makeTrack({ path: "pinned.mp3", folder: "A" }),
-      makeTrack({ path: "other.mp3", folder: "B" }),
-    ]);
-    // The pointer is over another track, but the pinned card keeps the hover.
-    canvas.hitTest.mockReturnValue(1);
-    canvas.inspect = { path: "pinned.mp3" };
-    move(canvas, 10, 10);
-    expect(canvas.hoveredIdx).toBe(0);
-    expect(canvas.hoveredBloomTrack?.path).toBe("pinned.mp3");
-    expect(deps.onHoverPreview).not.toHaveBeenCalled();
-    expect(deps.onHoverFolderChanged).not.toHaveBeenCalled();
+    expect(deps.stopPreview).toHaveBeenCalled();
   });
 });
 

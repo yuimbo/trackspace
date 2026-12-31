@@ -1,14 +1,14 @@
-// ─── Hover tooltip ("hockey card") ────────────────────────────
+// ─── Hover preview + Inspector card ──────────────────────────
 //
-// The tooltip is a small card rather than a block of text: a title/artist header
-// (collapsing to the filename when metadata is missing), a location stack of the
-// folder and cluster as icon-distinguished coloured tags, a preview seekbar (the
-// audition timeline with its structure sections as markers), and two stat areas — user
-// tags and audio features. BPM and key
-// appear only in Features, as chips filled with the same colours as the tempo/key
-// colour modes, so they are not duplicated near the title. `buildTooltip` is pure
-// (unit-testable) and `renderTooltip` is the only DOM code, so the canvas view
-// stays free of layout.
+// The hover card is only a lightweight preview: title/artist plus the audition
+// seekbar. Everything richer — placement, features, personal tags, nearest /
+// anti-track exploration and AllMusicCaps descriptions — belongs to the
+// right-panel inspector for the selected track.
+//
+// `buildTooltip` (kept as the rich model builder) and `renderTooltip` render the
+// inspector; `buildHoverPreview`/`renderHoverPreview` render the simple hover
+// preview. Pure builders keep both unit-testable; the canvas/inspector views stay
+// free of layout logic.
 
 import {
   type HoverTarget,
@@ -24,7 +24,7 @@ import { chip as buildChip, type ChipParts } from "./chip";
 import { trackTempoNorm } from "./lenses";
 import { clamp, clamp01 } from "./util";
 import { displayFolderPath } from "./path-presenter";
-import { buildTabStrip, el } from "./dom";
+import { el } from "./dom";
 import { hotkeyLabel } from "../hotkeys";
 import {
   formatTimestamp,
@@ -97,7 +97,7 @@ export interface CoordinateResult {
   reliability: number;
 }
 
-/** Describe-tab state, loaded lazily when the card is pinned. */
+/** Describe state, loaded when a track is selected. */
 export interface DescribeState {
   /** Track the results belong to, so a stale fetch never shows on another card. */
   path: string;
@@ -125,10 +125,7 @@ export function describeKey(describe: DescribeState): string {
   ].join("\u0001");
 }
 
-/** The pinned card's two views: neighbour ranking, or zero-shot descriptions. */
-export type InspectTab = "navigate" | "describe";
-
-/** Interactive inspect state, present only while the card is pinned. */
+/** Interactive inspector state, present for the selected track. */
 export interface InspectState {
   /** The inspected track. */
   path: string;
@@ -144,9 +141,7 @@ export interface InspectState {
    * does not rebuild the slider under the pointer.
    */
   proximity: number;
-  /** Active tab: the neighbour ranking or the AllMusicCaps descriptions. */
-  tab: InspectTab;
-  /** Zero-shot descriptions, fetched when the Describe tab is first opened. */
+  /** Zero-shot descriptions + semantic coordinates, loaded on selection. */
   describe: DescribeState;
 }
 
@@ -163,6 +158,10 @@ export interface TooltipCard {
   folderTarget: HoverTarget;
   /** Folder head's predicted destination, or ``null`` when it has no prediction. */
   projectedFolder: string | null;
+  /** True when the prediction differs and can be acted on with "Move here". */
+  canMoveToProjected: boolean;
+  /** True when the track is already in its predicted folder. */
+  projectedInPlace: boolean;
   /** Icon colour stops for the projected folder (``[]`` when there is none). */
   projectedColors: string[];
   /**
@@ -177,6 +176,8 @@ export interface TooltipCard {
   artist: string | null;
   /** The preview seekbar: always rendered, active only while auditioning. */
   seek: TooltipSeek;
+  /** True while the selected track's preview is actually playing. */
+  previewPlaying: boolean;
   genre: TooltipGenre | null;
   tags: TooltipBar[];
   features: TooltipBar[];
@@ -186,8 +187,6 @@ export interface TooltipCard {
   inspect: InspectState | null;
   /** ``inspect.results`` resolved against the loaded library for display. */
   results: ResultRow[];
-  /** Footer hint on the plain hover card (how to pin it). */
-  hint: string | null;
 }
 
 /** A ranked neighbour resolved against the loaded library for display. */
@@ -198,8 +197,51 @@ export interface ResultRow {
   score: number;
 }
 
-/** Footer hint on the plain hover card: how to open the interactive card. */
-const HOLD_SHIFT_HINT = "Hold ⇧ (Shift) to interact";
+/** The lightweight hover preview: identity plus the audition timeline. */
+export interface HoverPreviewCard {
+  /** Identity of every rendered input; the canvas re-renders only when it changes. */
+  key: string;
+  /** Identity of just the seekbar (structure / preview state), updated in place. */
+  seekKey: string;
+  path: string;
+  title: string;
+  artist: string | null;
+  seek: TooltipSeek;
+  activeSection: PreviewSection | null;
+}
+
+/** Build the simple hover preview for a track. */
+export function buildHoverPreview(track: Track, m: Model): HoverPreviewCard {
+  const structure = m.trackStructure.get(track.path);
+  const auditioning = m.previewTrackPath === track.path;
+  const activeSection = auditioning ? m.previewSection : null;
+  const structureDuration = structure?.duration ?? 0;
+  const timeline =
+    structureDuration > 0 ? structureDuration : auditioning ? m.previewDuration : 0;
+  const playing = auditioning && timeline > 0;
+  const previewPlaying = auditioning && m.previewPlaying;
+  const seek: TooltipSeek = {
+    time: playing ? m.previewTime : 0,
+    duration: timeline,
+    playing,
+    markers: structureMarkers(structure, timeline),
+  };
+  const artist = (track.artist || "").trim() || null;
+  const title = (track.title || "").trim() || track.filename;
+  return {
+    key: [track.path, track.filename, track.artist, track.title].join("\u0001"),
+    seekKey: [
+      structure ? JSON.stringify(structure) : "",
+      activeSection ?? "",
+      `${seek.duration}:${seek.playing ? "play" : ""}`,
+    ].join("\u0001"),
+    path: track.path,
+    title,
+    artist,
+    seek,
+    activeSection,
+  };
+}
 
 function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
   const row = track.audio_features;
@@ -268,7 +310,7 @@ function tagRows(track: Track): TooltipBar[] {
 /**
  * Build the tooltip card for a track. Pure over the model so it can be asserted
  * in tests; the canvas only renders the result. *inspect* is passed while the card
- * is pinned and turns the navigate/results sections on.
+ * is set and turns the navigate/results sections on.
  */
 export function buildTooltip(
   track: Track,
@@ -293,6 +335,7 @@ export function buildTooltip(
   const timeline =
     structureDuration > 0 ? structureDuration : auditioning ? m.previewDuration : 0;
   const playing = auditioning && timeline > 0;
+  const previewPlaying = auditioning && m.previewPlaying;
   const seek: TooltipSeek = {
     time: playing ? m.previewTime : 0,
     duration: timeline,
@@ -308,6 +351,8 @@ export function buildTooltip(
   const projected = predicted ?? null;
   const projectedFolder = projected !== null ? displayFolderPath(projected) : null;
   const projectedColors = projected !== null ? dirTagColors(projected) : [];
+  const projectedInPlace = projected !== null && projected === (track.folder ?? "");
+  const canMoveToProjected = projected !== null && !projectedInPlace;
   // The row reads one short word when the head has nothing to say, so the chip
   // keeps its width for the value itself.
   let projectedNote: string | null = null;
@@ -328,7 +373,7 @@ export function buildTooltip(
   const tags = tagRows(track);
   const features = audioFeatureRows(track, m);
   // Descriptions are fetched per track: if a response for another track lands
-  // after the card was re-pinned, drop it rather than label this track with it.
+  // after another track was selected, drop it rather than label this track with it.
   const effectiveInspect: InspectState | null =
     inspect && inspect.describe.path !== track.path
       ? { ...inspect, describe: emptyDescribe(track.path) }
@@ -351,6 +396,7 @@ export function buildTooltip(
     projectedNote ?? "",
     m.clusterRevision ?? "",
     effectiveInspect ? inspectKey(effectiveInspect) : "",
+    previewPlaying ? "playing" : "paused",
   ].join("\u0001");
   // Preview metadata and structure land after the card first appears; keep them
   // out of the whole-card key so only the seekbar updates in place (no flicker).
@@ -370,6 +416,8 @@ export function buildTooltip(
     projectedFolder,
     projectedColors,
     projectedNote,
+    canMoveToProjected,
+    projectedInPlace,
     title,
     artist,
     seek,
@@ -377,10 +425,9 @@ export function buildTooltip(
     tags,
     features,
     activeSection,
+    previewPlaying,
     inspect: effectiveInspect,
     results,
-    // The hint only belongs on the plain card: once pinned it is interactive.
-    hint: inspect ? null : HOLD_SHIFT_HINT,
   };
 }
 
@@ -409,7 +456,6 @@ function inspectKey(inspect: InspectState): string {
     inspect.message ?? "",
     inspect.mode ?? "",
     inspect.results.map((r) => `${r.path}:${r.score}`).join("|"),
-    inspect.tab,
     describeKey(inspect.describe),
   ].join("\u0001");
 }
@@ -470,15 +516,17 @@ function genreRow(
   colors: string[],
   target: HoverTarget | null,
   icon?: "folder" | "tag",
+  extra?: HTMLElement,
 ): HTMLElement {
   const row = el("div", "tt-genre-row");
   row.appendChild(el("div", "tt-genre-label", label));
   row.appendChild(chip({ icon, value, colors, target }));
+  if (extra) row.appendChild(extra);
   return row;
 }
 
 /**
- * The genres list, expanded inline in the pinned card: the track's Folder, the
+ * The genres list, expanded inline in the inspector: the track's Folder, the
  * folder head's Projected folder, and its Cluster — all styled the same, each a
  * caption above a chip. The folder and cluster chips are navigation targets, so the
  * S / H / F hotkeys act on them like a sidebar row.
@@ -488,20 +536,45 @@ function genreList(card: TooltipCard): HTMLElement {
   const list = el("div", "tt-genres");
   list.appendChild(
     genreRow(
-      "Folder",
+      "Current folder",
       card.folder,
       card.folderColors,
       card.folderTarget,
       "folder",
     ),
   );
+  const predictedExtra = el("div", "tt-genre-sub");
+  if (card.projectedInPlace) {
+    predictedExtra.appendChild(
+      el("span", "tt-genre-note", "Already in the predicted folder."),
+    );
+  } else if (card.projectedFolder) {
+    predictedExtra.appendChild(
+      el("span", "tt-genre-note", "Where the folder head would file it."),
+    );
+    if (card.canMoveToProjected) {
+      const move = el("button", "tt-move-btn", "Move here") as HTMLButtonElement;
+      move.type = "button";
+      move.dataset.inspectAction = "move-projected";
+      move.setAttribute(
+        "aria-label",
+        `Move track to ${card.projectedFolder}`,
+      );
+      predictedExtra.appendChild(move);
+    }
+  } else {
+    predictedExtra.appendChild(
+      el("span", "tt-genre-note", "Where the folder head would file it."),
+    );
+  }
   list.appendChild(
     genreRow(
-      "Projected folder",
+      "Predicted folder",
       card.projectedFolder ?? card.projectedNote ?? "—",
       card.projectedColors,
       null,
       card.projectedFolder ? "folder" : undefined,
+      predictedExtra,
     ),
   );
   list.appendChild(
@@ -521,7 +594,7 @@ function statSection(
   rows: TooltipBar[],
   extra?: string,
 ): HTMLElement {
-  const section = el("div", `tt-section${extra ? " " + extra : ""}`);
+  const section = el("div", `tt-block tt-section${extra ? " " + extra : ""}`);
   section.appendChild(el("div", "tt-section-title", title));
   let chipBox: HTMLElement | null = null;
   for (const r of rows) {
@@ -554,37 +627,236 @@ function statSection(
   return section;
 }
 
+/** Your tags as a compact chip cloud, visually distinct from audio feature bars. */
+function tagSection(rows: TooltipBar[]): HTMLElement {
+  const section = el("div", "tt-block tt-section tt-tags");
+  section.appendChild(el("div", "tt-section-title", "Your tags"));
+  const list = el("div", "tt-tag-list");
+  for (const r of rows) {
+    list.appendChild(chip({ label: r.label, value: r.readout, colors: [] }));
+  }
+  section.appendChild(list);
+  return section;
+}
+
+/** Header meta chips (BPM / Key) kept out of the feature-bar block. */
+function featureChips(rows: TooltipBar[]): HTMLElement | null {
+  const chips = rows.filter((r) => r.chip);
+  if (!chips.length) return null;
+  const box = el("div", "tt-stat-chips tt-head-meta");
+  for (const r of chips) {
+    box.appendChild(
+      chip({
+        label: r.label,
+        value: r.readout,
+        colors: r.color ? [r.color] : [],
+        target: r.target,
+      }),
+    );
+  }
+  return box;
+}
+
 /** Render a built card into *host*, replacing any previous content. */
 export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
-  const root = el("div", "tt-card");
+  const root = el("div", card.inspect ? "tt-card tt-inspector" : "tt-card");
+  const head = el("div", "tt-head");
+  const headText = el("div", "tt-head-text");
+  headText.appendChild(el("div", "tt-title", card.title));
+  if (card.artist) headText.appendChild(el("div", "tt-artist", card.artist));
+  if (card.inspect) {
+    const meta = featureChips(card.features);
+    if (meta) headText.appendChild(meta);
+  }
+  head.appendChild(headText);
+
+  if (card.inspect) {
+    const close = el("button", "tt-close", "×");
+    close.dataset.inspectClose = "";
+    close.setAttribute("aria-label", "Deselect track");
+    head.appendChild(close);
+    root.appendChild(head);
+    root.appendChild(
+      seekbar(card.seek, card.activeSection, { playing: card.previewPlaying }),
+    );
+    root.appendChild(describeBlock(card.inspect.describe));
+    root.appendChild(inspectorBody(card, card.inspect));
+    host.replaceChildren(root);
+    return;
+  }
+
+  root.appendChild(head);
+  const location = el("div", "tt-loc");
+  location.appendChild(
+    locationTag("folder", card.folder, card.folderColors, card.folderTarget),
+  );
+  if (card.genre) location.appendChild(clusterTag(card.genre));
+  root.appendChild(location);
+  root.appendChild(seekbar(card.seek, card.activeSection));
+  if (card.tags.length) root.appendChild(statSection("Personal tags", card.tags));
+  if (card.features.length)
+    root.appendChild(statSection("Features", card.features, "tt-features"));
+  host.replaceChildren(root);
+}
+
+/** Two-column inspector: track facts left, related-tracks work right. */
+function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
+  const grid = el("div", "tt-inspector-grid");
+  const details = el("div", "tt-col tt-col-details");
+  const explore = el("div", "tt-col tt-col-explore");
+
+  const placement = el("div", "tt-block tt-placement");
+  placement.appendChild(el("div", "tt-section-title", "Placement"));
+  placement.appendChild(genreList(card));
+  details.appendChild(placement);
+
+  const featureBars = card.features.filter((f) => !f.chip);
+  if (featureBars.length)
+    details.appendChild(
+      statSection("Audio features", featureBars, "tt-features"),
+    );
+  if (card.tags.length) details.appendChild(tagSection(card.tags));
+
+  explore.appendChild(similarTracksBlock(inspect, card.results));
+
+  grid.appendChild(details);
+  grid.appendChild(explore);
+  const coords = coordinatesBlock(inspect.describe);
+  if (coords) grid.appendChild(coords);
+  return grid;
+}
+
+/** Similar tracks: select-nearest action + ranked neighbours + distance filter. */
+function similarTracksBlock(
+  inspect: InspectState,
+  results: ResultRow[],
+): HTMLElement {
+  const block = el("div", "tt-block tt-inspect");
+  const head = el("div", "tt-inspect-head");
+  head.appendChild(el("div", "tt-section-title", "Similar tracks"));
+  block.appendChild(head);
+
+  // Ranking direction as an explicit two-option control.
+  const mode = inspect.mode === "far" ? "far" : "near";
+  const rank = el("div", "tt-rank-toggle");
+  rank.setAttribute("role", "group");
+  rank.setAttribute("aria-label", "Ranking direction");
+  for (const [id, label] of [
+    ["near", "Nearest"],
+    ["far", "Farthest"],
+  ] as const) {
+    const btn = el(
+      "button",
+      `tt-rank-btn${mode === id ? " active" : ""}`,
+      label,
+    ) as HTMLButtonElement;
+    btn.type = "button";
+    btn.dataset.inspectAction = id === "far" ? "set-rank-far" : "set-rank-near";
+    btn.setAttribute("aria-pressed", String(mode === id));
+    btn.disabled = inspect.busy;
+    rank.appendChild(btn);
+  }
+  block.appendChild(rank);
+
+  // Distance filter: 100 % = whole library, narrower = closer/farther.
+  const proximity = el("div", "tt-proximity");
+  const proxHead = el("div", "tt-proximity-head");
+  proxHead.appendChild(
+    el(
+      "span",
+      "tt-proximity-label",
+      mode === "far" ? "Show farthest" : "Show nearest",
+    ),
+  );
+  const proxValue = el(
+    "span",
+    "tt-proximity-value",
+    `${Math.round(inspect.proximity)}%`,
+  );
+  proxValue.dataset.inspectProximityValue = "";
+  proxHead.appendChild(proxValue);
+  proximity.appendChild(proxHead);
+  const range = document.createElement("input");
+  range.type = "range";
+  range.className = "tt-proximity-range";
+  range.min = "0";
+  range.max = "100";
+  range.step = "1";
+  range.value = String(Math.round(inspect.proximity));
+  range.dataset.inspectProximity = "";
+  range.setAttribute("aria-label", "Show nearest share");
+  range.disabled = inspect.busy;
+  proximity.appendChild(range);
+  block.appendChild(proximity);
+
+  if (inspect.busy) {
+    block.appendChild(el("div", "tt-note", "Searching the embedding space…"));
+  } else if (inspect.message) {
+    block.appendChild(el("div", "tt-note tt-note-error", inspect.message));
+  } else if (results.length) {
+    const listHead = el("div", "tt-results-head");
+    listHead.appendChild(
+      el(
+        "span",
+        "tt-results-title",
+        `Top ${results.length} ${mode === "far" ? "farthest" : "nearest"}`,
+      ),
+    );
+    listHead.appendChild(el("span", "tt-results-col", "similarity"));
+    block.appendChild(listHead);
+    const list = el("div", "tt-results");
+    for (const r of results) list.appendChild(resultRow(r));
+    block.appendChild(list);
+  }
+  return block;
+}
+
+/** Describe block: clickable AllMusicCaps character phrases. */
+function describeBlock(describe: DescribeState): HTMLElement {
+  const block = el("div", "tt-block tt-describe");
+  const head = el("div", "tt-block-head");
+  head.appendChild(el("div", "tt-section-title", "Describe"));
+  head.appendChild(el("span", "tt-section-hint", "click a phrase to search"));
+  block.appendChild(head);
+  const terms = el("div", "tt-desc-col");
+  if (describe.busy) {
+    terms.appendChild(el("div", "tt-note", "Asking AllMusicCaps…"));
+  } else if (describe.message) {
+    terms.appendChild(el("div", "tt-note tt-note-error", describe.message));
+  } else if (!describe.results.length) {
+    terms.appendChild(
+      el("div", "tt-note", "No AllMusicCaps match for this track yet."),
+    );
+  } else {
+    for (const r of describe.results) {
+      const row = el("div", "tt-describe-row", r.text);
+      row.dataset.searchTerm = r.text;
+      terms.appendChild(row);
+    }
+  }
+  block.appendChild(terms);
+  return block;
+}
+
+/** Coordinates block: bipolar semantic axes, absent until data arrives. */
+function coordinatesBlock(describe: DescribeState): HTMLElement | null {
+  if (!describe.coordinates.length) return null;
+  const block = el("div", "tt-block tt-coordinates");
+  block.appendChild(el("div", "tt-section-title", "Coordinates"));
+  const coords = el("div", "tt-coord-col");
+  for (const c of describe.coordinates) coords.appendChild(coordinateRow(c));
+  block.appendChild(coords);
+  return block;
+}
+
+/** Render the lightweight hover preview into *host*. */
+export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): void {
+  const root = el("div", "tt-card tt-simple");
   const head = el("div", "tt-head");
   head.appendChild(el("div", "tt-title", card.title));
   if (card.artist) head.appendChild(el("div", "tt-artist", card.artist));
   root.appendChild(head);
-
-  if (card.inspect) {
-    // Pinned card: the genres expand inline (Folder / Projected folder /
-    // Cluster), so Shift-focusing the card shows the placement without a hover.
-    root.appendChild(genreList(card));
-  } else {
-    const location = el("div", "tt-loc");
-    location.appendChild(
-      locationTag("folder", card.folder, card.folderColors, card.folderTarget),
-    );
-    if (card.genre) location.appendChild(clusterTag(card.genre));
-    root.appendChild(location);
-  }
-
   root.appendChild(seekbar(card.seek, card.activeSection));
-
-  if (card.tags.length) root.appendChild(statSection("Personal tags", card.tags));
-  if (card.features.length)
-    root.appendChild(statSection("Features", card.features, "tt-features"));
-
-  if (card.inspect)
-    root.appendChild(inspectSection(card.inspect, card.results));
-  if (card.hint) root.appendChild(el("div", "tt-hint", card.hint));
-
   host.replaceChildren(root);
 }
 
@@ -603,8 +875,29 @@ function progressPct(time: number, duration: number): number {
  * the start. Playback advances far faster than the card is rebuilt, so
  * `updateSeekProgress` moves the fill, playhead, and readout.
  */
-function seekbar(seek: TooltipSeek, active: PreviewSection | null): HTMLElement {
-  const box = el("div", `tt-seek${seek.playing ? "" : " tt-seek-inactive"}`);
+function seekbar(
+  seek: TooltipSeek,
+  active: PreviewSection | null,
+  transport?: { playing: boolean },
+): HTMLElement {
+  const box = el(
+    "div",
+    `tt-seek${seek.playing ? "" : " tt-seek-inactive"}${transport ? " has-transport" : ""}`,
+  );
+  if (transport) {
+    const btn = el(
+      "button",
+      "tt-transport-btn",
+      transport.playing ? "❚❚" : "▶",
+    ) as HTMLButtonElement;
+    btn.type = "button";
+    btn.dataset.inspectAction = "toggle-playback";
+    btn.setAttribute(
+      "aria-label",
+      transport.playing ? "Pause preview" : "Play preview",
+    );
+    box.appendChild(btn);
+  }
   const track = el("div", "tt-seek-track");
   // The track is the seek surface: the card's delegated mousedown/drag reads
   // `data-seek` to seek the audition to the clicked/dragged fraction.
@@ -647,7 +940,7 @@ function seekbar(seek: TooltipSeek, active: PreviewSection | null): HTMLElement 
 /** Compact seekbar hotkey hint. */
 const SEEK_W = hotkeyLabel("cycle-preview-section");
 const SEEK_M = hotkeyLabel("toggle-preview");
-const SEEK_HINT = `${SEEK_W} seek · ${SEEK_M} mute · ${SEEK_M}+scroll volume`;
+const SEEK_HINT = `${SEEK_W} section · ${SEEK_M} mute`;
 
 /** ``m:ss / m:ss`` for the seekbar; an unknown total renders as an em dash. */
 function seekReadout(time: number, duration: number): string {
@@ -712,155 +1005,21 @@ export function updateSeekProgress(
   if (readout && readout.textContent !== text) readout.textContent = text;
 }
 
-/** Pinned card: a Navigate / Describe tab strip plus the active tab's body. */
-function inspectSection(
-  inspect: InspectState,
-  results: ResultRow[],
-): HTMLElement {
-  const section = el("div", "tt-section tt-inspect");
-  const head = el("div", "tt-inspect-head");
-  const tabs = buildTabStrip(
-    "tt-tabs",
-    [
-      { id: "navigate", label: "Navigate", data: "show-navigate" },
-      { id: "describe", label: "Describe", data: "show-describe" },
-    ],
-    inspect.tab,
-    { dataKey: "inspectAction", buttonClass: "tt-tab" },
-  );
-  head.appendChild(tabs.el);
-  const close = el("button", "tt-close", "×");
-  close.dataset.inspectClose = "";
-  close.setAttribute("aria-label", "Close inspect (Esc)");
-  head.appendChild(close);
-  section.appendChild(head);
-
-  // On Describe the content folds out into the wide panel beside the card, so the
-  // card body stays empty there; Navigate keeps its controls in the card.
-  if (inspect.tab !== "describe")
-    section.appendChild(navigateBody(inspect, results));
-  return section;
-}
-
-/** Navigate tab: the anti-track / nearest buttons, slider, and ranked rows. */
-function navigateBody(inspect: InspectState, results: ResultRow[]): HTMLElement {
-  const body = el("div", "tt-tab-body");
-  // One toggle flips the distance filter's direction: nearest keeps the closest
-  // tracks, anti-track keeps the furthest. The slider is the main affordance.
-  const mode = inspect.mode === "far" ? "far" : "near";
-  const toggle = el(
-    "button",
-    "tt-nav-btn",
-    mode === "far" ? "Anti-track" : "Nearest",
-  ) as HTMLButtonElement;
-  toggle.dataset.inspectAction = "toggle-rank-mode";
-  toggle.disabled = inspect.busy;
-  body.appendChild(toggle);
-
-  // Distance-filter slider: 100 % = the whole library visible, narrower = keep
-  // the nearest (or, in anti-track mode, the furthest) fraction of it. It is the
-  // main affordance and does *not* re-home the view as it moves.
-  const proximity = el("div", "tt-proximity");
-  const proxHead = el("div", "tt-proximity-head");
-  proxHead.appendChild(el("span", "tt-proximity-label", "Distance filter"));
-  const proxValue = el(
-    "span",
-    "tt-proximity-value",
-    `${Math.round(inspect.proximity)}%`,
-  );
-  proxValue.dataset.inspectProximityValue = "";
-  proxHead.appendChild(proxValue);
-  proximity.appendChild(proxHead);
-  const range = document.createElement("input");
-  range.type = "range";
-  range.className = "tt-proximity-range";
-  range.min = "0";
-  range.max = "100";
-  range.step = "1";
-  range.value = String(Math.round(inspect.proximity));
-  range.dataset.inspectProximity = "";
-  range.setAttribute("aria-label", "Distance filter");
-  range.disabled = inspect.busy;
-  proximity.appendChild(range);
-  body.appendChild(proximity);
-
-  if (inspect.busy) {
-    body.appendChild(el("div", "tt-note", "Searching the embedding space…"));
-  } else if (inspect.message) {
-    body.appendChild(el("div", "tt-note tt-note-error", inspect.message));
-  } else if (results.length) {
-    body.appendChild(
-      el(
-        "div",
-        "tt-section-title",
-        inspect.mode === "far"
-          ? "Anti-track · cosine similarity"
-          : "Nearest · cosine similarity",
-      ),
-    );
-    for (const r of results) body.appendChild(resultRow(r));
-  }
-  return body;
-}
-
-/**
- * The Describe panel: a wide two-column fold-out beside the pinned card.
- *
- * Left is the flat list of phrases AllMusicCaps ranks closest to the track; right is the
- * semantic coordinates. Both live here rather than in the 300 px card, so the term
- * list and the sliders get the width they need. There is no title: the tab already
- * says Describe. *host* is hidden unless the Describe tab is active and something
- * is loaded.
- */
-export function renderDescribePanel(
-  host: HTMLElement,
-  describe: DescribeState,
-  active: boolean,
-): void {
-  if (!active) {
-    if (!host.classList.contains("hidden")) host.classList.add("hidden");
-    return;
-  }
-  const panel = el("div", "tt-desc-panel");
-  const terms = el("div", "tt-desc-col");
-  const coords = el("div", "tt-coord-col");
-  if (describe.busy) {
-    terms.appendChild(el("div", "tt-note", "Asking AllMusicCaps…"));
-  } else if (describe.message) {
-    terms.appendChild(el("div", "tt-note tt-note-error", describe.message));
-  } else if (!describe.results.length) {
-    terms.appendChild(
-      el("div", "tt-note", "No AllMusicCaps match for this track yet."),
-    );
-  } else {
-    for (const r of describe.results) {
-      const row = el("div", "tt-describe-row", r.text);
-      row.dataset.searchTerm = r.text;
-      terms.appendChild(row);
-    }
-  }
-  for (const c of describe.coordinates) coords.appendChild(coordinateRow(c));
-  panel.appendChild(terms);
-  panel.appendChild(coords);
-  host.replaceChildren(panel);
-  if (host.classList.contains("hidden")) host.classList.remove("hidden");
-}
-
-/** One coordinate row: pos label, bipolar track with marker, neg label. */
+/** One coordinate row: poles over a bipolar track with a marker. */
 function coordinateRow(c: CoordinateResult): HTMLElement {
   const pct = Math.round(c.percentile * 100);
   const leansPos = c.pole === c.pos;
   const row = el("div", "tt-coord");
+  const poles = el("div", "tt-coord-poles");
   const pos = el("span", `tt-coord-pole${leansPos ? " lean" : ""}`, c.pos);
   const neg = el("span", `tt-coord-pole${leansPos ? "" : " lean"}`, c.neg);
+  poles.append(pos, neg);
   const track = el("span", "tt-coord-track");
   const marker = el("i", "tt-coord-marker");
   // Percentile increases toward the positive pole, which sits on the left.
   marker.style.left = `${100 - pct}%`;
   track.appendChild(marker);
-  row.appendChild(pos);
-  row.appendChild(track);
-  row.appendChild(neg);
+  row.append(poles, track);
   return row;
 }
 

@@ -128,8 +128,6 @@ export interface FolderTreeDeps {
   isPointerBusy(): boolean;
   /** Run the undoable folder-rename command. */
   renameFolder(path: string, newName: string): void;
-  /** Re-render the tag panels (deferred after a label-driven selection change). */
-  renderTagPanels(): void;
   /** Reload library + tree after a root was added or removed. */
   onRootsChanged(): Promise<void>;
   /** Refetch the map after the external-root layout scope changed. */
@@ -1000,9 +998,6 @@ export class FolderTreeCoordinator {
       m.selectInFolder(path);
       m.saveLS();
       this._folderShiftAnchor = norm;
-      setTimeout(() => {
-        this.deps.renderTagPanels();
-      }, 0);
       return;
     }
 
@@ -1015,7 +1010,6 @@ export class FolderTreeCoordinator {
       m.addTracksUnderFolderPrefixes(range);
       this._folderShiftAnchor = norm;
       m.saveLS();
-      setTimeout(() => this.deps.renderTagPanels(), 0);
       return;
     }
 

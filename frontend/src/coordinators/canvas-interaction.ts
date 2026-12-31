@@ -36,7 +36,6 @@ export interface SoloOutcome {
 const SCOPE_KEY = hotkeyCode("scope-gesture");
 const PREVIEW_KEY = hotkeyCode("toggle-preview");
 const BLOOM_KEY = hotkeyCode("cycle-selection-bloom");
-const INSPECT_KEY = hotkeyKey("pin-inspect");
 
 const DRAG_THRESH = 4;
 const ZOOM_FACTOR = 1.12;
@@ -139,9 +138,6 @@ export interface CanvasInteractionDeps {
   model: Model;
   canvas: CanvasView;
   status: { update(m: Model): void };
-  props: { render(): void };
-  batch: { render(): void };
-  renderTagPanels(): void;
   /** Queue one optimistic tag write for the debounced batch flush. */
   queueTagWrite(path: string, tag: string, value: number): void;
   /** Flush queued tag writes to the server now. */
@@ -240,7 +236,6 @@ export class CanvasInteractionController {
     this._bindScopeKeys();
     this._bindPreviewKeys();
     this._bindBloomKeys();
-    this._bindInspectKey();
   }
 
   /** True while a drag/transform gesture is in progress (hover clearing is suppressed). */
@@ -456,13 +451,12 @@ export class CanvasInteractionController {
     }
 
     const tracks = m.tracks;
-    // Match the sticky hover target the user sees, unless a pinned card owns hover.
-    const hit = cv.hitTest(sx, sy, cv.inspect ? -1 : cv.hoveredIdx);
+    // Match the sticky hover target the user sees.
+    const hit = cv.hitTest(sx, sy, cv.hoveredIdx);
     mouse.hitIdx = hit;
 
-    // A plain click on empty background closes the pinned inspect card.
+    // A plain click on empty background ends any hover audition.
     if (hit < 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      cv.unpinInspect();
       this.deps.stopPreview();
     }
 
@@ -508,8 +502,6 @@ export class CanvasInteractionController {
 
     cv.scheduleDraw();
     this.deps.status.update(m);
-    this.deps.props.render();
-    this.deps.batch.render();
   }
 
   /** Tag-drag snapshot for the current selection; used for canvas drag and folder-drop drag. */
@@ -683,7 +675,7 @@ export class CanvasInteractionController {
       this._hoverClearTimer = 0;
       if (this.mouse.mode !== "idle") return;
       const cv = this.deps.canvas;
-      if (cv.inspect || cv.hoveredIdx < 0) return;
+      if (cv.hoveredIdx < 0) return;
       cv.clearHover();
       cv.scheduleDraw();
       this.deps.onHoverPreview();
@@ -698,18 +690,6 @@ export class CanvasInteractionController {
 
     this.mouse.lx = sx;
     this.mouse.ly = sy;
-
-    // While the Shift-pinned inspect card is open it owns the pointer's attention:
-    // moving across the map must not retarget hover, audition, or the sibling glow
-    // to another track. Keep the hover on the card's own track so hotkeys still
-    // target it, and resume free hover on the next move after the card closes.
-    if (cv.inspect) {
-      this._cancelHoverClear();
-      cv.hoveredIdx = m.tracks.findIndex((t) => t.path === cv.inspect!.path);
-      cv.hoveredBloomTrack =
-        cv.hoveredIdx >= 0 ? m.tracks[cv.hoveredIdx] : null;
-      return;
-    }
 
     // While positions or the 2-D↔3-D camera are animating, dots move out from
     // under the pointer every frame. Retargeting hover against those moving
@@ -1009,10 +989,7 @@ export class CanvasInteractionController {
       this._setCursor("");
       cv.scheduleDraw();
       this.deps.status.update(m);
-      this.deps.props.render();
-      this.deps.batch.render();
-      this.deps.renderTagPanels();
-      return;
+          return;
     }
 
     if (mouse.mode === "scope-lasso") {
@@ -1117,10 +1094,10 @@ export class CanvasInteractionController {
     cv.clearHover();
     this._setCursor("");
     this._setCanvasTitle("");
-    // The audition lasts while the pointer is over the track *or* the open card:
-    // leaving the canvas into the card (or with a card pinned) keeps it playing.
+    // The audition lasts while the pointer is over the track or its preview;
+    // otherwise the selected track resumes as the default preview.
     const toTip = cv.$tip.contains((e?.relatedTarget as Node | null) ?? null);
-    if (!cv.inspect && !toTip) this.deps.stopPreview();
+    if (!toTip) this.deps.onHoverPreview();
     cv.scheduleDraw();
     this.deps.onHoverFolderChanged();
   }
@@ -1283,9 +1260,6 @@ export class CanvasInteractionController {
     this._setCursor("");
     this.deps.canvas.scheduleDraw();
     this.deps.status.update(this.deps.model);
-    this.deps.props.render();
-    this.deps.batch.render();
-    this.deps.renderTagPanels();
 
     if (folderEl) {
       const dest =
@@ -1592,7 +1566,7 @@ export class CanvasInteractionController {
    * the full view — focusing one hit is the whole point.
    *
    * The move is tweened (`tweenViewport`), so the camera glides and the user can
-   * see where the view went; a pinned inspect card follows its track's screen
+   * see where the view went; the hover preview follows its track's screen
    * position and stays attached.
    */
   fitViewToPaths(paths: Iterable<string>): void {
@@ -1654,9 +1628,7 @@ export class CanvasInteractionController {
       this._setCursor("");
       cv.scheduleDraw();
       this.deps.status.update(m);
-      this.deps.props.render();
-      this.deps.batch.render();
-      return true;
+          return true;
     }
     if (mouse.mode === "boxsel") {
       cv.boxSel = null;
@@ -1889,17 +1861,5 @@ export class CanvasInteractionController {
     });
   }
 
-  /**
-   * **Shift** over a hovered dot pins its inspect card open (and again closes it).
-   * The card then survives leaving the canvas so it can be clicked.
-   */
-  private _bindInspectKey(): void {
-    document.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (e.key !== INSPECT_KEY || e.repeat) return;
-      if (!this._keysAllowed(e.target)) return;
-      // Unpinning only releases the card's hold; the hover audition keeps
-      // playing while the pointer is still over the track.
-      this.deps.canvas.toggleInspect();
-    });
-  }
+
 }

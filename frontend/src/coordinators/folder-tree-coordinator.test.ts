@@ -67,7 +67,6 @@ interface Harness {
   model: Model;
   canvas: ReturnType<typeof makeCanvas>;
   renameFolder: ReturnType<typeof vi.fn>;
-  renderTagPanels: ReturnType<typeof vi.fn>;
   onRootsChanged: ReturnType<typeof vi.fn>;
   onImprintRoot: ReturnType<typeof vi.fn>;
   onFolderExclusionToggle: ReturnType<typeof vi.fn>;
@@ -92,7 +91,6 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
   const model = new Model();
   const canvas = makeCanvas();
   const renameFolder = vi.fn();
-  const renderTagPanels = vi.fn();
   const onRootsChanged = vi.fn(async () => {});
   const onImprintRoot = vi.fn();
   const onFolderExclusionToggle = vi.fn((prefix: string) => {
@@ -112,7 +110,6 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     canvas,
     isPointerBusy,
     renameFolder,
-    renderTagPanels,
     onRootsChanged,
     onImprintRoot,
     onFolderExclusionToggle,
@@ -129,7 +126,6 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     model,
     canvas,
     renameFolder,
-    renderTagPanels,
     onRootsChanged,
     onImprintRoot,
     onFolderExclusionToggle,

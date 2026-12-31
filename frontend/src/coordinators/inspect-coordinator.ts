@@ -1,17 +1,16 @@
 // ─── InspectCoordinator ─────────────────────────────────────
 //
-// Owns the pinned inspect card's navigation actions: the "anti-track" (furthest
+// Owns the selected-track inspector's navigation actions: the "anti-track" (furthest
 // neighbour in the embedding space), nearest neighbours, and the neighbourhood
-// proximity slider. The card itself is rendered by the canvas (`lib/tooltip.ts`); this
-// coordinator turns a card interaction into one fetch plus model mutations, so the
-// canvas view stays free of API calls — same seam as `SearchCoordinator`.
+// proximity slider. The card itself is rendered by the right-panel inspector
+// (`lib/tooltip.ts`); this coordinator turns an interaction into one fetch plus model
+// mutations, so the view stays free of API calls — same seam as `SearchCoordinator`.
 
 import { type Model } from "../model";
 import {
   type CoordinateResult,
   type DescribeResult,
   type InspectState,
-  type InspectTab,
   type TooltipResult,
   emptyDescribe,
 } from "../lib/tooltip";
@@ -23,7 +22,7 @@ import { keyedInFlight, latestSeq, throttle } from "../lib/async";
 export const NEAR_K = 5;
 /** The anti-track ranking: the most distant tracks, shown directly. */
 export const ANTI_K = 10;
-/** Phrases requested for the Describe tab (server max is 20). */
+/** Phrases requested for the Describe section (server max is 20). */
 export const DESCRIBE_K = 8;
 /** ``k`` sentinel for "the whole near ranking" (the server's ``all=1`` mode). */
 export const PROXIMITY_ALL = 0;
@@ -53,10 +52,11 @@ export interface DescribeResponse {
   coordinates?: CoordinateResult[];
 }
 
-/** The parts of `CanvasView` this coordinator drives (structural for tests). */
+/** The parts of `InspectorView` this coordinator drives (structural for tests). */
 export interface InspectViewLike {
+  startInspect(path: string): void;
   setInspect(patch: Partial<InspectState>): void;
-  unpinInspect(): void;
+  clearInspect(): void;
 }
 
 export interface InspectCoordinatorDeps {
@@ -95,9 +95,9 @@ export class InspectCoordinator {
   );
   /** Monotonic step id: a stale async apply must not overwrite a newer one. */
   private _proximitySeq = latestSeq();
-  /** Path whose descriptions loaded successfully (avoids a refetch per tab switch). */
+  /** Path whose descriptions loaded successfully (avoids repeated fetches). */
   private _describePath: string | null = null;
-  /** One shared describe fetch per path, so a tab burst shares one request. */
+  /** One shared describe fetch per path. */
   private _describeFlight = keyedInFlight<string, DescribeResponse>();
   /** Slider direction: keep the closest (near) or the furthest (anti-track). */
   private _rankMode: "near" | "far" = "near";
@@ -118,40 +118,49 @@ export class InspectCoordinator {
     // cannot re-hide the library after e.g. a focus or close.
     if (action !== "proximity") this._cancelProximity();
     if (action === "close") {
-      // The card is what keeps the audition alive after the pointer leaves the
-      // dot, so closing it ends the audition.
+      // Deselecting/closing the inspector ends any audition it owned.
       this.deps.stopPreview(path);
       this._describePath = null;
-      // A proximity filter outlives the card as a view modifier, so its
-      // direction must survive; only an unfiltered card resets to nearest.
+      // A proximity filter outlives the inspector as a view modifier, so its
+      // direction must survive; only an unfiltered inspector resets to nearest.
       if (!this._proximityModifierId) this._rankMode = "near";
       this._rankingError = null;
-      this.deps.view.unpinInspect();
-      return;
-    }
-    if (action === "show-navigate" || action === "show-describe") {
-      this.setTab(path, action === "show-describe" ? "describe" : "navigate");
+      this.deps.view.clearInspect();
       return;
     }
     if (action === "open") {
-      // The card was just pinned: default to nearest, load descriptions so the
+      // A track was selected: default to nearest, load descriptions so the
       // coordinates sit next to the audio features, list the nearest tracks, and
       // pre-load the full ranking so the slider filters locally at once.
-      // A proximity filter belongs to the track it was narrowed around, so pinning
+      // A proximity filter belongs to the track it was narrowed around, so selecting
       // another track drops the old neighbourhood.
       if (this._proximityPath && this._proximityPath !== path) {
         this._clearProximity();
       }
       this._rankMode = "near";
+      this.deps.view.startInspect(path);
       this.deps.view.setInspect({ mode: "near" });
       void this.ensureDescribe(path);
       void this.rankedFor(path);
       void this.rank(path, "near");
       return;
     }
-    if (action === "toggle-rank-mode") {
-      // Invert the slider: nearest keeps the closest, anti-track the furthest.
-      this._rankMode = this._rankMode === "near" ? "far" : "near";
+    if (
+      action === "toggle-rank-mode" ||
+      action === "set-rank-near" ||
+      action === "set-rank-far"
+    ) {
+      // Nearest keeps the closest tracks, anti-track the furthest.
+      const next =
+        action === "toggle-rank-mode"
+          ? this._rankMode === "near"
+            ? "far"
+            : "near"
+          : action === "set-rank-far"
+            ? "far"
+            : "near";
+      if (next === this._rankMode && action !== "toggle-rank-mode") return;
+      this._rankMode = next;
       await this.rank(path, this._rankMode);
       if (this._proximityModifierId && this._proximityPath === path) {
         this._syncProximityModifier(path, this._proximityPercent);
@@ -187,20 +196,13 @@ export class InspectCoordinator {
     this.deps.preview(path);
   }
 
-  /** Switch the pinned card's tab; the Describe tab loads its phrases on demand. */
-  private setTab(path: string, tab: InspectTab): void {
-    this.deps.view.setInspect({ tab });
-    if (tab === "describe") void this.ensureDescribe(path);
-  }
-
   /**
    * Load the zero-shot descriptions + coordinates for *path* once, lazily.
    *
-   * Called when the card is pinned, so the coordinates show next to the audio
-   * features without waiting for the Describe tab, and again when the tab is opened.
-   * The result is cached per path, so a tab switch does not refetch. The state
-   * carries the path it belongs to, so a response that lands after the user pinned
-   * another track is never shown on the wrong card.
+   * Called when a track is selected, so the coordinates and phrases render
+   * alongside the stats. The result is cached per path. The state carries the path
+   * it belongs to, so a response that lands after the user selected another track
+   * is never shown on the wrong inspector.
    */
   private async ensureDescribe(path: string): Promise<void> {
     if (this._describePath === path) return;

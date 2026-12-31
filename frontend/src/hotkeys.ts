@@ -101,7 +101,6 @@ export const HOTKEY_MAP: HotkeyBinding[] = [
   { action: "toggle-view-prev", key: "e",      mod: false, shift: true,  alt: false, label: "Shift+E",              title: "Previous lens",   description: "Cycle lenses backward" },
   { action: "toggle-clusters", key: "c",      mod: false, shift: false, alt: false, label: "C",                      title: "Next colour",     description: "Cycle dot colour: folder → predicted folder → cluster → tempo → key" },
   { action: "toggle-clusters-prev", key: "c", mod: false, shift: true,  alt: false, label: "Shift+C",              title: "Previous colour", description: "Cycle dot colour backward" },
-  { action: "pin-inspect",      key: "Shift",  mod: false, shift: false, alt: false, label: "Shift",                  title: "Pin inspect",     description: "Pin the inspect card for the hovered track", dispatch: false },
   { action: "toggle-shortcuts", key: "F1",     mod: false, shift: false, alt: false, label: "F1",                     title: "Shortcuts",       description: "Show this shortcut list", dispatch: false },
 ];
 
@@ -299,14 +298,13 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
     title: "Inspect",
     anchors: [{ selector: "#viewport", at: [1, 0.36], cardAt: [1, 0], dx: -12 }],
     groups: [
-      { items: [act("pin-inspect"), act("fit-view"), mouse("click-away")] },
+      { items: [act("fit-view"), mouse("click-away")] },
     ],
   },
   {
     area: "properties",
     title: "Properties",
     anchors: [
-      { selector: "#properties-section", at: [0, 0], cardAt: [0, 0], dx: 8, dy: 4 },
       { selector: "#right-panel", at: [0, 0], cardAt: [0, 0], dx: 8, dy: 8 },
     ],
     groups: [{ items: [mouse("dblclick-tag")] }],

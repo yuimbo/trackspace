@@ -266,38 +266,6 @@ describe("CanvasView cluster hover glow", () => {
     expect(cv.collectHoverGlowPoints(cv.model.tracks)).toHaveLength(2);
   });
 
-  it("sets and clears the hover target from a card element", () => {
-    const cv = makeCanvas();
-    vi.spyOn(cv, "scheduleDraw").mockImplementation(() => {});
-    const target = document.createElement("div");
-    target.dataset.hoverTarget = JSON.stringify({ kind: "bpm", value: 128 });
-    cv.$tip.appendChild(target);
-
-    target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-    expect(cv.hoverTarget).toEqual({ kind: "bpm", value: 128 });
-
-    target.dispatchEvent(
-      new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }),
-    );
-    expect(cv.hoverTarget).toBeNull();
-  });
-
-  it("ignores moves between children of the same card target", () => {
-    const cv = makeCanvas();
-    vi.spyOn(cv, "scheduleDraw").mockImplementation(() => {});
-    const target = document.createElement("div");
-    target.dataset.hoverTarget = JSON.stringify({ kind: "key", value: "Am" });
-    const child = document.createElement("span");
-    target.appendChild(child);
-    cv.$tip.appendChild(target);
-
-    target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-    child.dispatchEvent(
-      new MouseEvent("mouseout", { bubbles: true, relatedTarget: target }),
-    );
-    expect(cv.hoverTarget).toEqual({ kind: "key", value: "Am" });
-  });
-
   it("fades tracks outside the active search result set", () => {
     const cv = makeCanvas();
     cv.searchResults = new Set(["a.mp3"]);
@@ -2648,26 +2616,56 @@ describe("CanvasView hovered-row info card", () => {
     expect(cv.$tip.textContent).toContain("Song");
   });
 
-  it("docks a playlist hover card and pins it on click", () => {
+  it("docks a simple playlist hover card without pinning", () => {
     document.body.innerHTML =
-      '<canvas id="viewport"></canvas><div id="selection-dock"><div id="tooltip" class="tooltip hidden"></div></div><div id="coords-panel" class="hidden"></div>';
+      '<canvas id="viewport"></canvas><div id="selection-dock"><div id="tooltip" class="tooltip hidden"></div></div>';
     const cv = makeCanvas();
-    cv.onInspectAction = vi.fn();
     cv.hoveredPath = "a.mp3";
     cv.hoveredPathDock = true;
     cv.hoverTarget = { kind: "track", path: "a.mp3" };
     cv.draw();
     expect(cv.$tip.classList.contains("docked")).toBe(true);
     expect(cv.$tip.classList.contains("pinned")).toBe(false);
+    expect(cv.$tip.querySelector(".tt-simple")).not.toBeNull();
     // Rendering the card must not drop the row's map highlight.
     expect(cv.hoverTarget).toEqual({ kind: "track", path: "a.mp3" });
+  });
 
-    cv.$tip.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(cv.inspect?.path).toBe("a.mp3");
-    expect(cv.onInspectAction).toHaveBeenCalledWith("open", "a.mp3");
+  it("renders only title, artist and seekbar in the hover preview", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({
+        path: "a.mp3",
+        title: "Song",
+        artist: "Artist",
+        folder: "House",
+        bpm: 128,
+        musical_key: "Am",
+        audio_features: {
+          tempo: 0.5,
+          key: 0.3,
+          mode: 1,
+          energy: 0.75,
+          danceability: 0.6,
+        },
+      }),
+    ]);
+    m.clusterAssignments = new Map([["a.mp3", 3]]);
+    m.clusterNames = new Map([[3, "Techno"]]);
+    m.lensId = "clap";
+    m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="tooltip" class="tooltip hidden"></div>';
+    const cv = new CanvasView(m);
+    cv.hoveredIdx = 0;
     cv.draw();
-    expect(cv.$tip.classList.contains("docked")).toBe(true);
-    expect(cv.$tip.classList.contains("pinned")).toBe(true);
+    expect(cv.$tip.querySelector(".tt-title")?.textContent).toBe("Song");
+    expect(cv.$tip.querySelector(".tt-artist")?.textContent).toBe("Artist");
+    expect(cv.$tip.querySelector(".tt-seek")).not.toBeNull();
+    // Rich inspector content is gone from the hover preview.
+    expect(cv.$tip.querySelector(".tt-genres")).toBeNull();
+    expect(cv.$tip.querySelector(".tt-stat")).toBeNull();
+    expect(cv.$tip.querySelector(".tt-inspect")).toBeNull();
   });
 
   it("hides the card when no row or dot is hovered", () => {
@@ -2714,165 +2712,6 @@ describe("CanvasView hovered-row info card", () => {
     expect(cv.$tip.classList.contains("hidden")).toBe(false);
     cv.clearHover();
     expect(cv.$tip.classList.contains("hidden")).toBe(true);
-  });
-
-  it("routes an inspect-card tab click to onInspectAction", () => {
-    const cv = makeCanvas();
-    cv.inspect = {
-      path: "a.mp3",
-      busy: false,
-      message: null,
-      mode: null,
-      results: [],
-      proximity: 100,
-      tab: "navigate",
-      describe: {
-        path: "a.mp3",
-        busy: false,
-        message: null,
-        results: [],
-        coordinates: [],
-      },
-    };
-    cv.onInspectAction = vi.fn();
-    const btn = document.createElement("button");
-    btn.dataset.inspectAction = "show-describe";
-    cv.$tip.appendChild(btn);
-
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(cv.onInspectAction).toHaveBeenCalledWith("show-describe", "a.mp3");
-  });
-
-  it("routes a Describe-term click to onSearchTerm", () => {
-    const cv = makeCanvas();
-    cv.onSearchTerm = vi.fn();
-    const row = document.createElement("div");
-    row.dataset.searchTerm = "a techno track";
-    // Term rows live in the folded-out panel, not the card.
-    cv.$coords.appendChild(row);
-
-    row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(cv.onSearchTerm).toHaveBeenCalledWith("a techno track");
-  });
-
-  it("routes a seekbar click to onSeek with the clicked fraction", () => {
-    const cv = makeCanvas();
-    cv.inspect = {
-      path: "a.mp3",
-      busy: false,
-      message: null,
-      mode: null,
-      results: [],
-      proximity: 100,
-      tab: "navigate",
-      describe: {
-        path: "a.mp3",
-        busy: false,
-        message: null,
-        results: [],
-        coordinates: [],
-      },
-    };
-    cv.onSeek = vi.fn();
-    const track = document.createElement("div");
-    track.dataset.seek = "";
-    track.getBoundingClientRect = () => ({ left: 100, width: 200 }) as DOMRect;
-    cv.$tip.appendChild(track);
-
-    track.dispatchEvent(
-      new MouseEvent("mousedown", { clientX: 150, bubbles: true }),
-    );
-    expect(cv.onSeek).toHaveBeenCalledWith("a.mp3", 0.25);
-    // The drag listens on the document; end it so it cannot leak between tests.
-    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  });
-
-  it("folds the Describe content into a panel beside the card", () => {
-    const cv = makeCanvas();
-    cv.inspect = {
-      path: "a.mp3",
-      busy: false,
-      message: null,
-      mode: null,
-      results: [],
-      proximity: 100,
-      tab: "describe",
-      describe: {
-        path: "a.mp3",
-        busy: false,
-        message: null,
-        results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
-        coordinates: [
-          {
-            axis: "dark <-> bright",
-            pos: "dark",
-            neg: "bright",
-            pole: "dark",
-            z: 2.1,
-            percentile: 0.98,
-            reliability: 2.58,
-          },
-        ],
-      },
-    };
-    cv.draw();
-    expect(cv.$coords.classList.contains("hidden")).toBe(false);
-    // One wide area, two columns: terms | coordinates.
-    const panel = cv.$coords.querySelector(".tt-desc-panel");
-    expect(panel?.querySelector(".tt-desc-col")).not.toBeNull();
-    expect(panel?.querySelector(".tt-coord-col")).not.toBeNull();
-    expect(cv.$coords.querySelector(".tt-describe-row")).not.toBeNull();
-    // The card itself carries none of it on this tab.
-    expect(cv.$tip.querySelector(".tt-describe-row")).toBeNull();
-    expect(cv.$tip.querySelector(".tt-coord")).toBeNull();
-  });
-
-  it("hides the Describe panel while the Navigate tab is active", () => {
-    const cv = makeCanvas();
-    cv.inspect = {
-      path: "a.mp3",
-      busy: false,
-      message: null,
-      mode: null,
-      results: [],
-      proximity: 100,
-      tab: "navigate",
-      describe: {
-        path: "a.mp3",
-        busy: false,
-        message: null,
-        results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
-        coordinates: [],
-      },
-    };
-    cv.draw();
-    expect(cv.$coords.classList.contains("hidden")).toBe(true);
-  });
-
-  it("keeps the Describe panel DOM across an unchanged redraw", () => {
-    const cv = makeCanvas();
-    cv.inspect = {
-      path: "a.mp3",
-      busy: false,
-      message: null,
-      mode: null,
-      results: [],
-      proximity: 100,
-      tab: "describe",
-      describe: {
-        path: "a.mp3",
-        busy: false,
-        message: null,
-        results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
-        coordinates: [],
-      },
-    };
-    cv.draw();
-    const first = cv.$coords.querySelector(".tt-desc-panel");
-    expect(first).not.toBeNull();
-    // A pan/zoom frame redraws, but must not replace the rows under the pointer.
-    cv.draw();
-    expect(cv.$coords.querySelector(".tt-desc-panel")).toBe(first);
   });
 });
 

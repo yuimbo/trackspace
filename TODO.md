@@ -10,13 +10,12 @@ and finally refactors and housekeeping.
 
 ## P0 — Fix or decide first
 
-- [ ] **Hide or remove the custom-tags UI.** Tags are no longer central (the 3-D view,
-  scopes and weight sliders ignore them). Hide-only is ~10 files (`lenses.ts` drop the
-  `tags` lens + E-cycle slot, `tag-panel-view.ts`, `batch-view.ts`, `index.html`
-  sections, `canvas-view.ts` axis labels + transform box, `canvas-interaction.ts` tag
-  drag/txform, `controller.ts`, `main.ts`); keep the featuresPanel audio-feature axes
-  and `isAudioFeatureAxisId` guards. Full removal ~25 incl. `model.ts`, `command.ts`,
-  `backend/routes/api_tags.py`, `backend/tags.py` and ~5 frontend test files.
+- [ ] **Finish removing the custom-tags UI.** The right-panel Tracks tab (batch/tag
+  editors) and `BatchView`/`TagPanelView` are removed, but tags still remain on the map:
+  drop the `tags` lens + E-cycle slot (`lenses.ts`), the canvas axis labels + transform
+  box (`canvas-view.ts`), tag drag/txform and tag writes (`canvas-interaction.ts`,
+  `controller.ts`), then remove the backend surface (`model.ts`, `backend/routes/api_tags.py`,
+  `backend/tags.py`) and stale tests. Keep `isAudioFeatureAxisId` feature guards.
 - [ ] **The map's "analysis ready" gate spans external roots.** `ensureAndProject`
       (`frontend/src/coordinators/embedding-coordinator.ts`) keys the pending gate on
       `tracks_pending_maest/rhythm` across *all* roots, while the default layout is
@@ -228,7 +227,7 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
 
 ## P2 — UX & interaction gaps
 
-- [ ] **Inspect card follow-ups.** The pinned card (Shift over a dot) has Navigate
+- [ ] **Inspector follow-ups.** The selected-track inspector has Navigate
       (a nearest/anti-track toggle + distance-filter slider + result focus) and Describe
       (flat click-to-search AllMusicCaps terms) tabs, plus the semantic coordinates next
       to the audio features; its folder/cluster/key/BPM elements
@@ -236,22 +235,25 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       "same cluster" / "same folder" jumps from the result rows and a `k` control instead of
       the fixed `NEAR_K`/`DESCRIBE_K`. The distance filter pre-loads the ranking on open via
       `rankedFor`/`fetchRanking` (`inspect-coordinator.ts:396-418`, called on
-      open at `:145-154`), warming the whole-library matrix on the first pin of a
+      open at `:145-154`), warming the whole-library matrix on the first selection of a
       session — a warm-up on library load would hide that latency (cached for
       `CACHE_TTL_SECONDS` after that).
-- [ ] **Selection → Find similar has no BPM/key compatibility filter.** The neighbour count
-      is now editable; for the DJ scenario add a BPM/key compatibility filter that composes
-      with the existing feature-lens targets. Properties-panel path only; the inspect card
-      has its own `NEAR_K=5` / `ANTI_K=10`. Files:
-      `frontend/src/controller.ts` (`_findSimilar`), `frontend/src/components/properties-view.ts`.
-- [ ] **Filter-chip range editing.** A `filters` chip is still read-only — editing its
-      range needs the tag panel's slider. (Keyboard navigation of the `⌘F` search rows
-      is done in `search-view.ts`.) Files:
-      `frontend/src/components/view-modifier-view.ts`,
+- [ ] **Map-native nearest-search hotkey.** Explore a modifier + scroll over a track that
+      runs the nearest/anti-track search immediately, shows the proximity slider next to the
+      cursor, and anchors a small widget on the track (keeping the existing view-modifier
+      proximity chip). Reuse `InspectCoordinator`'s proximity path; files:
+      `frontend/src/coordinators/canvas-interaction.ts`,
+      `frontend/src/components/canvas-view.ts`,
+      `frontend/src/coordinators/inspect-coordinator.ts`,
+      `frontend/src/components/view-modifier-view.ts`.
+- [ ] **Filter-chip range editing.** A `filters` chip is still read-only — its old tag
+      panel slider was removed with the Tracks tab, so add a compact range control to the
+      chip itself. (Keyboard navigation of the `⌘F` search rows is done in
+      `search-view.ts`.) Files: `frontend/src/components/view-modifier-view.ts`,
       `frontend/src/controller.ts` (`_syncFilterModifiers`).
 - [ ] **Proximity ranking is pinned to the last inspected track.** The `proximity` chip
-      survives the inspect card closing, but re-ranks around that track; re-homing to the
-      current selection would decouple it from the card. Files:
+      survives the inspector closing, but re-ranks around that track; re-homing to the
+      current selection would decouple it from the inspection state. Files:
       `frontend/src/coordinators/inspect-coordinator.ts`.
 - [ ] **Lens presets are unreachable.** The lens `<select>` and the Save/Delete
       preset buttons were removed from the view panel (options-panel has no preset UI),

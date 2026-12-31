@@ -34,7 +34,8 @@ type HoverTarget =
   interaction surfaces*.
 - Whichever list renders an element owns setting/clearing that field on
   `mouseenter`/`mouseleave`: the folder tree for folders, the cluster panel for
-  clusters, the inspect card for key/BPM chips, and the selected-tracks overlay —
+  clusters, the right-panel inspector for folder/cluster/key/BPM chips, and the
+  selected-tracks overlay —
   whose tabs break the current selection down by folder, BPM, key, or cluster — for
   all four. A BPM/key overlay row is a *bloom cluster*, so it names its members as a
   `paths` set (and carries the cluster's colour for the halo) rather than a single
@@ -61,8 +62,9 @@ bare dot still mean "this dot's folder".
 2. Render the element with a `data-hover-target='{"kind":…}'` attribute (the card's
    `markTarget()` helper does this and adds the `.tt-target` class). Do not add a
    browser `title` tooltip — the card is already the tooltip.
-3. If the element lives in the inspect card, it is picked up automatically: the card
-   delegates `mouseover`/`mouseout` on `#tooltip` to `CanvasView.hoverTarget`.
+3. If the element lives in the right-panel inspector, it is picked up automatically:
+   `InspectorView` delegates `mouseover`/`mouseout` to `onHoverTarget` →
+   `canvas.hoverTarget`.
 4. Test the matcher in `model`/`tooltip` tests and the glow in
    `canvas-interaction.test.ts`.
 
@@ -73,9 +75,9 @@ body text:
 - It must not be a click target with a different meaning: clicking a card result row
   *focuses* one track, while hovering a target *glows a set*.
 
-**Constraint.** The inspect card is `pointer-events: none` until **Shift** pins it
-(`.tooltip.pinned`). Card targets are therefore hoverable only in the pinned card —
-the unpinned tooltip follows the cursor and must not swallow canvas hovers.
+**Constraint.** The canvas hover preview is `pointer-events: none` and follows the
+cursor, so it must never swallow canvas hovers. Navigation targets live in the
+interactive right-panel inspector, or in sidebar rows.
 
 ---
 
@@ -165,7 +167,7 @@ flash disappears exactly when the user wants to confirm the state.
 mode: a semantic search, a neighbourhood-proximity filter, a scope, the exclusions, a
 tag filter, the shown externals. Each was surfaced differently — search lived in the
 right panel, "Show all" was a lone button, the proximity slider only existed inside
-the pinned inspect card, a scope only had its on-canvas region — so there was no one
+the inspector, a scope only had its on-canvas region — so there was no one
 place that answered "what is currently constraining my view?", and no one key that
 undid the most recent one.
 
@@ -209,14 +211,13 @@ size.
   `proximity` chip exposes its slider inline; an `external` chip exposes its refit
   toggle inline and its label is itself the show/hide control — the chip is the
   control, not just a status light.
-- **Esc dismisses the newest dismissible modifier.** `Controller`'s `deselect` handler closes a
-  transient surface first (the pinned inspect card, an in-flight
-  gesture), then calls `popNewest()`, and only clears the selection when the stack is
-  empty.
+- **Esc dismisses the newest dismissible modifier.** `Controller`'s `deselect` handler cancels
+  an in-flight gesture first, then calls `popNewest()`, and only clears the selection
+  when the stack is empty (clearing the selection also closes the inspector).
 
 **Clear callbacks must be idempotent, and direct closes must remove their entry.**
 A modifier can be cleared from outside the chip (a lens switch drops a scope, **Alt+s**
-clears the exclusions, a new inspect pin replaces the proximity filter), so each owner
+clears the exclusions, selecting another track replaces the proximity filter), so each owner
 calls `viewMods.remove(id)` on its own direct-close path *as well as* registering the
 callback. `dismiss` removes the entry first and then runs the callback; `remove` removes
 it without running the callback, for a path that already reverted the state.
@@ -235,9 +236,9 @@ it without running the callback, for a path that already reverted the state.
    or a keystroke burst does not stack chips.
 
 **Not every mode is a modifier.** A *base mode* (the lens, the colour mode) is
-persisted and always exactly one active; it stays in the top tabbers. An inspect card
-pin is a focused overlay, not a filter of the visible set; it stays separate and **Esc**
-closes it before the stack is popped.
+persisted and always exactly one active; it stays in the top tabbers. The inspector is
+selection-driven, not a filter of the visible set; it stays separate and clears when
+the selection clears.
 
 ---
 

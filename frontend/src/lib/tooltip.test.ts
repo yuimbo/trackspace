@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Model, type Track } from "../model";
 import { keyColor, tempoColor } from "./colors";
 import {
+  buildHoverPreview,
   buildTooltip,
-  renderDescribePanel,
+  renderHoverPreview,
   renderTooltip,
   updateSeekbar,
   updateSeekProgress,
-  type DescribeState,
   type InspectState,
 } from "./tooltip";
 
@@ -291,7 +291,6 @@ describe("buildTooltip", () => {
       mode: "far",
       results: [{ path: "b.mp3", score: -0.42 }],
       proximity: 100,
-      tab: "navigate",
       describe: {
           path: "a.mp3",
           busy: false,
@@ -314,7 +313,6 @@ describe("buildTooltip", () => {
       mode: "near",
       results: [{ path: "new.mp3", score: 0.5 }],
       proximity: 100,
-      tab: "navigate",
       describe: {
           path: "a.mp3",
           busy: false,
@@ -403,7 +401,7 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-seek-time")?.textContent).toBe("0:00 / 4:16");
     // The hotkey hint floats beside the seekbar.
     const hint = host.querySelector<HTMLElement>(".tt-seek-hint");
-    expect(hint?.textContent).toBe("W seek · M mute · M+scroll volume");
+    expect(hint?.textContent).toBe("W section · M mute");
     // The markers stay visible, but nothing is auditioning so none is labelled.
     expect(host.querySelectorAll(".tt-seek-marker")).toHaveLength(2);
     expect(host.querySelector(".tt-seek-marker.active")).toBeNull();
@@ -561,6 +559,29 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-stat-label")?.textContent).toBe("<img src=x>");
   });
 
+  it("renders a play/pause transport button in the inspector seekbar", () => {
+    const host = document.createElement("div");
+    const state: InspectState = {
+      path: "a.mp3",
+      busy: false,
+      message: null,
+      mode: null,
+      results: [],
+      proximity: 100,
+      describe: { path: "a.mp3", busy: false, message: null, results: [], coordinates: [] },
+    };
+    renderTooltip(host, buildTooltip(makeTrack(), new Model(), state));
+    const btn = host.querySelector<HTMLButtonElement>(".tt-transport-btn")!;
+    expect(btn).not.toBeNull();
+    expect(btn.dataset.inspectAction).toBe("toggle-playback");
+    expect(btn.getAttribute("aria-label")).toBe("Play preview");
+
+    // A plain hover card has no transport button.
+    const simple = document.createElement("div");
+    renderTooltip(simple, buildTooltip(makeTrack(), new Model()));
+    expect(simple.querySelector(".tt-transport-btn")).toBeNull();
+  });
+
   it("replaces previous content on re-render", () => {
     const host = document.createElement("div");
     const m = new Model();
@@ -570,12 +591,12 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-title")?.textContent).toBe("Two");
   });
 
-  it("shows the hold-Shift hint on the plain card only, and previews result rows", () => {
+  it("omits the old hold-Shift hint and previews result rows in inspector state", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" }), makeTrack({ path: "b.mp3" })]);
     const plain = document.createElement("div");
     renderTooltip(plain, buildTooltip(makeTrack({ path: "a.mp3" }), m));
-    expect(plain.querySelector(".tt-hint")?.textContent).toContain("⇧");
+    expect(plain.querySelector(".tt-hint")).toBeNull();
     expect(plain.querySelectorAll("[data-preview]").length).toBe(0);
 
     const pinned = document.createElement("div");
@@ -588,7 +609,6 @@ describe("renderTooltip", () => {
         mode: "far",
         results: [{ path: "b.mp3", score: -0.42 }],
         proximity: 100,
-        tab: "navigate",
         describe: {
           path: "a.mp3",
           busy: false,
@@ -701,7 +721,6 @@ describe("renderTooltip", () => {
         mode: "far",
         results: [{ path: "b.mp3", score: -0.42 }],
         proximity: 100,
-        tab: "navigate",
         describe: {
           path: "a.mp3",
           busy: false,
@@ -712,13 +731,14 @@ describe("renderTooltip", () => {
       }),
     );
 
-    // One toggle flips the filter direction; the slider is the main control.
-    const actions = [...host.querySelectorAll(".tt-nav-btn")].map(
+    // Ranking direction is an explicit two-option control.
+    const actions = [...host.querySelectorAll(".tt-rank-btn")].map(
       (b) => (b as HTMLElement).dataset.inspectAction,
     );
-    expect(actions).toEqual(["toggle-rank-mode"]);
-    // The pinned state's mode is anti-track, so the toggle reads "Anti-track".
-    expect(host.querySelector(".tt-nav-btn")?.textContent).toBe("Anti-track");
+    expect(actions).toEqual(["set-rank-near", "set-rank-far"]);
+    expect(host.querySelector(".tt-rank-btn.active")?.textContent).toBe(
+      "Farthest",
+    );
     // The distance filter is a slider, not a discrete top-N "solo" button.
     const range = host.querySelector<HTMLInputElement>(
       "[data-inspect-proximity]",
@@ -733,16 +753,11 @@ describe("renderTooltip", () => {
       host.querySelector<HTMLElement>("[data-inspect-action='anti-more']"),
     ).toBeNull();
     expect(host.querySelector("[data-inspect-close]")).not.toBeNull();
-    // The tab strip replaces the old "Navigate" heading; the ranking keeps its
-    // own heading.
+    // The inspector is flat: no tab strip, just section headings.
+    expect(host.querySelector(".tt-tabs")).toBeNull();
     expect(
-      [...host.querySelectorAll(".tt-tab")].map((t) => t.textContent),
-    ).toEqual(["Navigate", "Describe"]);
-    expect(
-      [...host.querySelectorAll(".tt-section-title")].some(
-        (t) => t.textContent === "Anti-track · cosine similarity",
-      ),
-    ).toBe(true);
+      [...host.querySelectorAll(".tt-section-title")].map((t) => t.textContent),
+    ).toContain("Similar tracks");
 
     const row = host.querySelector("[data-inspect-focus]") as HTMLElement;
     expect(row.dataset.inspectFocus).toBe("b.mp3");
@@ -766,7 +781,6 @@ describe("renderTooltip", () => {
         mode: null,
         results: [],
         proximity: 100,
-        tab: "navigate",
         describe: {
           path: "a.mp3",
           busy: false,
@@ -776,9 +790,11 @@ describe("renderTooltip", () => {
         },
       }),
     );
-    expect(host.querySelector(".tt-note")?.textContent).toContain("Searching");
     expect(
-      (host.querySelector(".tt-nav-btn") as HTMLButtonElement).disabled,
+      host.querySelector(".tt-inspect .tt-note")?.textContent,
+    ).toContain("Searching");
+    expect(
+      (host.querySelector(".tt-rank-btn") as HTMLButtonElement).disabled,
     ).toBe(true);
   });
 
@@ -793,7 +809,6 @@ describe("renderTooltip", () => {
         mode: null,
         results: [],
         proximity: 100,
-        tab: "navigate",
         describe: {
           path: "a.mp3",
           busy: false,
@@ -808,7 +823,7 @@ describe("renderTooltip", () => {
     );
   });
 
-  it("renders the Navigate / Describe tabs with the active one marked", () => {
+  it("shows navigate, describe terms and coordinates flattened side by side", () => {
     const host = document.createElement("div");
     renderTooltip(
       host,
@@ -819,39 +834,6 @@ describe("renderTooltip", () => {
         mode: null,
         results: [],
         proximity: 100,
-        tab: "navigate",
-        describe: {
-          path: "a.mp3",
-          busy: false,
-          message: null,
-          results: [],
-          coordinates: [],
-        },
-      }),
-    );
-    const tabs = [...host.querySelectorAll<HTMLElement>(".tt-tab")];
-    expect(tabs.map((t) => t.textContent)).toEqual(["Navigate", "Describe"]);
-    expect(tabs.map((t) => t.dataset.inspectAction)).toEqual([
-      "show-navigate",
-      "show-describe",
-    ]);
-    expect(tabs[0].classList.contains("active")).toBe(true);
-    expect(tabs[1].classList.contains("active")).toBe(false);
-    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
-  });
-
-  it("folds the Describe content out of the card", () => {
-    const host = document.createElement("div");
-    renderTooltip(
-      host,
-      buildTooltip(makeTrack(), new Model(), {
-        path: "a.mp3",
-        busy: false,
-        message: null,
-        mode: null,
-        results: [],
-        proximity: 100,
-        tab: "describe",
         describe: {
           path: "a.mp3",
           busy: false,
@@ -861,10 +843,15 @@ describe("renderTooltip", () => {
         },
       }),
     );
-    // The tab strip stays; terms and coordinates fold out into the panel.
-    expect(host.querySelector(".tt-nav-btn")).toBeNull();
-    expect(host.querySelector(".tt-describe-row")).toBeNull();
-    expect(host.querySelector(".tt-coord")).toBeNull();
+    // No tabs: both columns are rendered at once.
+    expect(host.querySelector(".tt-tabs")).toBeNull();
+    expect(host.querySelector(".tt-rank-btn")).not.toBeNull();
+    expect(host.querySelector(".tt-describe-row")?.textContent).toBe(
+      "a techno track",
+    );
+    expect(host.querySelector(".tt-coord")).not.toBeNull();
+    expect(host.querySelector(".tt-inspector-grid .tt-col-details")).not.toBeNull();
+    expect(host.querySelector(".tt-inspector-grid .tt-col-explore")).not.toBeNull();
   });
 });
 
@@ -877,13 +864,50 @@ function pinned(path = "a.mp3"): InspectState {
     mode: null,
     results: [],
     proximity: 100,
-    tab: "navigate",
     describe: { path, busy: false, message: null, results: [], coordinates: [] },
   };
 }
 
+describe("placement actions", () => {
+  it("offers Move here when the predicted folder differs and marks in-place matches", () => {
+    const m = new Model();
+    m.clusterAssignments = new Map([["a.mp3", 3]]);
+    m.clusterNames = new Map([[3, "Techno"]]);
+    m.folderPredictions = new Map([["a.mp3", "Root/House"]]);
+    m.folderPredictionsLoaded = true;
+    m.folderPredictionsAvailable = true;
+    const host = document.createElement("div");
+    renderTooltip(host, buildTooltip(makeTrack({ folder: "Techno" }), m, pinned()));
+    const btn = host.querySelector<HTMLButtonElement>(
+      "[data-inspect-action='move-projected']",
+    );
+    expect(btn?.textContent).toBe("Move here");
+
+    m.folderPredictions = new Map([["a.mp3", "Techno"]]);
+    renderTooltip(host, buildTooltip(makeTrack({ folder: "Techno" }), m, pinned()));
+    expect(host.querySelector("[data-inspect-action='move-projected']")).toBeNull();
+    expect(host.querySelector(".tt-genre-sub")?.textContent).toContain(
+      "Already in the predicted folder",
+    );
+  });
+
+  it("renders personal tags as a distinct chip cloud in the inspector", () => {
+    const host = document.createElement("div");
+    renderTooltip(
+      host,
+      buildTooltip(
+        makeTrack({ tags: { mood: 0.35, glithy: 0.8 } }),
+        new Model(),
+        pinned(),
+      ),
+    );
+    expect(host.querySelectorAll(".tt-tags .chip")).toHaveLength(2);
+    expect(host.querySelector(".tt-tags .tt-stat")).toBeNull();
+  });
+});
+
 describe("genres list (pinned card)", () => {
-  it("expands Folder, Projected folder and Cluster inline with the same styling", () => {
+  it("expands Current folder, Predicted folder and Cluster inline with the same styling", () => {
     const m = new Model();
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Very Long Genre Name That Would Truncate"]]);
@@ -897,7 +921,7 @@ describe("genres list (pinned card)", () => {
 
     const rows = [...host.querySelectorAll<HTMLElement>(".tt-genre-row")];
     expect(rows.map((r) => r.querySelector(".tt-genre-label")?.textContent)).toEqual(
-      ["Folder", "Projected folder", "Cluster"],
+      ["Current folder", "Predicted folder", "Cluster"],
     );
     // The label sits above the chip, so the chip gets the full row width.
     for (const r of rows) {
@@ -948,70 +972,44 @@ describe("genres list (pinned card)", () => {
   });
 });
 
-describe("renderDescribePanel", () => {
-  const describe = (over: Partial<DescribeState> = {}): DescribeState => ({
-    path: "a.mp3",
-    busy: false,
-    message: null,
-    results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
-    coordinates: [coord],
-    ...over,
-  });
 
-  it("renders the terms and coordinates as two columns, with no title", () => {
+describe("hover preview", () => {
+  it("keeps only identity and the audition seekbar", () => {
+    const m = new Model();
+    m.trackStructure = new Map([
+      ["a.mp3", structure({ peak_start: 64, duration: 256 })],
+    ]);
+    m.previewTrackPath = "a.mp3";
+    m.previewSection = "drop";
+    const track = makeTrack({
+      path: "a.mp3",
+      title: "Song",
+      artist: "Artist",
+      folder: "House",
+      bpm: 128,
+      musical_key: "Am",
+      tags: { mood: 0.5 },
+    });
+    const card = buildHoverPreview(track, m);
+    expect(card.title).toBe("Song");
+    expect(card.artist).toBe("Artist");
+    expect(card.seek.playing).toBe(true);
+    expect(card.activeSection).toBe("drop");
+
     const host = document.createElement("div");
-    renderDescribePanel(host, describe(), true);
-    expect(host.classList.contains("hidden")).toBe(false);
-    // No title: the tab already says Describe.
-    expect(host.querySelector(".tt-section-title")).toBeNull();
-    const panel = host.querySelector(".tt-desc-panel");
-    const terms = panel?.querySelector(".tt-desc-col");
-    const coords = panel?.querySelector(".tt-coord-col");
-    // Terms: the phrase is the row, and clicking it runs a AllMusicCaps search.
-    const row = terms?.querySelector<HTMLElement>(".tt-describe-row");
-    expect(row?.textContent).toBe("a techno track");
-    expect(row?.dataset.searchTerm).toBe("a techno track");
-    expect(host.querySelector("[title]")).toBeNull();
-    // Coordinates: a bipolar row, leaning pole highlighted at its percentile.
-    const poles = [
-      ...(coords?.querySelectorAll<HTMLElement>(".tt-coord-pole") ?? []),
-    ];
-    expect(poles.map((p) => p.textContent)).toEqual(["dark", "bright"]);
-    expect(poles[0].classList.contains("lean")).toBe(true);
-    // The positive pole is on the left, so the 98th-percentile marker sits at 2%.
-    expect(coords?.querySelector<HTMLElement>(".tt-coord-marker")?.style.left).toBe(
-      "2%",
-    );
+    renderHoverPreview(host, card);
+    expect(host.querySelector(".tt-title")?.textContent).toBe("Song");
+    expect(host.querySelector(".tt-artist")?.textContent).toBe("Artist");
+    expect(host.querySelector(".tt-seek")).not.toBeNull();
+    // Rich inspector data is deliberately absent.
+    expect(host.querySelector(".tt-genres")).toBeNull();
+    expect(host.querySelector(".tt-stat")).toBeNull();
+    expect(host.querySelector(".tt-loc")).toBeNull();
   });
 
-  it("hides the panel while the Describe tab is not active", () => {
-    const host = document.createElement("div");
-    renderDescribePanel(host, describe(), false);
-    expect(host.classList.contains("hidden")).toBe(true);
-    expect(host.querySelector(".tt-desc-panel")).toBeNull();
-  });
-
-  it("shows the Describe busy and error notes", () => {
-    const busy = document.createElement("div");
-    renderDescribePanel(
-      busy,
-      describe({ busy: true, results: [], coordinates: [] }),
-      true,
-    );
-    expect(busy.querySelector(".tt-note")?.textContent).toContain("AllMusicCaps");
-
-    const failed = document.createElement("div");
-    renderDescribePanel(
-      failed,
-      describe({
-        message: "No cached AllMusicCaps embedding",
-        results: [],
-        coordinates: [],
-      }),
-      true,
-    );
-    expect(failed.querySelector(".tt-note-error")?.textContent).toBe(
-      "No cached AllMusicCaps embedding",
-    );
+  it("collapses to the filename when metadata is missing", () => {
+    const card = buildHoverPreview(makeTrack({ filename: "x.mp3" }), new Model());
+    expect(card.title).toBe("x.mp3");
+    expect(card.artist).toBeNull();
   });
 });

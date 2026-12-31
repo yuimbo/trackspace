@@ -61,8 +61,9 @@ function makeTrack(over: Partial<Track> = {}): Track {
 }
 
 interface FakeView {
+  startInspect: ReturnType<typeof vi.fn>;
   setInspect: ReturnType<typeof vi.fn>;
-  unpinInspect: ReturnType<typeof vi.fn>;
+  clearInspect: ReturnType<typeof vi.fn>;
   /** The merged inspect state, as the real view merges every patch. */
   state: Partial<InspectState>;
 }
@@ -88,10 +89,13 @@ function makeHarness(
   // state, so the fake does too; the last-call patch alone would be racy.
   const state: Partial<InspectState> = {};
   const view: FakeView = {
+    startInspect: vi.fn((path: string) => {
+      Object.assign(state, { path });
+    }),
     setInspect: vi.fn((patch: Partial<InspectState>) => {
       Object.assign(state, patch);
     }),
-    unpinInspect: vi.fn(),
+    clearInspect: vi.fn(),
     state,
   };
   const fitToPaths = vi.fn();
@@ -146,6 +150,21 @@ describe("InspectCoordinator", () => {
     await h.coord.action("toggle-rank-mode", "a.mp3");
     expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", NEAR_K);
     expect(lastInspect(h.view)).toMatchObject({ mode: "near" });
+  });
+
+  it("sets the ranking direction explicitly and ignores the active one", async () => {
+    const h = makeHarness({
+      ok: true,
+      results: [{ path: "far.mp3", score: -0.42 }],
+    });
+    await h.coord.action("set-rank-far", "a.mp3");
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", ANTI_K);
+    expect(lastInspect(h.view)).toMatchObject({ mode: "far" });
+    // Clicking the already-active direction does not refetch.
+    await h.coord.action("set-rank-far", "a.mp3");
+    expect(h.fetchSimilar).toHaveBeenCalledTimes(1);
+    await h.coord.action("set-rank-near", "a.mp3");
+    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", NEAR_K);
   });
 
   it("shows the backend error and clears the results", async () => {
@@ -224,7 +243,7 @@ describe("InspectCoordinator", () => {
     expect(h.fitToPaths).not.toHaveBeenCalled();
   });
 
-  it("pre-loads the full ranking when the card is pinned", async () => {
+  it("pre-loads the full ranking when the inspector opens", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
     h.model.setAllTracks([
       makeTrack({ path: "a.mp3" }),
@@ -322,7 +341,7 @@ describe("InspectCoordinator", () => {
     );
   });
 
-  it("keeps the proximity chip when the inspect card closes", async () => {
+  it("keeps the proximity chip when the inspector closes", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
     h.model.setAllTracks([
       makeTrack({ path: "a.mp3" }),
@@ -334,7 +353,7 @@ describe("InspectCoordinator", () => {
     expect(h.viewMods.stack).toHaveLength(1);
   });
 
-  it("drops the old proximity chip when another track is pinned", async () => {
+  it("drops the old proximity chip when another track is selected", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
     h.model.setAllTracks([
       makeTrack({ path: "a.mp3" }),
@@ -379,7 +398,7 @@ describe("InspectCoordinator", () => {
     void h.coord.action("proximity", "a.mp3", 30); // pending trailing step
     await h.coord.action("close", "a.mp3"); // supersedes the pending step
 
-    expect(h.view.unpinInspect).toHaveBeenCalled();
+    expect(h.view.clearInspect).toHaveBeenCalled();
     // Only the leading step applied; the trailing one was cancelled.
     expect(keep).toHaveBeenCalledTimes(1);
   });
@@ -404,7 +423,7 @@ describe("InspectCoordinator", () => {
     const h = makeHarness();
     await h.coord.action("close", "a.mp3");
     expect(h.stopPreview).toHaveBeenCalled();
-    expect(h.view.unpinInspect).toHaveBeenCalled();
+    expect(h.view.clearInspect).toHaveBeenCalled();
   });
 
   it("auditions a result row on hover and keeps playing off the row", async () => {
@@ -418,35 +437,10 @@ describe("InspectCoordinator", () => {
     expect(h.stopPreview).toHaveBeenCalled();
   });
 
-  it("switches to the Describe tab and fetches once across tab switches", async () => {
-    const h = makeHarness(
-      { ok: true, results: [] },
-      {
-        ok: true,
-        results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
-      },
-    );
-    await h.coord.action("show-describe", "a.mp3");
-    expect(h.view.setInspect).toHaveBeenCalledWith({ tab: "describe" });
-    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DESCRIBE_K);
-    expect(lastInspect(h.view)).toMatchObject({
-      describe: {
-        path: "a.mp3",
-        busy: false,
-        results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
-      },
-    });
-
-    // Going back to Navigate and returning reuses the loaded descriptions.
-    await h.coord.action("show-navigate", "a.mp3");
-    expect(lastInspect(h.view)).toMatchObject({ tab: "navigate" });
-    await h.coord.action("show-describe", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledTimes(1);
-  });
-
   it("surfaces the Describe error and clears the results", async () => {
     const h = makeHarness({ ok: true, results: [] }, { ok: false, error: "No cached AllMusicCaps embedding" });
-    await h.coord.action("show-describe", "a.mp3");
+    await h.coord.action("open", "a.mp3");
+    await Promise.resolve();
     expect(lastInspect(h.view)).toMatchObject({
       describe: {
         path: "a.mp3",
@@ -460,22 +454,14 @@ describe("InspectCoordinator", () => {
   it("recovers when the Describe fetch itself rejects", async () => {
     const h = makeHarness();
     h.fetchDescribe.mockRejectedValue(new Error("Failed to fetch"));
-    await h.coord.action("show-describe", "a.mp3");
+    await h.coord.action("open", "a.mp3");
+    await Promise.resolve();
     expect(lastInspect(h.view)).toMatchObject({
       describe: { path: "a.mp3", busy: false, message: "Failed to fetch", results: [] },
     });
   });
 
-  it("reloads descriptions after the card is closed and re-pinned", async () => {
-    const h = makeHarness();
-    await h.coord.action("show-describe", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledTimes(1);
-    await h.coord.action("close", "a.mp3");
-    await h.coord.action("show-describe", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledTimes(2);
-  });
-
-  it("loads descriptions and coordinates when the card is pinned", async () => {
+  it("loads descriptions and coordinates when a track is selected", async () => {
     const h = makeHarness(
       { ok: true, results: [] },
       {

@@ -3,12 +3,10 @@ import { Model, type Track } from "./model";
 import { Controller, parseLibraryProgressEvent } from "./controller";
 import { setEvalReadOnly } from "./lib/eval-readonly";
 import type {
-  BatchView,
   CanvasView,
-  PropertiesView,
+  InspectorView,
   SearchView,
   StatusView,
-  TagPanelView,
   ViewModifierView,
 } from "./components";
 
@@ -144,39 +142,17 @@ function makeCanvas(): FakeCanvas {
   }) as unknown as FakeCanvas;
 }
 
-/** The batch view callbacks the controller wires, driven directly by the tests. */
-interface BatchLike {
-  render: ReturnType<typeof vi.fn>;
-  renderDirty: ReturnType<typeof vi.fn>;
-  onApply: ((tag: string, updates: [string, number][]) => void) | null;
-  onDragEnd: (() => void) | null;
-  onClearTagFromSelection: ((tag: string) => void) | null;
-}
-
 function makeViews() {
   const canvas = makeCanvas();
-  const tagPanel = {
+  const inspector = {
     render: vi.fn(),
-    scheduleRenameAfterRender: vi.fn(),
-    onAxisChange: null,
-    onFilterChange: null,
-    onTagRename: null,
-  };
-  const featuresPanel = { ...tagPanel };
-  const props = {
-    render: vi.fn(),
-    onDeselect: null,
-    onRestore: null,
-    onFocusRange: null,
-    onHoverTrack: null,
-    onHoverEnd: null,
-  };
-  const batch: BatchLike = {
-    render: vi.fn(),
-    renderDirty: vi.fn(),
-    onApply: null,
-    onDragEnd: null,
-    onClearTagFromSelection: null,
+    startInspect: vi.fn(),
+    setInspect: vi.fn(),
+    clearInspect: vi.fn(),
+    onInspectAction: null,
+    onHoverTarget: null,
+    onSeek: null,
+    onSearchTerm: null,
   };
   const status = { update: vi.fn() };
   const search = {
@@ -198,14 +174,19 @@ function makeViews() {
     onExternalRefit: null,
     onExternalToggle: null,
   };
-  return { canvas, tagPanel, featuresPanel, props, batch, status, search, viewModifiers };
+  return { canvas, inspector, status, search, viewModifiers };
 }
 
 interface Harness {
   model: Model;
   ctrl: Controller;
   canvas: FakeCanvas;
-  batch: BatchLike;
+  inspector: {
+    render: ReturnType<typeof vi.fn>;
+    startInspect: ReturnType<typeof vi.fn>;
+    setInspect: ReturnType<typeof vi.fn>;
+    clearInspect: ReturnType<typeof vi.fn>;
+  };
   viewModifiers: {
     render: ReturnType<typeof vi.fn>;
     onDismiss: null;
@@ -222,10 +203,7 @@ function makeHarness(): Harness {
   const ctrl = new Controller(
     model,
     views.canvas as unknown as CanvasView,
-    views.tagPanel as unknown as TagPanelView,
-    views.featuresPanel as unknown as TagPanelView,
-    views.props as unknown as PropertiesView,
-    views.batch as unknown as BatchView,
+    views.inspector as unknown as InspectorView,
     views.status as unknown as StatusView,
     views.search as unknown as SearchView,
     views.viewModifiers as unknown as ViewModifierView,
@@ -234,7 +212,7 @@ function makeHarness(): Harness {
     model,
     ctrl,
     canvas: views.canvas,
-    batch: views.batch,
+    inspector: views.inspector,
     viewModifiers: views.viewModifiers,
   };
 }
@@ -307,6 +285,103 @@ describe("Controller playlist hover", () => {
   });
 });
 
+describe("Controller selection inspector", () => {
+  it("opens the inspector for a single selection and clears it for multi/empty", () => {
+    const h = makeHarness();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const body = url.includes("/api/tracks/describe")
+          ? { ok: true, results: [], coordinates: [] }
+          : url.includes("/api/tracks/similar")
+            ? { ok: true, results: [], ranking: [] }
+            : { ok: true };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () => Promise.resolve(body),
+        });
+      }),
+    );
+
+    h.model.selected.add("a.mp3");
+    h.model.emit("change");
+    expect(h.inspector.startInspect).toHaveBeenCalledWith("a.mp3");
+
+    // Multi-selection keeps the inspector on the primary track.
+    h.model.selected.add("b.mp3");
+    h.model.emit("change");
+    expect(h.inspector.startInspect).toHaveBeenCalledTimes(1);
+    expect(h.inspector.clearInspect).not.toHaveBeenCalled();
+
+    // Clicking a playlist row makes that track the primary inspector track.
+    const rowB = document.querySelector<HTMLElement>(
+      '#playlist-list [data-playlist-path="b.mp3"]',
+    )!;
+    rowB.click();
+    expect(h.inspector.startInspect).toHaveBeenLastCalledWith("b.mp3");
+
+    h.model.selected.clear();
+    h.model.emit("change");
+    expect(h.inspector.clearInspect).toHaveBeenCalled();
+  });
+});
+
+describe("Controller selected-track preview", () => {
+  it("falls back to the selected track after a hovered track is cleared", () => {
+    const h = makeHarness();
+    h.model.hoverPreview = true;
+    const internals = h.ctrl as unknown as {
+      _handlePreview(): void;
+      _startPreview(t: Track): void;
+    };
+    const start = vi
+      .spyOn(internals, "_startPreview")
+      .mockImplementation(() => {});
+    h.model.selected.add("a.mp3");
+
+    internals._handlePreview();
+    expect(start).toHaveBeenLastCalledWith(h.model.trackByPath("a.mp3"));
+
+    // Grazing another dot auditions it temporarily.
+    h.canvas.hoveredIdx = 1;
+    internals._handlePreview();
+    expect(start).toHaveBeenLastCalledWith(h.model.trackByPath("b.mp3"));
+
+    // Clearing the hover resumes the selected track.
+    h.canvas.hoveredIdx = -1;
+    internals._handlePreview();
+    expect(start).toHaveBeenLastCalledWith(h.model.trackByPath("a.mp3"));
+  });
+
+  it("starts the selected track's preview when it is selected", () => {
+    const h = makeHarness();
+    h.model.hoverPreview = true;
+    const internals = h.ctrl as unknown as {
+      _startPreview(t: Track): void;
+    };
+    const start = vi
+      .spyOn(internals, "_startPreview")
+      .mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () => Promise.resolve({ ok: true }),
+        }),
+      ),
+    );
+
+    h.model.selected.add("a.mp3");
+    h.model.emit("change");
+    expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
+  });
+});
+
 describe("Controller tag filter chips", () => {
   it("shows filter chips only in tags mode, not on the embedding lens", async () => {
     const h = makeHarness();
@@ -324,6 +399,82 @@ describe("Controller tag filter chips", () => {
 
     await (h.ctrl as unknown as { embedding: { switchToLens(id: string): Promise<void> } }).embedding.switchToLens("camelot");
     expect(hasFilters()).toBe(false);
+  });
+});
+
+describe("Controller inspector actions", () => {
+  it("routes the inspector Move-to-predicted action", () => {
+    const h = makeHarness();
+    const internals = h.ctrl as unknown as {
+      _moveSelectedToPredicted(path: string): void;
+    };
+    const move = vi
+      .spyOn(internals, "_moveSelectedToPredicted")
+      .mockImplementation(() => {});
+    (h.inspector as unknown as {
+      onInspectAction: (a: string, p: string, v?: number) => void;
+    }).onInspectAction("move-projected", "a.mp3");
+    expect(move).toHaveBeenCalledWith("a.mp3");
+  });
+
+  it("routes the inspector play/pause transport action", () => {
+    const h = makeHarness();
+    const internals = h.ctrl as unknown as {
+      _togglePreviewPlayback(path?: string): void;
+    };
+    const toggle = vi
+      .spyOn(internals, "_togglePreviewPlayback")
+      .mockImplementation(() => {});
+    (h.inspector as unknown as {
+      onInspectAction: (a: string, p: string, v?: number) => void;
+    }).onInspectAction("toggle-playback", "a.mp3");
+    expect(toggle).toHaveBeenCalledWith("a.mp3");
+  });
+});
+
+describe("Controller right-panel visibility", () => {
+  it("collapses the right panel until something is selected", () => {
+    document.body.insertAdjacentHTML("beforeend", '<aside id="right-panel"></aside>');
+    const h = makeHarness();
+    const panel = document.getElementById("right-panel")!;
+    expect(panel.classList.contains("hidden")).toBe(true);
+
+    h.model.selected.add("a.mp3");
+    h.model.selected.add("b.mp3");
+    h.model.emit("change");
+    expect(panel.classList.contains("hidden")).toBe(false);
+
+    h.model.selected.clear();
+    h.model.emit("change");
+    expect(panel.classList.contains("hidden")).toBe(true);
+  });
+});
+
+describe("Controller analysis popout", () => {
+  it("toggles the floating popout from the status button and closes it on Esc", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<button id="analysis-toggle" aria-expanded="false"></button>
+       <div id="analysis-popout" class="hidden"><button id="analysis-popout-close"></button></div>`,
+    );
+    const h = makeHarness();
+    const pop = document.getElementById("analysis-popout")!;
+    const btn = document.getElementById("analysis-toggle")!;
+    h.model.selected.add("a.mp3");
+
+    btn.click();
+    expect(pop.classList.contains("hidden")).toBe(false);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(pop.classList.contains("hidden")).toBe(true);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    // Esc closed the popout instead of clearing the selection.
+    expect(h.model.selected.has("a.mp3")).toBe(true);
+
+    btn.click();
+    document.getElementById("analysis-popout-close")!.click();
+    expect(pop.classList.contains("hidden")).toBe(true);
   });
 });
 
@@ -389,12 +540,11 @@ describe("Controller Load defaults", () => {
 });
 
 describe("Controller eval read-only tag-write guard", () => {
-  it("does not mutate, queue or move while eval read-only is active", async () => {
+  it("does not move tracks while eval read-only is active", async () => {
     const h = makeHarness();
-    const { model, batch, canvas } = h;
+    const { model, canvas } = h;
     const a = model.trackByPath("a.mp3")!;
-    const b = model.trackByPath("b.mp3")!;
-    const fetchSpy = vi.fn(() =>
+    const fetchSpy = vi.fn((_url: string) =>
       Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) }),
     );
     vi.stubGlobal("fetch", fetchSpy);
@@ -402,22 +552,9 @@ describe("Controller eval read-only tag-write guard", () => {
     model.setEvalMode(true);
     setEvalReadOnly(true);
 
-    // Batch apply: nothing is mutated.
-    batch.onApply!("mood", [
-      ["a.mp3", 0.7],
-      ["b.mp3", 0.2],
-    ]);
-    expect(a.tags.mood).toBeUndefined();
-    expect(b.tags.mood).toBeUndefined();
-
-    // Clear tag: the stored value survives.
-    a.tags.mood = 0.5;
-    model.selected.add("a.mp3");
-    await batch.onClearTagFromSelection!("mood");
-    expect(a.tags.mood).toBe(0.5);
-
     // Folder drop: no move command runs (paths and folders stay put).
-    a.tags = {};
+    model.axisX = "tagA";
+    a.tags = { tagA: 0.5 };
     model.selected.clear();
     model.selected.add("a.mp3");
     canvas.hitTest.mockReturnValue(0);
@@ -425,13 +562,18 @@ describe("Controller eval read-only tag-write guard", () => {
     await flush();
     expect(a.folder).toBe("");
 
-    // No write of any kind reached the server.
-    expect(fetchSpy).not.toHaveBeenCalled();
+    // No write of any kind reached the server (read-only structure GETs are fine).
+    const writeCalls = fetchSpy.mock.calls.filter(([url]) =>
+      /\/api\/(tracks\/(move|tags)|folders\/|embeddings\/generate|supervised\/(train|imprint|fanout))/.test(
+        String(url),
+      ),
+    );
+    expect(writeCalls).toEqual([]);
   });
 
-  it("still applies batch tags and moves tracks outside eval mode", async () => {
+  it("still moves tracks by folder drop outside eval mode", async () => {
     const h = makeHarness();
-    const { model, batch, canvas } = h;
+    const { model, canvas } = h;
     const a = model.trackByPath("a.mp3")!;
     const fetchSpy = vi.fn((url: string) => {
       const body = url.includes("/api/tracks/move")
@@ -445,17 +587,6 @@ describe("Controller eval read-only tag-write guard", () => {
       });
     });
     vi.stubGlobal("fetch", fetchSpy);
-
-    // Batch apply mutates and the debounced flush POSTs the queued updates.
-    vi.useFakeTimers();
-    batch.onApply!("mood", [["a.mp3", 0.7]]);
-    expect(a.tags.mood).toBe(0.7);
-    await vi.advanceTimersByTimeAsync(600);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/tracks/tags",
-      expect.objectContaining({ method: "POST" }),
-    );
-    vi.useRealTimers();
 
     // Folder drop runs the move command (a writable tag axis arms the drag).
     model.axisX = "tagA";

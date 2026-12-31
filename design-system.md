@@ -19,8 +19,10 @@ groups, reveals, and responds**.
    confirm.
 3. **Similar functions live together.** Anything that acts on the same object
    or answers the same question sits in one place:
-   - Selection editing → Tracks tab (batch edit visible, features/tags folded).
-   - Analysis status → Analysis tab (coverage + problems + Analyse selection).
+   - Selection + selected-track details → Inspector (Selection list + flattened two-column
+     selected-track card: placement/features/tags/coordinates + Navigate/Describe).
+   - Analysis status → status-bar **Analysis** button → floating analysis popout
+     (coverage + problems + Analyse selected).
    - Clusters / folder head / weights / layout mode / perplexity / iteration budgets → collapsed Advanced.
    - View display toggles → top-right View options; tuning knobs → its Advanced fold.
 4. **Plain language over internal names.** User-facing labels describe the
@@ -84,8 +86,8 @@ groups, reveals, and responds**.
 ### Disclosure markup
 
 ```html
-<details class="ds-disclosure" data-rp-panel="analysis">
-  <summary>Advanced analysis</summary>
+<details class="ds-disclosure">
+  <summary>Training folders</summary>
   <div class="ds-disclosure-body">
     <section id="…">…</section>
   </div>
@@ -113,7 +115,6 @@ groups, reveals, and responds**.
 ### Tabs
 - Role `tablist`/`tab` with `aria-selected` and `aria-controls`; arrow keys move
   between tabs. The active tab uses the accent bar; inactive tabs are muted.
-- The right-panel tab choice persists on the model.
 
 ### Rows and lists
 - Rows are buttons (or `role="button" tabindex="0"`) with pointer cursor, hover
@@ -140,10 +141,10 @@ groups, reveals, and responds**.
 
 | Scenario | Primary path | Supporting affordances |
 |---|---|---|
-| **Sort the music library** | Advanced analysis → Folder head → **Sort folder…** → Analyze → Review plan → Apply moves | Train head, training folders, archive/compare under *Archive & compare*; folder-row right-click → Project structure |
-| **Discover related / compatible tracks (DJ)** | Select one track → **Find similar** (Selection panel) or Shift-pin a track → Navigate tab (nearest / anti-track slider) | Selected-tracks overlay tabs breakdown by BPM / key / cluster (click a class to select it); nested playlist plays the selection in order; semantic search `/`; folder/key/BPM hover targets (S isolate, H fit, F select, Shift+F append); bloom cursor D; hover preview M |
+| **Sort the music library** | Status-bar **Analysis** → Folder head → **Sort folder…** → Analyze → Review plan → Apply moves | Train head, training folders, archive/compare under *Archive & compare*; folder-row right-click → Project structure |
+| **Discover related / compatible tracks (DJ)** | Select one track → right-panel Inspector → Similar tracks (Nearest/Farthest + show-nearest slider) | Selected-tracks overlay tabs breakdown by BPM / key / cluster (click a class to select it); nested playlist plays the selection in order; semantic search `/`; folder/key/BPM hover targets (S isolate, H fit, F select, Shift+F append); bloom cursor D; hover preview M |
 | **Navigate the view** | Top tabbers (E lens, C colour), click/scroll/pan canvas | H fit, S solo, F select, Shift+S exclude, V externals, R refit, 3 3-D, X scope, Esc pops filters; View options display toggles; active filter chips dismiss individually |
-| **Decide what to analyse and iterate** | Analysis tab → coverage bars + broken files + **Analyse selected** | Per-stage hover ↻, Re-run all (confirm), broken-file click/retry; selection stays live so the user can narrow by folder/BPM/key/cluster and re-queue |
+| **Decide what to analyse and iterate** | Status-bar **Analysis** popout → coverage bars + broken files + **Analyse selected** | Per-stage hover ↻, Re-run all (confirm), broken-file click/retry; selection stays live so the user can narrow by folder/BPM/key/cluster and re-queue |
 
 ---
 

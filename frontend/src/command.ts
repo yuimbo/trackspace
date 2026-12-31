@@ -74,52 +74,6 @@ export class CommandManager {
 //  Concrete Commands
 // ═════════════════════════════════════════════════════════════
 
-// ─── RenameTagCommand ────────────────────────────────────────
-export class RenameTagCommand implements Command {
-  readonly effect: PostEffect = "change";
-  readonly description: string;
-
-  constructor(
-    private oldName: string,
-    private newName: string,
-  ) {
-    this.description = `Rename tag "${oldName}" → "${newName}"`;
-  }
-
-  execute(m: Model): void {
-    m.renameTag(this.oldName, this.newName);
-  }
-  undo(m: Model): void {
-    m.renameTag(this.newName, this.oldName);
-  }
-
-  async commit(): Promise<void> {
-    const res = await postJSON<{ ok: boolean }>(
-      "/api/tags/rename",
-      {
-        old: this.oldName,
-        new: this.newName,
-        folder: "",
-        recursive: true,
-      },
-      true,
-    );
-    if (!res.ok) throw new Error("Tag rename rejected by server");
-  }
-  async undoCommit(): Promise<void> {
-    await postJSON(
-      "/api/tags/rename",
-      {
-        old: this.newName,
-        new: this.oldName,
-        folder: "",
-        recursive: true,
-      },
-      true,
-    );
-  }
-}
-
 // ─── RenameFolderCommand ─────────────────────────────────────
 export class RenameFolderCommand implements Command {
   readonly effect: PostEffect = "change+htmx";
