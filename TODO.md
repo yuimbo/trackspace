@@ -320,11 +320,8 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       2-D+3-D pair (currently per call).
       (b) `build_track_infos_fn` is still uncached at `api_jobs` / `api_similar` /
       `api_imprint` / `api_search` / `api_supervised`.
-- [ ] **Tune `scan`.** `batch_size=8` with `TRACKSPACE_FPCALC_CONCURRENCY` (default
-  `min(8, max(2, cpus))` fingerprint slots). Measure whether fpcalc subprocesses or
-  SQLite writes are the limit and raise only the one that is.
-- [ ] **Structure pool sizing.** The `structure` stage runs 4 threads by default
-  (`TRACKSPACE_STRUCTURE_WORKERS`; measured ~2.1× at 4 on a 16-track sample).
+- [ ] **Structure pool sizing.** The `structure` stage defaults to
+  `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a
   process pool as the library (and decode mix) grows.
 - [ ] **Cap main-process torch threads under concurrent stages.** No

@@ -256,8 +256,8 @@ def make_scan_handler(deps: AnalysisDeps) -> Callable[[Sequence[Job]], dict[int,
     """Read ID3 tags + compute the Chromaprint fingerprint for each track.
 
     ``fpcalc`` subprocesses release the GIL and are already capped by
-    ``fingerprint._FPCALC_SLOTS``; running a claimed batch across a small thread
-    pool exercises those slots instead of fingerprinting serially.
+    ``fingerprint.fpcalc_slots()``; the thread pool is sized to those slots so a
+    claimed batch exercises them instead of fingerprinting serially.
     """
 
     def _scan_one(job: Job) -> JobResult:
@@ -287,7 +287,9 @@ def make_scan_handler(deps: AnalysisDeps) -> Callable[[Sequence[Job]], dict[int,
             return out
         from concurrent.futures import ThreadPoolExecutor
 
-        workers = min(len(jobs), 8)
+        from backend import fingerprint
+
+        workers = min(len(jobs), fingerprint.fpcalc_slots())
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scan") as pool:
             futures = {pool.submit(_scan_one, job): job for job in jobs}
             for fut in as_completed(futures):
@@ -749,6 +751,7 @@ def make_maest_handler(
             [abs_path for abs_path, _ in grouped.values()],
             on_decode_warning=_warn,
             max_batch=max(1, batch_size * 3),
+            capture_layer7=deps.layer7_enabled,
         )
         _relay_warnings(deps, warns)
 
@@ -1026,6 +1029,7 @@ def make_cluster_handler(
                 build_track_infos=build_track_infos,
                 weights=effective_weights,
                 on_progress=emit,
+                previous_result=store.get(),
             )
         except Exception as e:
             log.exception("Clustering failed")
@@ -1091,6 +1095,106 @@ def make_layout_handler(
     return handle
 
 
+#: Upper bound on concurrent per-source cache reads in :func:`gather_source_blocks`.
+_GATHER_MAX_WORKERS = 4
+
+
+def _source_specs(
+    deps: AnalysisDeps,
+    *,
+    clap_version: int,
+    include_genre_full: bool = False,
+    weights: dict[str, float] | None = None,
+    only: Sequence[str] | None = None,
+) -> list[tuple[str, str, int]]:
+    sources: list[tuple[str, str, int]] = [
+        ("maest", "maest", deps.maest_version),
+        ("maest_logits", "maest_logits", deps.maest_version),
+        ("rhythm", "rhythm", deps.rhythm_version),
+        ("features", "features", deps.features_version),
+        ("clap", "clap", clap_version),
+        ("supervised", "supervised", supervised_mod.cache_version(deps.feature_cache)),
+    ]
+    if include_genre_full:
+        if deps.layer7_enabled:
+            sources.append(("maest_layer7", "maest_layer7", deps.maest_layer7_version))
+        if deps.mert_enabled:
+            sources.append(("mert_l19", "mert_l19", deps.mert_version))
+            sources.append(("mert_l23", "mert_l23", deps.mert_version))
+    if only is not None:
+        allowed = set(only)
+        return [spec for spec in sources if spec[0] in allowed]
+    if weights is not None:
+        # MAEST + logits are required to select rows and name clusters even if
+        # their weight is zero; every other source is skipped when weight == 0
+        # so its blobs are never decoded.
+        required = {"maest", "maest_logits"}
+        return [
+            spec
+            for spec in sources
+            if spec[0] in required or float(weights.get(spec[0], 0.0)) > 0.0
+        ]
+    return sources
+
+
+def _gather_source_maps(
+    fc: Any,
+    specs: Sequence[tuple[str, str, int]],
+    fps: list[str],
+    on_progress: Callable[[int, int], None] | None = None,
+) -> dict[str, dict[str, np.ndarray]]:
+    """Read each source's aligned map, independently and concurrently.
+
+    Each ``get_all`` opens its own SQLite connection, so the reads are safe to
+    run in a small thread pool. Results are returned in *specs* order so block
+    column ordering is deterministic; *on_progress* still sees done counts 1..N.
+    """
+    results: dict[str, dict[str, np.ndarray]] = {}
+    total = len(specs)
+    if total == 0:
+        return results
+    if total == 1:
+        name, source, version = specs[0]
+        results[name] = fc.get_all(source, fps, version=version)
+        if on_progress is not None:
+            on_progress(1, 1)
+        return results
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(
+        max_workers=min(_GATHER_MAX_WORKERS, total), thread_name_prefix="gather"
+    ) as pool:
+        futures = {
+            pool.submit(fc.get_all, source, fps, version=version): name
+            for name, source, version in specs
+        }
+        done = 0
+        for fut in as_completed(futures):
+            results[futures[fut]] = fut.result()
+            done += 1
+            if on_progress is not None:
+                on_progress(done, total)
+    return {name: results[name] for name, _source, _version in specs}
+
+
+def _stack_source_block(
+    source_map: dict[str, np.ndarray], picked: list[str], name: str
+) -> np.ndarray | None:
+    present = [source_map.get(fp) for fp in picked]
+    dims = {int(v.size) for v in present if v is not None}
+    if not dims:
+        return None
+    if len(dims) > 1:
+        log.warning("%s: inconsistent vector sizes %s; skipping source", name, dims)
+        return None
+    dim = dims.pop()
+    rows = [
+        (v.astype(np.float32).reshape(-1) if v is not None else np.zeros(dim, np.float32))
+        for v in present
+    ]
+    return np.stack(rows, axis=0).astype(np.float32)
+
+
 def gather_source_blocks(
     deps: AnalysisDeps,
     infos: list[dict[str, Any]],
@@ -1098,6 +1202,7 @@ def gather_source_blocks(
     clap_version: int,
     on_progress: Callable[[int, int], None] | None = None,
     include_genre_full: bool = False,
+    weights: dict[str, float] | None = None,
 ) -> tuple[list[str], dict[str, np.ndarray], np.ndarray | None]:
     """Assemble aligned per-source matrices for the tracks that have MAEST data.
 
@@ -1113,6 +1218,9 @@ def gather_source_blocks(
     in the returned dict; downstream code ignores any it has no weight for (the
     supervised trainer restricts its input to the frozen sources explicitly).
 
+    When *weights* is given, non-MAEST sources whose weight is zero are not read
+    at all; the default ``weights=None`` gathers every standard source.
+
     *on_progress* receives ``(sources_done, sources_total)`` after each source.
     """
     fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
@@ -1120,26 +1228,13 @@ def gather_source_blocks(
         return [], {}, None
 
     fc = deps.feature_cache
-    sources: list[tuple[str, str, int]] = [
-        ("maest", "maest", deps.maest_version),
-        ("maest_logits", "maest_logits", deps.maest_version),
-        ("rhythm", "rhythm", deps.rhythm_version),
-        ("features", "features", deps.features_version),
-        ("clap", "clap", clap_version),
-        ("supervised", "supervised", supervised_mod.cache_version(fc)),
-    ]
-    if include_genre_full:
-        if deps.layer7_enabled:
-            sources.append(("maest_layer7", "maest_layer7", deps.maest_layer7_version))
-        if deps.mert_enabled:
-            sources.append(("mert_l19", "mert_l19", deps.mert_version))
-            sources.append(("mert_l23", "mert_l23", deps.mert_version))
-
-    maps: dict[str, dict[str, np.ndarray]] = {}
-    for i, (name, source, version) in enumerate(sources):
-        maps[name] = fc.get_all(source, fps, version=version)
-        if on_progress is not None:
-            on_progress(i + 1, len(sources))
+    specs = _source_specs(
+        deps,
+        clap_version=clap_version,
+        include_genre_full=include_genre_full,
+        weights=weights,
+    )
+    maps = _gather_source_maps(fc, specs, fps, on_progress)
     maest_map = maps["maest"]
     logits_map = maps["maest_logits"]
 
@@ -1154,24 +1249,9 @@ def gather_source_blocks(
     if not paths:
         return [], {}, None
 
-    def _stack(source_map: dict[str, np.ndarray], name: str) -> np.ndarray | None:
-        present = [source_map.get(fp) for fp in picked]
-        dims = {int(v.size) for v in present if v is not None}
-        if not dims:
-            return None
-        if len(dims) > 1:
-            log.warning("%s: inconsistent vector sizes %s; skipping source", name, dims)
-            return None
-        dim = dims.pop()
-        rows = [
-            (v.astype(np.float32).reshape(-1) if v is not None else np.zeros(dim, np.float32))
-            for v in present
-        ]
-        return np.stack(rows, axis=0).astype(np.float32)
-
     blocks: dict[str, np.ndarray] = {}
     for name, source_map in maps.items():
-        block = _stack(source_map, name)
+        block = _stack_source_block(source_map, picked, name)
         if block is not None:
             blocks[name] = block
 
@@ -1198,6 +1278,7 @@ def run_clustering(
     build_track_infos: Callable[[str, bool], list[dict[str, Any]]],
     weights: dict[str, float] | None = None,
     on_progress: ProgressFn | None = None,
+    previous_result: ClusterResult | None = None,
 ) -> ClusterResult | None:
     """Gather cached vectors for the whole library and run the clustering pipeline."""
 
@@ -1207,22 +1288,49 @@ def run_clustering(
 
     _progress("vectors")
     infos = build_track_infos("", True)
-    # Give newly analysed tracks their supervised row before gathering, so this
-    # pass already clusters them in the learned space. Best-effort: a projection
-    # failure must not take clustering down with it.
+    effective_weights = weights if weights is not None else clustering_mod.DEFAULT_WEIGHTS
+    # Check whether any track needs a supervised row *before* collecting blocks;
+    # if so, gather its input sources together with the cluster sources so the
+    # gather is not repeated.
+    proj_ctx = None
     try:
-        project_supervised_missing(deps, infos)
+        proj_ctx = _supervised_projection_context(deps, infos)
     except Exception:
         log.exception("Supervised projection failed; clustering without new rows")
+    gather_weights: dict[str, float] | None = effective_weights
+    if proj_ctx is not None:
+        gather_weights = dict(effective_weights)
+        for source in SUPERVISED_INPUT_SOURCES:
+            if float(gather_weights.get(source, 0.0)) <= 0.0:
+                gather_weights[source] = 1.0
     paths, blocks, logits = gather_source_blocks(
         deps,
         infos,
         clap_version=deps.clap_version,
         include_genre_full=_needs_genre_full(weights),
+        weights=gather_weights,
     )
     if not paths:
         log.info("Clustering: no tracks with MAEST data yet")
         return None
+    if proj_ctx is not None:
+        try:
+            written = _project_supervised_from_blocks(deps, infos, proj_ctx, paths, blocks)
+            if written and float(effective_weights.get("supervised", 0.0)) > 0.0:
+                fp_by_path = {t["path"]: t.get("fingerprint") for t in infos}
+                picked = [fp_by_path.get(p) for p in paths]
+                sup_map = deps.feature_cache.get_all(
+                    "supervised",
+                    [fp for fp in picked if fp],
+                    version=supervised_mod.cache_version(deps.feature_cache),
+                )
+                sup_block = _stack_source_block(
+                    sup_map, [fp or "" for fp in picked], "supervised"
+                )
+                if sup_block is not None:
+                    blocks["supervised"] = sup_block
+        except Exception:
+            log.exception("Supervised projection failed; clustering without new rows")
 
     return clustering_mod.cluster_tracks(
         paths,
@@ -1240,6 +1348,7 @@ def run_clustering(
             deps.mert_version,
         ),
         on_progress=on_progress,
+        previous_result=previous_result,
     )
 
 
@@ -1389,7 +1498,10 @@ def train_supervised(
     infos = _gather_selected_infos(build_track_infos, folders)
     _progress("gather", 0, len(infos))
     paths, blocks, _logits = gather_source_blocks(
-        deps, infos, clap_version=deps.clap_version
+        deps,
+        infos,
+        clap_version=deps.clap_version,
+        weights=SUPERVISED_INPUT_WEIGHTS,
     )
     if not paths:
         log.info("Supervised training skipped: no tracks with MAEST data")
@@ -1421,11 +1533,17 @@ def train_supervised(
     confidence = supervised_mod.excerpt_confidence(excerpts)
     _progress("mining")
     mining = _mining_vectors(blocks, excerpts)
-    hard_pairs = (
-        supervised_mod.mine_hard_negatives(mining, labels)
-        if mining is not None
-        else None
-    )
+    hard_pairs = None
+    if mining is not None:
+        labelled = np.where(labels >= 0)[0]
+        if labelled.size >= 2:
+            local_pairs = supervised_mod.mine_hard_negatives(
+                mining[labelled], labels[labelled]
+            )
+            if local_pairs.shape[0]:
+                hard_pairs = labelled[local_pairs]
+            else:
+                hard_pairs = local_pairs
 
     result = supervised_mod.train_head(
         mat,
@@ -1508,21 +1626,21 @@ def train_supervised(
     return stats
 
 
-def project_supervised_missing(
+def _supervised_projection_context(
     deps: AnalysisDeps, infos: list[dict[str, Any]]
-) -> int:
-    """Project tracks missing a supervised row through the current head.
+) -> tuple[dict[str, Any], int, dict[str, Any], dict[str, bool]] | None:
+    """Return ``(head, version, meta, have)`` when at least one row needs projecting.
 
-    A cheap CPU matmul, so it runs at the top of every cluster pass: tracks
-    analysed since the last training run get their row without a retrain.
+    Presence is checked before decoding any blobs, so the common no-new-tracks
+    path costs one indexed query rather than a full source gather.
     """
     head = supervised_mod.load_head(deps.data_dir)
     if head is None:
-        return 0
+        return None
     meta = head["meta"]
     version = int(meta.get("run_id", 0))
     if version <= 0:
-        return 0
+        return None
     mismatches = supervised_mod.bundle_version_mismatches(
         head, _current_source_versions(deps)
     )
@@ -1535,21 +1653,42 @@ def project_supervised_missing(
             "Supervised projection skipped: head encoder versions changed (%s) — retrain the folder head",
             detail,
         )
-        return 0
-
-    paths, blocks, _logits = gather_source_blocks(
-        deps, infos, clap_version=deps.clap_version
+        return None
+    fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
+    if not fps:
+        return None
+    presence = deps.feature_cache.presence(
+        {
+            "maest": deps.maest_version,
+            "maest_logits": deps.maest_version,
+            "supervised": version,
+        },
+        fps,
     )
+    maest_have = presence.get("maest", {})
+    logits_have = presence.get("maest_logits", {})
+    sup_have = presence.get("supervised", {})
+    has_work = any(
+        fp in maest_have and fp in logits_have and fp not in sup_have
+        for fp in fps
+    )
+    if not has_work:
+        return None
+    return head, version, meta, sup_have
+
+
+def _project_supervised_from_blocks(
+    deps: AnalysisDeps,
+    infos: list[dict[str, Any]],
+    context: tuple[dict[str, Any], int, dict[str, Any], dict[str, bool]],
+    paths: list[str],
+    blocks: dict[str, np.ndarray],
+) -> int:
+    head, version, meta, have = context
     if not paths:
         return 0
-
     fp_by_path = {t["path"]: t.get("fingerprint") for t in infos}
     fps = [fp_by_path.get(p) for p in paths]
-    have = set(
-        deps.feature_cache.get_all(
-            "supervised", [fp for fp in fps if fp], version=version
-        )
-    )
     todo = [i for i, fp in enumerate(fps) if fp and fp not in have]
     if not todo:
         return 0
@@ -1585,6 +1724,26 @@ def project_supervised_missing(
             "Supervised: projected %d new track(s) with run %d", written, version
         )
     return written
+
+
+def project_supervised_missing(
+    deps: AnalysisDeps, infos: list[dict[str, Any]]
+) -> int:
+    """Project tracks missing a supervised row through the current head.
+
+    A cheap CPU matmul, so it runs at the top of every cluster pass: tracks
+    analysed since the last training run get their row without a retrain.
+    """
+    context = _supervised_projection_context(deps, infos)
+    if context is None:
+        return 0
+    paths, blocks, _logits = gather_source_blocks(
+        deps,
+        infos,
+        clap_version=deps.clap_version,
+        weights=SUPERVISED_INPUT_WEIGHTS,
+    )
+    return _project_supervised_from_blocks(deps, infos, context, paths, blocks)
 
 
 def make_supervised_handler(

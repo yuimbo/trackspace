@@ -32,7 +32,7 @@ from typing import Any
 
 import numpy as np
 
-from .linalg_utils import l2_normalize, svd_singular
+from .linalg_utils import l2_normalize
 from .projection_config import GENRE_FULL_RECIPE_WEIGHTS, PROJECTION_RECIPE_IDS
 
 log = logging.getLogger(__name__)
@@ -213,16 +213,33 @@ def build_weighted_matrix(
     return np.concatenate(blocks, axis=1).astype(np.float32), used, effective
 
 
-def reduce_dimensions(mat: np.ndarray, n_components: int = DEFAULT_PCA_DIM) -> np.ndarray:
-    """PCA via SVD to at most *n_components* dims (plan §5)."""
+#: Fixed seed for randomized PCA so clustering stays deterministic run to run.
+SVD_RANDOM_STATE = 42
+
+
+def reduce_dimensions(
+    mat: np.ndarray,
+    n_components: int = DEFAULT_PCA_DIM,
+    *,
+    random_state: int = SVD_RANDOM_STATE,
+) -> np.ndarray:
+    """PCA via randomized SVD to at most *n_components* dims (plan §5).
+
+    ``randomized_svd`` avoids the full ``n_features × n_features`` SVD cost at
+    library scale while keeping the leading components and a deterministic seed.
+    """
     n_samples, n_features = mat.shape
     k = int(min(n_components, n_features, max(1, n_samples - 1)))
     if k >= n_features:
         return mat.astype(np.float32)
     centred = mat - mat.mean(axis=0, keepdims=True)
     try:
-        _, _, vt = svd_singular(centred)
-    except np.linalg.LinAlgError:
+        from sklearn.utils.extmath import randomized_svd  # lazy — heavy import
+
+        _, _, vt = randomized_svd(
+            centred, n_components=k, random_state=int(random_state)
+        )
+    except (np.linalg.LinAlgError, ValueError):
         log.warning("PCA SVD did not converge; clustering on raw weighted matrix")
         return mat.astype(np.float32)
     return (centred @ vt[:k].T).astype(np.float32)
@@ -415,6 +432,7 @@ def name_clusters(
     label_names: Sequence[str] | None,
     *,
     top_k: int = 3,
+    global_mean: np.ndarray | None = None,
 ) -> tuple[dict[int, str], dict[int, list[tuple[str, float]]]]:
     """Name each cluster by the Discogs styles its members score highest on.
 
@@ -433,7 +451,10 @@ def name_clusters(
         return names, evidence
 
     n_labels = min(len(label_names), lg.shape[1])
-    global_mean = lg[:, :n_labels].mean(axis=0)
+    if global_mean is None or np.asarray(global_mean).shape != (n_labels,):
+        global_mean = lg[:, :n_labels].mean(axis=0)
+    else:
+        global_mean = np.asarray(global_mean, dtype=np.float32)
 
     for cid in sorted({int(c) for c in labels}):
         member_mask = labels == cid
@@ -489,6 +510,7 @@ def cluster_tracks(
     style_label_names: Sequence[str] | None = None,
     cache_versions: Sequence[int] = (),
     on_progress: ProgressFn | None = None,
+    previous_result: ClusterResult | None = None,
 ) -> ClusterResult | None:
     """Run the full pipeline: weight → PCA → cosine kNN → multi-resolution Leiden.
 
@@ -522,14 +544,21 @@ def cluster_tracks(
         )
         return None
 
+    revision = compute_clustering_revision(
+        paths, effective, used, resolutions, pca_dim, knn_k, cache_versions
+    )
+    if (
+        previous_result is not None
+        and previous_result.revision == revision
+        and previous_result.paths == list(paths)
+    ):
+        log.info("Clustering revision unchanged; reusing previous result")
+        return previous_result
+
     _progress("pca")
     reduced = reduce_dimensions(mat, pca_dim)
     _progress("graph")
     edges, edge_weights = build_knn_graph(reduced, knn_k)
-
-    revision = compute_clustering_revision(
-        paths, effective, used, resolutions, pca_dim, knn_k, cache_versions
-    )
 
     graph = None
     if edges and leiden_available():
@@ -541,6 +570,17 @@ def cluster_tracks(
         except Exception as e:
             log.warning("igraph construction failed (%s); using fallback clustering", e)
             graph = None
+
+    style_global_mean = None
+    if (
+        style_logits is not None
+        and style_label_names is not None
+        and np.asarray(style_logits).size
+    ):
+        lg = np.asarray(style_logits, dtype=np.float32)
+        if lg.ndim == 2 and lg.shape[0] == n:
+            n_labels = min(len(style_label_names), lg.shape[1])
+            style_global_mean = lg[:, :n_labels].mean(axis=0)
 
     levels: list[ClusterLevel] = []
     total_res = len(resolutions)
@@ -556,7 +596,12 @@ def cluster_tracks(
             continue
 
         uniq, counts = np.unique(labels, return_counts=True)
-        names, evidence = name_clusters(labels, style_logits, style_label_names)
+        names, evidence = name_clusters(
+            labels,
+            style_logits,
+            style_label_names,
+            global_mean=style_global_mean,
+        )
         levels.append(
             ClusterLevel(
                 resolution=float(res),

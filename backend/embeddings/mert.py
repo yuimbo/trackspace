@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
 from .audio_decode import load_resilient_audio_segments
 from .allmusiccaps import inference_lock
+from .chunked_inference import iter_decoded_chunks, run_chunks_with_split_retry
 from .mert_layers import MERT_LAYER_BLOCKS
 from .versions import MERT_VERSION
 
@@ -250,12 +251,16 @@ class _StopAfterLayers(Exception):
 
 
 def _run_forward_layers(
-    model, input_dev, attn_dev, blocks=MERT_LAYER_BLOCKS
+    model, input_dev, attn_dev, blocks=MERT_LAYER_BLOCKS, *, expected_shape=None
 ):
-    """One homogeneous-subgroup forward; return ``{block: tensor}`` and feature mask.
+    """One homogeneous-subgroup forward; return ``{block: pooled tensor}`` and mask.
 
     Registers a scoped forward hook on each requested block's layer and runs the
-    forward with ``output_hidden_states=False`` so no 24-state tuple is built. A
+    forward with ``output_hidden_states=False`` so no 24-state tuple is built. Each
+    hook pools the block output over time immediately and retains only the
+    ``(B, MERT_EMBED_DIM)`` vector, so the full ``(B, T, 1024)`` activations are
+    never held for all 24 blocks. Within a homogeneous subgroup every excerpt has
+    the same valid frame count, so the temporal mean is over all frames. A
     homogeneous group encodes exactly once (the pinned ``_encode`` loops the layers
     once per ``forward``), so every hook must fire exactly once; any other count
     means the layer layout changed and we raise loudly rather than silently pooling
@@ -274,6 +279,7 @@ def _run_forward_layers(
             f"MERT has {len(model.layers)} layers; need more than {last_index} "
             f"(hidden_states[{last_index}])"
         )
+    expected = None if expected_shape is None else tuple(expected_shape)
 
     captured: dict[int, "torch.Tensor | None"] = {b: None for b in blocks}
     calls = {b: 0 for b in blocks}
@@ -286,7 +292,12 @@ def _run_forward_layers(
                     f"MERT L{block} hook saw unexpected block output shape "
                     f"{tuple(output.shape)}; the encoder layer layout changed"
                 )
-            captured[block] = output
+            if expected is not None and tuple(output.shape) != expected:
+                raise ValueError(
+                    f"MERT L{block} unexpected shape {tuple(output.shape)}; "
+                    f"expected {expected}"
+                )
+            captured[block] = output.to(torch.float32).mean(dim=1)
 
         return _hook
 
@@ -341,7 +352,7 @@ def _run_forward_layers(
 
 
 def _run_forward_l19(model, input_dev, attn_dev):
-    """One homogeneous-subgroup forward; return its layer-19 tensor and feature mask."""
+    """One homogeneous-subgroup forward; return its pooled L19 and feature mask."""
     layers, mask = _run_forward_layers(
         model, input_dev, attn_dev, blocks=(MERT_L19_BLOCK,)
     )
@@ -395,19 +406,22 @@ def _extract_layers(
             None if attn_dev is None else attn_dev.index_select(0, indices)[:, :length]
         )
         group_layers, group_mask = _run_forward_layers(
-            model, group_in, group_attn, blocks
+            model,
+            group_in,
+            group_attn,
+            blocks,
+            expected_shape=(indices.numel(), expected_feat, MERT_EMBED_DIM),
         )
         for block in blocks:
             tensor = group_layers[block]
             if (
-                tensor.ndim != 3
+                tensor.ndim != 2
                 or tensor.shape[0] != indices.numel()
-                or tensor.shape[1] != expected_feat
-                or tensor.shape[-1] != MERT_EMBED_DIM
+                or tensor.shape[1] != MERT_EMBED_DIM
             ):
                 raise ValueError(
                     f"MERT L{block} unexpected shape {tuple(tensor.shape)}; "
-                    f"expected ({indices.numel()}, {expected_feat}, {MERT_EMBED_DIM})"
+                    f"expected ({indices.numel()}, {MERT_EMBED_DIM})"
                 )
             if group_mask is not None and tuple(group_mask.shape) != (
                 indices.numel(),
@@ -417,7 +431,7 @@ def _extract_layers(
                     f"MERT mask {tuple(group_mask.shape)} and L{block} "
                     f"{tuple(tensor.shape)} temporal dims differ"
                 )
-            group_pooled = tensor.to(torch.float32).mean(dim=1)
+            group_pooled = tensor.to(torch.float32)
             if pooled[block] is None:
                 pooled[block] = group_pooled.new_zeros(batch_len, MERT_EMBED_DIM)
             pooled[block] = pooled[block].index_copy(0, indices, group_pooled)
@@ -477,68 +491,70 @@ def analyze_batch_layers_excerpts(
     if not _loaded:
         return results
 
-    # ── decode all excerpts, remembering which track each belongs to ──
-    flat: list[np.ndarray] = []
-    owner: list[str] = []
-    for p in paths:
-        segments, warn = _load_excerpts(p)
-        if warn and on_decode_warning:
-            on_decode_warning(p, warn)
-        for seg in segments[:MERT_NUM_SEGMENTS]:
-            if seg.size == 0:
-                continue
-            flat.append(np.asarray(seg, dtype=np.float32))
-            owner.append(p)
-
-    if not flat:
-        return results
+    def _decode_track(path: str) -> tuple[list[np.ndarray], str | None]:
+        segments, warn = _load_excerpts(path)
+        items = [
+            np.asarray(seg, dtype=np.float32)
+            for seg in segments[:MERT_NUM_SEGMENTS]
+            if seg.size != 0
+        ]
+        return items, warn
 
     per_track: dict[str, dict[int, list[np.ndarray]]] = {
         p: {block: [] for block in blocks} for p in paths
     }
 
-    for start in range(0, len(flat), max_batch):
-        chunk = flat[start : start + max_batch]
-        chunk_owner = owner[start : start + max_batch]
-        try:
-            # Feature extraction stays on CPU (returns float tensors); the
-            # transformer forward runs under the shared accelerator lock.
-            feats = _extractor(
-                chunk,
-                sampling_rate=MERT_SR,
-                return_attention_mask=True,
-                padding=True,
-                do_normalize=False,
-                return_tensors="pt",
-            )
-            input_values = feats["input_values"]
-            attention_mask = (
-                feats["attention_mask"]
-                if feats.get("attention_mask") is not None
+    def _run_chunk(chunk: list[tuple[str, np.ndarray]]):
+        # Feature extraction stays on CPU (returns float tensors); the
+        # transformer forward runs under the shared accelerator lock.
+        feats = _extractor(
+            [audio for _, audio in chunk],
+            sampling_rate=MERT_SR,
+            return_attention_mask=True,
+            padding=True,
+            do_normalize=False,
+            return_tensors="pt",
+        )
+        input_values = feats["input_values"]
+        attention_mask = (
+            feats["attention_mask"]
+            if feats.get("attention_mask") is not None
+            else None
+        )
+        with inference_lock:
+            input_dev = input_values.to(_device)
+            attn_dev = (
+                attention_mask.to(_device)
+                if attention_mask is not None
                 else None
             )
-            with inference_lock:
-                input_dev = input_values.to(_device)
-                attn_dev = (
-                    attention_mask.to(_device)
-                    if attention_mask is not None
-                    else None
-                )
-                # Each layer is pooled on-device; only (B, 1024) per layer is
-                # copied to CPU while still holding the lock.
-                pooled = {
-                    block: tensor.numpy()
-                    for block, tensor in _extract_layers(
-                        _model, input_dev, attn_dev, len(chunk), blocks
-                    ).items()
-                }
-        except Exception as e:
-            log.warning("MERT batch inference failed (%d excerpts): %s", len(chunk), e)
-            continue
+            # Each layer is pooled on-device inside its hook; only (B, 1024)
+            # per layer is copied to CPU while still holding the lock.
+            return {
+                block: tensor.numpy()
+                for block, tensor in _extract_layers(
+                    _model, input_dev, attn_dev, len(chunk), blocks
+                ).items()
+            }
 
-        for i, p in enumerate(chunk_owner):
-            for block in blocks:
-                per_track[p][block].append(pooled[block][i])
+    def _on_error(chunk: list[tuple[str, np.ndarray]], exc: Exception) -> None:
+        log.warning("MERT batch inference failed (%d excerpts): %s", len(chunk), exc)
+
+    for chunk in iter_decoded_chunks(
+        paths,
+        _decode_track,
+        max_batch=max_batch,
+        on_warning=on_decode_warning,
+    ):
+        for sub_chunk, pooled in run_chunks_with_split_retry(
+            chunk,
+            _run_chunk,
+            max_batch=len(chunk),
+            on_error=_on_error,
+        ):
+            for i, (p, _audio) in enumerate(sub_chunk):
+                for block in blocks:
+                    per_track[p][block].append(pooled[block][i])
 
     for p in paths:
         if not any(per_track[p][block] for block in blocks):

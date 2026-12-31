@@ -100,7 +100,8 @@ def test_default_gather_is_unchanged() -> None:
     assert logits is not None
     assert set(blocks) == set(_DEFAULT_SOURCES)
     assert not (set(_GENRE_BLOCKS) & set(cache.requested))
-    assert cache.requested == list(_DEFAULT_SOURCES)
+    assert set(cache.requested) == set(_DEFAULT_SOURCES)
+    assert len(cache.requested) == len(_DEFAULT_SOURCES)
 
 
 def test_genre_full_gather_adds_optional_blocks() -> None:
@@ -147,7 +148,7 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
     """A genre_full weight vector triggers the genre gather and carries its versions."""
     captured: dict = {}
 
-    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False):
+    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False, weights=None):
         captured["include_genre_full"] = include_genre_full
         captured["clap_version"] = clap_version
         rows = {
@@ -160,7 +161,8 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
         return _PATHS, rows, rows["maest_logits"]
 
     def _fake_cluster_tracks(paths, blocks, *, weights=None, style_logits=None,
-                             style_label_names=None, cache_versions=(), on_progress=None):
+                             style_label_names=None, cache_versions=(), on_progress=None,
+                             previous_result=None):
         captured["cache_versions"] = cache_versions
         captured["weights"] = weights
         captured["blocks"] = set(blocks)
@@ -186,7 +188,7 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
 def test_run_clustering_default_weights_skip_genre_gather(monkeypatch) -> None:
     captured: dict = {}
 
-    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False):
+    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False, weights=None):
         captured["include_genre_full"] = include_genre_full
         rows = {s: {fp: np.zeros(4, np.float32) for fp in _FPS} for s in DEFAULT_WEIGHTS}
         return _PATHS, rows, rows["maest_logits"]
@@ -238,3 +240,33 @@ def test_genre_full_weights_are_canonical_and_zero_others() -> None:
         assert CLUSTER_GENRE_FULL_WEIGHTS[src] == 0.0
     for src in ("maest_logits", "maest", "maest_layer7", "mert_l19", "mert_l23"):
         assert CLUSTER_GENRE_FULL_WEIGHTS[src] > 0.0
+
+
+def test_gather_with_weights_skips_zero_weight_sources() -> None:
+    """Known weights must avoid decoding zero-weight blobs (e.g. features)."""
+    cache = _FakeCache({s: _rows() for s in _ALL_SOURCES})
+    deps = _deps(cache)
+    weights = {"maest_logits": 0.45, "maest": 0.25, "rhythm": 0.15,
+               "clap": 0.10, "supervised": 0.15, "features": 0.0}
+    paths, blocks, _ = gather_source_blocks(
+        deps, _infos(), clap_version=deps.clap_version, weights=weights
+    )
+    assert paths == _PATHS
+    assert "features" not in cache.requested
+    assert "features" not in blocks
+    assert "maest" in blocks and "clap" in blocks
+
+
+def test_gather_parallel_preserves_progress_and_block_order() -> None:
+    cache = _FakeCache({s: _rows() for s in _DEFAULT_SOURCES})
+    deps = _deps(cache)
+    progress: list[tuple[int, int]] = []
+    _, blocks, _ = gather_source_blocks(
+        deps,
+        _infos(),
+        clap_version=deps.clap_version,
+        on_progress=lambda done, total: progress.append((done, total)),
+    )
+    assert [p[0] for p in progress] == list(range(1, len(_DEFAULT_SOURCES) + 1))
+    assert {p[1] for p in progress} == {len(_DEFAULT_SOURCES)}
+    assert list(blocks) == [s for s in _DEFAULT_SOURCES if s in blocks]

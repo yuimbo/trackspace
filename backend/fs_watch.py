@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,9 +38,28 @@ class TrackspaceFilesystemHandler(FileSystemEventHandler):
 
     _SETTLE_SECS = 3.0
     _SETTLE_POLLS = 3
+    #: Bounded ingest concurrency: each new file waits out the settle window and
+    #: reads tags + fingerprint (fpcalc), so an unbounded thread per event would
+    #: spawn dozens of concurrent readers on a bulk drop.
+    _MAX_INGEST_WORKERS = 4
 
     def __init__(self, deps: FilesystemWatchDeps) -> None:
         self._deps = deps
+        self._ingest_lock = threading.Lock()
+        self._ingest_pool: ThreadPoolExecutor | None = None
+
+    def _submit_ingest(self, abs_path: str) -> None:
+        with self._ingest_lock:
+            if self._ingest_pool is None:
+                self._ingest_pool = ThreadPoolExecutor(
+                    max_workers=self._MAX_INGEST_WORKERS,
+                    thread_name_prefix="watch-ingest",
+                )
+            pool = self._ingest_pool
+        try:
+            pool.submit(self._ingest_new, abs_path)
+        except RuntimeError:
+            log.exception("Watchdog: could not schedule ingest for %s", abs_path)
 
     def _notify_library_changed(self) -> None:
         cb = self._deps.on_library_changed
@@ -61,20 +81,12 @@ class TrackspaceFilesystemHandler(FileSystemEventHandler):
             d.track_cache.remap(event.src_path, event.dest_path)
             self._notify_library_changed()
             if d.is_mp3_path(event.dest_path):
-                threading.Thread(
-                    target=self._ingest_new,
-                    args=(event.dest_path,),
-                    daemon=True,
-                ).start()
+                self._submit_ingest(event.dest_path)
 
     def on_created(self, event) -> None:
         d = self._deps
         if isinstance(event, FileCreatedEvent) and d.is_mp3_path(event.src_path):
-            threading.Thread(
-                target=self._ingest_new,
-                args=(event.src_path,),
-                daemon=True,
-            ).start()
+            self._submit_ingest(event.src_path)
 
     def _ingest_new(self, abs_path: str) -> None:
         d = self._deps

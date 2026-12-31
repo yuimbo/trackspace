@@ -404,7 +404,8 @@ class FeatureCache:
 
     def _conn(self) -> ClosingConnection:
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
+        # WAL persists in the DB header (set once in _init_db); re-running the
+        # pragma per connection is an unnecessary header write.
         # The feature cache is rebuildable; NORMAL avoids a full fsync per commit
         # while keeping WAL consistency (matches JobQueue).
         conn.execute("PRAGMA synchronous=NORMAL")

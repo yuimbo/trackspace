@@ -307,6 +307,12 @@ def _project_tsne_fallback(
                 # branch raises `UnboundLocalError` on an already-reduced float32
                 # matrix, so pre-reducing here would break the fallback.
                 x = np.asarray(mat, dtype=np.float32)
+                # Keep the accelerator lock: mlx-vis runs on Metal and is not
+                # self-contained across threads. fit_transform mutates MLX's
+                # process-global RNG seed (`mx.random.seed`), uses the default
+                # GPU stream with lazy eval, and dispatches Metal work that would
+                # otherwise race torch MPS forwards and other fits. This is also
+                # the documented inference_lock contract (see audio_pipeline.md).
                 with _inference_lock:
                     y = reducer.fit_transform(x)
                 return np.asarray(y, dtype=np.float32)

@@ -580,3 +580,67 @@ def test_worker_heartbeat_renews_lease_during_long_batch(tmp_path) -> None:
     finally:
         release.set()
         worker.stop()
+
+
+def test_complete_many_uses_one_connection_and_preserves_semantics() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        queue = JobQueue(os.path.join(d, "jobs.db"))
+        _enqueue(queue, "maest", 3)
+        jobs = queue.claim("maest", limit=3)
+        queue.note_stage_progress("maest", phase="infer", done=1, total=3)
+        opens: list[int] = []
+        real_conn = queue._conn
+
+        def counting_conn():
+            opens.append(1)
+            return real_conn()
+
+        queue._conn = counting_conn
+        n = queue.complete_many(
+            [(job, {"n": i}, job.path) for i, job in enumerate(jobs)]
+        )
+        assert n == 3
+        assert len(opens) == 1
+        assert queue.stats("maest").done == 3
+        assert queue.stage_progress("maest") is None
+        progress = queue.progress("maest")
+        assert progress is not None
+        assert progress["path"] == jobs[-1].path
+        assert progress["detail"] == {"n": 2}
+
+
+def test_complete_many_respects_lost_leases(tmp_path) -> None:
+    path = os.path.join(str(tmp_path), "jobs.db")
+    a = JobQueue(path, lease_seconds=-1.0)
+    b = JobQueue(path)
+    a.enqueue_many("maest", [("k", {"path": "/m/k.mp3"})])
+    job = a.claim("maest")[0]
+    assert a.reclaim_expired() == 1
+    b.claim("maest")[0]
+    assert a.complete_many([(job, None, None)]) == 0
+    assert b.stats("maest").running == 1
+
+
+def test_worker_completes_successful_batch_with_one_bulk_call(tmp_path) -> None:
+    queue = JobQueue(str(tmp_path / "jobs.db"))
+    queue.enqueue_many(
+        "maest", [(f"k{i}", {"path": f"/m/{i}.mp3"}) for i in range(3)]
+    )
+    calls: list[int] = []
+    real_complete_many = queue.complete_many
+
+    def spy(entries):
+        calls.append(len(entries))
+        return real_complete_many(entries)
+
+    queue.complete_many = spy
+    worker = JobWorker(
+        queue,
+        "maest",
+        lambda jobs: {j.id: JobResult.success(n=1) for j in jobs},
+        batch_size=3,
+        idle_sleep=0.01,
+    )
+    worker._tick()
+    assert calls == [3]
+    assert queue.stats("maest").done == 3

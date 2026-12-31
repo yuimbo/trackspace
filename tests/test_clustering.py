@@ -304,3 +304,38 @@ def test_leiden_reports_modularity() -> None:
     result = cl.cluster_tracks(paths, {"maest_logits": mat}, weights={"maest_logits": 1.0})
     assert result is not None
     assert any(lv.modularity is not None for lv in result.levels)
+
+
+def test_reduce_dimensions_randomized_matches_full_svd_subspace() -> None:
+    rng = np.random.default_rng(0)
+    n, dim = 80, 24
+    q, _ = np.linalg.qr(rng.normal(size=(dim, dim)))
+    scales = 2.0 ** (-np.arange(dim) / 2.0)
+    x = (rng.normal(size=(n, dim)) * scales) @ q.T
+    x = x.astype(np.float32)
+    k = 8
+    red = cl.reduce_dimensions(x, k)
+    # Deterministic across calls.
+    assert np.array_equal(red, cl.reduce_dimensions(x, k))
+    centred = x - x.mean(axis=0, keepdims=True)
+    _, _, vt = np.linalg.svd(centred, full_matrices=False)
+    ref = (centred @ vt[:k].T).astype(np.float32)
+    # Leading subspace parity (signs can differ between solvers).
+    cos = np.linalg.svd(cl._standardize(red).T @ cl._standardize(ref), compute_uv=False)
+    assert cos.min() > 0.9
+
+
+def test_cluster_tracks_reuses_previous_result_on_same_revision(monkeypatch) -> None:
+    paths, mat, _ = _synthetic_library(n_genres=3, per_genre=15, seed=4)
+    blocks = {"maest_logits": mat}
+    first = cl.cluster_tracks(paths, blocks, weights={"maest_logits": 1.0})
+    assert first is not None
+
+    def fail_reduce(*_args, **_kwargs):
+        raise AssertionError("PCA should be skipped when revision is unchanged")
+
+    monkeypatch.setattr(cl, "reduce_dimensions", fail_reduce)
+    second = cl.cluster_tracks(
+        paths, blocks, weights={"maest_logits": 1.0}, previous_result=first
+    )
+    assert second is first

@@ -51,7 +51,8 @@ class TrackCache:
 
     def _conn(self) -> ClosingConnection:
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
+        # journal_mode=WAL is persistent in the DB header and set once in
+        # _init_db; re-running it per connection costs a header write (~730 us).
         # The metadata cache is rebuildable; NORMAL avoids a fsync per write.
         conn.execute("PRAGMA synchronous=NORMAL")
         # Wait on the WAL write lock instead of raising "database is locked".
@@ -100,10 +101,10 @@ class TrackCache:
     ) -> dict[tuple[str, float], dict]:
         """Batch-read many *(path, mtime)* keys, warming the memory LRU.
 
-        ``get`` opens a fresh SQLite connection (and re-runs ``PRAGMA
-        journal_mode=WAL``, a write to the DB header) on every miss — measured at
-        ~730 us/track, which is ~10 s for a 14k-track library scan. One chunked
-        query per call removes that, and the per-track ``get`` then hits the LRU.
+        ``get`` opens a fresh SQLite connection on every miss — measured at
+        ~730 us/track when it also re-ran ``PRAGMA journal_mode=WAL``, which is
+        a write to the DB header. One chunked query per call avoids per-track
+        connection setup, and the per-track ``get`` then hits the LRU.
         """
         out: dict[tuple[str, float], dict] = {}
         missing: list[tuple[str, float]] = []

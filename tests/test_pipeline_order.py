@@ -151,3 +151,112 @@ def test_features_batch_keeps_good_tracks_when_one_fails(tmp_path) -> None:
     assert out[2].ok is False
     assert deps.feature_cache.has("features", "fp-good.mp3", version=deps.features_version)
     assert not deps.feature_cache.has("features", "fp-bad.mp3", version=deps.features_version)
+
+
+def test_first_drain_queues_supervised_and_defers_cluster(tmp_path):
+    """The first drain trains the head before clustering instead of racing it."""
+    from backend.app import build_app
+    from backend.jobs import KIND_CLUSTER, KIND_SUPERVISED
+    from backend.trackspace_state import TrackspaceState
+
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    try:
+        build_app(state)
+        sink = state.workers.get(KIND_FEATURES)._on_event
+        sink({"type": "drained", "kind": KIND_FEATURES})
+        assert state.job_queue.stats(KIND_SUPERVISED).outstanding == 1
+        assert state.job_queue.stats(KIND_CLUSTER).outstanding == 0
+
+        # The supervise drain itself is what triggers the first cluster pass.
+        sup_sink = state.workers.get(KIND_SUPERVISED)._on_event
+        sup_sink({"type": "drained", "kind": KIND_SUPERVISED})
+        assert state.job_queue.stats(KIND_CLUSTER).outstanding == 1
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_later_drain_clusters_without_retraining_supervised(tmp_path):
+    """Once a head exists, a per-track drain goes straight to clustering."""
+    import json
+
+    from backend.app import build_app
+    from backend.embeddings import supervised as sup
+    from backend.jobs import KIND_CLUSTER, KIND_SUPERVISED
+    from backend.trackspace_state import TrackspaceState
+
+    data_dir = str(tmp_path / "data")
+    state = TrackspaceState.create(data_dir=data_dir)
+    try:
+        build_app(state)
+        with open(sup.meta_path(data_dir), "w", encoding="utf-8") as fh:
+            json.dump({"run_id": 1}, fh)
+        sink = state.workers.get(KIND_FEATURES)._on_event
+        sink({"type": "drained", "kind": KIND_FEATURES})
+        assert state.job_queue.stats(KIND_SUPERVISED).outstanding == 0
+        assert state.job_queue.stats(KIND_CLUSTER).outstanding == 1
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_layout_prefetch_gate_yields_to_per_track_analysis(tmp_path):
+    from backend.app import _layout_prefetch_gate_open
+    from backend.jobs import (
+        KIND_CLAP,
+        KIND_LAYOUT,
+        KIND_SCAN,
+        KIND_SUPERVISED,
+        JobQueue,
+    )
+
+    queue = JobQueue(str(tmp_path / "jobs.db"))
+    assert _layout_prefetch_gate_open(queue) is True
+    # Singleton stages never block prefetch.
+    queue.enqueue_many(KIND_SUPERVISED, [("library", {})])
+    assert _layout_prefetch_gate_open(queue) is True
+    # Any outstanding per-track analysis kind does.
+    for kind in (KIND_FEATURES, KIND_MAEST, KIND_MERT, KIND_CLAP, KIND_STRUCTURE, KIND_SCAN):
+        queue.enqueue_many(kind, [("x", {"path": "x"})])
+        assert _layout_prefetch_gate_open(queue) is False
+        job = queue.claim(kind, limit=1)[0]
+        queue.complete(job)
+        assert _layout_prefetch_gate_open(queue) is True
+    # A claimed/running job still counts as outstanding.
+    queue.enqueue_many(KIND_MAEST, [("y", {"path": "y"})])
+    running = queue.claim(KIND_MAEST, limit=1)[0]
+    assert _layout_prefetch_gate_open(queue) is False
+    # Layout jobs themselves never block the gate.
+    queue.enqueue_many(KIND_LAYOUT, [("combined", {"lens": "combined"})])
+    assert _layout_prefetch_gate_open(queue) is False  # maest still running
+    queue.complete(running)
+    assert _layout_prefetch_gate_open(queue) is True
+
+
+def test_cluster_handler_uses_cached_track_infos(tmp_path, monkeypatch):
+    from backend.app import build_app
+    from backend.jobs import KIND_CLUSTER, Job
+    from backend.services import analysis_pipeline as ap
+    from backend.trackspace_state import TrackspaceState
+
+    captured: dict = {}
+
+    def fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None, previous_result=None):
+        captured["build"] = build_track_infos
+        return None
+
+    monkeypatch.setattr(ap, "run_clustering", fake_run_clustering)
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    try:
+        build_app(state)
+        handler = state.workers.get(KIND_CLUSTER)._handler
+        job = Job(
+            id=1, kind=KIND_CLUSTER, dedupe_key="library",
+            payload={}, attempts=1, priority=200,
+        )
+        out = handler([job])
+        assert out[1].ok is True
+        builder = captured["build"]
+        first = builder("", True)
+        second = builder("", True)
+        assert first is second
+    finally:
+        state.thread_pool.shutdown(wait=False)

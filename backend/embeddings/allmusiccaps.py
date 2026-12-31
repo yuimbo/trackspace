@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 
 import numpy as np
 
 from .audio_decode import load_resilient_audio_segments_with_positions
+from .chunked_inference import iter_decoded_chunks, run_chunks_with_split_retry
 from .versions import EMBEDDING_VERSION
 
 log = logging.getLogger(__name__)
@@ -44,6 +46,14 @@ CACHE_SOURCE = "clap"
 _model = None
 _device = "cpu"
 _model_lock = threading.Lock()
+#: Small bounded memo for text queries: the same prompts/tags recur on every
+#: search and semantic-weighting pass. Keyed on model identity + exact text list;
+#: values hold the model ref so its id cannot be recycled under a live entry.
+_TEXT_EMBED_CACHE_MAX = 128
+_text_embed_cache: OrderedDict[
+    tuple[int, tuple[str, ...]], tuple[object, np.ndarray]
+] = OrderedDict()
+_text_embed_lock = threading.Lock()
 #: Shared process-wide accelerator lock (also imported by MAEST/MERT/layout).
 inference_lock = threading.Lock()
 _loaded = False
@@ -112,9 +122,11 @@ def load_model() -> None:
                 hf_hub_download(
                     ALLMUSIC_MODEL_ID, "model.ckpt", revision=ALLMUSIC_REVISION
                 )
-            with inference_lock:
-                model = get_model(config_file=cfg, device=_device)
-                model.eval()
+            # The fresh model is not shared yet (``_model`` is assigned below
+            # under ``_model_lock``), so construction/dispatch need not hold the
+            # shared inference lock while another model stage is forwarding.
+            model = get_model(config_file=cfg, device=_device)
+            model.eval()
             _model = model
             _loaded = True
             _load_failed = None
@@ -184,20 +196,13 @@ def analyze_batch_segments(
 
     import torch
 
-    flat: list[np.ndarray] = []
-    owner: list[str] = []
-    flat_positions: list[float] = []
-    for p in paths:
-        segments, positions, warn = _load_audio_segments(p)
-        if warn and on_decode_warning:
-            on_decode_warning(p, warn)
-        for seg, pos in zip(segments[:NUM_SEGMENTS], positions[:NUM_SEGMENTS]):
-            flat.append(seg)
-            owner.append(p)
-            flat_positions.append(float(pos))
-
-    if not flat:
-        return results
+    def _decode_track(path: str) -> tuple[list[tuple[np.ndarray, float]], str | None]:
+        segments, positions, warn = _load_audio_segments(path)
+        items = [
+            (seg, float(pos))
+            for seg, pos in zip(segments[:NUM_SEGMENTS], positions[:NUM_SEGMENTS])
+        ]
+        return items, warn
 
     per_track: dict[str, tuple[list[np.ndarray], list[float]]] = {
         p: ([], []) for p in paths
@@ -205,28 +210,43 @@ def analyze_batch_segments(
     model = _model
     if model is None:
         return results
-    for start in range(0, len(flat), max_batch):
-        chunk = flat[start : start + max_batch]
-        chunk_owner = owner[start : start + max_batch]
-        try:
-            inputs = torch.from_numpy(np.stack(chunk, axis=0)).to(_device)
-            with inference_lock:
-                with torch.inference_mode():
-                    outputs = model.forward_audio(inputs)
-                emb = outputs.detach().cpu().float().numpy()
-            if emb.shape != (len(chunk), EMBEDDING_DIM):
-                raise ValueError(
-                    f"unexpected AllMusicCaps audio output {emb.shape} for {len(chunk)} segments"
-                )
-            emb = _unit_rows(emb)
-        except Exception as e:
-            log.warning(
-                "AllMusicCaps batch inference failed (%d segments): %s", len(chunk), e
+
+    def _run_chunk(chunk: list[tuple[str, tuple[np.ndarray, float]]]):
+        inputs = torch.from_numpy(
+            np.stack([entry[0] for _, entry in chunk], axis=0)
+        ).to(_device)
+        with inference_lock:
+            with torch.inference_mode():
+                outputs = model.forward_audio(inputs)
+            emb = outputs.detach().cpu().float().numpy()
+        if emb.shape != (len(chunk), EMBEDDING_DIM):
+            raise ValueError(
+                f"unexpected AllMusicCaps audio output {emb.shape} for {len(chunk)} segments"
             )
-            continue
-        for i, p in enumerate(chunk_owner):
-            per_track[p][0].append(emb[i])
-            per_track[p][1].append(flat_positions[start + i])
+        return _unit_rows(emb)
+
+    def _on_error(
+        chunk: list[tuple[str, tuple[np.ndarray, float]]], exc: Exception
+    ) -> None:
+        log.warning(
+            "AllMusicCaps batch inference failed (%d segments): %s", len(chunk), exc
+        )
+
+    for chunk in iter_decoded_chunks(
+        paths,
+        _decode_track,
+        max_batch=max_batch,
+        on_warning=on_decode_warning,
+    ):
+        for sub_chunk, emb in run_chunks_with_split_retry(
+            chunk,
+            _run_chunk,
+            max_batch=len(chunk),
+            on_error=_on_error,
+        ):
+            for i, (p, (_seg, pos)) in enumerate(sub_chunk):
+                per_track[p][0].append(emb[i])
+                per_track[p][1].append(pos)
 
     for p in paths:
         seg_embs, seg_positions = per_track.get(p) or ([], [])
@@ -242,12 +262,18 @@ def generate_text_embeddings(texts: list[str]) -> np.ndarray | None:
     """Encode text queries with AllMusicCaps' MPNet text tower (unit rows)."""
     if not _loaded or not texts:
         return None
+    model = _model
+    if model is None:
+        return None
+    key = (id(model), tuple(texts))
+    with _text_embed_lock:
+        cached = _text_embed_cache.get(key)
+        if cached is not None:
+            _text_embed_cache.move_to_end(key)
+            return cached[1].copy()
     try:
         import torch
 
-        model = _model
-        if model is None:
-            return None
         with inference_lock:
             with torch.inference_mode():
                 outputs = model.forward_text(list(texts))
@@ -258,7 +284,13 @@ def generate_text_embeddings(texts: list[str]) -> np.ndarray | None:
                 "AllMusicCaps text encoder returned %s for %d texts", mat.shape, len(texts)
             )
             return None
-        return _unit_rows(mat)
+        units = _unit_rows(mat)
+        with _text_embed_lock:
+            _text_embed_cache[key] = (model, units)
+            _text_embed_cache.move_to_end(key)
+            while len(_text_embed_cache) > _TEXT_EMBED_CACHE_MAX:
+                _text_embed_cache.popitem(last=False)
+        return units.copy()
     except Exception as e:
         log.warning("AllMusicCaps text embedding failed: %s", e)
         return None

@@ -36,6 +36,7 @@ import numpy as np
 
 from .audio_decode import load_resilient_audio_segments
 from .allmusiccaps import inference_lock
+from .chunked_inference import iter_decoded_chunks, run_chunks_with_split_retry
 from .versions import MAEST_LAYER7_VERSION, MAEST_VERSION
 
 log = logging.getLogger(__name__)
@@ -89,10 +90,11 @@ class MaestAnalysis:
 
     ``layer7`` is the pooled native 2304-D ``cat(cls, dist, patch-mean)`` of block 6
     (one-based layer 7), captured single-pass from the same full forward that yields
-    ``embedding``/``logits`` — not a second model pass. ``analyze_batch`` always
-    fills it: the scoped block-6 hook raises loudly (never silently degrades) if the
-    transformer block layout is unexpected, so a successful result carries layer-7.
-    The field default stays ``None`` only for constructor compatibility.
+    ``embedding``/``logits`` — not a second model pass. By default
+    ``analyze_batch`` fills it, and the scoped block-6 hook raises loudly (never
+    silently degrades) if the transformer block layout is unexpected, so a
+    successful default result carries layer-7. Callers that do not need it can
+    pass ``capture_layer7=False`` and receive ``None``.
     """
 
     embedding: np.ndarray  # (768,)
@@ -309,13 +311,16 @@ def analyze_batch(
     *,
     on_decode_warning: Callable[[str, str], None] | None = None,
     max_batch: int = 12,
+    capture_layer7: bool = True,
 ) -> dict[str, MaestAnalysis | None]:
     """Analyse several tracks, batching excerpt inference across tracks.
 
-    Decoding happens per track on the calling thread; inference is grouped into
+    Decoding runs ahead on a bounded helper thread while the current excerpt
+    chunk's forward runs under ``inference_lock``. Inference is grouped into
     batches of at most *max_batch* excerpts so GPU memory stays bounded while
     still amortising kernel-launch cost (measured ~9x faster than per-excerpt
-    calls on MPS).
+    calls on MPS). With *capture_layer7* disabled the block-6 hook, its CPU
+    transfer/pooling and per-excerpt layer-7 are skipped.
     """
     results: dict[str, MaestAnalysis | None] = {p: None for p in paths}
     if not paths:
@@ -330,57 +335,69 @@ def analyze_batch(
 
     target_len = MAEST_SR * MAEST_SEGMENT_SECONDS
 
-    # ── decode all excerpts, remembering which track each belongs to ──
-    flat: list[np.ndarray] = []
-    owner: list[str] = []
-    for p in paths:
-        segments, warn = _load_excerpts(p)
-        if warn and on_decode_warning:
-            on_decode_warning(p, warn)
+    def _decode_track(path: str) -> tuple[list[np.ndarray], str | None]:
+        segments, warn = _load_excerpts(path)
+        items: list[np.ndarray] = []
         for seg in segments[:MAEST_NUM_SEGMENTS]:
             if seg.size == 0:
                 continue
-            flat.append(_pad_or_trim(np.asarray(seg, dtype=np.float32), target_len))
-            owner.append(p)
-
-    if not flat:
-        return results
+            items.append(
+                _pad_or_trim(np.asarray(seg, dtype=np.float32), target_len)
+            )
+        return items, warn
 
     per_track_emb: dict[str, list[np.ndarray]] = {p: [] for p in paths}
     per_track_logits: dict[str, list[np.ndarray]] = {p: [] for p in paths}
     per_track_layer7: dict[str, list[np.ndarray]] = {p: [] for p in paths}
 
-    for start in range(0, len(flat), max_batch):
-        chunk = flat[start : start + max_batch]
-        chunk_owner = owner[start : start + max_batch]
-        try:
-            wave = torch.from_numpy(np.stack(chunk, axis=0))
-            # Mel on CPU by design; only the transformer runs on the accelerator.
-            mel = _mel(wave)
-            with inference_lock:
-                mel_dev = mel.to(_device)
+    def _run_chunk(chunk: list[tuple[str, np.ndarray]]):
+        wave = torch.from_numpy(
+            np.stack([audio for _, audio in chunk], axis=0)
+        )
+        # Mel on CPU by design; only the transformer runs on the accelerator.
+        mel = _mel(wave)
+        with inference_lock:
+            mel_dev = mel.to(_device)
+            if capture_layer7:
                 with torch.inference_mode():
                     # Scoped hook captures layer-7 from the SAME full forward that
                     # returns logits + embedding — single-pass, removed in a finally.
                     with _capture_layer7(_model) as captured:
                         logits, emb = _model(mel_dev, melspectrogram_input=True)
                     layer7_t = captured.get("layer7")
-                logits_np = logits.detach().to("cpu").numpy().astype(np.float32)
-                emb_np = emb.detach().to("cpu").numpy().astype(np.float32)
-                layer7_np = (
-                    None
-                    if layer7_t is None
-                    else layer7_t.detach().to("cpu").numpy().astype(np.float32)
-                )
-        except Exception as e:
-            log.warning("MAEST batch inference failed (%d excerpts): %s", len(chunk), e)
-            continue
+            else:
+                with torch.inference_mode():
+                    logits, emb = _model(mel_dev, melspectrogram_input=True)
+                layer7_t = None
+            logits_np = logits.detach().to("cpu").numpy().astype(np.float32)
+            emb_np = emb.detach().to("cpu").numpy().astype(np.float32)
+            layer7_np = (
+                None
+                if layer7_t is None
+                else layer7_t.detach().to("cpu").numpy().astype(np.float32)
+            )
+        return emb_np, logits_np, layer7_np
 
-        for i, p in enumerate(chunk_owner):
-            per_track_emb[p].append(emb_np[i])
-            per_track_logits[p].append(logits_np[i])
-            if layer7_np is not None:
-                per_track_layer7[p].append(layer7_np[i])
+    def _on_error(chunk: list[tuple[str, np.ndarray]], exc: Exception) -> None:
+        log.warning("MAEST batch inference failed (%d excerpts): %s", len(chunk), exc)
+
+    for chunk in iter_decoded_chunks(
+        paths,
+        _decode_track,
+        max_batch=max_batch,
+        on_warning=on_decode_warning,
+    ):
+        for sub_chunk, (emb_np, logits_np, layer7_np) in run_chunks_with_split_retry(
+            chunk,
+            _run_chunk,
+            max_batch=len(chunk),
+            on_error=_on_error,
+        ):
+            for i, (p, _audio) in enumerate(sub_chunk):
+                per_track_emb[p].append(emb_np[i])
+                per_track_logits[p].append(logits_np[i])
+                if layer7_np is not None:
+                    per_track_layer7[p].append(layer7_np[i])
 
     for p in paths:
         embs = per_track_emb.get(p) or []

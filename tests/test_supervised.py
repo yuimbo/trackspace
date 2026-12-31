@@ -314,7 +314,9 @@ class _FakeMaest:
         idx = np.argsort(-v[:n])[: max(1, k)]
         return [(labels[int(i)], float(v[int(i)])) for i in idx]
 
-    def analyze_batch(self, paths, *, on_decode_warning=None, max_batch=12):
+    def analyze_batch(
+        self, paths, *, on_decode_warning=None, max_batch=12, capture_layer7=True
+    ):
         return {p: _FakeAnalysis(n_excerpts=self._n) for p in paths}
 
 
@@ -1158,3 +1160,106 @@ def test_import_refuses_a_stale_source_version(tmp_path):
         allow_mismatch=True,
     )
     assert meta["run_id"] == 1
+
+
+def test_train_supervised_gather_skips_unused_sources(tmp_path, monkeypatch):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _library_infos(tmp_path, fc)
+    deps = _deps(tmp_path, fc)
+    requested: list[str] = []
+    real_get_all = fc.get_all
+
+    def spy(source, fps, version=0):
+        requested.append(source)
+        return real_get_all(source, fps, version=version)
+
+    monkeypatch.setattr(fc, "get_all", spy)
+    stats = train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+    assert stats.get("skipped") is not True
+    assert set(requested) <= {
+        "maest", "maest_logits", "rhythm", "clap", "maest_excerpts"
+    }
+    assert "features" not in requested
+    assert "supervised" not in requested
+
+
+def test_train_supervised_mines_hard_negatives_using_labelled_rows_only(
+    tmp_path, monkeypatch
+):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _library_infos(tmp_path, fc)
+    # Two loose tracks form a below-threshold folder → labels = -1.
+    for i in range(2):
+        fp = f"fp-loose-{i}"
+        fc.put_maest(
+            fp,
+            np.ones(768, np.float32),
+            np.ones(519, np.float32),
+            version=1,
+        )
+        infos.append({"path": f"Root/Loose/t{i}.mp3", "fingerprint": fp})
+    deps = _deps(tmp_path, fc)
+    seen: list[np.ndarray] = []
+    real_mine = sup.mine_hard_negatives
+
+    def spy(vectors, labels, **kwargs):
+        seen.append(np.asarray(labels).copy())
+        return real_mine(vectors, labels, **kwargs)
+
+    monkeypatch.setattr(sup, "mine_hard_negatives", spy)
+    stats = train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+    assert stats.get("skipped") is not True
+    assert seen and (seen[0] >= 0).all()
+
+
+def test_project_supervised_missing_skips_gather_when_nothing_is_missing(
+    tmp_path, monkeypatch
+):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _library_infos(tmp_path, fc)
+    deps = _deps(tmp_path, fc)
+    train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+
+    def fail_get_all(*_args, **_kwargs):
+        raise AssertionError("no blobs should be decoded when rows are present")
+
+    monkeypatch.setattr(fc, "get_all", fail_get_all)
+    assert project_supervised_missing(deps, infos) == 0
+
+
+def test_project_supervised_missing_gathers_only_input_sources(
+    tmp_path, monkeypatch
+):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _library_infos(tmp_path, fc)
+    deps = _deps(tmp_path, fc)
+    train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+    new_fp = "fp-new-2"
+    fc.put_maest(
+        new_fp, np.ones(768, np.float32), np.ones(519, np.float32), version=1
+    )
+    infos.append({"path": "Root/Folder0/new2.mp3", "fingerprint": new_fp})
+    requested: list[str] = []
+    real_get_all = fc.get_all
+
+    def spy(source, fps, version=0):
+        requested.append(source)
+        return real_get_all(source, fps, version=version)
+
+    monkeypatch.setattr(fc, "get_all", spy)
+    assert project_supervised_missing(deps, infos) == 1
+    assert set(requested) == {"maest", "maest_logits", "rhythm", "clap"}
+
+
+def test_cpu_thread_limit_caps_and_restores(monkeypatch):
+    import os
+
+    import torch
+
+    expected = min(sup.MAX_TORCH_CPU_THREADS, os.cpu_count() or 1)
+    calls: list[int] = []
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 8)
+    monkeypatch.setattr(torch, "set_num_threads", calls.append)
+    with sup._cpu_thread_limit():
+        pass
+    assert calls == [expected, 8]

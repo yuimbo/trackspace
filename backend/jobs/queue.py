@@ -162,13 +162,15 @@ class JobQueue:
 
     def _conn(self) -> ClosingConnection:
         conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=30.0)
-        conn.execute("PRAGMA journal_mode=WAL")
+        # WAL persists in the DB header (set once in _init_db); re-running the
+        # pragma per connection is an unnecessary header write.
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=30000")
         return ClosingConnection(conn)
 
     def _init_db(self) -> None:
         with self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -470,29 +472,53 @@ class JobQueue:
         If the lease was reclaimed and claimed by another worker, our result is
         stale and must not clobber the new owner's row.
         """
-        job_id = job.id if isinstance(job, Job) else int(job)
-        kind = job.kind if isinstance(job, Job) else None
+        self.complete_many([(job, detail, path)])
+
+    def complete_many(
+        self,
+        entries: Sequence[
+            tuple[Job | int, dict[str, Any] | None, str | None]
+        ],
+    ) -> int:
+        """Complete several jobs in one SQLite connection/transaction.
+
+        Each entry is ``(job, detail, path)``. Rows whose lease this queue no
+        longer owns are left untouched (and logged) exactly like :meth:`complete`.
+        Returns the number actually marked done. Progress notes, stage-progress
+        clearing and the epoch bump happen once after the transaction commits.
+        """
+        if not entries:
+            return 0
         now = time.time()
+        completed: list[tuple[Job | int, dict[str, Any] | None, str | None]] = []
         with self._conn() as conn:
-            cur = conn.execute(
-                "UPDATE jobs SET state='done', lease_owner=NULL, lease_expires=NULL, "
-                "last_error=NULL, updated_at=? "
-                "WHERE id=? AND state='running' AND lease_owner=?",
-                (now, job_id, self._worker_id),
-            )
-            changed = cur.rowcount or 0
-        if not changed:
-            log.warning("JobQueue: discarding completion for job %s (lease lost)", job_id)
-            return
-        if kind:
-            self._note_progress(
-                kind,
-                path=path or (job.path if isinstance(job, Job) else None),
-                ok=True,
-                detail=detail or {},
-            )
-            self.clear_stage_progress(kind)
-        self._bump_epoch()
+            conn.execute("BEGIN IMMEDIATE")
+            for job, detail, path in entries:
+                job_id = job.id if isinstance(job, Job) else int(job)
+                cur = conn.execute(
+                    "UPDATE jobs SET state='done', lease_owner=NULL, lease_expires=NULL, "
+                    "last_error=NULL, updated_at=? "
+                    "WHERE id=? AND state='running' AND lease_owner=?",
+                    (now, job_id, self._worker_id),
+                )
+                if cur.rowcount:
+                    completed.append((job, detail, path))
+                else:
+                    log.warning(
+                        "JobQueue: discarding completion for job %s (lease lost)", job_id
+                    )
+        for job, detail, path in completed:
+            if isinstance(job, Job):
+                self._note_progress(
+                    job.kind,
+                    path=path or job.path,
+                    ok=True,
+                    detail=detail or {},
+                )
+                self.clear_stage_progress(job.kind)
+        if completed:
+            self._bump_epoch()
+        return len(completed)
 
     def fail(
         self,

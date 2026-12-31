@@ -38,6 +38,8 @@ Models: AllMusicCaps (`mtg-upf/allmusiccaps_all_layers`), MAEST
   homebrew/system fallbacks (npm/concurrently can strip `/opt/homebrew/bin` from PATH).
 - Integrated into `_cached_read_all()` — computed once per file, stored with ID3 data
   in `TrackCache`.
+- Concurrency is capped by `fpcalc_slots()` (`TRACKSPACE_FPCALC_CONCURRENCY`, default
+  `min(8, max(2, cpu_count))`); the scan thread pool is sized to those slots.
 - **Cache poisoning guard:** `_cached_read_all` checks `cached.get("fingerprint")`
   (truthy), not key presence. A stored `null` (e.g. fpcalc missing) retries next run;
   never cache `None` as a permanent result.
@@ -446,8 +448,9 @@ frames, ~3 s moving average); four sections thresholded against the track's own
 compensate for smoothing lag and the first max-energy window wins. Absent sections are
 `NaN` → `null` over the API. `STRUCTURE_VERSION = 2` (`intro_start` added); old blobs
 purged on startup and refilled. Decode dominates cost; runs in a **thread** pool
-(`TRACKSPACE_STRUCTURE_WORKERS`, default 4) — soundfile reads release the GIL, so
-threads scale without a spawned child's backend re-import.
+(`TRACKSPACE_STRUCTURE_WORKERS`, default `min(8, max(4, cpu_budget // 2))`) —
+soundfile reads release the GIL, so threads scale without a spawned child's backend
+re-import.
 
 **Structure gating rejected.** Deferring the structure worker behind vector producers
 gave no time-to-vector-ready gain (it hides under MAEST) while increasing total drain
@@ -961,9 +964,9 @@ queue epoch so a terminal failure while idle invalidates.
 ### Job kinds (pipeline order)
 
 ```
-scan      → ID3 tags + Chromaprint fingerprint   (CPU, batch 8)
-features  → classical 6-D + rhythm 14-D          (CPU, N processes, batch = N)
-structure → intro/drop/break timestamps          (CPU, N threads, batch = N)
+scan      → ID3 tags + Chromaprint fingerprint   (CPU, batch max(8, 3×slots))
+features  → classical 6-D + rhythm 14-D          (CPU, N processes, batch = 6×N)
+structure → intro/drop/break timestamps          (CPU, N threads, batch = 3×N)
 maest     → MAEST embedding + 519 logits + layer-7 + excerpts (GPU, batch 4, gated on model)
 mert      → MERT all hidden layers + excerpt stack (GPU, batch 4, gated on model)
 clap      → AllMusicCaps audio embedding          (GPU, batch 8, gated on model)
@@ -1031,29 +1034,36 @@ singletons emit `stage_progress` phases — `supervise`: `gather`, `mining`,
 (`kind.stage`). The frontend reduces the snapshot to one summary (overall `finished/total`
 + running stage) in `frontend/src/lib/pipeline.ts`, shown in status bar and on canvas.
 
-**Batch sizing and scan parallelism.** `features`/`structure` claim ~3 waves
-(`3 × workers`) per batch so pools stay fed across tails. `scan` runs its batch across a
-small thread pool (fpcalc releases the GIL, capped by `_FPCALC_SLOTS`). Handlers
+**Batch sizing and scan parallelism.** `features` claims ~6 waves (`6 × workers`) and
+`structure` ~3 waves per batch so pools stay fed across completion tails. `scan` claims
+`TRACKSPACE_SCAN_BATCH` (default `max(8, fpcalc_slots × 3)`) and runs its batch across a
+thread pool sized to `fpcalc_slots()` (fpcalc releases the GIL). Handlers
 batch-presence claimed tracks in one `presence()` query and analyse identical fingerprints
-once per batch. The watcher coalesces new-file enqueues into one batch (`priority 0`,
-fresh drops jump ahead of backfill); move/delete hooks invalidate the library signature
-and re-queue clustering.
+once per batch. The watcher enqueues new files through a bounded ingest thread pool
+(4 workers; settle wait + read/fingerprint) and coalesces new-file enqueues into one batch
+(`priority 0`, fresh drops jump ahead of backfill); move/delete hooks invalidate the
+library signature and re-queue clustering.
 
 **`features` parallelises across processes, not threads.** `features_worker.py` is the
 pool child; the parent keeps cache writes and warning relay. madmom's BLSTM is GIL-bound
 (threads convoy; a process pool scales near-linearly). `TRACKSPACE_FEATURES_WORKERS`
-sets the process count (default 4). The pool uses `spawn` (the parent is multi-threaded;
-forking would hand children held locks). `_DECODE_LOCK` is per-process, and madmom
-processors are per-thread per process (`embeddings/madmom_tempo.py`) because the BLSTM
-carries hidden state across frames; `warm()` builds each child's processors on start.
+sets the process count (default `min(6, max(2, cpu_budget // 4))`). CPU-derived defaults
+for both `features` and `structure` come from `os.cpu_count()` (or
+`TRACKSPACE_CPU_BUDGET`), and explicit stage env vars win. The pool uses `spawn` (the
+parent is multi-threaded; forking would hand children held locks). `_DECODE_LOCK` is
+per-process, and madmom processors are per-thread per process (`embeddings/madmom_tempo.py`)
+because the BLSTM carries hidden state across frames; `warm()` pins
+`OMP/OPENBLAS/MKL/NUMEXPR/VECLIB` threads to 1 before importing numpy/librosa/madmom
+in each child (avoiding N× native thread oversubscription), then builds each child's
+processors on start.
 
 ### Open design: model-window scheduler + progressive draft map
 
 Next optimization workstream (unbuilt; measured candidates only): cut
 time-to-first-useful-analysis and keep the map usable progressively while analysis drains
 — no new encoders, no risky concurrency. Current state: one worker thread per job kind (9
-kinds); batch sizes scan 8; features = `max(2, features_workers)`; structure = `max(2,
-structure_workers)`; MAEST batch 4 (`max_batch=12` excerpts); AllMusicCaps batch 8
+kinds); batch sizes scan = `max(8, 3 × fpcalc_slots)`; features = `6 × features_workers`;
+structure = `3 × structure_workers`; MAEST batch 4 (`max_batch=12` excerpts); AllMusicCaps batch 8
 (`max_batch=24` segments); supervise/cluster/layout singleton. Models load once and warm.
 MAEST is the per-track bottleneck. A partial map already renders (MAEST pair required,
 optional sources zero-fill, frontend gates on MAEST only, SSE streams progress). A drained

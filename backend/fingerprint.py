@@ -33,7 +33,13 @@ def _fpcalc_slot_count() -> int:
 
 # Serialises subprocess spawns so parallel library scans do not run dozens of
 # fpcalc children at once (common source of Errno 24 after dev reload / heavy I/O).
-_FPCALC_SLOTS = threading.BoundedSemaphore(_fpcalc_slot_count())
+_FPCALC_SLOT_COUNT = _fpcalc_slot_count()
+_FPCALC_SLOTS = threading.BoundedSemaphore(_FPCALC_SLOT_COUNT)
+
+
+def fpcalc_slots() -> int:
+    """Effective concurrent ``fpcalc`` subprocess count for this process."""
+    return _FPCALC_SLOT_COUNT
 
 _EMFILE_RETRIES = 3
 

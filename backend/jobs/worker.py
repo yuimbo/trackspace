@@ -219,14 +219,16 @@ class JobWorker:
             stop_heartbeat.set()
             heartbeat.join(timeout=1.0)
 
+        succeeded: list[tuple[Job, dict[str, Any] | None, str | None]] = []
+        progress_events: list[dict[str, Any]] = []
         for job in jobs:
             res = results.get(job.id)
             if res is None:
                 res = JobResult.failure("handler returned no result for job")
 
             if res.ok:
-                self._q.complete(job, detail=res.detail, path=job.path)
-                self._emit(
+                succeeded.append((job, res.detail, job.path))
+                progress_events.append(
                     {
                         "type": "progress",
                         "path": job.path,
@@ -239,7 +241,7 @@ class JobWorker:
                 will_retry = self._q.fail(
                     job, res.error or "unknown error", detail=res.detail, retry=res.retry
                 )
-                self._emit(
+                progress_events.append(
                     {
                         "type": "progress",
                         "path": job.path,
@@ -251,6 +253,10 @@ class JobWorker:
                         **(res.detail or {}),
                     }
                 )
+        if succeeded:
+            self._q.complete_many(succeeded)
+        for event in progress_events:
+            self._emit(event)
 
         stats = self._q.stats(self._kind)
         self._emit({"type": "stats", **stats.as_dict()})

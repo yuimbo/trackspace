@@ -25,7 +25,7 @@ from backend.runtime_logging import configure_runtime_logging
 from watchdog.observers import Observer
 
 from backend.tags import read_all
-from backend.fingerprint import compute_fingerprint
+from backend.fingerprint import compute_fingerprint, fpcalc_slots
 from backend import audio_features
 from backend import embeddings
 from backend.embeddings import allmusiccaps as clap_mod
@@ -46,6 +46,7 @@ from backend.embeddings.coverage import (
     coverage_payload,
 )
 from backend.jobs import (
+    JobQueue,
     JobWorker,
     KIND_CLAP,
     KIND_CLUSTER,
@@ -156,18 +157,36 @@ PURGED_SOURCE_KINDS: dict[str, str] = {
     "structure": KIND_STRUCTURE,
 }
 
+#: CPU pool defaults derive from ``os.cpu_count()`` (scaled by
+#: ``TRACKSPACE_CPU_BUDGET`` when the host should not be saturated). Stage-specific
+#: env vars still override them.
+#:
 #: Processes used to drain the CPU-bound ``features`` stage. madmom's BLSTM
 #: forward pass is GIL-bound, so this stage scales across *processes*, not threads
 #: (see ``backend/services/features_worker.py``). Measured on a 64-track real
 #: sample: 51 → 134 tracks/min at 1 → 4 processes, with 8 adding little more.
 #: Override with ``TRACKSPACE_FEATURES_WORKERS``.
-DEFAULT_FEATURES_WORKERS = 4
+def _default_features_workers(cpu_budget: int) -> int:
+    return min(6, max(2, cpu_budget // 4))
 
 
 #: Structure detection decodes with ``soundfile``, whose reads release the GIL, so
-#: threads scale (measured ~2.1x at 4 workers on a real sample) without the spawn
-#: cost the features process pool pays. Override with ``TRACKSPACE_STRUCTURE_WORKERS``.
-DEFAULT_STRUCTURE_WORKERS = 4
+#: threads scale (near-linearly to 8 workers) without the spawn cost the features
+#: process pool pays. Override with ``TRACKSPACE_STRUCTURE_WORKERS``.
+def _default_structure_workers(cpu_budget: int) -> int:
+    return min(8, max(4, cpu_budget // 2))
+
+
+def _cpu_budget() -> int:
+    """Cores available to derived CPU pools (``TRACKSPACE_CPU_BUDGET`` or cpu_count)."""
+    return _int_env("TRACKSPACE_CPU_BUDGET", os.cpu_count() or 4)
+
+
+def _scan_batch_size() -> int:
+    """Scan batch size: ``TRACKSPACE_SCAN_BATCH`` or ~3 fpcalc waves (min 8)."""
+    return _int_env(
+        "TRACKSPACE_SCAN_BATCH", max(8, fpcalc_slots() * 3)
+    )
 
 #: AllMusicCaps embedding batch (tracks per batch; 3 excerpts each). Override
 #: with ``TRACKSPACE_CLAP_BATCH`` (legacy env name retained).
@@ -177,10 +196,17 @@ DEFAULT_CLAP_BATCH = 8
 #: Override with ``TRACKSPACE_MAEST_BATCH``.
 DEFAULT_MAEST_BATCH = 4
 
+#: MERT batch (tracks per batch; 3 excerpts each). Override with
+#: ``TRACKSPACE_MERT_BATCH``.
+DEFAULT_MERT_BATCH = 4
+
 
 def _features_worker_count() -> int:
-    """``TRACKSPACE_FEATURES_WORKERS`` if valid, else the measured default."""
-    return _int_env("TRACKSPACE_FEATURES_WORKERS", DEFAULT_FEATURES_WORKERS)
+    """``TRACKSPACE_FEATURES_WORKERS`` if valid, else the CPU-derived default."""
+    return _int_env(
+        "TRACKSPACE_FEATURES_WORKERS",
+        _default_features_workers(_cpu_budget()),
+    )
 
 
 def _int_env(name: str, default: int) -> int:
@@ -207,9 +233,16 @@ def _maest_batch_size() -> int:
     return _int_env("TRACKSPACE_MAEST_BATCH", DEFAULT_MAEST_BATCH)
 
 
+def _mert_batch_size() -> int:
+    return _int_env("TRACKSPACE_MERT_BATCH", DEFAULT_MERT_BATCH)
+
+
 def _structure_worker_count() -> int:
-    """``TRACKSPACE_STRUCTURE_WORKERS`` if valid, else the measured default."""
-    return _int_env("TRACKSPACE_STRUCTURE_WORKERS", DEFAULT_STRUCTURE_WORKERS)
+    """``TRACKSPACE_STRUCTURE_WORKERS`` if valid, else the CPU-derived default."""
+    return _int_env(
+        "TRACKSPACE_STRUCTURE_WORKERS",
+        _default_structure_workers(_cpu_budget()),
+    )
 
 
 def _purge_stale_embedding_cache_rows(ts: TrackspaceState) -> dict[str, int]:
@@ -237,6 +270,28 @@ def _kinds_for_purged_sources(purged: dict[str, int]) -> tuple[str, ...]:
             for src, n in purged.items()
             if n and src in PURGED_SOURCE_KINDS
         )
+    )
+
+
+#: Per-track analysis kinds that pause background layout prefetch while they
+#: have outstanding jobs. Singleton stages (supervise/cluster) are not included:
+#: a layout pass enqueued by a cluster drain must remain runnable.
+_LAYOUT_PREFETCH_BLOCKING_KINDS = (
+    KIND_FEATURES,
+    KIND_MAEST,
+    KIND_MERT,
+    KIND_CLAP,
+    KIND_STRUCTURE,
+    KIND_SCAN,
+)
+
+
+def _layout_prefetch_gate_open(queue: JobQueue) -> bool:
+    """True when no per-track analysis work is pending or running."""
+    stats = queue.stats_by_kind()
+    return all(
+        (stats.get(kind) is None or stats[kind].outstanding == 0)
+        for kind in _LAYOUT_PREFETCH_BLOCKING_KINDS
     )
 
 
@@ -659,6 +714,13 @@ def build_app(
         return infos
 
 
+    def _clustering_track_infos(folder_vpath: str, recursive: bool) -> list[dict]:
+        """Track infos for clustering, sharing the prefetch cache when possible."""
+        if folder_vpath == "" and recursive:
+            return _prefetch_infos(include_external=True)
+        return _build_track_infos(folder_vpath, recursive)
+
+
     def _prefetch_source_versions() -> SourceVersions:
         return SourceVersions(
             clap=EMBEDDING_VERSION,
@@ -875,16 +937,18 @@ def build_app(
             state.workers.wake(KIND_LAYOUT)
             return
         stats = state.job_queue.stats_by_kind()
-        if (
+        supervised_due = (
             supervised_mod.current_run_id(state.data_dir) == 0
             and should_enqueue_supervised(kind, stats)
-        ):
+        )
+        if supervised_due:
             enqueue_supervised(state.job_queue, reason="first-maest-drain")
             state.workers.wake(KIND_SUPERVISED)
-        # Only the last per-track vector producer triggers a re-cluster:
-        # intermediate drains would cluster a half-populated cache and re-warm
-        # all lens layouts needlessly.
-        if should_enqueue_cluster(kind, stats):
+        # First-drain ordering: let the supervised head train before the first
+        # cluster pass. Clustering now would miss the supervised rows and force
+        # a second cluster + full lens refit as soon as the supervise drain
+        # lands; that drain enqueues clustering itself.
+        if not supervised_due and should_enqueue_cluster(kind, stats):
             enqueue_clustering(state.job_queue, reason=f"{kind}-drained")
             state.workers.wake(KIND_CLUSTER)
 
@@ -1020,7 +1084,7 @@ def build_app(
                 state.job_queue,
                 KIND_SCAN,
                 make_scan_handler(ANALYSIS_DEPS),
-                batch_size=8,
+                batch_size=_scan_batch_size(),
                 on_event=_job_event_sink,
             )
         )
@@ -1030,9 +1094,9 @@ def build_app(
                 state.job_queue,
                 KIND_FEATURES,
                 make_features_handler(ANALYSIS_DEPS, pool_size=features_workers),
-                # Claim ~3 waves per batch so the pool stays fed across the
+                # Claim ~6 waves per batch so the pool stays fed across the
                 # completion tail instead of idling at every batch boundary.
-                batch_size=max(2, features_workers * 3),
+                batch_size=max(2, features_workers * 6),
                 on_event=_job_event_sink,
             )
         )
@@ -1067,7 +1131,7 @@ def build_app(
         # its worker idles on the model-ready gate so a disabled server never
         # fails jobs it cannot run.
         if mert_enabled:
-            mert_batch = _maest_batch_size()
+            mert_batch = _mert_batch_size()
             state.workers.add(
                 JobWorker(
                     state.job_queue,
@@ -1118,7 +1182,7 @@ def build_app(
                 make_cluster_handler(
                     ANALYSIS_DEPS,
                     state.clusters,
-                    build_track_infos=_build_track_infos,
+                    build_track_infos=_clustering_track_infos,
                     emit=_stage_emit(KIND_CLUSTER),
                 ),
                 batch_size=1,
@@ -1138,6 +1202,11 @@ def build_app(
                 batch_size=1,
                 # No drain hook: a layout drain must not re-enqueue clustering.
                 on_event=_on_job_event,
+                # Prefetch is background work: yield to any outstanding per-track
+                # analysis instead of competing for decoder/accelerator time.
+                # User-requested layouts are served by the HTTP route directly and
+                # never go through this worker.
+                gate=lambda: _layout_prefetch_gate_open(state.job_queue),
             )
         )
 

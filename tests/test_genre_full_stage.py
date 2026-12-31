@@ -47,6 +47,7 @@ class _FakeMaest:
         self._error = error
         self._layer7 = layer7
         self.calls = []
+        self.capture_layer7_calls = []
         self.reconcile_calls = 0
 
     def is_model_ready(self):
@@ -62,9 +63,13 @@ class _FakeMaest:
         self.reconcile_calls += 1
         return False
 
-    def analyze_batch(self, paths, *, on_decode_warning=None, max_batch=12):
+    def analyze_batch(
+        self, paths, *, on_decode_warning=None, max_batch=12, capture_layer7=True
+    ):
         self.calls.append(list(paths))
-        return {p: _analysis(layer7=self._layer7, npad=len(p)) for p in paths}
+        self.capture_layer7_calls.append(capture_layer7)
+        layer7 = self._layer7 and capture_layer7
+        return {p: _analysis(layer7=layer7, npad=len(p)) for p in paths}
 
 
 class _FakeMert:
@@ -162,6 +167,7 @@ def test_maest_handler_writes_layer7_when_enabled(tmp_path):
     assert fc.get("maest_layer7", "fp", version=1).shape == (L7_DIM,)
     assert fc.has("maest_excerpts_layer7", "fp", version=1)
     assert fc.get("maest_excerpts_layer7", "fp", version=1).shape == (L7_DIM,)
+    assert fake.capture_layer7_calls == [True]
 
     again = handler([_job(2)])
     assert again[2].ok is True
@@ -194,6 +200,17 @@ def test_maest_handler_ignores_layer7_when_disabled(tmp_path):
     assert out[1].ok is True
     assert out[1].detail.get("cached") is True
     assert len(fake.calls) == 0
+
+
+def test_maest_handler_skips_layer7_capture_when_disabled(tmp_path):
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    fake = _FakeMaest()
+    handler = make_maest_handler(_deps(tmp_path, fc, maest=fake))
+    out = handler([_job()])
+    assert out[1].ok is True
+    assert fake.capture_layer7_calls == [False]
+    assert not fc.has("maest_layer7", "fp", version=1)
+    assert not fc.has("maest_excerpts_layer7", "fp", version=1)
 
 
 def test_enqueue_maest_backfills_missing_layer7(tmp_path):

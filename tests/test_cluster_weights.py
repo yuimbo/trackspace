@@ -51,7 +51,7 @@ def test_cluster_store_summary_exposes_requested_weights():
 def test_cluster_handler_uses_stored_weights(monkeypatch):
     captured: dict = {}
 
-    def _fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None):
+    def _fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None, previous_result=None):
         captured["weights"] = weights
         return None
 
@@ -68,7 +68,7 @@ def test_cluster_handler_uses_stored_weights(monkeypatch):
 def test_cluster_handler_falls_back_to_wiring_weights(monkeypatch):
     captured: dict = {}
 
-    def _fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None):
+    def _fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None, previous_result=None):
         captured["weights"] = weights
         return None
 
@@ -85,7 +85,7 @@ def test_cluster_handler_forwards_phase_progress(monkeypatch):
     """The handler's ``emit`` sink receives the pipeline's phase updates."""
     captured: dict = {}
 
-    def _fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None):
+    def _fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None, previous_result=None):
         assert on_progress is not None
         on_progress("leiden", 2, 6)
         return None

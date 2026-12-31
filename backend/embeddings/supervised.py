@@ -38,6 +38,7 @@ import logging
 import os
 import time
 from collections import Counter
+from contextlib import contextmanager
 from collections.abc import Callable, Iterable, Sequence
 
 import numpy as np
@@ -390,6 +391,28 @@ def _batch_hard_pairs(adj: dict[int, set[int]], rows: np.ndarray):
 # ──────────────────────────────────────────────────────────────
 
 
+#: Cap torch's CPU thread pool for the small supervised head; more threads only
+#: add synchronisation overhead on the tiny MLP matmuls.
+MAX_TORCH_CPU_THREADS = 4
+
+
+@contextmanager
+def _cpu_thread_limit():
+    """Temporarily cap torch CPU threads, restoring the caller's setting."""
+    import torch
+
+    previous = int(torch.get_num_threads())
+    target = min(MAX_TORCH_CPU_THREADS, os.cpu_count() or 1)
+    changed = target < previous
+    if changed:
+        torch.set_num_threads(target)
+    try:
+        yield
+    finally:
+        if changed:
+            torch.set_num_threads(previous)
+
+
 def _build_model(in_dim: int, hidden_dim: int, out_dim: int):
     import torch.nn as nn
 
@@ -543,89 +566,90 @@ def train_head(
             np.array(remapped, dtype=np.int64) if remapped else None
         )
 
-    torch.manual_seed(int(seed))
-    device = torch.device("cpu")
-    model = _build_model(int(x.shape[1]), int(hidden_dim), int(out_dim)).to(device)
-    optim = torch.optim.Adam(model.parameters(), lr=float(lr))
+    with _cpu_thread_limit():
+        torch.manual_seed(int(seed))
+        device = torch.device("cpu")
+        model = _build_model(int(x.shape[1]), int(hidden_dim), int(out_dim)).to(device)
+        optim = torch.optim.Adam(model.parameters(), lr=float(lr))
 
-    xt = torch.from_numpy(x).to(device)
-    yt = torch.from_numpy(y).to(device)
-    wt = torch.from_numpy(w_all).to(device)
+        xt = torch.from_numpy(x).to(device)
+        yt = torch.from_numpy(y).to(device)
+        wt = torch.from_numpy(w_all).to(device)
 
-    best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-    best_val = float("inf")
-    best_epoch = -1
-    stale = 0
-    history: list[dict[str, float]] = []
+        best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        best_val = float("inf")
+        best_epoch = -1
+        stale = 0
+        history: list[dict[str, float]] = []
 
-    for epoch in range(int(max(1, epochs))):
-        model.train()
-        batch_losses: list[float] = []
-        for batch in _class_balanced_batches(
-            y[train_idx], rng, batch_classes, samples_per_class
-        ):
-            rows = train_idx[batch]
-            z = torch.nn.functional.normalize(model(xt[rows]), dim=1)
-            loss = _supcon_loss(
-                z,
-                yt[rows],
-                wt[rows],
-                _batch_hard_pairs(hard_adj, rows),
-                temperature=temperature,
-            )
-            optim.zero_grad()
-            loss.backward()
-            optim.step()
-            batch_losses.append(float(loss.detach()))
-
-        train_loss = float(np.mean(batch_losses)) if batch_losses else float("nan")
-        model.eval()
-        with torch.inference_mode():
-            z_val = torch.nn.functional.normalize(model(xt[val_idx]), dim=1)
-            val_loss = float(
-                _supcon_loss(
-                    z_val,
-                    yt[val_idx],
-                    wt[val_idx],
-                    _batch_hard_pairs(hard_adj, val_idx),
+        for epoch in range(int(max(1, epochs))):
+            model.train()
+            batch_losses: list[float] = []
+            for batch in _class_balanced_batches(
+                y[train_idx], rng, batch_classes, samples_per_class
+            ):
+                rows = train_idx[batch]
+                z = torch.nn.functional.normalize(model(xt[rows]), dim=1)
+                loss = _supcon_loss(
+                    z,
+                    yt[rows],
+                    wt[rows],
+                    _batch_hard_pairs(hard_adj, rows),
                     temperature=temperature,
                 )
-            )
-        history.append({"epoch": epoch, "train": train_loss, "val": val_loss})
+                optim.zero_grad()
+                loss.backward()
+                optim.step()
+                batch_losses.append(float(loss.detach()))
 
-        if on_epoch is not None:
-            try:
-                on_epoch(epoch + 1, int(max(1, epochs)))
-            except Exception:
-                log.debug("supervised epoch callback failed", exc_info=True)
+            train_loss = float(np.mean(batch_losses)) if batch_losses else float("nan")
+            model.eval()
+            with torch.inference_mode():
+                z_val = torch.nn.functional.normalize(model(xt[val_idx]), dim=1)
+                val_loss = float(
+                    _supcon_loss(
+                        z_val,
+                        yt[val_idx],
+                        wt[val_idx],
+                        _batch_hard_pairs(hard_adj, val_idx),
+                        temperature=temperature,
+                    )
+                )
+            history.append({"epoch": epoch, "train": train_loss, "val": val_loss})
 
-        if val_loss < best_val - 1e-6:
-            best_val = val_loss
-            best_epoch = epoch
-            stale = 0
-            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        else:
-            stale += 1
-            if stale >= int(patience):
-                break
+            if on_epoch is not None:
+                try:
+                    on_epoch(epoch + 1, int(max(1, epochs)))
+                except Exception:
+                    log.debug("supervised epoch callback failed", exc_info=True)
 
-    return {
-        "state_dict": best_state,
-        "in_dim": int(x.shape[1]),
-        "hidden_dim": int(hidden_dim),
-        "out_dim": int(out_dim),
-        "stats": {
-            "n_train": int(train_idx.size),
-            "n_val": int(val_idx.size),
-            "n_classes": int(np.unique(y).size),
-            "n_labelled": int(labelled.size),
-            "epochs_run": int(len(history)),
-            "best_epoch": int(best_epoch),
-            "best_val_loss": float(best_val),
-            "hard_pairs": int(sum(len(v) for v in hard_adj.values()) // 2),
-            "history": history,
-        },
-    }
+            if val_loss < best_val - 1e-6:
+                best_val = val_loss
+                best_epoch = epoch
+                stale = 0
+                best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            else:
+                stale += 1
+                if stale >= int(patience):
+                    break
+
+        return {
+            "state_dict": best_state,
+            "in_dim": int(x.shape[1]),
+            "hidden_dim": int(hidden_dim),
+            "out_dim": int(out_dim),
+            "stats": {
+                "n_train": int(train_idx.size),
+                "n_val": int(val_idx.size),
+                "n_classes": int(np.unique(y).size),
+                "n_labelled": int(labelled.size),
+                "epochs_run": int(len(history)),
+                "best_epoch": int(best_epoch),
+                "best_val_loss": float(best_val),
+                "hard_pairs": int(sum(len(v) for v in hard_adj.values()) // 2),
+                "history": history,
+            },
+        }
 
 
 # ──────────────────────────────────────────────────────────────
@@ -731,13 +755,14 @@ def project_from_state(
     """Apply head weights to an input matrix, returning L2-normalised rows."""
     import torch
 
-    model = _build_model(int(in_dim), int(hidden_dim), int(out_dim))
-    model.load_state_dict(state_dict)
-    model.eval()
-    with torch.inference_mode():
-        x = torch.from_numpy(np.asarray(mat, dtype=np.float32))
-        z = torch.nn.functional.normalize(model(x), dim=1)
-    return z.cpu().numpy().astype(np.float32)
+    with _cpu_thread_limit():
+        model = _build_model(int(in_dim), int(hidden_dim), int(out_dim))
+        model.load_state_dict(state_dict)
+        model.eval()
+        with torch.inference_mode():
+            x = torch.from_numpy(np.asarray(mat, dtype=np.float32))
+            z = torch.nn.functional.normalize(model(x), dim=1)
+        return z.cpu().numpy().astype(np.float32)
 
 
 def project(head: dict, mat: np.ndarray) -> np.ndarray:

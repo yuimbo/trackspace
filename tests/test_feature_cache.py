@@ -879,3 +879,12 @@ def test_layout_rejects_mismatched_blob(tmp_path):
             (json.dumps(["a.mp3", "b.mp3", "c.mp3"]), "rev"),
         )
     assert fc.get_layout("rev") is None
+
+
+def test_conn_does_not_reexecute_journal_mode_pragma(tmp_path) -> None:
+    fc = FeatureCache(str(tmp_path / "f.db"))
+    counter = [0]
+    install_counting_conn(fc, counter)
+    assert fc.get_meta("missing") is None
+    # One SELECT only: WAL/synchronous/busy_timeout are not re-run per connection.
+    assert counter[0] == 1

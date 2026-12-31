@@ -15,9 +15,22 @@ child builds its madmom processors once rather than on its first track.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 log = logging.getLogger(__name__)
+
+#: Native thread env vars pinned to 1 in every spawned features child. Without
+#: this each child's numpy/OpenBLAS/MKL/VecLib/madmom imports spawn a full set of
+#: native threads, so N processes oversubscribe the CPU by N×. Must be applied
+#: before numpy/librosa/madmom are imported in the child (see ``warm``).
+_NATIVE_THREAD_ENV = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
 
 
 def compute_track_features_with_modules(
@@ -119,6 +132,12 @@ def compute_track_features(
 
 def warm() -> None:
     """Pool initializer: build this child's decoders and madmom processors once."""
+    # Set thread limits before anything pulls in numpy/BLAS/madmom. The child is
+    # spawned, so it inherits the parent env; overwrite rather than setdefault so
+    # an inherited host value cannot reintroduce oversubscription.
+    for name in _NATIVE_THREAD_ENV:
+        os.environ[name] = "1"
+
     from backend.runtime_logging import configure_runtime_logging
 
     configure_runtime_logging()

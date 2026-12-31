@@ -13,6 +13,7 @@ backend. Heavy libraries (scikit-learn, openTSNE) are imported lazily.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 import time
@@ -120,6 +121,7 @@ def build_kmeans_tree(
     leaf_size: int = DEFAULT_LEAF_SIZE,
     seed: int = 42,
     max_depth: int = 8,
+    n_jobs: int | None = None,
 ) -> HierarchyTree:
     """Build a recursive k-means tree over *reduced* rows.
 
@@ -135,6 +137,21 @@ def build_kmeans_tree(
     top_k = max(1, min(int(top_k), n))
 
     from sklearn.cluster import KMeans  # lazy — heavy import
+
+    # KMeans dropped n_jobs in newer scikit-learn; pass it only when supported
+    # and otherwise keep the deterministic single-process Lloyd config.
+    supports_n_jobs = "n_jobs" in inspect.signature(KMeans).parameters
+
+    def fit_kmeans(data: np.ndarray, k: int, random_state: int) -> np.ndarray:
+        kwargs: dict[str, Any] = {
+            "n_clusters": k,
+            "n_init": 4,
+            "random_state": int(random_state),
+            "algorithm": "lloyd",
+        }
+        if n_jobs is not None and supports_n_jobs:
+            kwargs["n_jobs"] = int(n_jobs)
+        return KMeans(**kwargs).fit_predict(data)
 
     centroids: list[np.ndarray] = []
     masses: list[float] = []
@@ -167,11 +184,7 @@ def build_kmeans_tree(
         k = min(int(k), len(member_idx))
         if k < 2:
             return
-        labels = KMeans(
-            n_clusters=k,
-            n_init=4,
-            random_state=int(seed) + level * 97,
-        ).fit_predict(x[member_idx])
+        labels = fit_kmeans(x[member_idx], k, int(seed) + level * 97)
         for c in range(k):
             child = member_idx[labels == c]
             if len(child) == 0:
@@ -187,11 +200,7 @@ def build_kmeans_tree(
         # Single-node tree; layout_hierarchical falls back for this case.
         add_node(np.arange(n, dtype=np.int64), -1, 0)
     else:
-        labels = KMeans(
-            n_clusters=eff_top_k,
-            n_init=4,
-            random_state=int(seed),
-        ).fit_predict(x)
+        labels = fit_kmeans(x, eff_top_k, int(seed))
         for c in range(eff_top_k):
             member = np.flatnonzero(labels == c)
             if len(member) == 0:
@@ -540,6 +549,7 @@ def layout_hierarchical(
         branching=branching,
         leaf_size=leaf_size,
         seed=seed,
+        n_jobs=n_jobs,
     )
     timings: dict[str, float] = {"hierarchy_build": time.perf_counter() - t0}
 

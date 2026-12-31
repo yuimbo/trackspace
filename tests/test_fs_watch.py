@@ -159,6 +159,52 @@ def test_file_created_mp3_enqueues(monkeypatch, tmp_path):
     assert h.enqueued == ["root/fresh.mp3"]
 
 
+def test_ingest_concurrency_is_bounded(monkeypatch, tmp_path):
+    """A burst of new-file events must not spawn an unbounded thread per file."""
+    import time
+
+    monkeypatch.setattr(
+        TrackspaceFilesystemHandler, "_MAX_INGEST_WORKERS", 3
+    )
+    h = _Harness()
+    release = threading.Event()
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0, "done": 0}
+
+    def fake_ingest(path: str) -> None:
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        release.wait(2.0)
+        with lock:
+            state["active"] -= 1
+            state["done"] += 1
+
+    monkeypatch.setattr(h.handler, "_ingest_new", fake_ingest)
+    paths = [_mp3(tmp_path, f"t{i}.mp3") for i in range(8)]
+    for p in paths:
+        h.handler.on_created(FileCreatedEvent(p))
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with lock:
+            if state["active"] == 3:
+                break
+        time.sleep(0.01)
+    with lock:
+        assert state["peak"] == 3
+    release.set()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with lock:
+            if state["done"] == len(paths):
+                break
+        time.sleep(0.01)
+    with lock:
+        assert state["done"] == len(paths)
+        assert state["peak"] <= 3
+
+
 def test_file_created_non_mp3_ignored(tmp_path):
     h = _Harness()
     h.handler.on_created(FileCreatedEvent(str(tmp_path / "cover.jpg")))

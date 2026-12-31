@@ -270,11 +270,74 @@ def test_features_worker_count_env(monkeypatch):
     from backend import app as app_mod
 
     monkeypatch.delenv("TRACKSPACE_FEATURES_WORKERS", raising=False)
-    assert app_mod._features_worker_count() == app_mod.DEFAULT_FEATURES_WORKERS
+    monkeypatch.delenv("TRACKSPACE_CPU_BUDGET", raising=False)
+    expected = app_mod._default_features_workers(app_mod._cpu_budget())
+    assert app_mod._features_worker_count() == expected
+
+    monkeypatch.setenv("TRACKSPACE_CPU_BUDGET", "32")
+    assert app_mod._features_worker_count() == 6
+    assert app_mod._structure_worker_count() == 8
 
     monkeypatch.setenv("TRACKSPACE_FEATURES_WORKERS", "2")
     assert app_mod._features_worker_count() == 2
 
     for bad in ("0", "-3", "many"):
         monkeypatch.setenv("TRACKSPACE_FEATURES_WORKERS", bad)
-        assert app_mod._features_worker_count() == app_mod.DEFAULT_FEATURES_WORKERS
+        assert app_mod._features_worker_count() == 6
+
+
+def test_cpu_budget_derives_stage_defaults(monkeypatch):
+    from backend import app as app_mod
+
+    monkeypatch.delenv("TRACKSPACE_FEATURES_WORKERS", raising=False)
+    monkeypatch.delenv("TRACKSPACE_STRUCTURE_WORKERS", raising=False)
+    monkeypatch.setenv("TRACKSPACE_CPU_BUDGET", "8")
+    assert app_mod._features_worker_count() == 2
+    assert app_mod._structure_worker_count() == 4
+
+    monkeypatch.setenv("TRACKSPACE_CPU_BUDGET", "16")
+    assert app_mod._features_worker_count() == 4
+    assert app_mod._structure_worker_count() == 8
+
+    # Explicit stage env wins over the derived budget default.
+    monkeypatch.setenv("TRACKSPACE_STRUCTURE_WORKERS", "3")
+    assert app_mod._structure_worker_count() == 3
+
+
+def test_warm_pins_native_threads_before_feature_imports():
+    import pathlib
+    import subprocess
+    import sys
+
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    code = """
+import builtins, os, sys
+from types import ModuleType
+
+from backend.services import features_worker
+
+class _Fake(ModuleType):
+    def warmup_audio_features(self): pass
+    def warmup_rhythm_features(self): pass
+
+sys.modules["backend.embeddings.librosa_audio_features"] = _Fake("la")
+sys.modules["backend.embeddings.rhythm_features"] = _Fake("rf")
+
+real_import = builtins.__import__
+def guarded(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == "backend.embeddings":
+        assert "numpy" not in sys.modules, "numpy imported before warm() pinned threads"
+        for var in features_worker._NATIVE_THREAD_ENV:
+            assert os.environ.get(var) == "1", (var, os.environ.get(var))
+    return real_import(name, globals, locals, fromlist, level)
+
+builtins.__import__ = guarded
+features_worker.warm()
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr

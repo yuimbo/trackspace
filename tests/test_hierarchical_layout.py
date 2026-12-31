@@ -344,3 +344,13 @@ def test_hierarchical_html_report_renders_side_by_side_panels(tmp_path):
     assert html.count("class='query'") == 2
     assert "cross-boundary recall@10" in html
     assert "t" in html and ".mp3" in html
+
+
+def test_kmeans_tree_accepts_n_jobs_and_stays_deterministic():
+    x = _clustered(120, d=8)
+    base = build_kmeans_tree(x, top_k=4, branching=2, leaf_size=12, seed=42)
+    paired = build_kmeans_tree(
+        x, top_k=4, branching=2, leaf_size=12, seed=42, n_jobs=1
+    )
+    assert np.array_equal(base.leaf_of_point, paired.leaf_of_point)
+    np.testing.assert_allclose(base.centroids, paired.centroids)
