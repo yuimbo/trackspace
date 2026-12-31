@@ -22,13 +22,23 @@
 // coordinator is unit-testable without the DOM-heavy component classes.
 
 import { Model, type Billboard, type MapPos, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents } from "../model";
-import { type Lens, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, musicalLensId, lensWaitSources, lensWeights } from "../lib/lenses";
+import { type Lens, type MoodAxisOption, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, moodAxisLabel, musicalLensId, lensWaitSources, lensWeights } from "../lib/lenses";
 import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
 import { api, postJSON } from "../lib/api";
+import { placeAt } from "../lib/dom";
+import { spreadPoints } from "../lib/mood-spread";
 import { clamp } from "../lib/util";
 import type { EvalDims } from "../lib/layout-eval";
 import type { ProjectionSettings } from "../lib/projection-settings";
+import {
+  DEFAULT_PROJECTION_TUNING,
+  FEATURE_MASK_LABELS,
+  PROJECTION_TUNING_SPECS,
+  projectionTuningQuery,
+  sanitizeProjectionTuning,
+  type ProjectionTuning,
+} from "../lib/projection-tuning";
 import { SseSubscription, keyedInFlight, latestSeq, throttle } from "../lib/async";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 import {
@@ -136,6 +146,12 @@ function _parseBoundedOverride(
 interface CachedLayout {
   revision: string;
   positions: Map<string, MapPos>;
+}
+
+/** Fixed deterministic coordinates plus any selection metadata they carry. */
+interface FixedMap {
+  positions: Map<string, MapPos>;
+  axes?: MoodAxisOption[];
 }
 
 /** A single row of ``/api/embeddings/projection``'s ``positions`` array. */
@@ -260,6 +276,11 @@ export const SCOPE_OPEN_SCALE = 1.5;
  * a scroll gesture sends one subset fit when it settles instead of one per tick.
  */
 const SCOPE_REFINE_DEBOUNCE_MS = 140;
+/** Quiet period after a visibility change before the Mood axes respread. */
+const MOOD_SPREAD_DEBOUNCE_MS = 240;
+/** Duration of the rank-spread position/tick tween. */
+const MOOD_SPREAD_TWEEN_MS = 420;
+const MOOD_SCALE_REFS = [0, 0.25, 0.5, 0.75, 1];
 
 export class EmbeddingCoordinator {
   private _embedPollTimer = 0;
@@ -287,9 +308,13 @@ export class EmbeddingCoordinator {
   /** Monotonic id so a slow Jacobian fetch cannot overwrite a newer one. */
   private _jacobianSeq = latestSeq();
   /** Re-reads the iteration control from the model's per-dimensionality override; set by
-   *  ``bindTsneIterationControl`` and invoked on lens/dims switch so the control
-   *  always reflects the active dimensionality's stored budget. */
+   *  ``bindTsneIterationControl`` and invoked on lens/dims switch so every
+   *  projection control reflects the active view's stored values. */
   private _resyncTsneControl: (() => void) | null = null;
+  /** Re-reads the Mood axes selects from the model and fetched axis list. */
+  private _resyncMoodControls: (() => void) | null = null;
+  /** Close hook for the open on-canvas Mood axis list picker. */
+  private _moodPickerClose: (() => void) | null = null;
 
   private _animFrame = 0;
   /**
@@ -309,7 +334,7 @@ export class EmbeddingCoordinator {
   private _toggleTarget: 0 | 1 | null = null;
   /** Monotonic request id; a slow projection must not overwrite a newer one. */
   private _projectionSeq = latestSeq();
-  private _fixedMaps = new Map<string, Promise<Map<string, MapPos> | null>>();
+  private _fixedMaps = new Map<string, Promise<FixedMap | null>>();
   /** Monotonic request id for scope recomputes (lens switch / resize). */
   private _scopeSeq = latestSeq();
   /** Id of the active `scope` modifier chip, or null when no scope is open. */
@@ -343,6 +368,12 @@ export class EmbeddingCoordinator {
   private _scopeRefinePending: Scope | null = null;
   /** Retry timer for deterministic lenses whose server fetch is not ready yet. */
   private _fixedRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Debounce timer for re-spreading the visible Mood axes subset. */
+  private _moodSpreadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Supercedes an in-flight Mood spread tween. */
+  private _moodSpreadSeq = latestSeq();
+  /** True while the shared frame is driving the Mood spread tween. */
+  private _moodSpreadActive = false;
   /** Lens/source pairs already warned about a server-disabled source. */
   private _warnedDisabledSources = new Set<string>();
   /** Coalesce per-job SSE progress into one status/DOM tick per 100 ms. */
@@ -361,7 +392,10 @@ export class EmbeddingCoordinator {
   }
 
   constructor(private deps: EmbeddingDeps) {
-    this.deps.model.on("change", () => this._onScopeSelectionChange());
+    this.deps.model.on("change", () => {
+      this._onScopeSelectionChange();
+      this._scheduleMoodSpread();
+    });
   }
 
   /** Drop cached scope membership/raw layout (after outer layout or scope changes). */
@@ -501,6 +535,8 @@ export class EmbeddingCoordinator {
 
   /** Stop background work: the model-ready poll and the generation SSE stream. */
   stop(): void {
+    this.closeMoodAxisPicker();
+    this._clearMoodSpread();
     clearTimeout(this._embedPollTimer);
     this._embedPollTimer = 0;
     if (this._fixedRetryTimer !== null) {
@@ -636,7 +672,7 @@ export class EmbeddingCoordinator {
    *
    * A repeated resync resolves the *same* cached payload object, so identity is
    * an exact "nothing changed" test: re-rendering would rebuild every influence
-   * row and collapse the open *Processing (fixed)* fold for no reason.
+   * row and collapse the open *Processing (effective)* fold for no reason.
    */
   private _renderSettings(
     settings: ProjectionSettings | null,
@@ -693,6 +729,43 @@ export class EmbeddingCoordinator {
     void this.refreshProjection();
   }
 
+  /** Patch one or more projection tuning knobs and refetch when they change. */
+  setProjectionTuning(patch: Partial<ProjectionTuning>): void {
+    const m = this.deps.model;
+    const next = sanitizeProjectionTuning({ ...m.projectionTuning, ...patch });
+    // Cross-field invariants mirror the backend parser: a bad edit is rejected
+    // (leaving the stored value) instead of producing a 400 request.
+    if (next.coarseMinFraction >= next.coarseMaxFraction) return;
+    if (next.coarseIterationBudget < next.coarseLevels) return;
+    if (JSON.stringify(next) === JSON.stringify(m.projectionTuning)) return;
+    m.setProjectionTuningForActiveView(next);
+    m.saveLS();
+    if (this._evalInert) return;
+    this.invalidateLayoutCache();
+    void this.refreshProjection();
+  }
+
+  /** Restore every projection setting to its default (tuning, layout, budget,
+   *  perplexity, 2-D) and refetch once. Weight resets live in the analysis
+   *  coordinator (they also own the server-side cluster rebuild). */
+  resetProjectionDefaults(): void {
+    const m = this.deps.model;
+    m.setLayoutModeForActiveView(Model.DEFAULT_LAYOUT_MODE);
+    m.setPerplexityForActiveView(null);
+    // Clear both dimensionality budgets, not just the active one.
+    m.tsneIteration = {};
+    m.setProjectionTuningForActiveView({ ...DEFAULT_PROJECTION_TUNING });
+    m.saveLS();
+    if (this._evalInert) return;
+    this.invalidateLayoutCache();
+    this._resyncTsneControl?.();
+    if (m.view3d.on) {
+      void this.setView3D(false);
+    } else {
+      void this.refreshProjection();
+    }
+  }
+
   /** Named presets for the openTSNE iteration control.
    *
    *  Balanced (250/150) is the default production profile and matches the
@@ -705,6 +778,61 @@ export class EmbeddingCoordinator {
     balanced: { nIter: 250, early: 150 },
     gallery: { nIter: 500, early: 250 },
   };
+
+  /** Bind the Mood-axes X/Y selects in View options. Populated from the
+   *  backend-exposed calibrated contrasts; the selects only mutate via
+   *  :meth:`setMoodAxis`, the single owner of axis selection and refetch. */
+  bindMoodAxisControls(): void {
+    const $x = document.getElementById(
+      "mood-x-axis-select",
+    ) as HTMLSelectElement | null;
+    const $y = document.getElementById(
+      "mood-y-axis-select",
+    ) as HTMLSelectElement | null;
+    const $spread = document.getElementById(
+      "mood-spread-toggle",
+    ) as HTMLInputElement | null;
+    if (!$x && !$y && !$spread) return;
+    let optionsKey = "";
+    const readModel = () => {
+      const m = this.deps.model;
+      const key = m.moodAxisOptions.map((a) => `${a.pos}:${a.neg}`).join("|");
+      if (key !== optionsKey) {
+        optionsKey = key;
+        const fill = (select: HTMLSelectElement | null) => {
+          if (!select) return;
+          select.replaceChildren(
+            ...m.moodAxisOptions.map((axis) => {
+              const option = document.createElement("option");
+              option.value = axis.pos;
+              option.textContent = moodAxisLabel(axis);
+              option.title = `Genre reliability |d| = ${axis.reliability.toFixed(2)}`;
+              return option;
+            }),
+          );
+        };
+        fill($x);
+        fill($y);
+      }
+      if ($x) $x.value = m.moodXAxis;
+      if ($y) $y.value = m.moodYAxis;
+      if ($spread) $spread.checked = m.moodSpread;
+    };
+    this._resyncMoodControls = readModel;
+    readModel();
+    $x?.addEventListener("change", () => {
+      this.setMoodAxis("x", $x.value);
+      readModel();
+    });
+    $y?.addEventListener("change", () => {
+      this.setMoodAxis("y", $y.value);
+      readModel();
+    });
+    $spread?.addEventListener("change", () => {
+      this.setMoodSpread($spread.checked);
+      readModel();
+    });
+  }
 
   /**
    * Bind the openTSNE iteration control in the view-options panel. The select
@@ -724,11 +852,39 @@ export class EmbeddingCoordinator {
     const $layout = document.getElementById(
       "layout-mode-select",
     ) as HTMLSelectElement | null;
+    const $dims = document.getElementById(
+      "dimensions-select",
+    ) as HTMLSelectElement | null;
     const $perplexity = document.getElementById(
       "perplexity-slider",
     ) as HTMLInputElement | null;
     const $perplexityValue = document.getElementById("perplexity-value");
-    if (!$preset && !$nIter && !$early && !$layout && !$perplexity) return;
+    // Projection tuning controls, keyed by model field. The input id is derived
+    // from the query-param name (kebab-case) so the markup and the spec cannot
+    // drift apart; the feature mask uses six checkboxes instead.
+    const tuningInputs = new Map<keyof ProjectionTuning, HTMLElement>();
+    for (const key of Object.keys(PROJECTION_TUNING_SPECS) as (keyof ProjectionTuning)[]) {
+      if (key === "featuresMask") continue;
+      const id = PROJECTION_TUNING_SPECS[key].param.replaceAll("_", "-");
+      const el = document.getElementById(id) as HTMLElement | null;
+      if (el) tuningInputs.set(key, el);
+    }
+    const maskBoxes = [
+      ...document.querySelectorAll<HTMLInputElement>("[data-feature-mask]"),
+    ];
+    const $blendValue = document.getElementById("features-blend-value");
+    if (
+      !$preset &&
+      !$nIter &&
+      !$early &&
+      !$layout &&
+      !$dims &&
+      !$perplexity &&
+      tuningInputs.size === 0 &&
+      maskBoxes.length === 0
+    ) {
+      return;
+    }
 
     let lastBudgetKey = "";
     const readModel = (force = false) => {
@@ -737,13 +893,15 @@ export class EmbeddingCoordinator {
       const layout = m.layoutModeFor();
       const perplexity =
         m.perplexityFor() ?? Model.DEFAULT_PERPLEXITY;
+      const tuning = m.projectionTuning;
       // Writing the fields is a *resync*, not a repaint: it must not run on an
       // unchanged tick, or a half-typed budget is replaced under the cursor. Only
       // a changed stored value / active dimensionality rewrites them.
-      const key = `${layout}:${ti.nIter}:${ti.early}:${perplexity}`;
+      const key = `${layout}:${m.is3d ? "3" : "2"}:${ti.nIter}:${ti.early}:${perplexity}:${JSON.stringify(tuning)}`;
       if (!force && key === lastBudgetKey) return;
       lastBudgetKey = key;
       if ($layout) $layout.value = layout;
+      if ($dims) $dims.value = m.is3d ? "3" : "2";
       if ($perplexity) $perplexity.value = String(perplexity);
       if ($perplexityValue) $perplexityValue.textContent = String(perplexity);
       if ($nIter) $nIter.value = ti.nIter == null ? "" : String(ti.nIter);
@@ -756,12 +914,31 @@ export class EmbeddingCoordinator {
         // Default: the stored override must be visible after a reopen/reload.
         $preset.value = presetId ?? "custom";
       }
+      for (const [field, el] of tuningInputs) {
+        const value = tuning[field];
+        if (el instanceof HTMLInputElement && el.type === "checkbox") {
+          el.checked = Boolean(value);
+        } else if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) {
+          el.value = String(value);
+        }
+      }
+      for (const box of maskBoxes) {
+        const idx = Number(box.dataset.featureMask);
+        box.checked = tuning.featuresMask[idx] === "1";
+      }
+      if ($blendValue) {
+        $blendValue.textContent = tuning.featuresBlend.toFixed(2);
+      }
     };
     this._resyncTsneControl = readModel;
     readModel();
 
     $layout?.addEventListener("change", () => {
       this.setLayoutMode($layout.value === "tsne" ? "tsne" : "hierarchical");
+      readModel(true);
+    });
+    $dims?.addEventListener("change", () => {
+      void this.setView3D($dims.value === "3");
       readModel(true);
     });
     $perplexity?.addEventListener("input", () => {
@@ -807,6 +984,64 @@ export class EmbeddingCoordinator {
       this.setTsneIteration(this.deps.model.tsneIterationFor().nIter, early);
       readModel(true);
     });
+
+    for (const [field, el] of tuningInputs) {
+      const spec = PROJECTION_TUNING_SPECS[field];
+      if (el instanceof HTMLInputElement && el.type === "range") {
+        el.addEventListener("input", () => {
+          if (field === "featuresBlend" && $blendValue) {
+            $blendValue.textContent = Number(el.value).toFixed(2);
+          }
+        });
+      }
+      el.addEventListener("change", () => {
+        let value: ProjectionTuning[keyof ProjectionTuning];
+        if (spec.kind === "bool") {
+          value = (el as HTMLInputElement).checked;
+        } else if (spec.kind === "choice") {
+          value = (el as HTMLSelectElement).value;
+        } else if (spec.kind === "int") {
+          const parsed = _parseBoundedOverride(
+            (el as HTMLInputElement).value.trim(),
+            spec.min!,
+            spec.max!,
+          );
+          if (parsed === undefined || parsed === null) {
+            readModel(true);
+            return;
+          }
+          value = parsed;
+        } else {
+          const raw = (el as HTMLInputElement).value.trim();
+          const parsed = Number(raw);
+          if (
+            raw === "" ||
+            !Number.isFinite(parsed) ||
+            parsed < spec.min! ||
+            parsed > spec.max!
+          ) {
+            readModel(true);
+            return;
+          }
+          value = parsed;
+        }
+        // Rejected edits (out-of-range / cross-field invariant) leave the
+        // model unchanged; readModel(true) restores the stored value.
+        this.setProjectionTuning({ [field]: value } as Partial<ProjectionTuning>);
+        readModel(true);
+      });
+    }
+    if (maskBoxes.length > 0) {
+      const commitMask = () => {
+        const bits = Array.from({ length: FEATURE_MASK_LABELS.length }, (_, i) => {
+          const box = maskBoxes.find((b) => Number(b.dataset.featureMask) === i);
+          return box?.checked ? "1" : "0";
+        }).join("");
+        this.setProjectionTuning({ featuresMask: bits });
+        readModel(true);
+      };
+      for (const box of maskBoxes) box.addEventListener("change", commitMask);
+    }
   }
 
   /**
@@ -1222,19 +1457,343 @@ export class EmbeddingCoordinator {
   }
 
   /** A full map and any scopes share one fixed coordinate system per library.
-   *  Returns ``null`` when the fetch failed, so callers can keep a wait/retry
-   *  state instead of settling an empty map as ready. */
-  private _fixedMap(url: string): Promise<Map<string, MapPos> | null> {
+   *  Returns ``null`` when the fetch failed. An empty map is not cached so a
+   *  later retry/visit can succeed once server-side analysis completes. */
+  private _fixedMap(url: string): Promise<FixedMap | null> {
     const cached = this._fixedMaps.get(url);
     if (cached) return cached;
-    const pending = api<{ positions: ProjectionPos[] }>(url, undefined, true)
-      .then(({ positions }) => toPositionMap(positions))
+    const pending = api<{ positions: ProjectionPos[]; axes?: MoodAxisOption[] }>(
+      url,
+      undefined,
+      true,
+    )
+      .then(({ positions, axes }) => {
+        const map = toPositionMap(positions);
+        if (map.size === 0 && this._fixedMaps.get(url) === pending) {
+          this._fixedMaps.delete(url);
+        }
+        return { positions: map, axes };
+      })
       .catch(() => {
         if (this._fixedMaps.get(url) === pending) this._fixedMaps.delete(url);
         return null;
       });
     this._fixedMaps.set(url, pending);
     return pending;
+  }
+
+  /** Effective fixed-coordinate URL: the Mood lens carries the selected axes. */
+  private _fixedMapUrl(lens: Lens): string | undefined {
+    if (!lens.positionsUrl) return undefined;
+    if (lens.guide !== "mood") return lens.positionsUrl;
+    const m = this.deps.model;
+    return `${lens.positionsUrl}?x=${encodeURIComponent(m.moodXAxis)}&y=${encodeURIComponent(m.moodYAxis)}`;
+  }
+
+  /** Sync the Mood axis selects from the model and fetched axis metadata. */
+  private _syncMoodAxisControls(): void {
+    this._resyncMoodControls?.();
+  }
+
+  /** Toggle rank-spread; animates into/out of the spread coordinates. */
+  setMoodSpread(on: boolean): void {
+    const m = this.deps.model;
+    if (m.moodSpread === on) return;
+    m.moodSpread = on;
+    m.saveLS();
+    if (this._evalInert) {
+      this._clearMoodSpread();
+      return;
+    }
+    this._scheduleMoodSpread(0);
+  }
+
+  /** Debounce a Mood spread recompute after visibility/lens changes. */
+  private _scheduleMoodSpread(delay = MOOD_SPREAD_DEBOUNCE_MS): void {
+    if (this._moodSpreadTimer !== null) {
+      clearTimeout(this._moodSpreadTimer);
+      this._moodSpreadTimer = null;
+    }
+    const m = this.deps.model;
+    if (this._evalInert || m.lens().guide !== "mood") return;
+    const hasState =
+      m.moodSpreadPositions.size > 0 ||
+      m.moodSpreadTicks.x.length > 0 ||
+      this._moodSpreadActive;
+    if (!m.moodSpread && !hasState) return;
+    this._moodSpreadTimer = setTimeout(() => {
+      this._moodSpreadTimer = null;
+      this._applyMoodSpread();
+    }, delay);
+  }
+
+  /** Rank-spread target for the currently visible Mood points, plus scale ticks. */
+  private _moodSpreadTarget(): {
+    positions: Map<string, MapPos>;
+    ticks: { x: number[]; y: number[] };
+  } | null {
+    const m = this.deps.model;
+    const points = [];
+    for (const t of m.tracks) {
+      if (!m.passesViewRules(t)) continue;
+      const p = m.embeddingPositions.get(t.path);
+      if (p) points.push({ path: t.path, x: p.x, y: p.y });
+    }
+    const spread = spreadPoints(points);
+    if (!spread) return null;
+    return {
+      positions: new Map(spread.positions),
+      ticks: {
+        x: MOOD_SCALE_REFS.map((p) => spread.xCdf(p)),
+        y: MOOD_SCALE_REFS.map((p) => spread.yCdf(p)),
+      },
+    };
+  }
+
+  private _moodSpreadMatches(
+    positions: Map<string, MapPos>,
+    ticks: { x: number[]; y: number[] },
+  ): boolean {
+    const m = this.deps.model;
+    if (m.moodSpreadPositions.size !== positions.size) return false;
+    for (const [path, p] of positions) {
+      const cur = m.moodSpreadPositions.get(path);
+      if (!cur || cur.x !== p.x || cur.y !== p.y) return false;
+    }
+    if (m.moodSpreadTicks.x.length !== ticks.x.length) return false;
+    for (let i = 0; i < ticks.x.length; i++) {
+      if (m.moodSpreadTicks.x[i] !== ticks.x[i]) return false;
+      if (m.moodSpreadTicks.y[i] !== ticks.y[i]) return false;
+    }
+    return true;
+  }
+
+  /** Apply (or animate back from) the spread target after the debounce fires. */
+  private _applyMoodSpread(): void {
+    const m = this.deps.model;
+    if (this._evalInert || m.lens().guide !== "mood") {
+      this._clearMoodSpread();
+      return;
+    }
+    const target = m.moodSpread ? this._moodSpreadTarget() : null;
+    if (!target) {
+      const hasState =
+        m.moodSpreadPositions.size > 0 ||
+        m.moodSpreadTicks.x.length > 0 ||
+        this._moodSpreadActive;
+      if (!hasState) return;
+      const raw = new Map<string, MapPos>();
+      for (const t of m.tracks) {
+        if (!m.passesViewRules(t)) continue;
+        const p = m.embeddingPositions.get(t.path);
+        if (p) raw.set(t.path, { x: p.x, y: p.y });
+      }
+      this._tweenMoodSpread(raw, {
+        x: [...MOOD_SCALE_REFS],
+        y: [...MOOD_SCALE_REFS],
+      }, true);
+      return;
+    }
+    if (!this._moodSpreadActive && this._moodSpreadMatches(target.positions, target.ticks)) {
+      return;
+    }
+    this._tweenMoodSpread(target.positions, target.ticks, false);
+  }
+
+  /** Animate coordinates and scale ticks to the target on the shared frame. */
+  private _tweenMoodSpread(
+    target: Map<string, MapPos>,
+    ticks: { x: number[]; y: number[] },
+    revert: boolean,
+  ): void {
+    const m = this.deps.model;
+    const cv = this.deps.canvas;
+    const start = new Map<string, MapPos>();
+    for (const path of target.keys()) {
+      const cur =
+        cv.animPositions?.get(path) ??
+        m.moodSpreadPositions.get(path) ??
+        m.embeddingPositions.get(path);
+      if (cur) start.set(path, { ...cur });
+    }
+    const oldTicks = m.moodSpreadTicks;
+    const uniform = [...MOOD_SCALE_REFS];
+    const startTicks =
+      oldTicks.x.length === uniform.length &&
+      oldTicks.y.length === uniform.length
+        ? { x: [...oldTicks.x], y: [...oldTicks.y] }
+        : { x: [...uniform], y: [...uniform] };
+    const seq = this._moodSpreadSeq.next();
+    cancelAnimationFrame(this._animFrame);
+    cv.animPositions = start.size > 0 ? new Map(start) : null;
+    this._moodSpreadActive = true;
+    const t0 = performance.now();
+    const duration = MOOD_SPREAD_TWEEN_MS;
+    const step = () => {
+      if (!this._moodSpreadSeq.isCurrent(seq)) return;
+      const t = Math.min(1, (performance.now() - t0) / duration);
+      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      if (cv.animPositions) {
+        for (const [path, pos] of target) {
+          const s = start.get(path);
+          if (s) cv.animPositions.set(path, lerpPos(s, pos, ease));
+        }
+      }
+      m.moodSpreadTicks = {
+        x: ticks.x.map((v, i) => startTicks.x[i] + (v - startTicks.x[i]) * ease),
+        y: ticks.y.map((v, i) => startTicks.y[i] + (v - startTicks.y[i]) * ease),
+      };
+      cv.scheduleDraw();
+      if (t < 1) {
+        this._animFrame = requestAnimationFrame(step);
+      } else {
+        cv.animPositions = null;
+        this._moodSpreadActive = false;
+        if (revert) {
+          m.moodSpreadPositions = new Map();
+          m.moodSpreadTicks = { x: [], y: [] };
+        } else {
+          m.moodSpreadPositions = new Map(target);
+          m.moodSpreadTicks = { x: [...ticks.x], y: [...ticks.y] };
+        }
+        cv.scheduleDraw();
+      }
+    };
+    this._animFrame = requestAnimationFrame(step);
+  }
+
+  /** Cancel any pending spread work and clear its transient coordinates. */
+  private _clearMoodSpread(): void {
+    if (this._moodSpreadTimer !== null) {
+      clearTimeout(this._moodSpreadTimer);
+      this._moodSpreadTimer = null;
+    }
+    this._moodSpreadSeq.next();
+    if (this._moodSpreadActive) {
+      cancelAnimationFrame(this._animFrame);
+      this.deps.canvas.animPositions = null;
+      this._moodSpreadActive = false;
+      this.deps.canvas.scheduleDraw();
+    }
+    const m = this.deps.model;
+    m.moodSpreadPositions = new Map();
+    m.moodSpreadTicks = { x: [], y: [] };
+  }
+
+  /** Set one Mood axis (``x`` horizontal / ``y`` vertical) and refetch if visible.
+   *
+   *  Choosing the axis already on the other side swaps them, so the two axes can
+   *  never collapse onto the same contrast. Persisted with the other view state. */
+  setMoodAxis(which: "x" | "y", id: string): void {
+    const m = this.deps.model;
+    if (!m.moodAxisOptions.some((a) => a.pos === id)) return;
+    const current = which === "x" ? m.moodXAxis : m.moodYAxis;
+    if (current === id) return;
+    if (which === "x") {
+      if (m.moodYAxis === id) m.moodYAxis = current;
+      m.moodXAxis = id;
+    } else {
+      if (m.moodXAxis === id) m.moodXAxis = current;
+      m.moodYAxis = id;
+    }
+    m.saveLS();
+    this._syncMoodAxisControls();
+    this.deps.canvas.scheduleDraw();
+    if (m.lens().guide === "mood" && !this._evalInert) {
+      void this._applyDeterministic(m.lens());
+    }
+  }
+
+  /** Close the Mood-axis list picker, if open. */
+  closeMoodAxisPicker(): void {
+    this._moodPickerClose?.();
+  }
+
+  /** Open a list picker for one Mood axis at a viewport point (client coords). */
+  openMoodAxisPicker(which: "x" | "y", clientX: number, clientY: number): void {
+    const m = this.deps.model;
+    this.closeMoodAxisPicker();
+    if (!m.moodAxisOptions.length) return;
+    const picker = document.createElement("div");
+    picker.id = "mood-axis-picker";
+    picker.className = "mood-axis-picker";
+    picker.setAttribute("role", "listbox");
+    picker.setAttribute("aria-label", which === "x" ? "X axis" : "Y axis");
+    const heading = document.createElement("div");
+    heading.className = "mood-axis-picker-heading";
+    heading.textContent = which === "x" ? "X axis" : "Y axis";
+    picker.appendChild(heading);
+    const columns = document.createElement("div");
+    columns.className = "mood-axis-picker-columns";
+    const groups = new Map<string, MoodAxisOption[]>();
+    for (const axis of m.moodAxisOptions) {
+      const category = axis.category || "Mood";
+      const list = groups.get(category) ?? [];
+      list.push(axis);
+      groups.set(category, list);
+    }
+    const order = ["Structure", "Timbre", "Density", "Energy", "Mood", "Voice"];
+    const rank = (name: string) => {
+      const i = order.indexOf(name);
+      return i < 0 ? order.length : i;
+    };
+    const current = which === "x" ? m.moodXAxis : m.moodYAxis;
+    for (const category of [...groups.keys()].sort(
+      (a, b) => rank(a) - rank(b) || a.localeCompare(b),
+    )) {
+      const column = document.createElement("div");
+      column.className = "mood-axis-picker-column";
+      column.setAttribute("role", "group");
+      column.setAttribute("aria-label", category);
+      const catHeading = document.createElement("div");
+      catHeading.className = "mood-axis-picker-category";
+      catHeading.textContent = category;
+      column.appendChild(catHeading);
+      for (const axis of groups.get(category)!) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "mood-axis-option";
+        btn.setAttribute("role", "option");
+        const active = axis.pos === current;
+        btn.setAttribute("aria-selected", String(active));
+        if (active) btn.classList.add("active");
+        btn.dataset.axis = axis.pos;
+        btn.textContent = moodAxisLabel(axis);
+        btn.title = `Genre reliability |d| = ${axis.reliability.toFixed(2)}`;
+        btn.addEventListener("click", () => {
+          this.setMoodAxis(which, axis.pos);
+          this.closeMoodAxisPicker();
+        });
+        column.appendChild(btn);
+      }
+      columns.appendChild(column);
+    }
+    picker.appendChild(columns);
+    document.body.appendChild(picker);
+    const onDocDown = (e: MouseEvent) => {
+      if (!picker.contains(e.target as Node)) this.closeMoodAxisPicker();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      this.closeMoodAxisPicker();
+    };
+    document.addEventListener("mousedown", onDocDown, true);
+    document.addEventListener("keydown", onKey, true);
+    this._moodPickerClose = () => {
+      document.removeEventListener("mousedown", onDocDown, true);
+      document.removeEventListener("keydown", onKey, true);
+      picker.remove();
+      this._moodPickerClose = null;
+    };
+    placeAt(
+      picker,
+      { left: clientX, right: clientX, top: clientY, bottom: clientY },
+      { side: "below", gap: 4 },
+    );
+    picker
+      .querySelector<HTMLButtonElement>(".mood-axis-option.active")
+      ?.focus();
   }
 
   private async _applyDeterministic(lens: Lens): Promise<void> {
@@ -1245,9 +1804,10 @@ export class EmbeddingCoordinator {
       clearTimeout(this._fixedRetryTimer);
       this._fixedRetryTimer = null;
     }
-    if (lens.positionsUrl) {
+    const url = this._fixedMapUrl(lens);
+    if (url) {
       m.projectionPending = true;
-      m.pendingProjectionQuery = lens.positionsUrl;
+      m.pendingProjectionQuery = url;
       m.projectionStartedAt = Date.now();
       this.deps.canvas.scheduleDraw();
     } else {
@@ -1255,13 +1815,19 @@ export class EmbeddingCoordinator {
       // cannot stay stuck after its sequence was superseded.
       this._settleProjection(seq);
     }
-    const positions = lens.positionsUrl
-      ? await this._fixedMap(lens.positionsUrl)
-      : new Map<string, MapPos>();
+    const fixed = url ? await this._fixedMap(url) : { positions: new Map<string, MapPos>() };
     if (!this._projectionSeq.isCurrent(seq) || m.lens() !== lens) return;
-    if (positions === null) {
-      // e.g. Mood axes 503 while AllMusicCaps is loading/disabled: leave the
-      // lens in its visible wait state and retry instead of marking it ready.
+    if (fixed?.axes?.length) {
+      m.moodAxisOptions = fixed.axes;
+      this._syncMoodAxisControls();
+    }
+    const positions = fixed?.positions ?? null;
+    const notReady =
+      positions === null ||
+      (url !== undefined && positions.size === 0);
+    if (notReady) {
+      // e.g. Mood axes 503/empty while AllMusicCaps analysis is pending: leave
+      // the lens in its visible wait state and retry instead of marking it ready.
       m.layoutProgress = { phase: "waiting for semantic model", done: 0, total: 0 };
       this.deps.status.update(m);
       this.deps.canvas.scheduleDraw();
@@ -1273,6 +1839,7 @@ export class EmbeddingCoordinator {
       }, 3000);
       return;
     }
+    if (!positions) return;
     this._settleProjection(seq);
     if (lens.compute) {
       for (const t of m.allTracks) {
@@ -1444,6 +2011,7 @@ export class EmbeddingCoordinator {
     const perplexity = m.perplexityFor();
     const tq =
       perplexity != null ? `&perplexity=${perplexity}` : "";
+    const tune = projectionTuningQuery(m.projectionTuning);
     // 3-D is a client-side toggle with a server z axis, so it gets its own
     // query key: 2-D and 3-D layouts cache separately. A scope lens layout is
     // always 2-D — a sphere's contents are a flat map, and the 2-D key is the
@@ -1451,7 +2019,7 @@ export class EmbeddingCoordinator {
     // dimensionality; everything else follows the view.
     const dim = dimsOverride ?? (m.is3d ? 3 : 2);
     const dims = dim === 3 ? "&dims=3" : "";
-    return `${base}${src}${wq}${ts}${te}${tq}${recipe}${ext}${fit}${dims}`;
+    return `${base}${src}${wq}${ts}${te}${tq}${recipe}${ext}${fit}${dims}${tune}`;
   }
 
   /** Fetch PCA positions during ongoing generation, animating the transition.
@@ -1515,7 +2083,9 @@ export class EmbeddingCoordinator {
     const startPos = new Map<string, MapPos>();
     for (const [path] of newPositions) {
       const cur =
-        cv.animPositions?.get(path) ?? m.embeddingPositions.get(path);
+        cv.animPositions?.get(path) ??
+        m.moodSpreadPositions.get(path) ??
+        m.embeddingPositions.get(path);
       if (cur) startPos.set(path, { ...cur });
     }
 
@@ -1674,6 +2244,7 @@ export class EmbeddingCoordinator {
       m.embeddingPositions = newPositions;
     }
     if (target !== null) this._tweenBlend(target, TOGGLE_MS);
+    if (m.lens().guide === "mood") this._scheduleMoodSpread();
   }
 
   private _animateToEmbeddings(): void {
@@ -1936,9 +2507,18 @@ export class EmbeddingCoordinator {
     }
     const tsne = document.getElementById("tsne-iteration-fold");
     if (tsne) tsne.classList.toggle("hidden", lens.kind !== "projection");
+    const tuning = document.getElementById("projection-tuning-fold");
+    if (tuning) tuning.classList.toggle("hidden", lens.kind !== "projection");
     // The confident gate only exists while predicted-folder colouring is active.
     const confident = document.getElementById("head-confident-fold");
     if (confident) confident.classList.toggle("hidden", m.colorMode !== "head");
+    const mood = document.getElementById("mood-axes-fold");
+    if (mood) mood.classList.toggle("hidden", lens.guide !== "mood");
+    if (lens.guide !== "mood") {
+      this.closeMoodAxisPicker();
+      this._clearMoodSpread();
+    }
+    this._syncMoodAxisControls();
     void this.refreshProjectionSettings();
     this._syncViewOptionsVisibility();
     // The iteration control reflects the active dimensionality's per-dimension
@@ -2423,9 +3003,9 @@ export class EmbeddingCoordinator {
           }
         }
       } else {
-        const all = lens.positionsUrl
-          ? await this._fixedMap(lens.positionsUrl)
-          : await this._fetchLensPositions(lens);
+        const url = this._fixedMapUrl(lens);
+        const fixed = url ? await this._fixedMap(url) : null;
+        const all = url ? fixed?.positions ?? null : await this._fetchLensPositions(lens);
         if (all) {
           for (const t of inScope) {
             const p = all.get(t.path);

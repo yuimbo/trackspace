@@ -199,8 +199,8 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
 
 - Model `mtg-upf/allmusiccaps_all_layers` @ pinned revision
   `57d0a28c37cffd715ce2419f9768eb496d702b7e`, loaded in a background thread at startup.
-  Weights CC BY-NC-SA 4.0; deps `amclap==0.1.0`, `sentence-transformers>=5.0,<5.2`,
-  `transformers>=4.50,<5.0`.
+  Weights CC BY-NC-SA 4.0; deps `amclap==0.1.0`, `sentence-transformers>=5.1,<5.2`,
+  `transformers>=4.57,<5.0`.
 - Legacy LAION CLAP (`embeddings/clap.py`, v5) is kept **only as the offline eval
   baseline** for `backend.experiments.search_eval.extract clap`.
 - **Inference lock:** `allmusiccaps.inference_lock` is the single process-wide
@@ -228,7 +228,10 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
 `EMBEDDING_VERSION` encodes the current semantic source; all `FeatureCache` reads filter
 by version, so a bump auto-invalidates stale entries; old rows are purged on startup and
 the backfill queues replacement. Versions 0–5 are historical LAION CLAP generations;
-**6 is production AllMusicCaps** (purges v5 `clap` rows and queues backfill). The source
+**6 is production AllMusicCaps** (purges v5 `clap` rows and queues backfill). The
+AllMusicCaps loader also re-queues tracks still missing v6 rows once its model is ready
+(`backfill_clap_analysis`), so rows blanked by a prior process or `--no-clap` run recover
+on restart; terminally failed jobs stay failed. The source
 key/columns remain `clap` / `clap_embedding` / `clap_segments` / `clap_segment_pos` for
 schema compatibility; model identity lives in the version constant. Retrain the
 `supervised` head after the v6 backfill (the head version-mismatch guard skips stale
@@ -540,10 +543,26 @@ exaggeration `OPENTSNE_FINAL_EXAGGERATION = 1.25` on the final fit only. The cha
 dimension-agnostic (same schedule in 3-D, pinned to Barnes-Hut) and size-adaptive.
 Fallback cuML/mlx-vis/sklearn keep their own iteration defaults.
 
-**Optional final perplexity.** `perplexity` (2–100, Advanced → Perplexity slider)
-overrides the final-fit perplexity in both modes; omitted/`null` keeps
-`min(20, max(5, (n−1)/3))` main / `min(8, max(3, (n−1)/3))` scope. Part of the layout
-revision and fit-cache suffix. `PROJECTION_RECIPE_VERSION = 16`.
+**Optional final perplexity.** `perplexity` (2–100, Advanced → Perplexity slider,
+default 75) overrides the final-fit perplexity in both modes; omitted/`null` keeps
+`min(75, max(5, (n−1)/3))` main / `min(8, max(3, (n−1)/3))` scope. Part of the layout
+revision and fit-cache suffix. `PROJECTION_RECIPE_VERSION = 17`.
+
+**User-tunable projection processing.** Advanced → Projection tuning exposes every
+recipe knob as an optional query param; each is validated server-side, omitted from
+the query at its production default, and encoded as a deviation in both the layout
+revision and the fit-cache suffix: `final_exaggeration`, `pca_dim`, `features_blend`,
+`features_mask` (6-bit), `folder_basis_mode`, `folder_boost`, `folder_depth_boost`,
+`scale_folders`, `coarse_levels`, `coarse_min_fraction`, `coarse_max_fraction`,
+`coarse_iteration_budget`, `coarse_early_exaggeration_iter`, `perplexity_gamma`, and
+the hierarchy geometry/iteration/guidance fields (`hierarchy_top_k`,
+`hierarchy_branching`, `hierarchy_leaf_size`, `hierarchy_coarse_n_iter`,
+`hierarchy_coarse_early_iter`, `hierarchy_level_n_iter`,
+`hierarchy_level_early_iter`, `hierarchy_guidance`, `hierarchy_alpha`,
+`hierarchy_beta`, `hierarchy_knn_k`). Operational backend env vars (which t-SNE
+backend, max points, refit fraction, FFT threshold) remain server configuration, not
+request params. **Load defaults** in the same fold restores tuning, layout,
+perplexity, iteration budget, 2-D, weights and rendering effects.
 
 **Incremental t-SNE (openTSNE).** On by default (`TRACKSPACE_OPENTSNE=0` disables),
 `_project_tsne` routes to `_project_tsne_incremental`: fit once per *vector config*, then

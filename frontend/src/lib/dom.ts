@@ -55,12 +55,17 @@ export interface AnchorRect {
  * Place a fixed-position element against *anchor*, clamped inside the viewport.
  *
  * ``side: "right"`` puts it to the anchor's right (folder-row actions);
- * ``side: "above"`` centres it over the anchor (the status detail panel).
+ * ``side: "above"`` centres it over the anchor (the status detail panel);
+ * ``side: "below"`` drops it under the anchor's left edge.
  */
 export function placeAt(
   node: HTMLElement,
   anchor: AnchorRect,
-  opts: { side?: "right" | "above"; gap?: number; margin?: number } = {},
+  opts: {
+    side?: "right" | "above" | "below";
+    gap?: number;
+    margin?: number;
+  } = {},
 ): void {
   const margin = opts.margin ?? 6;
   const gap = opts.gap ?? 6;
@@ -71,6 +76,9 @@ export function placeAt(
   if (opts.side === "above") {
     left = anchor.left + (anchor.right - anchor.left) / 2 - w / 2;
     top = anchor.top - h - gap;
+  } else if (opts.side === "below") {
+    left = anchor.left;
+    top = anchor.bottom + gap;
   } else {
     left = anchor.right + gap;
     top = anchor.top;

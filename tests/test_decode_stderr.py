@@ -81,7 +81,7 @@ def test_librosa_load_serializes_the_native_open(monkeypatch):
 
 
 def test_librosa_load_falls_back_when_soundfile_cannot_open(monkeypatch):
-    """A path soundfile rejects must still reach librosa's own loader (audioread)."""
+    """A path soundfile rejects must still reach librosa's own loader."""
     seen = {}
 
     def _boom(path):

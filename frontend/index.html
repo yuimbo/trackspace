@@ -84,6 +84,23 @@
         <input type="checkbox" id="head-color-confident" /> Confident only
       </label>
     </div>
+    <!-- Mood axes: choose which calibrated semantic contrast drives each axis.
+         Shown only for the Mood axes lens; clicking an on-canvas pole label
+         cycles the corresponding select. -->
+    <div id="mood-axes-fold" class="view-option hidden">
+      <div class="view-options-heading" aria-hidden="true">Mood axes</div>
+      <label title="Horizontal axis contrast (left pole ↔ right pole)">
+        X
+        <select id="mood-x-axis-select"></select>
+      </label>
+      <label title="Vertical axis contrast (bottom pole ↔ top pole)">
+        Y
+        <select id="mood-y-axis-select"></select>
+      </label>
+      <label class="mood-spread-toggle-label" title="Rank-spread the visible tracks evenly across both axes; the axis scale shows how the reference percentiles were distorted">
+        <input type="checkbox" id="mood-spread-toggle" /> Spread to visible
+      </label>
+    </div>
     <details id="view-advanced" class="ds-disclosure ds-disclosure-compact">
       <summary>Advanced</summary>
       <!-- Map layout mode: hierarchical cluster tree (default) or flat t-SNE. -->
@@ -95,12 +112,19 @@
             <option value="tsne">t-SNE (flat)</option>
           </select>
         </label>
+        <label title="Output dimensionality of the projection fit">
+          Dimensions
+          <select id="dimensions-select">
+            <option value="2">2-D (default)</option>
+            <option value="3">3-D</option>
+          </select>
+        </label>
       </div>
       <!-- Final-fit perplexity override as a slider. Shown only for a projection lens. -->
       <div id="perplexity-fold" class="view-option hidden">
         <label title="Final-fit perplexity: how many neighbours shape each local neighbourhood">
-          Perplexity <span id="perplexity-value">20</span>
-          <input id="perplexity-slider" type="range" min="2" max="100" step="1" value="20" />
+          Perplexity <span id="perplexity-value">75</span>
+          <input id="perplexity-slider" type="range" min="2" max="100" step="1" value="75" />
         </label>
       </div>
       <!-- t-SNE iteration budget: presets + explicit numeric fields. Shown only for
@@ -123,6 +147,134 @@
             <input type="number" id="tsne-early-iter" min="0" max="1000" step="10" />
           </label>
         </span>
+      </div>
+      <!-- Projection processing knobs: every tunable part of the projection
+           recipe (final fit, folder weighting, audio features, coarse t-SNE
+           sample-init chain, hierarchical layout geometry). Hidden per-lens
+           sections still stay wired; defaults are omitted from the query. -->
+      <div id="projection-tuning-fold" class="view-option hidden">
+        <details id="projection-tuning-details" class="ds-disclosure ds-disclosure-compact">
+          <summary>Projection tuning</summary>
+          <div class="view-options-heading">Final fit</div>
+          <label title="PCA pre-reduction width before the t-SNE fit (50 default)">
+            PCA dim
+            <input type="number" id="pca-dim" min="2" max="512" step="1" value="50" />
+          </label>
+          <label title="Late exaggeration on the full-data final fit (1.25 default)">
+            Final exag
+            <input type="number" id="final-exaggeration" min="0.5" max="5" step="0.05" value="1.25" />
+          </label>
+          <div class="view-options-heading">Folder weighting</div>
+          <label title="Blend manual folder directions into the projected vectors">
+            <input type="checkbox" id="scale-folders" checked /> Folder weighting
+          </label>
+          <label title="Folder semantic basis solver: centroids (default), full, or approx">
+            Basis
+            <select id="folder-basis-mode">
+              <option value="centroids">Centroids (default)</option>
+              <option value="full">Full</option>
+              <option value="approx">Approx</option>
+            </select>
+          </label>
+          <label title="Amplitude of the folder semantic contrast directions (2.4 default)">
+            Boost
+            <input type="number" id="folder-boost" min="0" max="12" step="0.1" value="2.4" />
+          </label>
+          <label title="Deeper-sibling emphasis (3.0 default)">
+            Depth boost
+            <input type="number" id="folder-depth-boost" min="1" max="3" step="0.1" value="3" />
+          </label>
+          <div class="view-options-heading">Audio features</div>
+          <label title="Blend weight for the 6-D audio-feature block (0.42 default)">
+            Blend
+            <span id="features-blend-value" class="option-value">0.42</span>
+            <input id="features-blend" type="range" min="0.05" max="1" step="0.01" value="0.42" />
+          </label>
+          <div id="feature-mask-controls" class="view-option-inline">
+            <label title="Camelot X feature column"><input type="checkbox" data-feature-mask="0" checked /> Camelot X</label>
+            <label title="Camelot Y feature column"><input type="checkbox" data-feature-mask="1" checked /> Camelot Y</label>
+            <label title="Spiral X feature column"><input type="checkbox" data-feature-mask="2" checked /> Spiral X</label>
+            <label title="Spiral Y feature column"><input type="checkbox" data-feature-mask="3" checked /> Spiral Y</label>
+            <label title="Energy feature column"><input type="checkbox" data-feature-mask="4" checked /> Energy</label>
+            <label title="Dance feature column"><input type="checkbox" data-feature-mask="5" checked /> Dance</label>
+          </div>
+          <div class="view-options-heading">Coarse chain (t-SNE)</div>
+          <label title="Number of geometrically spaced coarse sample-init levels (16 default)">
+            Levels
+            <input type="number" id="coarse-levels" min="2" max="32" step="1" value="16" />
+          </label>
+          <label title="Smallest coarse level as a fraction of the library (1/256 default)">
+            Min frac
+            <input type="number" id="coarse-min-fraction" min="0.000001" max="0.999" step="0.001" value="0.00390625" />
+          </label>
+          <label title="Largest coarse level fraction of the library (1/16 default)">
+            Max frac
+            <input type="number" id="coarse-max-fraction" min="0.000001" max="0.999" step="0.001" value="0.0625" />
+          </label>
+          <label title="Normal iterations split across the coarse chain (16 default)">
+            Coarse iters
+            <input type="number" id="coarse-iteration-budget" min="1" max="1000" step="1" value="16" />
+          </label>
+          <label title="Early exaggeration on the coarsest level only (100 default)">
+            Coarse early
+            <input type="number" id="coarse-early-exaggeration-iter" min="0" max="1000" step="10" value="100" />
+          </label>
+          <label title="Per-level perplexity schedule exponent: min(30 + 50·(1−t)^gamma, (count−1)/3)">
+            Perp gamma
+            <input type="number" id="perplexity-gamma" min="0" max="20" step="0.1" value="4" />
+          </label>
+          <div class="view-options-heading">Hierarchical layout</div>
+          <label title="Top-level k-means cluster count (32 default)">
+            Top K
+            <input type="number" id="hierarchy-top-k" min="1" max="256" step="1" value="32" />
+          </label>
+          <label title="Children per split above the leaf size (4 default)">
+            Branching
+            <input type="number" id="hierarchy-branching" min="2" max="16" step="1" value="4" />
+          </label>
+          <label title="Stop splitting when a cluster has at most this many tracks (24 default)">
+            Leaf size
+            <input type="number" id="hierarchy-leaf-size" min="2" max="500" step="1" value="24" />
+          </label>
+          <label title="openTSNE budget for the coarsest cluster-centroid fit (100 / 100 default)">
+            Coarse iter / early
+            <span class="view-option-inline">
+              <input type="number" id="hierarchy-coarse-n-iter" min="0" max="2000" step="10" value="100" />
+              <input type="number" id="hierarchy-coarse-early-iter" min="0" max="2000" step="10" value="100" />
+            </span>
+          </label>
+          <label title="openTSNE budget per intermediate cluster level (30 / 0 default)">
+            Level iter / early
+            <span class="view-option-inline">
+              <input type="number" id="hierarchy-level-n-iter" min="0" max="2000" step="10" value="30" />
+              <input type="number" id="hierarchy-level-early-iter" min="0" max="2000" step="10" value="0" />
+            </span>
+          </label>
+          <label title="Pull child clusters toward cross-parent kNN affinities (off by default)">
+            <input type="checkbox" id="hierarchy-guidance" /> Affinity guidance
+          </label>
+          <label title="Guidance pull weight (0.8 default)">
+            Alpha
+            <input type="number" id="hierarchy-alpha" min="0" max="2" step="0.05" value="0.8" />
+          </label>
+          <label title="Seeded jitter weight within each parent's bounded radius (0.15 default)">
+            Beta
+            <input type="number" id="hierarchy-beta" min="0" max="1" step="0.05" value="0.15" />
+          </label>
+          <label title="Guidance nearest neighbours per cluster (15 default)">
+            kNN k
+            <input type="number" id="hierarchy-knn-k" min="1" max="100" step="1" value="15" />
+          </label>
+        </details>
+        <div class="cluster-weight-actions ds-actions">
+          <button
+            id="btn-view-defaults"
+            type="button"
+            title="Restore every view option to its default (projection tuning, layout, perplexity, iterations, weights, rendering)"
+          >
+            Load defaults
+          </button>
+        </div>
       </div>
       <!-- Genre map weight preview. Shown only for the genre map: seven tunable
            sources preview through the Jacobian while dragging; Apply commits the
@@ -152,7 +304,7 @@
             type="button"
             title="Load the recipe defaults as a draft, then Apply to commit"
           >
-            Load defaults
+            Load genre defaults
           </button>
         </div>
       </div>
@@ -187,7 +339,7 @@
               type="button"
               title="Load the default source weights as a draft, then Apply to commit"
             >
-              Load defaults
+              Load default weights
             </button>
           </div>
         </details>

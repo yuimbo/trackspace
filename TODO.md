@@ -114,7 +114,7 @@ skipped by the guard until retrained.
 ### Lens mappings & source comparability
 
 The source-normalisation rationale is in `audio_pipeline.md` → *Composite vector
-construction*. (`PROJECTION_RECIPE_VERSION` is currently 16.)
+construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
 
 - [ ] **Validate the layer-guide lens mappings and train probe heads.** Production
   stores all 24 MERT hidden layers (`mert_l1` … `mert_l24`, `MERT_VERSION=7`) and
@@ -130,6 +130,18 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 16.)
   fit* above for the pending Timbre/Mood/Tagging A/Bs. Files:
   `backend/embeddings/projection_config.py`, `backend/embeddings/mood.py`,
   `frontend/src/lib/lenses.ts`, `musical-lenses.md`.
+- [ ] **Use iterative closest point (ICP) to align views with each other.** The lens
+      gauge (`backend/embeddings/lens_gauge.py`) only fits one global linear Procrustes
+      (Kabsch) transform per lens pair, so two views whose clusters are laid out
+      slightly differently keep a structural offset that a rigid rotation cannot
+      absorb. Evaluate ICP (iterative nearest-neighbour correspondence + rigid/affine
+      refinement, optionally on shared tracks only) as a refinement on top of the
+      Procrustes gauge to align views more tightly without reshaping a single lens's
+      own neighbourhood geometry. Gate on the existing pairwise RMSE benchmark
+      (Procrustes: 0.518 → 0.305 across five lenses) and a visual check that lens
+      switches do not wobble or rotate clusters; keep the current gauge if ICP does
+      not beat it. Files: `backend/embeddings/lens_gauge.py`,
+      `backend/embeddings/linalg_utils.py`, `audio_pipeline.md` → *Lens gauge*.
 - [ ] **Validate and tune the reference calibration.** Centre + dispersion scale is
   the conservative baseline; measure it with the landmark fidelity harness and
   compare per-column z-score (`clustering._standardize`), **whitening** (ZCA/PCA),
@@ -383,6 +395,12 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       `pkg_resources` (removal slated) and NumPy 2.4 `align=0` deprecations. It will
       break on a future setuptools/NumPy. Evaluate replacing the tempo/key estimators
       or vendoring the two processors we use.
+- [ ] **Blocked major dependency upgrades.** `amclap==0.1.0` caps
+      `transformers<5` and `sentence-transformers<5.2`, which blocks
+      transformers 5, huggingface-hub 2 and sentence-transformers 6 (a code scan
+      found no API incompatibilities, so bump the coupled stack when a newer
+      amclap lands). `numpy 2.6` is capped by numba's `<2.6` requirement; retry
+      when numba supports it. Files: `requirements.txt`.
 - [ ] **`libsndfile`/mpg123 thread safety.** Track the upstream fix for the
       `mpeg_decoder_init` FIXME and drop `_DECODE_LOCK` when it lands.
 - [ ] **MAEST batch-size sweep — the top per-track lever.** MAEST is the slowest
@@ -445,6 +463,17 @@ neighbourhood sweeps) are not re-listed; measured conclusions live in
       mass; current artifacts are one seed at 7,151 and the full catalog.
       Affinity guidance matched or slightly trailed jitter on the real cohort;
       keep guidance as an experiment until it wins a paired multi-seed gate.
+- [ ] **Replace k-means with e-means where possible.** The hierarchical layout and
+      landmark selection use Lloyd/MiniBatch k-means (`hierarchical_layout.py:139-154`,
+      `landmark_projection.py:178-180`); evaluate replacing with e-means (EM-based
+      clustering / assignment) wherever it applies, gate on cluster purity, landmark
+      representativeness and wall-clock before switching.
+- [ ] **Replace PCA with randomized SVD where possible.** `projection_backends.py:502`,
+      `clustering.py:239` and `layout_evaluation.py:1270` already use randomized
+      `svd_solver="randomized"` / `randomized_svd`, but
+      `hierarchical_layout._pca_coords` (`hierarchical_layout.py:388`) and any other
+      default `PCA(...)` calls still compute the full SVD; swap those to randomized SVD
+      and verify the reduced coordinates still match within tolerance.
 - [ ] **Weighted t-SNE surrogate for coarse cluster levels.** The prototype uses
       equal-mass openTSNE fits on cluster centroids and only a quadratic
       affinity pull for expansion; evaluate a mass-weighted objective validated

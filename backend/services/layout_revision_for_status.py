@@ -11,7 +11,10 @@ from backend.embeddings.projection_config import (
     REQUIRED_SOURCES,
     recipe_for,
 )
-from backend.services.projection_request import effective_source_weights
+from backend.services.projection_request import (
+    effective_source_weights,
+    projection_tuning_deviations,
+)
 
 
 def optional_coverage_digest(
@@ -141,6 +144,7 @@ def layout_revision_for_projection(
         tsne_n_iter=tsne_n_enc,
         tsne_early_exaggeration_iter=tsne_early_enc,
         perplexity=getattr(proj, "perplexity", None),
+        projection_tuning=projection_tuning_deviations(proj),
         optional_coverage_digest=coverage_digest,
         extra_salt=revision_salt,
     )

@@ -353,6 +353,41 @@ describe("Controller 3D hotkey routing", () => {
   });
 });
 
+describe("Controller Load defaults", () => {
+  it("resets rendering defaults and delegates projection/weights resets", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<button id="btn-view-defaults" type="button"></button>',
+    );
+    const h = makeHarness();
+    const internals = h.ctrl as unknown as {
+      embedding: { resetProjectionDefaults(): void };
+      analysis: { resetWeightDefaults(): Promise<void> };
+    };
+    const resetProjection = vi
+      .spyOn(internals.embedding, "resetProjectionDefaults")
+      .mockImplementation(() => {});
+    const resetWeights = vi
+      .spyOn(internals.analysis, "resetWeightDefaults")
+      .mockResolvedValue();
+    h.model.motionExposureMs = 0;
+    h.model.externalOpacity = 0.8;
+    h.model.shading = { azimuth: 0, elevation: 10, shadowEdge: 0.2, shadowTone: 0.1 };
+    h.model.view3d.persp = 0.2;
+    h.model.headColorConfident = false;
+
+    document.getElementById("btn-view-defaults")!.click();
+
+    expect(h.model.motionExposureMs).toBe(12);
+    expect(h.model.externalOpacity).toBeCloseTo(0.3);
+    expect(h.model.shading.azimuth).toBe(120);
+    expect(h.model.view3d.persp).toBeCloseTo(0.6);
+    expect(h.model.headColorConfident).toBe(true);
+    expect(resetProjection).toHaveBeenCalled();
+    expect(resetWeights).toHaveBeenCalled();
+  });
+});
+
 describe("Controller eval read-only tag-write guard", () => {
   it("does not mutate, queue or move while eval read-only is active", async () => {
     const h = makeHarness();

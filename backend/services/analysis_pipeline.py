@@ -1693,7 +1693,20 @@ def _project_supervised_from_blocks(
     if not todo:
         return 0
 
-    mat, used = supervised_mod.build_input_matrix(blocks, SUPERVISED_INPUT_WEIGHTS)
+    # Reproduce the head's recorded input exactly. A head trained before a new
+    # source became available has fewer ``input_sources`` than the current
+    # recipe; feeding it today's ``SUPERVISED_INPUT_WEIGHTS`` adds that block
+    # and trips the input-space guard below, silently stranding every new track.
+    recorded_sources = [str(s) for s in (meta.get("input_sources") or [])]
+    if recorded_sources:
+        recorded_weights = meta.get("input_weights") or SUPERVISED_INPUT_WEIGHTS
+        proj_weights = {
+            name: float(recorded_weights.get(name, 0.0))
+            for name in recorded_sources
+        }
+    else:
+        proj_weights = SUPERVISED_INPUT_WEIGHTS
+    mat, used = supervised_mod.build_input_matrix(blocks, proj_weights)
     if used != list(meta.get("input_sources", [])) or mat.shape[1] != int(
         meta.get("in_dim", 0)
     ):
@@ -2643,6 +2656,10 @@ def _layout_view_key(lens_id: str, view: dict[str, Any] | None) -> str:
         parts.append(f"p{float(perplexity):g}")
     if method != DEFAULT_PROJECTION_METHOD:
         parts.append(f"m{method}")
+    tuning = view.get("tuning")
+    if isinstance(tuning, dict):
+        for key in sorted(tuning):
+            parts.append(f"t:{key}={tuning[key]}")
     return lens_id if not parts else lens_id + "|" + "|".join(parts)
 
 

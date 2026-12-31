@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from backend.embeddings.clap_describe import coordinates
+from backend.embeddings.clap_describe import AXES, coordinates
 from backend.embeddings.mood import MOOD_AXES, mood_coordinates, mood_positions
 from backend.embeddings.projection_config import PROJECTION_LENSES
 from backend.services.projection_request import parse_projection_params
@@ -60,6 +60,20 @@ def test_mood_matches_track_description_percentiles():
             assert value == pytest.approx(1 - values[axis.label]["percentile"], abs=1e-6)
 
 
+def test_mood_coordinates_accepts_arbitrary_exposed_axes():
+    axes = (
+        next(a for a in AXES if a.pos == "dark"),
+        next(a for a in AXES if a.pos == "loungy"),
+    )
+    dirs = np.eye(2, 3, dtype=np.float32)
+    audio = np.array([[-0.2, 0.1, 1], [0.1, -0.2, 1]], dtype=np.float32)
+    xy = mood_coordinates(audio, dirs, axes)
+    for row, point in zip(audio, xy):
+        values = {r["axis"]: r for r in coordinates(row, dirs, axes)}
+        for axis, value in zip(axes, point):
+            assert value == pytest.approx(1 - values[axis.label]["percentile"], abs=1e-6)
+
+
 def test_mood_filters_invalid_vectors_and_keeps_paths_for_shared_fingerprint():
     vectors = {"ok": np.ones(2), "bad": np.array([np.nan, 1]), "zero": np.zeros(2), "short": np.ones(1)}
     infos = [{"path": str(i), "fingerprint": key} for i, key in enumerate([*vectors, "missing", "ok"])]
@@ -78,7 +92,7 @@ def test_experiment_rejects_old_extraction(tmp_path):
         load_corrected(tmp_path)
 
 
-def test_mood_endpoint_reads_one_batch_and_encodes_poles_once():
+def _mood_client(cache, *, model_ready=False):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -87,8 +101,10 @@ def test_mood_endpoint_reads_one_batch_and_encodes_poles_once():
     from backend.routes.api_embeddings import create_api_embeddings_blueprint
 
     encode = Mock(return_value=np.vstack([np.eye(2), -np.eye(2)]))
-    model = SimpleNamespace(is_model_ready=lambda: False, generate_text_embeddings=encode)
-    cache = SimpleNamespace(get_all=Mock(return_value={"a": np.array([1.0, -1.0])}))
+    model = SimpleNamespace(
+        is_model_ready=lambda: model_ready,
+        generate_text_embeddings=encode,
+    )
     bp = create_api_embeddings_blueprint(
         embeddings_mod=model,
         embedding_version=7,
@@ -124,7 +140,22 @@ def test_mood_endpoint_reads_one_batch_and_encodes_poles_once():
     )
     app = Flask(__name__)
     app.register_blueprint(bp)
-    client = app.test_client()
+
+    from backend.services.request_validation import ApiValidationError
+
+    @app.errorhandler(ApiValidationError)
+    def _validation_error(exc):
+        return {"ok": False, "error": str(exc)}, 400
+
+    return app.test_client(), model, encode
+
+
+def test_mood_endpoint_reads_one_batch_and_encodes_poles_once():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    cache = SimpleNamespace(get_all=Mock(return_value={"a": np.array([1.0, -1.0])}))
+    client, model, encode = _mood_client(cache)
 
     response = client.get("/api/lenses/mood")
     assert response.status_code == 503 and response.get_json()["ok"] is False
@@ -136,6 +167,61 @@ def test_mood_endpoint_reads_one_batch_and_encodes_poles_once():
     encode.assert_called_once_with([
         "melancholic music", "loungy music", "euphoric music", "energetic music",
     ])
+    cache.get_all.assert_called_with("clap", ["a"], version=7)
+
+
+def test_mood_endpoint_exposes_and_selects_axes():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    cache = SimpleNamespace(get_all=Mock(return_value={"a": np.array([1.0, -1.0])}))
+    client, _model, encode = _mood_client(cache, model_ready=True)
+
+    response = client.get("/api/lenses/mood?x=dark&y=melancholic")
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["x"] == "dark" and body["y"] == "melancholic"
+    assert [a["pos"] for a in body["axes"]] == [a.pos for a in AXES]
+    assert body["axes"][0] == {
+        "pos": "sparse",
+        "neg": "dense",
+        "reliability": AXES[0].reliability,
+        "category": "Density",
+    }
+    assert {a["category"] for a in body["axes"]} == {
+        "Structure", "Timbre", "Density", "Energy", "Mood", "Voice",
+    }
+    assert encode.call_count == 1
+    assert encode.call_args.args[0] == [
+        "dark music", "melancholic music", "bright music", "euphoric music",
+    ]
+    # Repeating the same pair reuses the cached text directions.
+    client.get("/api/lenses/mood?x=dark&y=melancholic")
+    assert encode.call_count == 1
+
+    assert client.get("/api/lenses/mood?x=nope").status_code == 400
+    assert client.get("/api/lenses/mood?x=dark&y=dark").status_code == 400
+
+
+def test_mood_endpoint_returns_503_when_no_usable_vectors():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    cache = SimpleNamespace(get_all=Mock(return_value={}))
+    client, _model, encode = _mood_client(cache, model_ready=True)
+
+    for vectors in ({}, {"a": np.array([np.nan, 1.0]), "b": np.zeros(2)}):
+        cache.get_all.return_value = vectors
+        response = client.get("/api/lenses/mood")
+        assert response.status_code == 503
+        body = response.get_json()
+        assert body["ok"] is False
+        assert "AllMusicCaps" in body["error"]
+
+    encode.assert_called_once_with([
+        "melancholic music", "loungy music", "euphoric music", "energetic music",
+    ])
+    assert cache.get_all.call_count == 2
     cache.get_all.assert_called_with("clap", ["a"], version=7)
 
 

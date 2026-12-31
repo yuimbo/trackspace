@@ -481,6 +481,22 @@ def test_project_supervised_missing_skips_stale_source_versions(tmp_path):
     assert fc.has("supervised", new_fp, version=1)
 
 
+def test_project_supervised_uses_head_input_sources_not_new_recipe(tmp_path):
+    """A head trained before CLAP was in its inputs keeps projecting new tracks."""
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    infos = _library_infos(tmp_path, fc)
+    deps = _deps(tmp_path, fc)
+    deps.clap_version = 1
+    train_supervised(deps, build_track_infos=lambda _f, _r: infos)
+
+    new_fp = "fp-new-with-clap"
+    fc.put_maest(new_fp, np.ones(768, np.float32), np.ones(519, np.float32), version=1)
+    fc.put("clap", new_fp, np.ones(512, np.float32), version=1)
+    infos.append({"path": "Root/Folder0/new-clap.mp3", "fingerprint": new_fp})
+    assert project_supervised_missing(deps, infos) == 1
+    assert fc.has("supervised", new_fp, version=1)
+
+
 def test_supervised_handler_skips_without_folders(tmp_path):
     fc = FeatureCache(str(tmp_path / "features.db"))
     fc.put_maest("fp", np.ones(768, np.float32), np.ones(519, np.float32), version=1)

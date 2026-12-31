@@ -5,10 +5,14 @@ import {
   type RuleChip,
   type Track,
   type TrackStructure,
+  DEFAULT_EXTERNAL_OPACITY,
   isAudioFeatureAxisId,
   isFullFilterRange,
   previewGain,
 } from "./model";
+import { DEFAULT_PERSPECTIVE } from "./lib/camera3d";
+import { DEFAULT_SHADING } from "./lib/point-layer";
+import { MOTION_EXPOSURE_MS, MOTION_MAX_PX } from "./lib/screen-motion";
 import type {
   CanvasView,
   TagPanelView,
@@ -337,6 +341,9 @@ export class Controller {
       closeScope: () => this.embedding.closeScope(),
       // The persistent top tabbers switch the main lens / colour mode.
       switchLens: (lensId) => void this.embedding.switchToLens(lensId),
+      // Clicking an on-canvas Mood axis label opens its list picker.
+      openMoodAxisPicker: (which, x, y) =>
+        this.embedding.openMoodAxisPicker(which, x, y),
       setColorMode: (mode) => this.analysis.applyColorMode(mode, true),
       // The on-canvas view tab flips the 3-D orbit view — the same toggle as
       // the `3` hotkey, so both route through one definition.
@@ -467,6 +474,9 @@ export class Controller {
     this.folders.bind();
     this.interaction.bind();
     this.options.bind();
+    document
+      .getElementById("btn-view-defaults")
+      ?.addEventListener("click", () => this._loadViewDefaults());
     this.rightPanel.bind();
     this.playlist.bind();
     this.playlist.render();
@@ -478,6 +488,7 @@ export class Controller {
     this.options.sync();
     this.embedding.syncLensChrome();
     this.embedding.bindTsneIterationControl();
+    this.embedding.bindMoodAxisControls();
     this._syncViewModifierChips();
   }
 
@@ -1457,6 +1468,32 @@ export class Controller {
   /* ── Window resize ──────────────────────────────────────── */
 
   /** Flip the 3-D orbit view; shared by the `3` hotkey and the on-canvas view tab. */
+  /** Restore every view option to its default: projection tuning/weights,
+   *  layout/perplexity/iterations, dimensions, and rendering effects. */
+  private _loadViewDefaults(): void {
+    if (isEvalReadOnly()) return;
+    const m = this.model;
+    m.motionExposureMs = MOTION_EXPOSURE_MS;
+    m.motionMaxPx = MOTION_MAX_PX;
+    m.externalOpacity = DEFAULT_EXTERNAL_OPACITY;
+    m.shading = { ...DEFAULT_SHADING };
+    m.view3d.persp = DEFAULT_PERSPECTIVE;
+    m.headColorConfident = true;
+    const $confident = document.getElementById(
+      "head-color-confident",
+    ) as HTMLInputElement | null;
+    if ($confident) $confident.checked = true;
+    m.saveLS();
+    this.options.sync();
+    this.canvas.setMotionBlur(m.motionExposureMs, m.motionMaxPx);
+    this.canvas.setPerspective(m.view3d.persp);
+    this.canvas.scheduleDraw();
+    // Reset weights first (synchronously updates the model vectors) so the
+    // projection refetch below already uses the default weights.
+    void this.analysis.resetWeightDefaults();
+    this.embedding.resetProjectionDefaults();
+  }
+
   private _toggleView3D(): void {
     // In the read-only eval gallery **3** switches the current group between its
     // 2-D and 3-D artifact; production keeps the lens/refetch toggle.

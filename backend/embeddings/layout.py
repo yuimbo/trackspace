@@ -14,6 +14,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
 import numpy as np
 
 from .allmusiccaps import (
@@ -48,7 +49,17 @@ from .projection_config import (
     FROZEN_FOLDER_BASIS_MODE,
     FROZEN_FOLDER_BOOST,
     FROZEN_FOLDER_DEPTH_BOOST,
+    OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
+    OPENTSNE_COARSE_ITERATION_BUDGET,
+    OPENTSNE_FINAL_EXAGGERATION,
+    OPENTSNE_MULTILEVEL_FRACTIONS,
+    OPENTSNE_PCA_DIM_DEFAULT,
+    OPENTSNE_PERPLEXITY_GAMMA,
     PROJECTION_MAP_METHODS,
+    PROJECTION_TUNING_DEFAULTS,
+    geometric_fraction_schedule,
+    projection_tuning_deviations,
+    projection_tuning_suffix,
     recipe_for,
     tsne_iteration_suffix,
 )
@@ -1201,6 +1212,34 @@ def compute_projection(
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
     perplexity: float | None = None,
+    final_exaggeration: float = OPENTSNE_FINAL_EXAGGERATION,
+    pca_dim: int = OPENTSNE_PCA_DIM_DEFAULT,
+    folder_basis_mode: str = FROZEN_FOLDER_BASIS_MODE,
+    coarse_levels: int = len(OPENTSNE_MULTILEVEL_FRACTIONS),
+    coarse_min_fraction: float = OPENTSNE_MULTILEVEL_FRACTIONS[0],
+    coarse_max_fraction: float = OPENTSNE_MULTILEVEL_FRACTIONS[-1],
+    coarse_iteration_budget: int = OPENTSNE_COARSE_ITERATION_BUDGET,
+    coarse_early_exaggeration_iter: int = OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
+    perplexity_gamma: float = OPENTSNE_PERPLEXITY_GAMMA,
+    hierarchy_top_k: int = PROJECTION_TUNING_DEFAULTS["hierarchy_top_k"],
+    hierarchy_branching: int = PROJECTION_TUNING_DEFAULTS["hierarchy_branching"],
+    hierarchy_leaf_size: int = PROJECTION_TUNING_DEFAULTS["hierarchy_leaf_size"],
+    hierarchy_coarse_n_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_coarse_n_iter"
+    ],
+    hierarchy_coarse_early_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_coarse_early_iter"
+    ],
+    hierarchy_level_n_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_level_n_iter"
+    ],
+    hierarchy_level_early_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_level_early_iter"
+    ],
+    hierarchy_guidance: bool = False,
+    hierarchy_alpha: float = PROJECTION_TUNING_DEFAULTS["hierarchy_alpha"],
+    hierarchy_beta: float = PROJECTION_TUNING_DEFAULTS["hierarchy_beta"],
+    hierarchy_knn_k: int = PROJECTION_TUNING_DEFAULTS["hierarchy_knn_k"],
     gauge_scope: str | None = None,
     fit_key_suffix: str | None = None,
     semantic_context_infos: list[dict] | None = None,
@@ -1238,6 +1277,53 @@ def compute_projection(
     )
     tsne_suffix = tsne_iteration_suffix(
         eff_n_iter, eff_early, _recipe, perplexity
+    )
+    # Tuning deviations that do not already enter the composite/semantic
+    # config token must still namespace the fitted embedding, or two tuning
+    # configurations would share one cached fit.
+    probe = SimpleNamespace(
+        final_exaggeration=float(final_exaggeration),
+        pca_dim=int(pca_dim),
+        feature_mask=feature_mask,
+        features_blend=float(features_blend),
+        folder_basis_mode=str(folder_basis_mode),
+        folder_boost=float(folder_boost),
+        folder_depth_boost=float(folder_depth_boost),
+        scale_folders=bool(scale_folders),
+        coarse_levels=int(coarse_levels),
+        coarse_min_fraction=float(coarse_min_fraction),
+        coarse_max_fraction=float(coarse_max_fraction),
+        coarse_iteration_budget=int(coarse_iteration_budget),
+        coarse_early_exaggeration_iter=int(coarse_early_exaggeration_iter),
+        perplexity_gamma=float(perplexity_gamma),
+        hierarchy_top_k=int(hierarchy_top_k),
+        hierarchy_branching=int(hierarchy_branching),
+        hierarchy_leaf_size=int(hierarchy_leaf_size),
+        hierarchy_coarse_n_iter=int(hierarchy_coarse_n_iter),
+        hierarchy_coarse_early_iter=int(hierarchy_coarse_early_iter),
+        hierarchy_level_n_iter=int(hierarchy_level_n_iter),
+        hierarchy_level_early_iter=int(hierarchy_level_early_iter),
+        hierarchy_guidance=bool(hierarchy_guidance),
+        hierarchy_alpha=float(hierarchy_alpha),
+        hierarchy_beta=float(hierarchy_beta),
+        hierarchy_knn_k=int(hierarchy_knn_k),
+    )
+    tune_suffix = projection_tuning_suffix(projection_tuning_deviations(probe))
+    if tune_suffix:
+        tsne_suffix = "|".join(p for p in (tsne_suffix, tune_suffix) if p)
+
+    coarse_fractions = (
+        OPENTSNE_MULTILEVEL_FRACTIONS
+        if (
+            int(coarse_levels) == len(OPENTSNE_MULTILEVEL_FRACTIONS)
+            and abs(float(coarse_min_fraction) - OPENTSNE_MULTILEVEL_FRACTIONS[0])
+            < 1e-12
+            and abs(float(coarse_max_fraction) - OPENTSNE_MULTILEVEL_FRACTIONS[-1])
+            < 1e-12
+        )
+        else geometric_fraction_schedule(
+            coarse_levels, coarse_min_fraction, coarse_max_fraction
+        )
     )
 
     # The 3-D gauge pins the head-on (x,y) of a 3-D layout to this lens's own
@@ -1283,7 +1369,7 @@ def compute_projection(
             context_folders=context_folders,
             folder_boost=folder_boost,
             folder_depth_boost=folder_depth_boost,
-            folder_basis_mode=FROZEN_FOLDER_BASIS_MODE,
+            folder_basis_mode=folder_basis_mode,
             # The PCA path is the live preview during generation. When the CLAP
             # text tower is loaded, skip semantic weighting so the preview stays
             # instant and never waits on the audio workers' inference lock; when
@@ -1327,6 +1413,23 @@ def compute_projection(
                 local_focus=local_focus,
                 layout_mode=method,
                 perplexity=perplexity,
+                final_exaggeration=final_exaggeration,
+                pca_dim=pca_dim,
+                coarse_fractions=coarse_fractions,
+                coarse_iteration_budget=coarse_iteration_budget,
+                coarse_early_exaggeration_iter=coarse_early_exaggeration_iter,
+                perplexity_gamma=perplexity_gamma,
+                hierarchy_top_k=hierarchy_top_k,
+                hierarchy_branching=hierarchy_branching,
+                hierarchy_leaf_size=hierarchy_leaf_size,
+                hierarchy_coarse_n_iter=hierarchy_coarse_n_iter,
+                hierarchy_coarse_early_iter=hierarchy_coarse_early_iter,
+                hierarchy_level_n_iter=hierarchy_level_n_iter,
+                hierarchy_level_early_iter=hierarchy_level_early_iter,
+                hierarchy_guidance=hierarchy_guidance,
+                hierarchy_alpha=hierarchy_alpha,
+                hierarchy_beta=hierarchy_beta,
+                hierarchy_knn_k=hierarchy_knn_k,
             )
 
         # Normalise per axis *before* gauging a 2-D layout so the orientation fit

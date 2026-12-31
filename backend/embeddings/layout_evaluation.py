@@ -1677,20 +1677,22 @@ def fit_umap(
             "umap-learn is required for the layout-evaluation UMAP recipes; "
             "install it (pip install umap-learn)."
         ) from e
-    reducer = umap.UMAP(
-        n_components=int(n_components),
-        n_neighbors=_clamp_neighbors(n_neighbors, len(reduced)),
-        min_dist=float(min_dist),
-        random_state=seed,
-        n_jobs=n_jobs,
-        verbose=False,
-    )
     # UMAP's spectral initialisation needs dim + 1 < n_samples (its eigsh uses
     # k = dim + 1); on a tiny dataset (smoke tests) clamp the intermediate-dim
     # recipes down rather than letting that step raise. At real-library scale
     # this never triggers.
-    if reducer.n_components >= len(reduced) - 1:
-        reducer.n_components = max(1, len(reduced) - 2)
+    dim = int(n_components)
+    if dim >= len(reduced) - 1:
+        dim = max(1, len(reduced) - 2)
+    reducer = umap.UMAP(
+        n_components=dim,
+        n_neighbors=_clamp_neighbors(n_neighbors, len(reduced)),
+        min_dist=float(min_dist),
+        random_state=seed,
+        n_jobs=n_jobs,
+        compatibility_layout=True,
+        verbose=False,
+    )
     return np.asarray(reducer.fit_transform(reduced), dtype=np.float32)
 
 

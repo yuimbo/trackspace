@@ -56,6 +56,7 @@ interface FakeCanvas {
   topLensTabAt: ReturnType<typeof vi.fn>;
   topColorTabAt: ReturnType<typeof vi.fn>;
   topViewTabAt: ReturnType<typeof vi.fn>;
+  moodAxisLabelAt: ReturnType<typeof vi.fn>;
   tabTitleAt: ReturnType<typeof vi.fn>;
   scheduleDraw: ReturnType<typeof vi.fn>;
   unpinInspect: ReturnType<typeof vi.fn>;
@@ -96,6 +97,7 @@ function makeCanvas(): FakeCanvas {
     topLensTabAt: vi.fn(() => null),
     topColorTabAt: vi.fn(() => null),
     topViewTabAt: vi.fn(() => null),
+    moodAxisLabelAt: vi.fn(() => null),
     tabTitleAt: vi.fn(() => null),
     scheduleDraw: vi.fn(),
     unpinInspect: vi.fn(() => false),
@@ -145,6 +147,7 @@ function makeHarness(): Harness {
     resizeScope: vi.fn(),
     closeScope: vi.fn(),
     switchLens: vi.fn(),
+    openMoodAxisPicker: vi.fn(),
     setColorMode: vi.fn(),
     toggleView3D: vi.fn(),
     moveSelectionBloom: vi.fn(),
@@ -826,6 +829,25 @@ describe("CanvasInteractionController gesture state", () => {
     down(canvas, 500, 20);
     expect(deps.switchLens).toHaveBeenCalledWith("clap");
     expect(deps.closeScope).not.toHaveBeenCalled();
+  });
+
+  it("opens the Mood axis list picker from its pole label", () => {
+    const { canvas, deps } = makeHarness();
+    canvas.moodAxisLabelAt.mockReturnValue("y");
+    down(canvas, 400, 60, { clientX: 412, clientY: 74 });
+    expect(deps.openMoodAxisPicker).toHaveBeenCalledWith("y", 412, 74);
+    expect(deps.switchLens).not.toHaveBeenCalled();
+  });
+
+  it("does not snap hover onto a track beneath a Mood axis label", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    canvas.moodAxisLabelAt.mockReturnValue("x");
+    canvas.hitTest.mockReturnValue(0);
+    move(canvas, 400, 60);
+    expect(canvas.hitTest).not.toHaveBeenCalled();
+    expect(canvas.hoveredIdx).toBe(-1);
+    expect(deps.onHoverPreview).not.toHaveBeenCalled();
   });
 
   it("sets the colour mode from the top colour tabber", () => {

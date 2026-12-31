@@ -52,6 +52,10 @@ from backend.embeddings.layout_evaluation import (
 )
 from backend.embeddings.layout_fidelity import boundary_recall, neighbourhood_recall
 from backend.embeddings.projection_backends import _fit_tsne
+from backend.embeddings.projection_config import (
+    MAIN_TSNE_PERPLEXITY_CAP,
+    MAIN_TSNE_PERPLEXITY_FLOOR,
+)
 from backend.benchmark_layout_scaling import broad_distance_spearman
 from backend.benchmark_production_projection import (
     _env,
@@ -88,7 +92,10 @@ def _plain_tsne(
         dims=2,
         seed=seed,
         n_jobs=n_jobs,
-        perplexity=min(20.0, max(5.0, (n - 1) / 3.0)),
+        perplexity=min(
+            MAIN_TSNE_PERPLEXITY_CAP,
+            max(MAIN_TSNE_PERPLEXITY_FLOOR, (n - 1) / 3.0),
+        ),
         late_exaggeration=1.25,
     )
 
@@ -123,7 +130,10 @@ def _landmark_fit(
         dims=2,
         seed=seed,
         n_jobs=n_jobs,
-        perplexity=min(20.0, max(5.0, (len(idx) - 1) / 3.0)),
+        perplexity=min(
+            MAIN_TSNE_PERPLEXITY_CAP,
+            max(MAIN_TSNE_PERPLEXITY_FLOOR, (len(idx) - 1) / 3.0),
+        ),
         late_exaggeration=None,
     )
     timings["coarse"] = time.perf_counter() - t0
@@ -141,7 +151,10 @@ def _landmark_fit(
         dims=2,
         seed=seed,
         n_jobs=n_jobs,
-        perplexity=min(20.0, max(5.0, (n - 1) / 3.0)),
+        perplexity=min(
+            MAIN_TSNE_PERPLEXITY_CAP,
+            max(MAIN_TSNE_PERPLEXITY_FLOOR, (n - 1) / 3.0),
+        ),
         late_exaggeration=1.25,
     )
     timings["tsne_final"] = time.perf_counter() - t0

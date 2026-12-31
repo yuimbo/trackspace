@@ -1381,6 +1381,36 @@ describe("AnalysisCoordinator source weights", () => {
     expect(didRebuild(fetchSpy)).toBe(false);
   });
 
+  it("resetWeightDefaults restores both vectors and commits the active lens vector", async () => {
+    const { model, coord, fetchSpy, refreshProjection } = makeHarness();
+    model.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS, rhythm: 0.9 };
+    model.genreWeights = { ...model.genreWeights, rhythm: 0.4 };
+    model.genreDraft = { ...model.genreWeights };
+    coord.bindPanel();
+    await coord.resetWeightDefaults();
+
+    expect(model.clusterWeights).toEqual(DEFAULT_CLUSTER_WEIGHTS);
+    expect(model.genreWeights.rhythm).toBe(0);
+    expect(model.genreDraft).toBeNull();
+    expect(rebuildBody(fetchSpy)).toEqual({ weights: DEFAULT_CLUSTER_WEIGHTS });
+    expect(refreshProjection).toHaveBeenCalled();
+  });
+
+  it("resetWeightDefaults commits the genre recipe defaults when the genre lens is active", async () => {
+    const { model, coord, fetchSpy } = makeHarness();
+    model.genreFullEnabled = true;
+    model.lensId = "genre_full";
+    model.genreWeights = { ...model.genreWeights, rhythm: 0.4 };
+    coord.bindPanel();
+    await coord.resetWeightDefaults();
+
+    expect(model.genreWeights.rhythm).toBe(0);
+    expect(rebuildBody(fetchSpy)).toEqual({
+      recipe: "genre_full",
+      weights: model.genreWeights,
+    });
+  });
+
   it("loads and applies the defaults on Defaults", async () => {
     const { model, coord, fetchSpy } = makeHarness();
     model.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS, rhythm: 0.9 };

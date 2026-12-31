@@ -264,7 +264,8 @@ class Axis:
     ``pos`` / ``neg`` are the pole captions. ``mean`` / ``std`` are the reference
     distribution of the track projection onto the axis direction, so a track can be
     placed by percentile. ``reliability`` is |Cohen's d| of the best folder-genre
-    contrast the axis separates, used to weight the axis.
+    contrast the axis separates, used to weight the axis. ``category`` groups axes
+    in the Mood-axis picker.
     """
 
     pos: str
@@ -272,6 +273,7 @@ class Axis:
     mean: float
     std: float
     reliability: float
+    category: str = "Mood"
 
     @property
     def label(self) -> str:
@@ -284,23 +286,23 @@ class Axis:
 #: max pairwise |Cohen's d| across folders. Re-fit when the model or collection
 #: changes materially; do not mix CLAP and AllMusicCaps calibration constants.
 AXES: tuple[Axis, ...] = (
-    Axis("sparse", "dense", mean=0.0078, std=0.0740, reliability=3.819),
-    Axis("hypnotic", "attention-grabbing", mean=0.1705, std=0.1236, reliability=5.134),
-    Axis("repetitive", "evolving", mean=0.0251, std=0.1098, reliability=12.494),
-    Axis("dark", "bright", mean=0.1162, std=0.1108, reliability=2.904),
-    Axis("dry", "spacious", mean=-0.0925, std=0.0985, reliability=4.606),
-    Axis("mechanical", "organic", mean=-0.0756, std=0.1122, reliability=6.182),
-    Axis("restrained", "explosive", mean=0.1042, std=0.1269, reliability=4.408),
-    Axis("beatless", "beat-driven", mean=-0.2166, std=0.0665, reliability=3.306),
-    Axis("meditative", "stimulating", mean=0.2094, std=0.1356, reliability=4.113),
-    Axis("instrumental", "vocal-driven", mean=0.0577, std=0.0899, reliability=2.980),
-    Axis("melancholic", "euphoric", mean=-0.0919, std=0.1319, reliability=5.224),
-    Axis("smooth", "punchy", mean=0.0885, std=0.1293, reliability=5.214),
-    Axis("static", "constantly changing", mean=0.0989, std=0.0685, reliability=2.753),
-    Axis("minimal", "ornate", mean=0.0747, std=0.0897, reliability=3.621),
-    Axis("warm", "cold", mean=-0.1004, std=0.1197, reliability=3.480),
-    Axis("jazzy", "electronic", mean=-0.2377, std=0.1075, reliability=2.812),
-    Axis("loungy", "energetic", mean=0.0109, std=0.0985, reliability=4.284),
+    Axis("sparse", "dense", mean=0.0078, std=0.0740, reliability=3.819, category="Density"),
+    Axis("hypnotic", "attention-grabbing", mean=0.1705, std=0.1236, reliability=5.134, category="Structure"),
+    Axis("repetitive", "evolving", mean=0.0251, std=0.1098, reliability=12.494, category="Structure"),
+    Axis("dark", "bright", mean=0.1162, std=0.1108, reliability=2.904, category="Timbre"),
+    Axis("dry", "spacious", mean=-0.0925, std=0.0985, reliability=4.606, category="Timbre"),
+    Axis("mechanical", "organic", mean=-0.0756, std=0.1122, reliability=6.182, category="Timbre"),
+    Axis("restrained", "explosive", mean=0.1042, std=0.1269, reliability=4.408, category="Energy"),
+    Axis("beatless", "beat-driven", mean=-0.2166, std=0.0665, reliability=3.306, category="Energy"),
+    Axis("meditative", "stimulating", mean=0.2094, std=0.1356, reliability=4.113, category="Mood"),
+    Axis("instrumental", "vocal-driven", mean=0.0577, std=0.0899, reliability=2.980, category="Voice"),
+    Axis("melancholic", "euphoric", mean=-0.0919, std=0.1319, reliability=5.224, category="Mood"),
+    Axis("smooth", "punchy", mean=0.0885, std=0.1293, reliability=5.214, category="Timbre"),
+    Axis("static", "constantly changing", mean=0.0989, std=0.0685, reliability=2.753, category="Structure"),
+    Axis("minimal", "ornate", mean=0.0747, std=0.0897, reliability=3.621, category="Density"),
+    Axis("warm", "cold", mean=-0.1004, std=0.1197, reliability=3.480, category="Timbre"),
+    Axis("jazzy", "electronic", mean=-0.2377, std=0.1075, reliability=2.812, category="Timbre"),
+    Axis("loungy", "energetic", mean=0.0109, std=0.0985, reliability=4.284, category="Energy"),
 )
 
 

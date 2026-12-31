@@ -93,6 +93,22 @@ def test_problems_lists_unfingerprinted_and_failed_tracks():
     ]
 
 
+def test_problems_ignores_preview_and_removed_path_failures():
+    client = _client(
+        infos=[{"path": "a.mp3", "fingerprint": "fp1"}],
+        failures=[
+            {"kind": "preview", "key": "fp1", "attempts": 1, "error": "no match", "at": 0.0},
+            {"kind": "structure", "key": "gone.mp3", "attempts": 3, "error": "decode failed", "at": 0.0},
+            {"kind": "clap", "key": "a.mp3", "attempts": 3, "error": "no embedding", "at": 0.0},
+        ],
+    )
+    body = client.get("/api/analysis/problems").get_json()
+    assert body["unfingerprinted"] == []
+    assert body["failed"] == [
+        {"path": "a.mp3", "kinds": ["clap"], "errors": ["no embedding"]}
+    ]
+
+
 def test_generate_paths_restricts_to_those_tracks():
     seen: dict[str, list[str]] = {}
 

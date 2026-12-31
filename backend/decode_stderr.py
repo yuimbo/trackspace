@@ -113,8 +113,8 @@ def librosa_load(path, **kwargs):
 
     The open is hoisted out of :func:`librosa.load` so the open lock covers only
     ``sf_open``; the read (the expensive part) still runs unlocked.  Anything
-    soundfile cannot open falls back to librosa's own handling (audioread), exactly
-    as it would have without the hoist.
+    soundfile cannot open falls back to librosa's own loader, exactly as it would
+    have without the hoist.
     """
     with silence_c_stderr():
         if isinstance(path, _soundfile.SoundFile):
@@ -154,8 +154,8 @@ def librosa_get_duration(**kwargs):
                 with _DECODE_LOCK:
                     duration = _soundfile.info(path).duration
             except Exception:
-                # librosa's own probe (soundfile before audioread) opens natively
-                # too, so it needs the same lock.
+                # librosa's own probe opens natively too, so it needs the same
+                # lock.
                 with _DECODE_LOCK:
                     duration = _librosa.get_duration(**kwargs)
         else:

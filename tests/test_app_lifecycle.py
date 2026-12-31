@@ -50,6 +50,7 @@ def test_build_app_accepts_injected_state(tmp_path):
             "schedule_root_watch",
             "backfill_purged_analysis",
             "backfill_mert_analysis",
+            "backfill_clap_analysis",
         }
         # The search blueprint is registered with the existing deps (no new wiring).
         assert "/api/search" in {r.rule for r in app.url_map.iter_rules()}
@@ -202,22 +203,32 @@ def test_purge_reports_one_entry_per_source(tmp_path):
 
 def _state_with_track(tmp_path, data_dir) -> tuple["TrackspaceState", str]:
     """A state with one root holding one mp3 whose fingerprint comes from cache."""
-    import numpy as np
+    state, tracks = _state_with_tracks(tmp_path, data_dir, [("fp1", "A")])
+    return state, tracks["r1/a.mp3"]
 
+
+def _state_with_tracks(
+    tmp_path, data_dir, specs: list[tuple[str, str]]
+) -> tuple["TrackspaceState", dict[str, str]]:
+    """A state with one root holding one mp3 per ``(fingerprint, title)`` spec."""
     from backend.trackspace_state import TrackspaceState
 
     lib = tmp_path / "lib"
     lib.mkdir(parents=True)
-    track = lib / "a.mp3"
-    track.write_bytes(b"ID3\x00fake")
     state = TrackspaceState.create(data_dir=data_dir)
     state.roots = {"r1": str(lib)}
-    state.track_cache.put(
-        str(track),
-        os.path.getmtime(str(track)),
-        {"path": str(track), "fingerprint": "fp1", "title": "A"},
-    )
-    return state, str(track)
+    tracks: dict[str, str] = {}
+    for i, (fp, title) in enumerate(specs):
+        name = f"{chr(ord('a') + i)}.mp3"
+        track = lib / name
+        track.write_bytes(b"ID3\x00fake")
+        state.track_cache.put(
+            str(track),
+            os.path.getmtime(str(track)),
+            {"path": str(track), "fingerprint": fp, "title": title},
+        )
+        tracks[f"r1/{name}"] = str(track)
+    return state, tracks
 
 
 def test_backfill_purge_revives_done_but_not_failed(tmp_path):
@@ -289,5 +300,136 @@ def test_reconcile_after_late_checkpoint_purges_and_backfills(tmp_path, monkeypa
             {"maest": 1, "maest_logits": 1, "maest_excerpts": 1, "maest_layer7": 1}
         )
         assert queued.get(KIND_MAEST, 0) == 1
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_backfill_clap_revives_blank_v5_done_but_not_failed(tmp_path):
+    """The AllMusicCaps self-heal revives done missing rows, not failed ones."""
+    import numpy as np
+
+    from backend.app import build_app
+    from backend.embeddings.allmusiccaps import EMBEDDING_VERSION
+    from backend.jobs import KIND_CLAP
+
+    state, tracks = _state_with_tracks(
+        tmp_path,
+        str(tmp_path / "data"),
+        [("fp_done", "Done"), ("fp_failed", "Failed"), ("fp_cached", "Cached")],
+    )
+    try:
+        app = build_app(state)
+        fc = state.feature_cache
+        # Prior process blanked stale v5 rows, leaving the rows at version 5.
+        for fp in ("fp_done", "fp_failed"):
+            fc.put("clap", fp, np.ones(4, np.float32), version=5)
+            fc.put("clap_segments", fp, np.ones((2, 4), np.float32), version=5)
+        fc.purge_old_versions("clap", EMBEDDING_VERSION)
+        # Current v6 rows are complete and must not be queued.
+        fc.put("clap", "fp_cached", np.ones(4, np.float32), version=EMBEDDING_VERSION)
+        fc.put(
+            "clap_segments",
+            "fp_cached",
+            np.ones((2, 4), np.float32),
+            version=EMBEDDING_VERSION,
+        )
+
+        queue = state.job_queue
+        queue.enqueue_many(
+            KIND_CLAP,
+            [
+                ("r1/a.mp3", {"path": "r1/a.mp3"}),
+                ("r1/b.mp3", {"path": "r1/b.mp3"}),
+            ],
+        )
+        done = queue.claim(KIND_CLAP, 2)
+        by_key = {job.dedupe_key: job for job in done}
+        queue.complete(by_key["r1/a.mp3"])
+        queue.fail(by_key["r1/b.mp3"], "file not found", retry=False)
+        assert queue.stats(KIND_CLAP).done == 1
+        assert queue.stats(KIND_CLAP).failed == 1
+
+        hook = app.extensions["trackspace_lifecycle"]["backfill_clap_analysis"]
+        queued = hook()
+        assert queued.get(KIND_CLAP, 0) == 1
+        st = queue.stats(KIND_CLAP)
+        assert st.pending == 1
+        assert st.failed == 1
+        pending = queue.claim(KIND_CLAP)
+        assert [job.dedupe_key for job in pending] == ["r1/a.mp3"]
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_backfill_clap_queues_nothing_when_cache_complete(tmp_path):
+    """A current v6 cached row queues nothing and leaves its done job alone."""
+    import numpy as np
+
+    from backend.app import build_app
+    from backend.embeddings.allmusiccaps import EMBEDDING_VERSION
+    from backend.jobs import KIND_CLAP
+
+    state, _tracks = _state_with_tracks(
+        tmp_path, str(tmp_path / "data"), [("fp1", "A")]
+    )
+    try:
+        app = build_app(state)
+        fc = state.feature_cache
+        fc.put("clap", "fp1", np.ones(4, np.float32), version=EMBEDDING_VERSION)
+        fc.put(
+            "clap_segments",
+            "fp1",
+            np.ones((2, 4), np.float32),
+            version=EMBEDDING_VERSION,
+        )
+        queue = state.job_queue
+        queue.enqueue_many(KIND_CLAP, [("r1/a.mp3", {"path": "r1/a.mp3"})])
+        queue.complete(queue.claim(KIND_CLAP)[0])
+
+        hook = app.extensions["trackspace_lifecycle"]["backfill_clap_analysis"]
+        assert hook().get(KIND_CLAP, 0) == 0
+        assert queue.stats(KIND_CLAP).pending == 0
+        assert queue.stats(KIND_CLAP).done == 1
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_clap_model_ready_queues_missing_work(tmp_path, monkeypatch):
+    """The AllMusicCaps loader backfills missing work only once the model is ready."""
+    import numpy as np
+
+    from backend import app as app_mod
+    from backend.embeddings import allmusiccaps as clap_mod
+    from backend.embeddings.allmusiccaps import EMBEDDING_VERSION
+    from backend.jobs import KIND_CLAP
+
+    state, _tracks = _state_with_tracks(
+        tmp_path, str(tmp_path / "data"), [("fp1", "A")]
+    )
+    try:
+        app = app_mod.build_app(state)
+        lifecycle = app.extensions["trackspace_lifecycle"]
+        fc = state.feature_cache
+        fc.put("clap", "fp1", np.ones(4, np.float32), version=5)
+        fc.purge_old_versions("clap", EMBEDDING_VERSION)
+        queue = state.job_queue
+        queue.enqueue_many(KIND_CLAP, [("r1/a.mp3", {"path": "r1/a.mp3"})])
+        queue.complete(queue.claim(KIND_CLAP)[0])
+
+        ready = {"value": False}
+        monkeypatch.setattr(app_mod.embeddings, "load_model", lambda: None)
+        monkeypatch.setattr(clap_mod, "is_model_ready", lambda: ready["value"])
+        monkeypatch.setattr(clap_mod, "load_error", lambda: "not loaded")
+
+        # Not ready: nothing is queued and the done row stays done.
+        app_mod._load_clap_model(state, lifecycle)
+        assert queue.stats(KIND_CLAP).pending == 0
+        assert queue.stats(KIND_CLAP).done == 1
+
+        # Model becomes ready: missing CLAP work is revived once.
+        ready["value"] = True
+        app_mod._load_clap_model(state, lifecycle)
+        assert queue.stats(KIND_CLAP).pending == 1
+        assert queue.stats(KIND_CLAP).done == 0
     finally:
         state.thread_pool.shutdown(wait=False)

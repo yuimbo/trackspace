@@ -24,6 +24,16 @@ from dataclasses import dataclass
 import numpy as np
 
 from .allmusiccaps import inference_lock as _inference_lock
+from .hierarchical_layout import (
+    DEFAULT_ALPHA,
+    DEFAULT_BETA,
+    DEFAULT_BRANCHING,
+    DEFAULT_COARSE_ITERS,
+    DEFAULT_KNN,
+    DEFAULT_LEAF_SIZE,
+    DEFAULT_LEVEL_ITERS,
+    DEFAULT_TOP_K,
+)
 from .linalg_utils import apply_procrustes, procrustes, svd_singular
 from .multilevel_tsne import (
     fit_multilevel,
@@ -194,10 +204,12 @@ def _use_mlx_vis_projection() -> bool:
     return True
 
 
-def _mlx_tsne_pca_dim(n_features: int) -> int | None:
+def _mlx_tsne_pca_dim(
+    n_features: int, override: int | None = None
+) -> int | None:
     if n_features < 2:
         return None
-    return min(50, n_features - 1)
+    return max(2, min(override if override is not None else 50, n_features - 1))
 
 
 def _mlx_tsne_max_points() -> int:
@@ -209,7 +221,9 @@ def _mlx_tsne_max_points() -> int:
     return v
 
 
-def _sklearn_tsne_pca_dim(n_features: int) -> int | None:
+def _sklearn_tsne_pca_dim(
+    n_features: int, override: int | None = None
+) -> int | None:
     """PCA width to pre-reduce to before the scikit-learn t-SNE fallback.
 
     Raw composite vectors are ~2,000-D; Barnes-Hut t-SNE on that directly is
@@ -217,12 +231,16 @@ def _sklearn_tsne_pca_dim(n_features: int) -> int | None:
     the map stays on the PCA preview. The openTSNE path already reduces to 50, so
     mirror it here. Set ``TRACKSPACE_SKLEARN_TSNE_PCA_DIM=0`` to disable.
     """
+    if n_features < 2:
+        return None
+    if override is not None:
+        return max(2, min(int(override), n_features - 1))
     raw = os.environ.get("TRACKSPACE_SKLEARN_TSNE_PCA_DIM", "50").strip()
     try:
         dim = int(raw)
     except ValueError:
         dim = 50
-    if dim <= 0 or n_features < 2:
+    if dim <= 0:
         return None
     return max(2, min(dim, n_features - 1))
 
@@ -251,6 +269,7 @@ def _project_tsne_fallback(
     *,
     local_focus: bool = False,
     perplexity: float | None = None,
+    pca_dim: int | None = None,
 ) -> np.ndarray:
     # 3-D is openTSNE/sklearn only: cuML and mlx-vis are 2-D-only (and the mlx-vis
     # 3-D path is unverified), so go straight to the sklearn Barnes-Hut fallback.
@@ -260,6 +279,7 @@ def _project_tsne_fallback(
             n_components=3,
             local_focus=local_focus,
             perplexity=perplexity,
+            pca_dim=pca_dim,
         )
     global _cuml_projection_enabled, _mlx_vis_projection_enabled
     if _use_cuml_projection():
@@ -287,8 +307,10 @@ def _project_tsne_fallback(
             _cuml_projection_enabled = False
     cap = _mlx_tsne_max_points()
     if _use_mlx_vis_projection() and (cap <= 0 or len(mat) <= cap):
-        pca_dim = _mlx_tsne_pca_dim(int(np.asarray(mat).shape[1]))
-        if pca_dim is not None:
+        mlx_pca_dim = _mlx_tsne_pca_dim(
+            int(np.asarray(mat).shape[1]), pca_dim
+        )
+        if mlx_pca_dim is not None:
             try:
                 from mlx_vis._tsne.tsne import TSNE
 
@@ -300,7 +322,7 @@ def _project_tsne_fallback(
                     n_components=2,
                     perplexity=float(p),
                     random_state=42,
-                    pca_dim=pca_dim,
+                    pca_dim=mlx_pca_dim,
                     normalize=False,
                 )
                 # Pass the *raw* composite: mlx-vis runs its own PCA and its
@@ -320,7 +342,11 @@ def _project_tsne_fallback(
                 log.warning("mlx-vis t-SNE failed; using scikit-learn: %s", e)
                 _mlx_vis_projection_enabled = False
     return _sklearn_tsne(
-        mat, n_components=2, local_focus=local_focus, perplexity=perplexity
+        mat,
+        n_components=2,
+        local_focus=local_focus,
+        perplexity=perplexity,
+        pca_dim=pca_dim,
     )
 
 
@@ -330,6 +356,7 @@ def _sklearn_tsne(
     *,
     local_focus: bool = False,
     perplexity: float | None = None,
+    pca_dim: int | None = None,
 ) -> np.ndarray:
     """scikit-learn t-SNE after the same PCA pre-reduction as the openTSNE path.
 
@@ -339,8 +366,8 @@ def _sklearn_tsne(
     2-D fallback chain and the whole 3-D path.
     """
     from sklearn.manifold import TSNE  # lazy — heavy import
-    pca_dim = _sklearn_tsne_pca_dim(int(np.asarray(mat).shape[1]))
-    reduced = mat if pca_dim is None else _pca_reduce(mat, pca_dim)[0]
+    width = _sklearn_tsne_pca_dim(int(np.asarray(mat).shape[1]), pca_dim)
+    reduced = mat if width is None else _pca_reduce(mat, width)[0]
     p = _resolve_perplexity(
         len(reduced), local_focus=local_focus, override=perplexity
     )
@@ -459,12 +486,17 @@ def _use_opentsne() -> bool:
     return True
 
 
-def _opentsne_pca_dim(n_features: int) -> int:
-    raw = os.environ.get("TRACKSPACE_OPENTSNE_PCA_DIM", "50").strip()
-    try:
-        dim = int(raw)
-    except ValueError:
-        dim = 50
+def _opentsne_pca_dim(
+    n_features: int, override: int | None = None
+) -> int:
+    if override is not None:
+        dim = int(override)
+    else:
+        raw = os.environ.get("TRACKSPACE_OPENTSNE_PCA_DIM", "50").strip()
+        try:
+            dim = int(raw)
+        except ValueError:
+            dim = 50
     return max(2, min(dim, max(2, n_features - 1)))
 
 
@@ -516,6 +548,10 @@ def _fit_tsne(
     on_timings: Callable[[dict[str, float]], None] | None = None,
     local_focus: bool = False,
     perplexity: float | None = None,
+    coarse_fractions: tuple[float, ...] | None = None,
+    coarse_iteration_budget: int = OPENTSNE_COARSE_ITERATION_BUDGET,
+    coarse_early_exaggeration_iter: int = OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
+    perplexity_gamma: float = OPENTSNE_PERPLEXITY_GAMMA,
 ) -> tuple[object, np.ndarray]:
     """Multilevel sample-init openTSNE fit; returns the final embedding object.
 
@@ -523,7 +559,7 @@ def _fit_tsne(
     small fraction levels split the fixed coarse budget, early exaggeration on the
     first, each expanding from the previous level's coordinates, then a full-data
     final fit at the caller's budget. The final fit uses the production perplexity
-    rule ``min(20, max(5, (n−1)/3))`` (20 for n ≥ 61, clamped lower on tiny
+    rule ``min(75, max(5, (n−1)/3))`` (75 for n ≥ 226, clamped lower on tiny
     libraries) for the main map, or ``min(8, max(3, (n−1)/3))`` for a
     ``local_focus`` scope refinement. The returned ``TSNEEmbedding`` is fitted
     on all rows, so ``.transform`` can place new tracks afterwards.
@@ -547,13 +583,18 @@ def _fit_tsne(
         # openTSNE's FFT approximation is 2-D only.
         raise ValueError("3-D t-SNE is Barnes-Hut only")
 
+    fractions = (
+        tuple(coarse_fractions)
+        if coarse_fractions is not None
+        else OPENTSNE_MULTILEVEL_FRACTIONS
+    )
     schedule = resolve_fraction_schedule(
-        OPENTSNE_MULTILEVEL_FRACTIONS,
+        fractions,
         len(reduced),
-        normal_budget=OPENTSNE_COARSE_ITERATION_BUDGET,
-        gamma=OPENTSNE_PERPLEXITY_GAMMA,
-        start_fraction=OPENTSNE_PERPLEXITY_START_FRACTION,
-        early_iter=OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
+        normal_budget=int(coarse_iteration_budget),
+        gamma=float(perplexity_gamma),
+        start_fraction=float(fractions[0]),
+        early_iter=int(coarse_early_exaggeration_iter),
     )
 
     def _fit(
@@ -672,6 +713,21 @@ def _fit_hierarchical(
     on_timings: Callable[[dict[str, float]], None] | None = None,
     local_focus: bool = False,
     perplexity: float | None = None,
+    coarse_fractions: tuple[float, ...] | None = None,
+    coarse_iteration_budget: int = OPENTSNE_COARSE_ITERATION_BUDGET,
+    coarse_early_exaggeration_iter: int = OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
+    perplexity_gamma: float = OPENTSNE_PERPLEXITY_GAMMA,
+    hierarchy_top_k: int = DEFAULT_TOP_K,
+    hierarchy_branching: int = DEFAULT_BRANCHING,
+    hierarchy_leaf_size: int = DEFAULT_LEAF_SIZE,
+    hierarchy_coarse_n_iter: int = DEFAULT_COARSE_ITERS[0],
+    hierarchy_coarse_early_iter: int = DEFAULT_COARSE_ITERS[1],
+    hierarchy_level_n_iter: int = DEFAULT_LEVEL_ITERS[0],
+    hierarchy_level_early_iter: int = DEFAULT_LEVEL_ITERS[1],
+    hierarchy_guidance: bool = False,
+    hierarchy_alpha: float = DEFAULT_ALPHA,
+    hierarchy_beta: float = DEFAULT_BETA,
+    hierarchy_knn_k: int = DEFAULT_KNN,
 ) -> tuple[object, np.ndarray]:
     """Production hierarchical k-means layout (jitter expansion).
 
@@ -691,6 +747,10 @@ def _fit_hierarchical(
             on_timings=on_timings,
             local_focus=True,
             perplexity=perplexity,
+            coarse_fractions=coarse_fractions,
+            coarse_iteration_budget=coarse_iteration_budget,
+            coarse_early_exaggeration_iter=coarse_early_exaggeration_iter,
+            perplexity_gamma=perplexity_gamma,
         )
     from .hierarchical_layout import layout_hierarchical
 
@@ -700,10 +760,24 @@ def _fit_hierarchical(
     result = layout_hierarchical(
         reduced,
         dims=dims,
-        guidance=False,
+        guidance=bool(hierarchy_guidance),
+        top_k=int(hierarchy_top_k),
+        branching=int(hierarchy_branching),
+        leaf_size=int(hierarchy_leaf_size),
+        coarse_iters=(
+            int(hierarchy_coarse_n_iter),
+            int(hierarchy_coarse_early_iter),
+        ),
+        level_iters=(
+            int(hierarchy_level_n_iter),
+            int(hierarchy_level_early_iter),
+        ),
         final_iters=(int(tsne_n_iter), int(tsne_early_exaggeration_iter)),
         final_exaggeration=final_exaggeration,
         final_perplexity=perplexity,
+        alpha=float(hierarchy_alpha),
+        beta=float(hierarchy_beta),
+        knn_k=int(hierarchy_knn_k),
         seed=42,
         n_jobs=n_jobs,
     )
@@ -721,6 +795,10 @@ def _fit_hierarchical(
             on_timings=on_timings,
             local_focus=False,
             perplexity=perplexity,
+            coarse_fractions=coarse_fractions,
+            coarse_iteration_budget=coarse_iteration_budget,
+            coarse_early_exaggeration_iter=coarse_early_exaggeration_iter,
+            perplexity_gamma=perplexity_gamma,
         )
     if on_timings is not None:
         payload = dict(result.timings)
@@ -784,6 +862,23 @@ def _project_tsne_incremental(
     local_focus: bool = False,
     layout_mode: str = "tsne",
     perplexity: float | None = None,
+    final_exaggeration: float | None = None,
+    pca_dim: int | None = None,
+    coarse_fractions: tuple[float, ...] | None = None,
+    coarse_iteration_budget: int = OPENTSNE_COARSE_ITERATION_BUDGET,
+    coarse_early_exaggeration_iter: int = OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
+    perplexity_gamma: float = OPENTSNE_PERPLEXITY_GAMMA,
+    hierarchy_top_k: int = DEFAULT_TOP_K,
+    hierarchy_branching: int = DEFAULT_BRANCHING,
+    hierarchy_leaf_size: int = DEFAULT_LEAF_SIZE,
+    hierarchy_coarse_n_iter: int = DEFAULT_COARSE_ITERS[0],
+    hierarchy_coarse_early_iter: int = DEFAULT_COARSE_ITERS[1],
+    hierarchy_level_n_iter: int = DEFAULT_LEVEL_ITERS[0],
+    hierarchy_level_early_iter: int = DEFAULT_LEVEL_ITERS[1],
+    hierarchy_guidance: bool = False,
+    hierarchy_alpha: float = DEFAULT_ALPHA,
+    hierarchy_beta: float = DEFAULT_BETA,
+    hierarchy_knn_k: int = DEFAULT_KNN,
 ) -> np.ndarray:
     """Fit once per vector config, then transform only newly added tracks.
 
@@ -824,7 +919,7 @@ def _project_tsne_incremental(
             _tsne_fit_stats["transform"] += 1
             return coords
 
-    reduced, pca = _pca_reduce(mat, _opentsne_pca_dim(mat.shape[1]))
+    reduced, pca = _pca_reduce(mat, _opentsne_pca_dim(mat.shape[1], pca_dim))
     if layout_mode == "hierarchical":
         embedding, coords = _fit_hierarchical(
             reduced,
@@ -833,6 +928,22 @@ def _project_tsne_incremental(
             tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
             local_focus=local_focus,
             perplexity=perplexity,
+            final_exaggeration=final_exaggeration,
+            coarse_fractions=coarse_fractions,
+            coarse_iteration_budget=coarse_iteration_budget,
+            coarse_early_exaggeration_iter=coarse_early_exaggeration_iter,
+            perplexity_gamma=perplexity_gamma,
+            hierarchy_top_k=hierarchy_top_k,
+            hierarchy_branching=hierarchy_branching,
+            hierarchy_leaf_size=hierarchy_leaf_size,
+            hierarchy_coarse_n_iter=hierarchy_coarse_n_iter,
+            hierarchy_coarse_early_iter=hierarchy_coarse_early_iter,
+            hierarchy_level_n_iter=hierarchy_level_n_iter,
+            hierarchy_level_early_iter=hierarchy_level_early_iter,
+            hierarchy_guidance=hierarchy_guidance,
+            hierarchy_alpha=hierarchy_alpha,
+            hierarchy_beta=hierarchy_beta,
+            hierarchy_knn_k=hierarchy_knn_k,
         )
     else:
         embedding, coords = _fit_tsne(
@@ -842,6 +953,11 @@ def _project_tsne_incremental(
             tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
             local_focus=local_focus,
             perplexity=perplexity,
+            final_exaggeration=final_exaggeration,
+            coarse_fractions=coarse_fractions,
+            coarse_iteration_budget=coarse_iteration_budget,
+            coarse_early_exaggeration_iter=coarse_early_exaggeration_iter,
+            perplexity_gamma=perplexity_gamma,
         )
     if cache_fit:
         fit = _TsneFit(list(paths), coords, pca, embedding)
@@ -865,6 +981,23 @@ def _project_tsne(
     local_focus: bool = False,
     layout_mode: str = "tsne",
     perplexity: float | None = None,
+    final_exaggeration: float | None = None,
+    pca_dim: int | None = None,
+    coarse_fractions: tuple[float, ...] | None = None,
+    coarse_iteration_budget: int = OPENTSNE_COARSE_ITERATION_BUDGET,
+    coarse_early_exaggeration_iter: int = OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
+    perplexity_gamma: float = OPENTSNE_PERPLEXITY_GAMMA,
+    hierarchy_top_k: int = DEFAULT_TOP_K,
+    hierarchy_branching: int = DEFAULT_BRANCHING,
+    hierarchy_leaf_size: int = DEFAULT_LEAF_SIZE,
+    hierarchy_coarse_n_iter: int = DEFAULT_COARSE_ITERS[0],
+    hierarchy_coarse_early_iter: int = DEFAULT_COARSE_ITERS[1],
+    hierarchy_level_n_iter: int = DEFAULT_LEVEL_ITERS[0],
+    hierarchy_level_early_iter: int = DEFAULT_LEVEL_ITERS[1],
+    hierarchy_guidance: bool = False,
+    hierarchy_alpha: float = DEFAULT_ALPHA,
+    hierarchy_beta: float = DEFAULT_BETA,
+    hierarchy_knn_k: int = DEFAULT_KNN,
 ) -> np.ndarray:
     # Tiny sets cannot support a useful neighbourhood. Keep the preview's
     # alignment cache independent of these one-off projections.
@@ -887,6 +1020,23 @@ def _project_tsne(
                     local_focus=local_focus,
                     layout_mode=layout_mode,
                     perplexity=perplexity,
+                    final_exaggeration=final_exaggeration,
+                    pca_dim=pca_dim,
+                    coarse_fractions=coarse_fractions,
+                    coarse_iteration_budget=coarse_iteration_budget,
+                    coarse_early_exaggeration_iter=coarse_early_exaggeration_iter,
+                    perplexity_gamma=perplexity_gamma,
+                    hierarchy_top_k=hierarchy_top_k,
+                    hierarchy_branching=hierarchy_branching,
+                    hierarchy_leaf_size=hierarchy_leaf_size,
+                    hierarchy_coarse_n_iter=hierarchy_coarse_n_iter,
+                    hierarchy_coarse_early_iter=hierarchy_coarse_early_iter,
+                    hierarchy_level_n_iter=hierarchy_level_n_iter,
+                    hierarchy_level_early_iter=hierarchy_level_early_iter,
+                    hierarchy_guidance=hierarchy_guidance,
+                    hierarchy_alpha=hierarchy_alpha,
+                    hierarchy_beta=hierarchy_beta,
+                    hierarchy_knn_k=hierarchy_knn_k,
                 )
             except Exception as e:
                 log.warning("openTSNE failed; using fitted-backend chain: %s", e)
@@ -895,4 +1045,5 @@ def _project_tsne(
         dims=dims,
         local_focus=local_focus,
         perplexity=perplexity,
+        pca_dim=pca_dim,
     )

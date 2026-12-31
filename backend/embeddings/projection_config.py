@@ -16,14 +16,28 @@ the only source with a *text* encoder — the semantic folder/tag weighting in
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
+from backend.tuning import FROZEN_FEATURES_BLEND
+
+from .hierarchical_layout import (
+    DEFAULT_ALPHA as HIERARCHY_DEFAULT_ALPHA,
+    DEFAULT_BETA as HIERARCHY_DEFAULT_BETA,
+    DEFAULT_BRANCHING as HIERARCHY_DEFAULT_BRANCHING,
+    DEFAULT_COARSE_ITERS as HIERARCHY_DEFAULT_COARSE_ITERS,
+    DEFAULT_KNN as HIERARCHY_DEFAULT_KNN,
+    DEFAULT_LEAF_SIZE as HIERARCHY_DEFAULT_LEAF_SIZE,
+    DEFAULT_LEVEL_ITERS as HIERARCHY_DEFAULT_LEVEL_ITERS,
+    DEFAULT_TOP_K as HIERARCHY_DEFAULT_TOP_K,
+)
 from .librosa_audio_features import AUDIO_FEATURE_DIM
 
 # Bump in layout_revision.compute_layout_revision payload when this recipe changes.
-PROJECTION_RECIPE_VERSION = 16
+PROJECTION_RECIPE_VERSION = 17
 
 #: Map-layout methods accepted by the projection request. ``hierarchical`` is the
 #: default production map; ``tsne`` keeps the flat multilevel chain available as
@@ -44,14 +58,62 @@ OPENTSNE_FFT_MIN_ROWS = 5_000
 OPENTSNE_N_ITER = 250
 OPENTSNE_EARLY_EXAGGERATION_ITER = 150
 
-#: Final-fit perplexity bounds. The main map uses a higher cap than scope
-#: refinements (perplexity 20 keeps the overall genre map legible at library
-#: scale); scope refinements keep the tighter local-focus cap so a scope's
-#: internal clusters stay legible.
-MAIN_TSNE_PERPLEXITY_CAP = 20.0
+#: Final-fit perplexity bounds. The main map defaults to perplexity 75 at
+#: library scale (the UI slider default); scope refinements keep the tighter
+#: local-focus cap so a scope's internal clusters stay legible.
+MAIN_TSNE_PERPLEXITY_CAP = 75.0
 MAIN_TSNE_PERPLEXITY_FLOOR = 5.0
 SCOPE_TSNE_PERPLEXITY_CAP = 8.0
 SCOPE_TSNE_PERPLEXITY_FLOOR = 3.0
+
+#: Default PCA pre-reduction width before the t-SNE fit (env overrides remain
+#: available for the operational backend helpers; this is the request default).
+OPENTSNE_PCA_DIM_DEFAULT = 50
+
+#: Production folder weighting: the centroid-only hierarchical contrast basis
+#: (no within-folder PC SVD), applied at 40% of the former 6.0 amplitude. Depth 3.0
+#: keeps the deeper-sibling emphasis. The helper defaults stay ``full`` / 3.0 / 1.5
+#: for the frozen evaluation and benchmark paths; these constants are the
+#: production source of truth.
+FROZEN_FOLDER_BOOST = 2.4
+FROZEN_FOLDER_DEPTH_BOOST = 3.0
+FROZEN_FOLDER_BASIS_MODE = "centroids"
+FROZEN_SCALE_FOLDERS = True
+
+#: Bounds for the user-exposed projection tuning query params. The UI clamps to
+#: the same ranges; the parser rejects out-of-range values with a JSON 400.
+FINAL_EXAGGERATION_MIN = 0.5
+FINAL_EXAGGERATION_MAX = 5.0
+PCA_DIM_MIN = 2
+PCA_DIM_MAX = 512
+FOLDER_BOOST_MIN = 0.0
+FOLDER_BOOST_MAX = 12.0
+FOLDER_DEPTH_BOOST_MIN = 1.0
+FOLDER_DEPTH_BOOST_MAX = 3.0
+FEATURES_BLEND_MIN = 0.05
+FEATURES_BLEND_MAX = 1.0
+COARSE_LEVELS_MIN = 2
+COARSE_LEVELS_MAX = 32
+COARSE_ITERATION_BUDGET_MIN = 1
+COARSE_ITERATION_BUDGET_MAX = 1000
+COARSE_EARLY_EXAGGERATION_ITER_MIN = 0
+COARSE_EARLY_EXAGGERATION_ITER_MAX = 1000
+PERPLEXITY_GAMMA_MIN = 0.0
+PERPLEXITY_GAMMA_MAX = 20.0
+HIERARCHY_TOP_K_MIN = 1
+HIERARCHY_TOP_K_MAX = 256
+HIERARCHY_BRANCHING_MIN = 2
+HIERARCHY_BRANCHING_MAX = 16
+HIERARCHY_LEAF_SIZE_MIN = 2
+HIERARCHY_LEAF_SIZE_MAX = 500
+HIERARCHY_ITER_MIN = 0
+HIERARCHY_ITER_MAX = 2000
+HIERARCHY_ALPHA_MIN = 0.0
+HIERARCHY_ALPHA_MAX = 2.0
+HIERARCHY_BETA_MIN = 0.0
+HIERARCHY_BETA_MAX = 1.0
+HIERARCHY_KNN_K_MIN = 1
+HIERARCHY_KNN_K_MAX = 100
 
 #: Late exaggeration on the full-data final fit only. The coarse chain keeps its
 #: own early-exaggeration schedule; an explicit caller value (e.g. the benchmark's
@@ -248,6 +310,124 @@ def recipe_for(recipe_id: str | None) -> ProjectionRecipe:
     return PROJECTION_RECIPES.get(recipe_id or "default", PROJECTION_RECIPES["default"])
 
 
+def geometric_fraction_schedule(
+    levels: int, min_fraction: float, max_fraction: float
+) -> tuple[float, ...]:
+    """Geometrically spaced fraction levels from *min_fraction* to *max_fraction*.
+
+    The default (16, 1/256, 1/16) reproduces the production
+    ``OPENTSNE_MULTILEVEL_FRACTIONS`` grid.
+    """
+    n = int(levels)
+    if n < COARSE_LEVELS_MIN:
+        raise ValueError(f"coarse levels must be at least {COARSE_LEVELS_MIN}")
+    lo = float(min_fraction)
+    hi = float(max_fraction)
+    if not (0.0 < lo < hi < 1.0):
+        raise ValueError("coarse fractions must satisfy 0 < min < max < 1")
+    ratio = hi / lo
+    return tuple(lo * (ratio ** (i / (n - 1))) for i in range(n))
+
+
+def _mask_bits(mask: Any) -> str:
+    values = np.asarray(mask, dtype=np.float32).reshape(-1)
+    return "".join("1" if float(v) >= 0.5 else "0" for v in values)
+
+
+#: Defaults for every user-tunable projection processing knob. Keys match the
+#: ``ProjectionParams`` attribute names (``feature_mask`` is encoded as its
+#: six-bit string). A deviation from these defaults is encoded into the layout
+#: revision and fit cache key; defaults add nothing so the bare default recipe
+#: keeps its stable cache keys.
+PROJECTION_TUNING_DEFAULTS: dict[str, Any] = {
+    "final_exaggeration": float(OPENTSNE_FINAL_EXAGGERATION),
+    "pca_dim": int(OPENTSNE_PCA_DIM_DEFAULT),
+    "feature_mask": "1" * int(AUDIO_FEATURE_DIM),
+    "features_blend": float(FROZEN_FEATURES_BLEND),
+    "folder_basis_mode": str(FROZEN_FOLDER_BASIS_MODE),
+    "folder_boost": float(FROZEN_FOLDER_BOOST),
+    "folder_depth_boost": float(FROZEN_FOLDER_DEPTH_BOOST),
+    "scale_folders": bool(FROZEN_SCALE_FOLDERS),
+    "coarse_levels": len(OPENTSNE_MULTILEVEL_FRACTIONS),
+    "coarse_min_fraction": float(OPENTSNE_MULTILEVEL_FRACTIONS[0]),
+    "coarse_max_fraction": float(OPENTSNE_MULTILEVEL_FRACTIONS[-1]),
+    "coarse_iteration_budget": int(OPENTSNE_COARSE_ITERATION_BUDGET),
+    "coarse_early_exaggeration_iter": int(
+        OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER
+    ),
+    "perplexity_gamma": float(OPENTSNE_PERPLEXITY_GAMMA),
+    "hierarchy_top_k": int(HIERARCHY_DEFAULT_TOP_K),
+    "hierarchy_branching": int(HIERARCHY_DEFAULT_BRANCHING),
+    "hierarchy_leaf_size": int(HIERARCHY_DEFAULT_LEAF_SIZE),
+    "hierarchy_coarse_n_iter": int(HIERARCHY_DEFAULT_COARSE_ITERS[0]),
+    "hierarchy_coarse_early_iter": int(HIERARCHY_DEFAULT_COARSE_ITERS[1]),
+    "hierarchy_level_n_iter": int(HIERARCHY_DEFAULT_LEVEL_ITERS[0]),
+    "hierarchy_level_early_iter": int(HIERARCHY_DEFAULT_LEVEL_ITERS[1]),
+    "hierarchy_guidance": False,
+    "hierarchy_alpha": float(HIERARCHY_DEFAULT_ALPHA),
+    "hierarchy_beta": float(HIERARCHY_DEFAULT_BETA),
+    "hierarchy_knn_k": int(HIERARCHY_DEFAULT_KNN),
+}
+
+
+def projection_tuning_deviations(params: Any) -> dict[str, str]:
+    """Canonical stringly-encoded deviations from the production defaults.
+
+    Only fields whose effective value differs from ``PROJECTION_TUNING_DEFAULTS``
+    are included, so a default request yields ``{}`` and its revision/fit keys
+    stay byte-identical to the bare recipe.
+    """
+    out: dict[str, str] = {}
+    for key, default in PROJECTION_TUNING_DEFAULTS.items():
+        raw = getattr(params, key, default)
+        if key == "feature_mask":
+            value: Any = raw if isinstance(raw, str) else _mask_bits(raw)
+        else:
+            value = raw
+        if isinstance(default, bool):
+            if bool(value) != default:
+                out[key] = "1" if bool(value) else "0"
+        elif isinstance(default, str):
+            if str(value) != default:
+                out[key] = str(value)
+        elif isinstance(default, int):
+            if int(value) != default:
+                out[key] = str(int(value))
+        else:
+            if abs(float(value) - float(default)) > 1e-9:
+                out[key] = f"{float(value):.6g}"
+    return out
+
+
+def projection_tuning_suffix(deviations: Mapping[str, str]) -> str:
+    """Stable fit-key suffix for tuning deviations ('' when all defaults)."""
+    return "|".join(f"t:{k}={deviations[k]}" for k in sorted(deviations))
+
+
+#: Tuning fields not already forwarded by ``compute_lens_projection`` under their
+#: own names (mask/blend/folder boost/flags are passed separately).
+_COMPUTE_TUNING_KEYS: tuple[str, ...] = tuple(
+    k
+    for k in PROJECTION_TUNING_DEFAULTS
+    if k
+    not in (
+        "feature_mask",
+        "features_blend",
+        "folder_boost",
+        "folder_depth_boost",
+        "scale_folders",
+    )
+)
+
+
+def projection_tuning_kwargs(params: Any) -> dict[str, Any]:
+    """Effective tuning values to forward to ``compute_projection``."""
+    return {
+        key: getattr(params, key, PROJECTION_TUNING_DEFAULTS[key])
+        for key in _COMPUTE_TUNING_KEYS
+    }
+
+
 def tsne_iteration_suffix(
     tsne_n_iter: int,
     tsne_early_exaggeration_iter: int,
@@ -384,12 +564,3 @@ assert int(FROZEN_FEATURE_MASK.size) == AUDIO_FEATURE_DIM
 
 # The audio-feature blend (``FROZEN_FEATURES_BLEND``) lives in ``backend.tuning``
 # alongside the other tunable thresholds — see that module for the single reference.
-#: Production folder weighting: the centroid-only hierarchical contrast basis
-#: (no within-folder PC SVD), applied at 40% of the former 6.0 amplitude. Depth 3.0
-#: keeps the deeper-sibling emphasis. The helper defaults stay ``full`` / 3.0 / 1.5
-#: for the frozen evaluation and benchmark paths; these constants are the
-#: production source of truth.
-FROZEN_FOLDER_BOOST = 2.4
-FROZEN_FOLDER_DEPTH_BOOST = 3.0
-FROZEN_FOLDER_BASIS_MODE = "centroids"
-FROZEN_SCALE_FOLDERS = True

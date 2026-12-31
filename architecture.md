@@ -209,6 +209,9 @@ helpers, workers, and blueprints around it.
   missing (the cache, not the queue, is the source of truth; `force` widens the filter to
   already-cached tracks). `main()` then re-queues what the purge blanked
   (`backfill_purged_analysis`, a background thread), so a version bump self-heals.
+  AllMusicCaps additionally self-heals after its model loads (`backfill_clap_analysis`,
+  mirroring `backfill_mert_analysis`): rows blanked by a prior process (or `--no-clap`)
+  are re-queued even when this startup's purge reports zero, while failed jobs stay put.
   A standing schema backlog that is not a version purge is deliberately not swept into an
   unrelated restart; it is retriggered from the coverage panel, whose per-stage re-run
   icons revive terminal jobs too.

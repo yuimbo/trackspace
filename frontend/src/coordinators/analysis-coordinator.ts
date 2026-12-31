@@ -904,7 +904,7 @@ export class AnalysisCoordinator {
     const details = document.createElement("details");
     details.className = "influence-processing";
     const summary = document.createElement("summary");
-    summary.textContent = "Processing (fixed)";
+    summary.textContent = "Processing (effective)";
     details.appendChild(summary);
 
     const group = (title: string, rows: [string, string][]) => {
@@ -934,8 +934,10 @@ export class AnalysisCoordinator {
       ["Recipe", settings.recipe],
       ["Method", settings.method],
       ["Dimensions", String(settings.dims)],
+      ["PCA dim", String(settings.pca_dim ?? "")],
     ]);
     group("Folder basis", [
+      ["Weighting", fb.scale_folders === false ? "off" : "on"],
       ["Mode", fb.mode],
       ["Boost", formatSourceWeight(fb.boost)],
       ["Depth boost", formatSourceWeight(fb.depth_boost)],
@@ -1014,6 +1016,49 @@ export class AnalysisCoordinator {
       Object.keys(DEFAULT_CLUSTER_WEIGHTS),
       { read: (s) => m.clusterWeights[s] ?? 0 },
     );
+  }
+
+  /** Restore both weight vectors to their production defaults, committing the
+   *  active lens's vector server-side so clusters and the map follow. */
+  async resetWeightDefaults(): Promise<void> {
+    const m = this.deps.model;
+    const equal = (
+      a: Record<string, number>,
+      b: Record<string, number>,
+    ): boolean => {
+      const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+      for (const k of keys) {
+        if (Math.abs((a[k] ?? 0) - (b[k] ?? 0)) > 1e-9) return false;
+      }
+      return true;
+    };
+    const genreActive = m.lens().id === "genre_full";
+    const clusterChanged = !equal(m.clusterWeights, DEFAULT_CLUSTER_WEIGHTS);
+    const genreChanged = !equal(m.genreWeights, GENRE_FULL_WEIGHTS);
+    m.genreDraft = null;
+    this._genrePreviewHeld = false;
+    this._genreRefitFailed = false;
+    m.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS };
+    m.genreWeights = { ...GENRE_FULL_WEIGHTS };
+    m.saveLS();
+    this._syncWeightSliders();
+    this._syncGenreSliders();
+    this._syncGenreDraftUI(false);
+    if (genreActive) {
+      if (!genreChanged) return;
+      await this._applyGenreWeights();
+      return;
+    }
+    if (!clusterChanged) return;
+    const weights = m.clusterWeights;
+    try {
+      await postJSON("/api/clusters/rebuild", { weights });
+      toast("Re-clustering with default weights…", "ok");
+      await this.deps.refreshProjection?.();
+      this.deps.fetchWeightJacobian?.();
+    } catch {
+      /* api() already toasted */
+    }
   }
 
   /** Read the live slider values into the model and re-cluster + re-layout. */

@@ -336,7 +336,8 @@ def test_fit_uses_production_iter_budget(monkeypatch):
     assert calls[-1]["n_iter"] == OPENTSNE_N_ITER == 250
     assert calls[-1]["early_exaggeration_iter"] == OPENTSNE_EARLY_EXAGGERATION_ITER == 150
     assert calls[-1]["exaggeration"] == pytest.approx(OPENTSNE_FINAL_EXAGGERATION)
-    assert calls[-1]["perplexity"] == pytest.approx(20.0)
+    assert calls[-1]["perplexity"] == pytest.approx(pb._tsne_perplexity(120))
+    assert pb._tsne_perplexity(1000) == pytest.approx(75.0)
     assert pb._tsne_perplexity(1000) == pytest.approx(pb.MAIN_TSNE_PERPLEXITY_CAP)
     assert pb._tsne_perplexity(1000, cap=pb.SCOPE_TSNE_PERPLEXITY_CAP,
                                floor=pb.SCOPE_TSNE_PERPLEXITY_FLOOR) == 8.0
@@ -464,6 +465,81 @@ def test_fit_tsne_receives_perplexity_override(monkeypatch):
     monkeypatch.setattr(openTSNE, "TSNE", _RecordingTSNE)
     pb._fit_tsne(_matrix(120), perplexity=35.0)
     assert calls[-1]["perplexity"] == pytest.approx(35.0)
+
+
+def test_fit_tsne_receives_tuning_knobs(monkeypatch):
+    import openTSNE
+
+    calls: list[dict] = []
+
+    class _RecordingTSNE:
+        def __init__(self, **kwargs):
+            calls.append(dict(kwargs))
+
+        def fit(self, x, initialization=None):
+            dims = calls[-1]["n_components"]
+            return np.zeros((len(x), dims), dtype=np.float32)
+
+    monkeypatch.setattr(openTSNE, "TSNE", _RecordingTSNE)
+    pb._fit_tsne(
+        _matrix(120),
+        final_exaggeration=2.0,
+        coarse_fractions=(0.05, 0.1),
+        coarse_iteration_budget=4,
+        coarse_early_exaggeration_iter=7,
+        perplexity_gamma=1.0,
+    )
+    assert calls[-1]["exaggeration"] == pytest.approx(2.0)
+    # Coarse chain uses the overridden schedule/budget/early exaggeration.
+    assert len(calls[:-1]) == 2
+    assert sum(c["n_iter"] for c in calls[:-1]) == 4
+    assert calls[0]["early_exaggeration_iter"] == 7
+    assert all(c["early_exaggeration_iter"] == 0 for c in calls[1:-1])
+    # gamma=1 anchors the coarsest level at the curve top (80), clipped to
+    # openTSNE's small-level ceiling (count - 1) / 3 for a 6-row level.
+    assert calls[0]["perplexity"] == pytest.approx(5.0 / 3.0)
+
+
+def test_fit_hierarchical_receives_tuning_knobs(monkeypatch):
+    from backend.embeddings import hierarchical_layout as hl
+
+    seen: dict = {}
+
+    def _fake(reduced, **kwargs):
+        seen.update(kwargs)
+        return hl.HierarchyLayoutResult(
+            coords=np.zeros((len(reduced), kwargs["dims"]), dtype=np.float32),
+            timings={"tsne_final": 0.1, "total": 0.1},
+            tree=None,
+            embedding=object(),
+        )
+
+    monkeypatch.setattr(hl, "layout_hierarchical", _fake)
+    pb._fit_hierarchical(
+        _matrix(60),
+        final_exaggeration=2.0,
+        hierarchy_top_k=8,
+        hierarchy_branching=2,
+        hierarchy_leaf_size=10,
+        hierarchy_coarse_n_iter=11,
+        hierarchy_coarse_early_iter=12,
+        hierarchy_level_n_iter=13,
+        hierarchy_level_early_iter=14,
+        hierarchy_guidance=True,
+        hierarchy_alpha=0.4,
+        hierarchy_beta=0.3,
+        hierarchy_knn_k=7,
+    )
+    assert seen["top_k"] == 8
+    assert seen["branching"] == 2
+    assert seen["leaf_size"] == 10
+    assert seen["coarse_iters"] == (11, 12)
+    assert seen["level_iters"] == (13, 14)
+    assert seen["guidance"] is True
+    assert seen["alpha"] == pytest.approx(0.4)
+    assert seen["beta"] == pytest.approx(0.3)
+    assert seen["knn_k"] == 7
+    assert seen["final_exaggeration"] == pytest.approx(2.0)
 
 
 def test_fit_hierarchical_forwards_perplexity_and_returns_embedding(monkeypatch):

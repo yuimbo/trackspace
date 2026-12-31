@@ -3188,6 +3188,60 @@ describe("CanvasView top tabbers", () => {
     expect(cv.tabTitleAt(-10, -10)).toBeNull();
   });
 
+  it("draws Mood axis labels from the selected contrasts and hit-tests them", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    m.lensId = "mood_axes";
+    m.moodAxisOptions = [
+      { pos: "melancholic", neg: "euphoric", reliability: 5.2, category: "Mood" },
+      { pos: "loungy", neg: "energetic", reliability: 4.3, category: "Energy" },
+      { pos: "dark", neg: "bright", reliability: 2.9, category: "Timbre" },
+    ];
+    m.moodXAxis = "dark";
+    m.moodYAxis = "loungy";
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+
+    cv.draw();
+
+    expect(cv.moodAxisHits).toHaveLength(4);
+    expect(cv.moodAxisHits.map((h) => h.id).sort()).toEqual(["x", "x", "y", "y"]);
+    const xHit = cv.moodAxisHits.find((h) => h.id === "x")!;
+    expect(cv.moodAxisLabelAt((xHit.x0 + xHit.x1) / 2, (xHit.y0 + xHit.y1) / 2)).toBe("x");
+    expect(cv.tabTitleAt(xHit.x0 + 1, xHit.y0 + 1)).toContain("Dark ↔ Bright");
+    const yHit = cv.moodAxisHits.find((h) => h.id === "y")!;
+    expect(cv.moodAxisLabelAt((yHit.x0 + yHit.x1) / 2, (yHit.y0 + yHit.y1) / 2)).toBe("y");
+  });
+
+  it("renders the displayed spread coordinates only while the option is on", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+    ]);
+    m.lensId = "mood_axes";
+    m.moodAxisOptions = [
+      { pos: "melancholic", neg: "euphoric", reliability: 5.2, category: "Mood" },
+      { pos: "loungy", neg: "energetic", reliability: 4.3, category: "Energy" },
+    ];
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.1, y: 0.9 }],
+      ["b.mp3", { x: 0.2, y: 0.8 }],
+    ]);
+    m.moodSpread = true;
+    m.moodSpreadPositions = new Map([
+      ["a.mp3", { x: 0.75, y: 0.75 }],
+      ["b.mp3", { x: 0.25, y: 0.25 }],
+    ]);
+    const cv = new CanvasView(m);
+    const a = m.trackByPath("a.mp3")!;
+    expect(cv.worldPosForTrack(a)!.wx).toBeCloseTo(0.75, 6);
+    expect(cv.worldPosForTrack(a)!.wy).toBeCloseTo(0.75, 6);
+    m.moodSpread = false;
+    expect(cv.worldPosForTrack(a)!.wx).toBeCloseTo(0.1, 6);
+  });
+
   it("hides the 3-D toggle tab during the eval gallery", () => {
     const m = new Model();
     m.setAllTracks([makeTrack({ path: "a.mp3" })]);

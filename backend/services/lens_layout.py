@@ -15,7 +15,10 @@ from backend.services.projection_priority import (
     prefetch_projection,
     user_projection,
 )
-from backend.embeddings.projection_config import PROJECTION_MAP_METHODS
+from backend.embeddings.projection_config import (
+    PROJECTION_MAP_METHODS,
+    projection_tuning_kwargs,
+)
 from backend.services.projection_request import effective_source_weights
 
 
@@ -141,6 +144,7 @@ def compute_lens_projection(
             extra["semantic_context_infos"] = semantic_context_infos
         if local_focus:
             extra["local_focus"] = True
+        tuning = projection_tuning_kwargs(proj)
         positions = embeddings_mod.compute_projection(
             infos,
             feature_cache,
@@ -163,6 +167,7 @@ def compute_lens_projection(
             tsne_early_exaggeration_iter=getattr(proj, "tsne_early_exaggeration_iter", None),
             perplexity=getattr(proj, "perplexity", None),
             on_progress=on_progress,
+            **tuning,
             **extra,
         )
     return positions, revision

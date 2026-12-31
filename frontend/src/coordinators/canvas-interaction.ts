@@ -172,6 +172,8 @@ export interface CanvasInteractionDeps {
   closeScope(): void;
   /** Switch the main lens from the persistent top tabber. */
   switchLens(lensId: string): void;
+  /** Open the Mood-axis list picker when its on-canvas pole label is clicked. */
+  openMoodAxisPicker?(which: "x" | "y", clientX: number, clientY: number): void;
   /** Set the dot colour mode from the persistent top tabber. */
   setColorMode(mode: ColorMode): void;
   /** Move the selection-bloom cursor across the colour tabs (**D** / **Shift+D**). */
@@ -377,6 +379,12 @@ export class CanvasInteractionController {
     // The 3-D view toggle is chrome too: a click flips the mode, never a gesture.
     if (cv.topViewTabAt(sx, sy)) {
       this.deps.toggleView3D();
+      return;
+    }
+    // Mood-axis pole labels are chrome: a click opens that axis' list picker.
+    const moodAxis = cv.moodAxisLabelAt(sx, sy);
+    if (moodAxis) {
+      this.deps.openMoodAxisPicker?.(moodAxis, e.clientX, e.clientY);
       return;
     }
 
@@ -723,6 +731,19 @@ export class CanvasInteractionController {
     const prevIdx = cv.hoveredIdx;
     const prevPath =
       prevIdx >= 0 ? (m.tracks[prevIdx]?.path ?? null) : null;
+
+    // Chrome labels are not part of the scatter: never snap hover onto a dot
+    // beneath or beside a Mood-axis pole label.
+    if (cv.moodAxisLabelAt?.(sx, sy)) {
+      this._cancelHoverClear();
+      if (prevIdx >= 0) {
+        cv.clearHover();
+        cv.scheduleDraw();
+        this.deps.onHoverPreview();
+        this.deps.onHoverFolderChanged();
+      }
+      return;
+    }
 
     const nextIdx = cv.hitTest(sx, sy, cv.hoveredIdx);
     if (nextIdx < 0) {

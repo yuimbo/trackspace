@@ -123,7 +123,7 @@ def test_default_method_is_hierarchical_and_perplexity_override_is_described():
     assert payload["method"] == "hierarchical"
     fp = payload["final_perplexity"]
     assert fp["override"] is None
-    assert fp["default"] == 20.0
+    assert fp["default"] == 75.0
     assert (fp["min"], fp["max"]) == (2.0, 100.0)
 
     switched = _client().get(
@@ -384,8 +384,67 @@ def test_coarse_schedule_and_final_perplexity_are_described_not_counted():
     assert "count - 1" in coarse["perplexity_rule"]
     assert "/ 3" in coarse["perplexity_rule"]
 
-    assert payload["final_perplexity"]["rule"] == "min(20, max(5, (n - 1) / 3))"
+    assert payload["final_perplexity"]["rule"] == "min(75, max(5, (n - 1) / 3))"
     assert payload["final_perplexity"]["resolved"] is None
+    assert payload["pca_dim"] == 50
     assert payload["audio_features"]["blend"] == pytest.approx(0.42)
     assert payload["audio_features"]["dim"] == 6
     assert payload["budget"]["final_exaggeration"] == pytest.approx(1.25)
+
+
+def test_projection_tuning_overrides_are_described_and_revised():
+    base = _client().get("/api/embeddings/projection-settings").get_json()
+    overridden = _client().get(
+        "/api/embeddings/projection-settings"
+        "?final_exaggeration=2&pca_dim=32&features_blend=0.6"
+        "&features_mask=101011&folder_basis_mode=full&folder_boost=4"
+        "&folder_depth_boost=2&scale_folders=0&coarse_levels=8"
+        "&coarse_min_fraction=0.01&coarse_max_fraction=0.2"
+        "&coarse_iteration_budget=24&coarse_early_exaggeration_iter=50"
+        "&perplexity_gamma=2&hierarchy_top_k=16&hierarchy_branching=3"
+        "&hierarchy_leaf_size=12&hierarchy_coarse_n_iter=40"
+        "&hierarchy_coarse_early_iter=30&hierarchy_level_n_iter=10"
+        "&hierarchy_level_early_iter=5&hierarchy_guidance=1"
+        "&hierarchy_alpha=0.5&hierarchy_beta=0.2&hierarchy_knn_k=8"
+    ).get_json()
+    assert overridden["budget"]["final_exaggeration"] == pytest.approx(2.0)
+    assert overridden["pca_dim"] == 32
+    assert overridden["folder_basis"] == {
+        "mode": "full",
+        "boost": 4.0,
+        "depth_boost": 2.0,
+        "scale_folders": False,
+    }
+    assert overridden["coarse_schedule"]["fraction_count"] == 8
+    assert overridden["coarse_schedule"]["iteration_budget"] == 24
+    assert overridden["coarse_schedule"]["perplexity_gamma"] == pytest.approx(2.0)
+    assert overridden["audio_features"]["blend"] == pytest.approx(0.6)
+    assert overridden["audio_features"]["mask"] == [1.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+    assert overridden["tuning"]["hierarchy_guidance"] == "1"
+    assert overridden["tuning"]["folder_basis_mode"] == "full"
+
+    proj = parse_projection_params(
+        _Req({"final_exaggeration": "2", "folder_basis_mode": "full"})
+    )
+    assert _revision(proj) != _revision(parse_projection_params(_Req({})))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "?final_exaggeration=9",
+        "?pca_dim=1",
+        "?features_mask=102",
+        "?folder_basis_mode=bogus",
+        "?scale_folders=maybe",
+        "?coarse_levels=1",
+        "?coarse_min_fraction=0.5&coarse_max_fraction=0.1",
+        "?coarse_levels=20&coarse_iteration_budget=16",
+        "?hierarchy_branching=1",
+        "?perplexity_gamma=nan",
+    ],
+)
+def test_invalid_projection_tuning_query_is_400(query):
+    response = _client().get("/api/embeddings/projection-settings" + query)
+    assert response.status_code == 400
+    assert response.get_json()["ok"] is False

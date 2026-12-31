@@ -131,6 +131,7 @@ const HTML = `
       <div id="layout-mode-fold" class="view-option hidden"></div>
       <div id="perplexity-fold" class="view-option hidden"></div>
       <div id="tsne-iteration-fold" class="view-option hidden"></div>
+      <div id="projection-tuning-fold" class="view-option hidden"></div>
     </details>
     <div id="render-effects-fold" class="view-option"></div>
   </div>
@@ -417,7 +418,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect(model.perplexityFor()).toBe(35);
     expect(projectionCalls().at(-1)).toContain("perplexity=35");
 
-    coord.setPerplexity(20);
+    coord.setPerplexity(75);
     await flush();
     expect(model.perplexityFor()).toBeNull();
     expect(projectionCalls().at(-1)).not.toContain("perplexity=");
@@ -446,8 +447,8 @@ describe("EmbeddingCoordinator projection fetch", () => {
     ) as HTMLInputElement;
     const $value = document.getElementById("perplexity-value")!;
     expect($layout.value).toBe("hierarchical");
-    expect($slider.value).toBe("20");
-    expect($value.textContent).toBe("20");
+    expect($slider.value).toBe("75");
+    expect($value.textContent).toBe("75");
 
     $layout.value = "tsne";
     $layout.dispatchEvent(new Event("change"));
@@ -459,10 +460,155 @@ describe("EmbeddingCoordinator projection fetch", () => {
     $slider.dispatchEvent(new Event("change"));
     expect(model.perplexityFor()).toBe(40);
 
-    $slider.value = "20";
+    $slider.value = "75";
     $slider.dispatchEvent(new Event("change"));
     expect(model.perplexityFor()).toBeNull();
-    expect($slider.value).toBe("20");
+    expect($slider.value).toBe("75");
+  });
+
+  it("sends only non-default projection tuning params and resets all defaults", async () => {
+    const { model, coord, fetchSpy } = makeHarness(projectionRoute);
+    model.viewMode = "embeddings";
+    model.lensId = "combined";
+    await coord.ensureAndProject();
+    const projectionCalls = () =>
+      fetchSpy.mock.calls
+        .map(([u]) => String(u))
+        .filter((u) => u.startsWith("/api/embeddings/projection?"));
+    expect(projectionCalls().at(-1)).not.toContain("pca_dim=");
+    expect(projectionCalls().at(-1)).not.toContain("final_exaggeration=");
+
+    coord.setProjectionTuning({
+      finalExaggeration: 2,
+      featuresMask: "101011",
+      scaleFolders: false,
+    });
+    await flush();
+    const url = projectionCalls().at(-1)!;
+    expect(url).toContain("final_exaggeration=2");
+    expect(url).toContain("features_mask=101011");
+    expect(url).toContain("scale_folders=0");
+
+    coord.setLayoutMode("tsne");
+    coord.setPerplexity(35);
+    coord.setTsneIteration(500, 250);
+    model.tsneIteration["d3"] = { nIter: 900, early: 800 };
+    await flush();
+    coord.resetProjectionDefaults();
+    await flush();
+    expect(model.layoutModeFor()).toBe("hierarchical");
+    expect(model.perplexityFor()).toBeNull();
+    expect(model.tsneIteration).toEqual({});
+    expect(model.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
+    expect(model.projectionTuning).toEqual({
+      finalExaggeration: 1.25,
+      pcaDim: 50,
+      featuresBlend: 0.42,
+      featuresMask: "111111",
+      folderBasisMode: "centroids",
+      folderBoost: 2.4,
+      folderDepthBoost: 3,
+      scaleFolders: true,
+      coarseLevels: 16,
+      coarseMinFraction: 1 / 256,
+      coarseMaxFraction: 1 / 16,
+      coarseIterationBudget: 16,
+      coarseEarlyExaggerationIter: 100,
+      perplexityGamma: 4,
+      hierarchyTopK: 32,
+      hierarchyBranching: 4,
+      hierarchyLeafSize: 24,
+      hierarchyCoarseNIter: 100,
+      hierarchyCoarseEarlyIter: 100,
+      hierarchyLevelNIter: 30,
+      hierarchyLevelEarlyIter: 0,
+      hierarchyGuidance: false,
+      hierarchyAlpha: 0.8,
+      hierarchyBeta: 0.15,
+      hierarchyKnnK: 15,
+    });
+    const reset = projectionCalls().at(-1)!;
+    expect(reset).toContain("method=hierarchical");
+    expect(reset).not.toContain("perplexity=");
+    expect(reset).not.toContain("final_exaggeration=");
+    expect(reset).not.toContain("features_mask=");
+  });
+
+  it("binds projection tuning controls and rejects invalid edits", async () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<input id="pca-dim" type="number" />
+       <input id="final-exaggeration" type="number" />
+       <input id="scale-folders" type="checkbox" />
+       <select id="folder-basis-mode">
+         <option value="centroids">c</option><option value="full">f</option><option value="approx">a</option>
+       </select>
+       <input id="features-blend" type="range" min="0.05" max="1" step="0.01" />
+       <span id="features-blend-value"></span>
+       <input id="coarse-levels" type="number" />
+       <input id="coarse-iteration-budget" type="number" />
+       <input type="checkbox" data-feature-mask="0" />
+       <input type="checkbox" data-feature-mask="1" />
+       <input type="checkbox" data-feature-mask="2" />
+       <input type="checkbox" data-feature-mask="3" />
+       <input type="checkbox" data-feature-mask="4" />
+       <input type="checkbox" data-feature-mask="5" />`,
+    );
+    const { model, coord, fetchSpy } = makeHarness(projectionRoute);
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    model.viewMode = "embeddings";
+    model.lensId = "combined";
+    await coord.ensureAndProject();
+    coord.bindTsneIterationControl();
+    const $pca = document.getElementById("pca-dim") as HTMLInputElement;
+    const $scale = document.getElementById("scale-folders") as HTMLInputElement;
+    const $basis = document.getElementById("folder-basis-mode") as HTMLSelectElement;
+    const $levels = document.getElementById("coarse-levels") as HTMLInputElement;
+    expect($pca.value).toBe("50");
+    expect($scale.checked).toBe(true);
+    expect($basis.value).toBe("centroids");
+    expect($levels.value).toBe("16");
+
+    $pca.value = "32";
+    $pca.dispatchEvent(new Event("change"));
+    expect(model.projectionTuning.pcaDim).toBe(32);
+
+    // Out-of-range values are rejected and the field snaps back.
+    $pca.value = "1";
+    $pca.dispatchEvent(new Event("change"));
+    expect(model.projectionTuning.pcaDim).toBe(32);
+    expect($pca.value).toBe("32");
+
+    // Raising the level count also raises a too-small coarse budget so the
+    // cross-field invariant (budget >= levels) always holds.
+    $levels.value = "20";
+    $levels.dispatchEvent(new Event("change"));
+    expect(model.projectionTuning.coarseLevels).toBe(20);
+    expect(model.projectionTuning.coarseIterationBudget).toBe(20);
+    expect($levels.value).toBe("20");
+
+    $scale.checked = false;
+    $scale.dispatchEvent(new Event("change"));
+    expect(model.projectionTuning.scaleFolders).toBe(false);
+    $basis.value = "approx";
+    $basis.dispatchEvent(new Event("change"));
+    expect(model.projectionTuning.folderBasisMode).toBe("approx");
+
+    const $mask0 = document.querySelector<HTMLInputElement>(
+      '[data-feature-mask="0"]',
+    )!;
+    $mask0.checked = false;
+    $mask0.dispatchEvent(new Event("change"));
+    expect(model.projectionTuning.featuresMask).toBe("011111");
+    await flush();
+    const last = fetchSpy.mock.calls
+      .map(([u]) => String(u))
+      .filter((u) => u.startsWith("/api/embeddings/projection?"))
+      .at(-1)!;
+    expect(last).toContain("pca_dim=32");
+    expect(last).toContain("scale_folders=0");
+    expect(last).toContain("folder_basis_mode=approx");
+    expect(last).toContain("features_mask=011111");
   });
 
   it("setTsneIteration mutates the model and refetches the layout", async () => {
@@ -600,6 +746,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     const $tsneFold = document.getElementById("tsne-iteration-fold")!;
     const $layoutFold = document.getElementById("layout-mode-fold")!;
     const $perplexityFold = document.getElementById("perplexity-fold")!;
+    const $tuningFold = document.getElementById("projection-tuning-fold")!;
     const $influences = document.getElementById("influences-fold")!;
     const $opts = document.getElementById("view-options")!;
     const $advanced = document.getElementById("view-advanced")!;
@@ -607,6 +754,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect($tsneFold.classList.contains("hidden")).toBe(true);
     expect($layoutFold.classList.contains("hidden")).toBe(true);
     expect($perplexityFold.classList.contains("hidden")).toBe(true);
+    expect($tuningFold.classList.contains("hidden")).toBe(true);
     expect($influences.classList.contains("hidden")).toBe(true);
     expect($advanced.classList.contains("hidden")).toBe(true);
     // The client-side Rendering section is always available, so the panel stays.
@@ -619,6 +767,7 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect($tsneFold.classList.contains("hidden")).toBe(false);
     expect($layoutFold.classList.contains("hidden")).toBe(false);
     expect($perplexityFold.classList.contains("hidden")).toBe(false);
+    expect($tuningFold.classList.contains("hidden")).toBe(false);
     expect($influences.classList.contains("hidden")).toBe(false);
     expect($advanced.classList.contains("hidden")).toBe(false);
 
@@ -1715,6 +1864,129 @@ describe("EmbeddingCoordinator lens switching", () => {
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(0);
   });
 
+  it("selects Mood axes, exposes the calibration list, and refetches by pair", async () => {
+    const axes = [
+      { pos: "melancholic", neg: "euphoric", reliability: 5.2, category: "Mood" },
+      { pos: "loungy", neg: "energetic", reliability: 4.3, category: "Energy" },
+      { pos: "dark", neg: "bright", reliability: 2.9, category: "Timbre" },
+      { pos: "warm", neg: "cold", reliability: 3.5, category: "Timbre" },
+    ];
+    const { model, coord, fetchSpy } = makeHarness((url) => {
+      if (url.startsWith("/api/lenses/mood")) {
+        return { positions: [{ path: "a.mp3", x: 0.4, y: 0.7 }], axes };
+      }
+      return {};
+    });
+    await coord.switchToLens("mood_axes");
+    expect(model.moodAxisOptions).toEqual(axes);
+    expect(String(fetchSpy.mock.calls.find(([u]) =>
+      String(u).startsWith("/api/lenses/mood"),
+    )![0])).toBe("/api/lenses/mood?x=melancholic&y=loungy");
+
+    coord.setMoodAxis("x", "dark");
+    await flush();
+    expect(model.moodXAxis).toBe("dark");
+    expect(model.moodYAxis).toBe("loungy");
+    expect(String(fetchSpy.mock.calls.at(-1)![0])).toBe(
+      "/api/lenses/mood?x=dark&y=loungy",
+    );
+
+    // Choosing the other side's axis swaps them instead of collapsing.
+    coord.setMoodAxis("x", "loungy");
+    await flush();
+    expect(model.moodXAxis).toBe("loungy");
+    expect(model.moodYAxis).toBe("dark");
+    expect(String(fetchSpy.mock.calls.at(-1)![0])).toBe(
+      "/api/lenses/mood?x=loungy&y=dark",
+    );
+
+    coord.setMoodAxis("y", "warm");
+    await flush();
+    expect(model.moodYAxis).toBe("warm");
+  });
+
+  it("debounces and tweens Mood spread after visibility changes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { model, coord, canvas } = makeHarness();
+      model.setAllTracks([
+        { path: "a.mp3", filename: "a.mp3", folder: "", tags: {}, artist: "", title: "" },
+        { path: "b.mp3", filename: "b.mp3", folder: "", tags: {}, artist: "", title: "" },
+        { path: "c.mp3", filename: "c.mp3", folder: "", tags: {}, artist: "", title: "" },
+      ]);
+      model.lensId = "mood_axes";
+      model.embeddingPositions = new Map([
+        ["a.mp3", { x: 0.1, y: 0.9 }],
+        ["b.mp3", { x: 0.2, y: 0.8 }],
+        ["c.mp3", { x: 0.3, y: 0.7 }],
+      ]);
+      coord.setMoodSpread(true);
+      vi.advanceTimersByTime(0);
+      expect(canvas.animPositions?.get("a.mp3")?.x).toBeCloseTo(0.1, 6);
+      pump(210);
+      // Mid-tween the start (0.1) has moved halfway toward the rank target (1/6).
+      expect(canvas.animPositions!.get("a.mp3")!.x).toBeGreaterThan(0.1);
+      expect(canvas.animPositions!.get("a.mp3")!.x).toBeLessThan(1 / 6);
+      pump(300);
+      expect(canvas.animPositions).toBeNull();
+      expect(model.moodSpreadPositions.get("a.mp3")!.x).toBeCloseTo(1 / 6, 5);
+      expect(model.moodSpreadPositions.get("c.mp3")!.x).toBeCloseTo(5 / 6, 5);
+      expect(model.moodSpreadTicks.x).toHaveLength(5);
+
+      // Isolate a subset: spread waits for the debounce before re-tweening.
+      model.focusPaths(new Set(["a.mp3", "b.mp3"]));
+      vi.advanceTimersByTime(239);
+      expect(canvas.animPositions).toBeNull();
+      expect(model.moodSpreadPositions.get("a.mp3")!.x).toBeCloseTo(1 / 6, 5);
+      vi.advanceTimersByTime(1);
+      expect(canvas.animPositions).not.toBeNull();
+      pump(500);
+      expect(model.moodSpreadPositions.get("a.mp3")!.x).toBeCloseTo(0.25, 6);
+      expect(model.moodSpreadPositions.get("b.mp3")!.x).toBeCloseTo(0.75, 6);
+      expect(model.moodSpreadPositions.has("c.mp3")).toBe(false);
+
+      // Turning the option off tweens back to the calibrated coordinates.
+      coord.setMoodSpread(false);
+      vi.advanceTimersByTime(0);
+      pump(500);
+      expect(canvas.animPositions).toBeNull();
+      expect(model.moodSpreadPositions.size).toBe(0);
+      expect(model.moodSpreadTicks.x).toEqual([]);
+      coord.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens a Mood axis list picker and applies the chosen contrast", () => {
+    const { model, coord } = makeHarness();
+    model.moodAxisOptions = [
+      { pos: "melancholic", neg: "euphoric", reliability: 5.2, category: "Mood" },
+      { pos: "dark", neg: "bright", reliability: 2.9, category: "Timbre" },
+      { pos: "loungy", neg: "energetic", reliability: 4.3, category: "Energy" },
+      { pos: "warm", neg: "cold", reliability: 3.5, category: "Timbre" },
+    ];
+    coord.openMoodAxisPicker("x", 120, 80);
+    const picker = document.getElementById("mood-axis-picker")!;
+    expect(picker).toBeTruthy();
+    expect(picker.getAttribute("aria-label")).toBe("X axis");
+    expect(picker.querySelector(".mood-axis-picker-heading")?.textContent).toBe("X axis");
+    expect(
+      [...picker.querySelectorAll(".mood-axis-picker-category")].map((h) => h.textContent),
+    ).toEqual(["Timbre", "Energy", "Mood"]);
+    const buttons = picker.querySelectorAll<HTMLButtonElement>(".mood-axis-option");
+    expect([...buttons].map((b) => b.textContent)).toEqual([
+      "Dark ↔ Bright",
+      "Warm ↔ Cold",
+      "Loungy ↔ Energetic",
+      "Melancholic ↔ Euphoric",
+    ]);
+    expect(picker.querySelector(".mood-axis-option.active")?.getAttribute("data-axis")).toBe("melancholic");
+    buttons[0].click();
+    expect(model.moodXAxis).toBe("dark");
+    expect(document.getElementById("mood-axis-picker")).toBeNull();
+  });
+
   it("keeps Mood waiting on 503 and retries instead of settling ready", async () => {
     vi.useFakeTimers();
     try {
@@ -1752,6 +2024,47 @@ describe("EmbeddingCoordinator lens switching", () => {
       await vi.advanceTimersByTimeAsync(3000);
       expect(moodCalls).toBe(2);
       expect(model.projectionPending).toBe(false);
+      expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.3, y: 0.6 });
+      coord.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Mood waiting on an empty 200 and retries until positions arrive", async () => {
+    vi.useFakeTimers();
+    try {
+      const { model, coord } = makeHarness();
+      vi.spyOn(model, "saveLS").mockImplementation(() => {});
+      let moodCalls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.startsWith("/api/lenses/mood")) {
+            moodCalls++;
+            if (moodCalls === 1) {
+              return Promise.resolve(jsonResponse({ ok: true, positions: [] }));
+            }
+            return Promise.resolve(
+              jsonResponse({ positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }] }),
+            );
+          }
+          return Promise.resolve(jsonResponse({}));
+        }),
+      );
+
+      await coord.switchToLens("mood_axes");
+      expect(moodCalls).toBe(1);
+      expect(model.projectionPending).toBe(true);
+      expect(model.embeddingsReady).toBe(false);
+      expect(model.embeddingPositions.has("a.mp3")).toBe(false);
+      expect(model.layoutProgress?.phase).toMatch(/waiting/);
+
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(moodCalls).toBe(2);
+      expect(model.projectionPending).toBe(false);
+      expect(model.embeddingsReady).toBe(true);
       expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.3, y: 0.6 });
       coord.stop();
     } finally {
@@ -2599,7 +2912,7 @@ describe("EmbeddingCoordinator projection settings", () => {
     expect(renders).toBeGreaterThan(0);
 
     // Every later resync resolves the same cached payload, so the open
-    // "Processing (fixed)" fold and its rows must survive untouched.
+    // "Processing (effective)" fold and its rows must survive untouched.
     coord.syncLensChrome();
     coord.syncLensChrome();
     await flush();

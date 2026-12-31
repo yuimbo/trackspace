@@ -377,8 +377,10 @@ technical groups collapse behind `.ds-disclosure` folds (`design-system.md`):
   top-right **View options** panel (`#view-options`) on the canvas edge. There is no
   View tab. The panel appears whenever at least one of its `.view-option` rows is
   relevant; tuning controls (source weights, genre weights, **All influences**,
-  layout mode, perplexity slider, openTSNE iteration budget) sit inside its
-  collapsed **Advanced** disclosure.
+  layout mode + dimensions, perplexity slider (default 75), openTSNE iteration
+  budget, and **Projection tuning** — every processing recipe knob) sit inside its
+  collapsed **Advanced** disclosure. **Load defaults** restores every view option
+  (projection tuning, layout, perplexity, iterations, 2-D, weights, rendering).
 - **The imprint controls are not here either.** They live in the **head modal** (see below);
   the head's info and training (plus the discoverable **Sort folder…** button that opens the
   head modal) live in the Analysis tab's **Folder head** section.
@@ -602,7 +604,10 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   lens `genre_full` replaces `combined` when enabled (`availableLenses`; `maest` and
   `supervised` are dropped from the cycle via `GENRE_HIDDEN_IDS`), and legacy ids resolve
   through `legacyToGenreLensId` (`clap` → `timbre`). `mood_axes` is a deterministic
-  lens whose positions come from `/api/lenses/mood` (`positionsUrl`). `model.viewMode`
+  lens whose positions come from `/api/lenses/mood` (`positionsUrl`), with the
+  selected `x`/`y` contrasts in the query; the View options panel exposes the
+  pair as selects and clicking an on-canvas pole label opens a list picker for
+  that axis. Hover over a pole label never snaps to a dot beneath it. `model.viewMode`
   is a derived getter — `"tags"` for the tag lens, `"embeddings"` for every other — so
   the embedding-mode rules below need no per-lens branch.
 - Hotkey **E** cycles the available lenses forward; **Shift+E** cycles backward. The
@@ -838,10 +843,10 @@ projection can consume, but omits rows already represented by an editable slider
 above (the combined editor's six keys, or the genre recipe's eight); the remainder
 shows its effective weight and why it is fixed (`not in lens`, `inactive`,
 `fixed by lens`, or `unavailable` from the server capability — never a
-vector-count). A collapsible **Processing (fixed)** group renders the folder basis,
-final-fit exaggeration, sample-init hierarchy (16 levels, 1/256 → 1/16, one-iteration
-budget, early exaggeration 100, gamma 4), final-perplexity rule and audio-feature
-blend/mask as greys readouts from the payload, never as fake disabled sliders.
+vector-count). A collapsible **Processing (effective)** group renders the effective
+folder basis, final-fit exaggeration, sample-init hierarchy, final-perplexity rule,
+PCA dim and audio-feature blend/mask as readouts from the payload — editable in
+**Projection tuning** above, never as fake disabled sliders.
 If the fetch fails the panel says so inline instead of leaving an older lens's
 settings on screen; in the read-only eval gallery it shows a fixed note and never
 calls the endpoint. Hover

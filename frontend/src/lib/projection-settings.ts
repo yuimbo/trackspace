@@ -27,6 +27,7 @@ export interface ProjectionSettingsFolderBasis {
   mode: string;
   boost: number;
   depth_boost: number;
+  scale_folders?: boolean;
 }
 
 export interface ProjectionSettingsCoarseSchedule {
@@ -50,6 +51,8 @@ export interface ProjectionSettings {
   method: string;
   dims: number;
   recipe: string;
+  pca_dim?: number;
+  tuning?: Record<string, string>;
   sources: ProjectionSettingsSource[];
   weights_editable: boolean;
   weights_editable_keys: string[];

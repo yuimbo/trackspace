@@ -516,7 +516,15 @@ def layout_hierarchical(
     n = int(x.shape[0])
     dims = int(dims)
     t_start = time.perf_counter()
-    default_perp = min(20.0, max(5.0, (n - 1) / 3.0))
+    from .projection_config import (
+        MAIN_TSNE_PERPLEXITY_CAP,
+        MAIN_TSNE_PERPLEXITY_FLOOR,
+    )
+
+    default_perp = min(
+        MAIN_TSNE_PERPLEXITY_CAP,
+        max(MAIN_TSNE_PERPLEXITY_FLOOR, (n - 1) / 3.0),
+    )
     final_perp = (
         default_perp if final_perplexity is None else float(final_perplexity)
     )

@@ -100,6 +100,20 @@ export interface Lens {
   positionsUrl?: string;
 }
 
+/** One calibrated semantic contrast exposed by `/api/lenses/mood`. */
+export interface MoodAxisOption {
+  pos: string;
+  neg: string;
+  reliability: number;
+  category: string;
+}
+
+/** Display label for a mood axis contrast, matching the describe readout. */
+export function moodAxisLabel(axis: MoodAxisOption): string {
+  const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+  return `${cap(axis.pos)} ↔ ${cap(axis.neg)}`;
+}
+
 /** Deterministic hash → [0, 1), so same-key tracks spread stably across runs. */
 function _hash01(s: string): number {
   let h = 2166136261;

@@ -2,14 +2,31 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+import numpy as np
+
 from backend.embeddings.projection_config import (
     AVAILABLE_SOURCES,
+    COARSE_EARLY_EXAGGERATION_ITER_MAX,
+    COARSE_EARLY_EXAGGERATION_ITER_MIN,
+    COARSE_ITERATION_BUDGET_MAX,
+    COARSE_ITERATION_BUDGET_MIN,
+    COARSE_LEVELS_MAX,
+    COARSE_LEVELS_MIN,
     DEFAULT_PROJECTION_METHOD,
     DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER,
     DEFAULT_RECIPE_TSNE_N_ITER,
+    FEATURES_BLEND_MAX,
+    FEATURES_BLEND_MIN,
+    FINAL_EXAGGERATION_MAX,
+    FINAL_EXAGGERATION_MIN,
+    FOLDER_BOOST_MAX,
+    FOLDER_BOOST_MIN,
+    FOLDER_DEPTH_BOOST_MAX,
+    FOLDER_DEPTH_BOOST_MIN,
     FROZEN_FEATURE_MASK,
     FROZEN_FOLDER_BASIS_MODE,
     FROZEN_FOLDER_BOOST,
@@ -18,6 +35,20 @@ from backend.embeddings.projection_config import (
     FROZEN_SOURCE_WEIGHTS,
     FROZEN_SOURCES,
     GENRE_FULL_SOURCES,
+    HIERARCHY_ALPHA_MAX,
+    HIERARCHY_ALPHA_MIN,
+    HIERARCHY_BETA_MAX,
+    HIERARCHY_BETA_MIN,
+    HIERARCHY_BRANCHING_MAX,
+    HIERARCHY_BRANCHING_MIN,
+    HIERARCHY_ITER_MAX,
+    HIERARCHY_ITER_MIN,
+    HIERARCHY_KNN_K_MAX,
+    HIERARCHY_KNN_K_MIN,
+    HIERARCHY_LEAF_SIZE_MAX,
+    HIERARCHY_LEAF_SIZE_MIN,
+    HIERARCHY_TOP_K_MAX,
+    HIERARCHY_TOP_K_MIN,
     MAIN_TSNE_PERPLEXITY_CAP,
     MAIN_TSNE_PERPLEXITY_FLOOR,
     MUSICAL_PROJECTIONS,
@@ -25,7 +56,12 @@ from backend.embeddings.projection_config import (
     OPENTSNE_COARSE_ITERATION_BUDGET,
     OPENTSNE_FINAL_EXAGGERATION,
     OPENTSNE_MULTILEVEL_FRACTIONS,
+    OPENTSNE_PCA_DIM_DEFAULT,
     OPENTSNE_PERPLEXITY_GAMMA,
+    PCA_DIM_MAX,
+    PCA_DIM_MIN,
+    PERPLEXITY_GAMMA_MAX,
+    PERPLEXITY_GAMMA_MIN,
     PERPLEXITY_OVERRIDE_MAX,
     PERPLEXITY_OVERRIDE_MIN,
     PROJECTION_RECIPE_IDS,
@@ -33,10 +69,13 @@ from backend.embeddings.projection_config import (
     TSNE_EARLY_EXAGGERATION_ITER_LO,
     TSNE_N_ITER_HI,
     TSNE_N_ITER_LO,
+    PROJECTION_TUNING_DEFAULTS,
+    projection_tuning_deviations,
     recipe_for,
     required_sources_for,
     single_lens_weights,
 )
+from backend.embeddings.semantic_weighting import FOLDER_BASIS_MODES
 from backend.services.request_validation import ApiValidationError, one_of, weight_map
 from backend.tuning import FROZEN_FEATURES_BLEND
 
@@ -96,6 +135,39 @@ class ProjectionParams:
     tsne_early_exaggeration_iter: int = DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER
     #: Explicit final-fit perplexity override; ``None`` uses the production rule.
     perplexity: float | None = None
+    #: Late exaggeration on the full-data final fit.
+    final_exaggeration: float = OPENTSNE_FINAL_EXAGGERATION
+    #: PCA pre-reduction width before the t-SNE fit.
+    pca_dim: int = OPENTSNE_PCA_DIM_DEFAULT
+    #: Folder semantic basis solver mode (``centroids`` / ``full`` / ``approx``).
+    folder_basis_mode: str = FROZEN_FOLDER_BASIS_MODE
+    #: Coarse multilevel sample-init schedule (flat t-SNE mode).
+    coarse_levels: int = len(OPENTSNE_MULTILEVEL_FRACTIONS)
+    coarse_min_fraction: float = OPENTSNE_MULTILEVEL_FRACTIONS[0]
+    coarse_max_fraction: float = OPENTSNE_MULTILEVEL_FRACTIONS[-1]
+    coarse_iteration_budget: int = OPENTSNE_COARSE_ITERATION_BUDGET
+    coarse_early_exaggeration_iter: int = OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER
+    perplexity_gamma: float = OPENTSNE_PERPLEXITY_GAMMA
+    #: Hierarchical cluster-tree layout geometry (hierarchical mode).
+    hierarchy_top_k: int = PROJECTION_TUNING_DEFAULTS["hierarchy_top_k"]
+    hierarchy_branching: int = PROJECTION_TUNING_DEFAULTS["hierarchy_branching"]
+    hierarchy_leaf_size: int = PROJECTION_TUNING_DEFAULTS["hierarchy_leaf_size"]
+    hierarchy_coarse_n_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_coarse_n_iter"
+    ]
+    hierarchy_coarse_early_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_coarse_early_iter"
+    ]
+    hierarchy_level_n_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_level_n_iter"
+    ]
+    hierarchy_level_early_iter: int = PROJECTION_TUNING_DEFAULTS[
+        "hierarchy_level_early_iter"
+    ]
+    hierarchy_guidance: bool = False
+    hierarchy_alpha: float = PROJECTION_TUNING_DEFAULTS["hierarchy_alpha"]
+    hierarchy_beta: float = PROJECTION_TUNING_DEFAULTS["hierarchy_beta"]
+    hierarchy_knn_k: int = PROJECTION_TUNING_DEFAULTS["hierarchy_knn_k"]
 
 
 def embedding_projection_query_fingerprint(req: Any) -> str:
@@ -170,6 +242,138 @@ def _recipe_weight_override(
     return completed
 
 
+#: (kind, min, max) specs for every tuning query param. ``kind`` drives parsing
+#: and the error message; names match ``ProjectionParams`` attributes.
+_TUNING_PARAM_SPECS: dict[str, tuple[str, float | int | None, float | int | None]] = {
+    "final_exaggeration": ("float", FINAL_EXAGGERATION_MIN, FINAL_EXAGGERATION_MAX),
+    "pca_dim": ("int", PCA_DIM_MIN, PCA_DIM_MAX),
+    "features_blend": ("float", FEATURES_BLEND_MIN, FEATURES_BLEND_MAX),
+    "features_mask": ("mask", None, None),
+    "folder_basis_mode": ("choice", None, None),
+    "folder_boost": ("float", FOLDER_BOOST_MIN, FOLDER_BOOST_MAX),
+    "folder_depth_boost": ("float", FOLDER_DEPTH_BOOST_MIN, FOLDER_DEPTH_BOOST_MAX),
+    "scale_folders": ("bool", None, None),
+    "coarse_levels": ("int", COARSE_LEVELS_MIN, COARSE_LEVELS_MAX),
+    "coarse_min_fraction": ("float", 1e-6, 0.999),
+    "coarse_max_fraction": ("float", 1e-6, 0.999),
+    "coarse_iteration_budget": (
+        "int",
+        COARSE_ITERATION_BUDGET_MIN,
+        COARSE_ITERATION_BUDGET_MAX,
+    ),
+    "coarse_early_exaggeration_iter": (
+        "int",
+        COARSE_EARLY_EXAGGERATION_ITER_MIN,
+        COARSE_EARLY_EXAGGERATION_ITER_MAX,
+    ),
+    "perplexity_gamma": ("float", PERPLEXITY_GAMMA_MIN, PERPLEXITY_GAMMA_MAX),
+    "hierarchy_top_k": ("int", HIERARCHY_TOP_K_MIN, HIERARCHY_TOP_K_MAX),
+    "hierarchy_branching": ("int", HIERARCHY_BRANCHING_MIN, HIERARCHY_BRANCHING_MAX),
+    "hierarchy_leaf_size": ("int", HIERARCHY_LEAF_SIZE_MIN, HIERARCHY_LEAF_SIZE_MAX),
+    "hierarchy_coarse_n_iter": ("int", HIERARCHY_ITER_MIN, HIERARCHY_ITER_MAX),
+    "hierarchy_coarse_early_iter": ("int", HIERARCHY_ITER_MIN, HIERARCHY_ITER_MAX),
+    "hierarchy_level_n_iter": ("int", HIERARCHY_ITER_MIN, HIERARCHY_ITER_MAX),
+    "hierarchy_level_early_iter": ("int", HIERARCHY_ITER_MIN, HIERARCHY_ITER_MAX),
+    "hierarchy_guidance": ("bool", None, None),
+    "hierarchy_alpha": ("float", HIERARCHY_ALPHA_MIN, HIERARCHY_ALPHA_MAX),
+    "hierarchy_beta": ("float", HIERARCHY_BETA_MIN, HIERARCHY_BETA_MAX),
+    "hierarchy_knn_k": ("int", HIERARCHY_KNN_K_MIN, HIERARCHY_KNN_K_MAX),
+}
+
+_TUNING_ATTR: dict[str, str] = {
+    "features_mask": "feature_mask",
+}
+
+
+def _tuning_attr(name: str) -> str:
+    return _TUNING_ATTR.get(name, name)
+
+
+def _parse_tuning_query(args: Any) -> dict[str, str]:
+    """Parse and validate every optional projection tuning query param."""
+    out: dict[str, str] = {}
+    for name, (kind, lo, hi) in _TUNING_PARAM_SPECS.items():
+        raw = args.get(name)
+        if raw is None or not str(raw).strip():
+            continue
+        text = str(raw).strip()
+        if kind == "float":
+            try:
+                value = float(text)
+            except ValueError:
+                raise ApiValidationError(f"field {name!r} must be a number") from None
+            if not math.isfinite(value) or value < float(lo) or value > float(hi):
+                raise ApiValidationError(
+                    f"field {name!r} must be between {lo:g} and {hi:g}"
+                )
+            out[name] = f"{value:.6g}"
+        elif kind == "int":
+            try:
+                value = int(text)
+            except ValueError:
+                raise ApiValidationError(f"field {name!r} must be an integer") from None
+            if value < int(lo) or value > int(hi):
+                raise ApiValidationError(
+                    f"field {name!r} must be between {int(lo)} and {int(hi)}"
+                )
+            out[name] = str(value)
+        elif kind == "bool":
+            lowered = text.lower()
+            if lowered not in ("0", "1", "false", "true"):
+                raise ApiValidationError(f"field {name!r} must be 0 or 1")
+            out[name] = "1" if lowered in ("1", "true") else "0"
+        elif kind == "mask":
+            want = int(FROZEN_FEATURE_MASK.size)
+            if len(text) != want or any(c not in "01" for c in text):
+                raise ApiValidationError(
+                    f"field {name!r} must be a {want}-character 0/1 string"
+                )
+            out[name] = text
+        else:  # choice
+            one_of(text, FOLDER_BASIS_MODES, field=name)
+            out[name] = text
+    return out
+
+
+def _apply_tuning_deviations(
+    params: ProjectionParams, deviations: Mapping[str, str] | None
+) -> ProjectionParams:
+    """Apply canonical string deviations from the production tuning defaults."""
+    if not deviations:
+        return params
+    updates: dict[str, Any] = {}
+    for raw_name, text in deviations.items():
+        name = "features_mask" if raw_name == "feature_mask" else raw_name
+        if name not in _TUNING_PARAM_SPECS:
+            continue
+        kind = _TUNING_PARAM_SPECS[name][0]
+        attr = _tuning_attr(name)
+        if kind == "float":
+            updates[attr] = float(text)
+        elif kind == "int":
+            updates[attr] = int(text)
+        elif kind == "bool":
+            updates[attr] = str(text).lower() in ("1", "true")
+        elif kind == "mask":
+            updates[attr] = np.array(
+                [1.0 if c == "1" else 0.0 for c in str(text)], dtype=np.float32
+            )
+        else:
+            updates[attr] = str(text)
+    return replace(params, **updates)
+
+
+def _validate_tuning_consistency(params: ProjectionParams) -> None:
+    if params.coarse_min_fraction >= params.coarse_max_fraction:
+        raise ApiValidationError(
+            "field 'coarse_min_fraction' must be less than 'coarse_max_fraction'"
+        )
+    if params.coarse_iteration_budget < params.coarse_levels:
+        raise ApiValidationError(
+            "field 'coarse_iteration_budget' must be at least 'coarse_levels'"
+        )
+
+
 def projection_params_for_lens(
     sources: tuple[str, ...],
     source_weights: dict[str, float] | None,
@@ -178,6 +382,7 @@ def projection_params_for_lens(
     tsne_n_iter: int | None = None,
     tsne_early_exaggeration_iter: int | None = None,
     perplexity: float | None = None,
+    tuning: Mapping[str, str] | None = None,
     default_n_iter: int = DEFAULT_RECIPE_TSNE_N_ITER,
     default_early: int = DEFAULT_RECIPE_TSNE_EARLY_EXAGGERATION_ITER,
 ) -> ProjectionParams:
@@ -194,7 +399,7 @@ def projection_params_for_lens(
     except ValueError as e:
         raise ApiValidationError(str(e)) from None
 
-    return ProjectionParams(
+    params = ProjectionParams(
         method=DEFAULT_PROJECTION_METHOD,
         tag_names=[],
         explicit_folders=[],
@@ -215,6 +420,9 @@ def projection_params_for_lens(
         ),
         perplexity=perplexity,
     )
+    params = _apply_tuning_deviations(params, tuning)
+    _validate_tuning_consistency(params)
+    return params
 
 
 def projection_params_for_recipe(
@@ -225,6 +433,7 @@ def projection_params_for_recipe(
     tsne_early_exaggeration_iter: int | None = None,
     perplexity: float | None = None,
     source_weights: dict[str, float] | None = None,
+    tuning: Mapping[str, str] | None = None,
     for_status: bool = False,
 ) -> ProjectionParams:
     """Build the params for a canonical recipe id.
@@ -263,6 +472,7 @@ def projection_params_for_recipe(
         tsne_n_iter=tsne_n_iter,
         tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
         perplexity=perplexity,
+        tuning=tuning,
         default_n_iter=recipe.tsne_n_iter,
         default_early=recipe.tsne_early_exaggeration_iter,
     )
@@ -350,6 +560,7 @@ def projection_settings_payload(
         "method": params.method,
         "dims": int(params.dims),
         "recipe": params.recipe_id or "default",
+        "pca_dim": int(params.pca_dim),
         "sources": sources,
         "weights_editable": bool(editable_keys),
         "weights_editable_keys": list(editable_keys),
@@ -360,22 +571,24 @@ def projection_settings_payload(
             "default_tsne_early_exaggeration_iter": int(
                 recipe.tsne_early_exaggeration_iter
             ),
-            "final_exaggeration": OPENTSNE_FINAL_EXAGGERATION,
+            "final_exaggeration": float(params.final_exaggeration),
         },
         "folder_basis": {
-            "mode": FROZEN_FOLDER_BASIS_MODE,
-            "boost": FROZEN_FOLDER_BOOST,
-            "depth_boost": FROZEN_FOLDER_DEPTH_BOOST,
+            "mode": params.folder_basis_mode,
+            "boost": float(params.folder_boost),
+            "depth_boost": float(params.folder_depth_boost),
+            "scale_folders": bool(params.scale_folders),
         },
         "coarse_schedule": {
-            "fraction_count": len(OPENTSNE_MULTILEVEL_FRACTIONS),
-            "min_fraction": OPENTSNE_MULTILEVEL_FRACTIONS[0],
-            "max_fraction": OPENTSNE_MULTILEVEL_FRACTIONS[-1],
-            "iteration_budget": OPENTSNE_COARSE_ITERATION_BUDGET,
-            "early_exaggeration_iter": OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
-            "perplexity_gamma": OPENTSNE_PERPLEXITY_GAMMA,
+            "fraction_count": int(params.coarse_levels),
+            "min_fraction": float(params.coarse_min_fraction),
+            "max_fraction": float(params.coarse_max_fraction),
+            "iteration_budget": int(params.coarse_iteration_budget),
+            "early_exaggeration_iter": int(params.coarse_early_exaggeration_iter),
+            "perplexity_gamma": float(params.perplexity_gamma),
             "perplexity_rule": (
-                "min(30 + 50 * (1 - t) ** gamma, (count - 1) / 3)"
+                f"min(30 + 50 * (1 - t) ** {float(params.perplexity_gamma):g}, "
+                "(count - 1) / 3)"
             ),
         },
         "final_perplexity": {
@@ -394,10 +607,11 @@ def projection_settings_payload(
             ),
         },
         "audio_features": {
-            "blend": FROZEN_FEATURES_BLEND,
-            "mask": [float(v) for v in FROZEN_FEATURE_MASK],
+            "blend": float(params.features_blend),
+            "mask": [float(v) for v in params.feature_mask],
             "dim": int(FROZEN_FEATURE_MASK.size),
         },
+        "tuning": projection_tuning_deviations(params),
     }
 
 
@@ -438,6 +652,7 @@ def parse_projection_params(
     raw_dims = (req.args.get("dims") or "2").strip()
     one_of(raw_dims, ("2", "3"), field="dims")
     dims = int(raw_dims)
+    tuning = _parse_tuning_query(req.args)
 
     # The opt-in recipe id takes precedence over per-request sources/weights: a
     # canonical recipe is authoritative about its source set and budget.
@@ -469,6 +684,7 @@ def parse_projection_params(
         params = projection_params_for_lens(
             lens.sources, lens.weights, tsne_n_iter=tsne_n_iter,
             tsne_early_exaggeration_iter=tsne_early, perplexity=perplexity,
+            tuning=tuning,
         )
     elif recipe_id and recipe_id != "default":
         # ``for_status`` (the ``/api/embeddings/status`` capability bootstrap)
@@ -499,6 +715,7 @@ def parse_projection_params(
             tsne_early_exaggeration_iter=tsne_early,
             perplexity=perplexity,
             source_weights=source_weights,
+            tuning=tuning,
             for_status=for_status,
         )
     else:
@@ -523,6 +740,7 @@ def parse_projection_params(
             tsne_n_iter=tsne_n_iter,
             tsne_early_exaggeration_iter=tsne_early,
             perplexity=perplexity,
+            tuning=tuning,
         )
 
     if dims != 2:

@@ -13,6 +13,7 @@ import {
   type ColorMode,
   type Lens,
   type LensPreset,
+  type MoodAxisOption,
 } from "./lib/lenses";
 import {
   BLOOM_RANGE_KEYS,
@@ -49,6 +50,11 @@ import type { EvalDims } from "./lib/layout-eval";
 import { clamp01 } from "./lib/util";
 import clusterWeights from "./lib/cluster-weights.json";
 import { GENRE_FULL_WEIGHTS } from "./lib/lenses";
+import {
+  DEFAULT_PROJECTION_TUNING,
+  sanitizeProjectionTuning,
+  type ProjectionTuning,
+} from "./lib/projection-tuning";
 
 /** Cached librosa descriptors ([0,1]) when the fingerprint has a features row. */
 export interface TrackAudioFeatures {
@@ -730,8 +736,25 @@ export class Model extends EventBus {
   layoutMode: "hierarchical" | "tsne" = "hierarchical";
 
   /** Explicit final-fit perplexity override; ``null`` uses the server recipe
-   *  rule (20 for the main map, 8 for scope refinement). */
+   *  rule (default 75 for the main map, 8 for scope refinement). */
   perplexity: number | null = null;
+
+  /** Projection processing knobs (View options → Advanced → Projection tuning).
+   *  Stored as the complete struct; the query sends only deviations from the
+   *  production defaults so the default URL and cache keys stay stable. */
+  projectionTuning: ProjectionTuning = { ...DEFAULT_PROJECTION_TUNING };
+
+  /** Calibrated semantic contrasts the backend exposes for the Mood axes lens. */
+  moodAxisOptions: MoodAxisOption[] = [];
+  /** Selected positive-pole ids for the Mood axes x (horizontal) and y (vertical). */
+  moodXAxis = "melancholic";
+  moodYAxis = "loungy";
+  /** Rank-spread the visible tracks across both Mood axes (and show distorted scale). */
+  moodSpread = false;
+  /** Currently displayed spread coordinates (visible Mood tracks, rank-normalised). */
+  moodSpreadPositions: Map<string, { x: number; y: number }> = new Map();
+  /** Current normalized tick positions for the 0/25/50/75/100% reference scale. */
+  moodSpreadTicks: { x: number[]; y: number[] } = { x: [], y: [] };
 
   get lensId(): string {
     return this._lensId;
@@ -835,7 +858,7 @@ export class Model extends EventBus {
   /** Default openTSNE budget (the Balanced profile), shared by 2-D and 3-D. */
   static readonly DEFAULT_TSNE_ITERATION = { nIter: 250, early: 150 } as const;
   static readonly DEFAULT_LAYOUT_MODE = "hierarchical" as const;
-  static readonly DEFAULT_PERPLEXITY = 20;
+  static readonly DEFAULT_PERPLEXITY = 75;
   static readonly PERPLEXITY_MIN = 2;
   static readonly PERPLEXITY_MAX = 100;
 
@@ -859,6 +882,11 @@ export class Model extends EventBus {
     } else {
       this.perplexity = value;
     }
+  }
+
+  /** Replace the stored projection tuning vector (sanitized into bounds). */
+  setProjectionTuningForActiveView(tuning: ProjectionTuning): void {
+    this.projectionTuning = sanitizeProjectionTuning(tuning);
   }
 
   /** The active dimensionality's openTSNE budget, defaulting to Balanced
@@ -2136,6 +2164,10 @@ export class Model extends EventBus {
         tsneIteration: this.tsneIteration,
         layoutMode: this.layoutMode,
         perplexity: this.perplexity,
+        projectionTuning: this.projectionTuning,
+        moodXAxis: this.moodXAxis,
+        moodYAxis: this.moodYAxis,
+        moodSpread: this.moodSpread,
       }),
     );
     localStorage.setItem(LS_KEY + "_tags", JSON.stringify(this._knownTags));
@@ -2165,6 +2197,16 @@ export class Model extends EventBus {
           typeof rawPv === "number" && Number.isFinite(rawPv) && rawPv > 0
             ? Math.min(1, rawPv)
             : DEFAULT_PREVIEW_VOLUME;
+        if (typeof (d as { moodXAxis?: unknown }).moodXAxis === "string") {
+          this.moodXAxis = (d as { moodXAxis: string }).moodXAxis;
+        }
+        if (typeof (d as { moodYAxis?: unknown }).moodYAxis === "string") {
+          this.moodYAxis = (d as { moodYAxis: string }).moodYAxis;
+        }
+        if (this.moodXAxis === this.moodYAxis) {
+          this.moodYAxis = this.moodXAxis === "loungy" ? "melancholic" : "loungy";
+        }
+        this.moodSpread = (d as { moodSpread?: unknown }).moodSpread === true;
         this._lensId =
           typeof d.lensId === "string"
             ? _migrateLegacyMapLensId(d.lensId)
@@ -2292,6 +2334,9 @@ export class Model extends EventBus {
           perplexity !== Model.DEFAULT_PERPLEXITY
             ? perplexity
             : null;
+        this.projectionTuning = sanitizeProjectionTuning(
+          (d as { projectionTuning?: unknown }).projectionTuning,
+        );
         const ti = (d as { tsneIteration?: unknown }).tsneIteration;
         if (ti && typeof ti === "object") {
           // Legacy global override — a single ``{nIter, early}`` that used to apply

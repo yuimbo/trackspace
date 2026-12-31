@@ -39,16 +39,35 @@ Aligning L4 to key labels or training the guide's supervised probe heads
 (Emotion/Chords all-layer MLPs) is not implemented; all 24 layer vectors are now
 stored so those probes can be trained later.
 
-Mood axes are the existing calibrated `AXES` contrasts:
+Mood axes default to two calibrated `AXES` contrasts:
 
 - x: **Melancholic ↔ Euphoric**, melancholic at the left and euphoric at the right;
 - y: **Loungy ↔ Energetic**, loungy at the bottom and energetic at the top.
+
+Any other pair of `AXES` contrasts can be selected with
+`/api/lenses/mood?x=<pos>&y=<pos>` (the positive-pole ids, e.g. `x=dark&y=warm`);
+the response echoes `x`/`y` and returns the full `axes` metadata list for the UI.
+`Axis.neg` still points right/up. The Mood axes View options fold exposes X/Y
+selects (hidden on other lenses), and clicking either on-canvas pole label opens
+a list picker of all contrasts for that axis, grouped into category columns
+(`Structure`, `Timbre`, `Density`, `Energy`, `Mood`, `Voice`); choosing the other side's axis
+swaps them. **Spread to visible** rank-normalises the currently visible Mood points
+independently on x and y into `[0, 1]` (ties keep their average rank), so an isolated
+subset fills the map instead of bunching in one corner. Visibility changes debounce
+(`240 ms`) before the spread re-tweens (`420 ms`) on the shared position frame;
+turning the option off tweens back to calibrated coordinates. While on, the guide
+draws the axes along the outer plot rim and percentile scale ticks at the spread
+positions of the reference `0/25/50/75/100` percentiles, making the distortion
+visible. Off by default; persisted as `moodSpread`. The selection is persisted as `moodXAxis`/`moodYAxis`. Direction encoders
+are cached per selected axis pair, so repeat/same-pair requests reuse one text
+forward.
 
 `mood.py` reuses the same reference mean/std and normal-CDF percentile as track
 descriptions, inverting it so `Axis.neg` (euphoric/energetic) points right/up.
 Coordinates depend only on cached vectors, not on the current library or scope.
 `/api/lenses/mood` returns `503` until the semantic model is ready; it reads one
-batched cache query and encodes the four pole prompts once per process.
+batched cache query and encodes the pole prompts of each selected axis pair once
+per process.
 
 ## Compatibility
 

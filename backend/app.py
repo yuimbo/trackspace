@@ -755,6 +755,9 @@ def build_app(
         n_iter = opts.get("tsne_n_iter")
         early = opts.get("tsne_early_exaggeration_iter")
         perplexity = opts.get("perplexity")
+        tuning = opts.get("tuning")
+        if not isinstance(tuning, dict):
+            tuning = None
         method = opts.get("method")
         if method not in PROJECTION_MAP_METHODS:
             method = DEFAULT_PROJECTION_METHOD
@@ -768,6 +771,7 @@ def build_app(
                 tsne_n_iter=n_iter,
                 tsne_early_exaggeration_iter=early,
                 perplexity=perplexity,
+                tuning=tuning,
             )
         else:
             lens = next((l for l in PROJECTION_LENSES if l.id == lens_id), None)
@@ -779,6 +783,7 @@ def build_app(
                 tsne_n_iter=n_iter,
                 tsne_early_exaggeration_iter=early,
                 perplexity=perplexity,
+                tuning=tuning,
             )
         updates: dict[str, Any] = {}
         if dims != 2:
@@ -1052,6 +1057,21 @@ def build_app(
             revive_failed=False,
         )
 
+    def _backfill_clap_analysis() -> dict[str, int]:
+        """Queue every track still missing AllMusicCaps once its model is ready.
+
+        The startup version purge only queues what it blanked in *this* process.
+        If a prior process already blanked stale rows (or ran with ``--no-clap``)
+        and its backfill did not drain, the next startup's purge reports zero and
+        the done queue rows would otherwise stay terminal forever. Checking the
+        cache against the library once the model loads lets the stage self-heal.
+        """
+        return _enqueue_analysis(
+            infos=_build_track_infos("", True),
+            kinds=(KIND_CLAP,),
+            revive_failed=False,
+        )
+
     def _prefetch_views(view: dict[str, Any]) -> None:
         """Warm every built-in projection lens for the view the user just loaded.
 
@@ -1289,6 +1309,7 @@ def build_app(
         "schedule_root_watch": _schedule_root_watch,
         "backfill_purged_analysis": _backfill_purged_analysis,
         "backfill_mert_analysis": _backfill_mert_analysis,
+        "backfill_clap_analysis": _backfill_clap_analysis,
     }
     return app
 
@@ -1296,6 +1317,25 @@ def build_app(
 # ---------------------------------------------------------------------------
 # Background maintenance
 # ---------------------------------------------------------------------------
+
+def _load_clap_model(state: TrackspaceState, lifecycle: dict[str, Any]) -> None:
+    """Load AllMusicCaps in the background, then backfill any missing rows."""
+    print("Loading AllMusicCaps model in background (this may take a moment on first run)…")
+    embeddings.load_model()
+    if clap_mod.is_model_ready():
+        print("AllMusicCaps model ready.")
+        try:
+            queued = lifecycle["backfill_clap_analysis"]()
+            missing = sum(int(v) for v in queued.values())
+            if missing:
+                print(f"Backfill: queued {missing} AllMusicCaps job(s)")
+        except Exception:
+            log.exception("post-load AllMusicCaps backfill failed")
+    else:
+        print(f"AllMusicCaps not available: {clap_mod.load_error()}")
+    # Workers gate on model readiness; nudge them once it flips.
+    state.workers.wake(KIND_CLAP)
+
 
 def _start_gc_thread(state: TrackspaceState, interval: int = 600) -> None:
     """Prune TrackCache entries whose files no longer exist, every *interval* seconds."""
@@ -1504,14 +1544,7 @@ def main():
 
     if not args.no_clap:
         def _bg_load_clap():
-            print("Loading AllMusicCaps model in background (this may take a moment on first run)…")
-            embeddings.load_model()
-            if clap_mod.is_model_ready():
-                print("AllMusicCaps model ready.")
-            else:
-                print(f"AllMusicCaps not available: {clap_mod.load_error()}")
-            # Workers gate on model readiness; nudge them once it flips.
-            state.workers.wake(KIND_CLAP)
+            _load_clap_model(state, lifecycle)
         threading.Thread(target=_bg_load_clap, daemon=True).start()
     if not args.no_maest:
         def _bg_load_maest():

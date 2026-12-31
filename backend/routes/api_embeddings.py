@@ -12,10 +12,14 @@ from flask import Blueprint, jsonify, request
 
 from backend.embeddings import landmark_projection as landmark_mod
 from backend.embeddings import supervised as supervised_mod
-from backend.embeddings.clap_describe import AxisDirections
+from backend.embeddings.clap_describe import AXES, AxisDirections
 from backend.embeddings.mood import MOOD_AXES, mood_positions
 from backend.embeddings.layout import track_set_key as _track_set_token
-from backend.embeddings.projection_config import PROJECTION_MAP_METHODS
+from backend.embeddings.projection_config import (
+    PROJECTION_MAP_METHODS,
+    projection_tuning_deviations,
+    projection_tuning_kwargs,
+)
 from backend.jobs import (
     KIND_CLAP,
     KIND_FEATURES,
@@ -298,20 +302,68 @@ def create_api_embeddings_blueprint(
                 out.setdefault(source, set()).update(fps)
         return out
 
-    mood_axes = AxisDirections(MOOD_AXES)
+    mood_directions: dict[tuple[str, str], AxisDirections] = {}
+    mood_directions_lock = threading.Lock()
+
+    def _mood_axis(name: str, default: str) -> Any:
+        raw = (request.args.get(name) or default).strip().lower()
+        axis = next((a for a in AXES if a.pos == raw), None)
+        if axis is None:
+            raise ApiValidationError(f"unknown {name} axis {raw!r}")
+        return axis
+
+    def _mood_direction_encoder(axes: tuple[Any, Any]) -> AxisDirections:
+        key = (axes[0].pos, axes[1].pos)
+        with mood_directions_lock:
+            encoder = mood_directions.get(key)
+            if encoder is None:
+                encoder = AxisDirections(axes)
+                mood_directions[key] = encoder
+            return encoder
 
     @bp.get("/api/lenses/mood")
     def api_mood():
         """Fixed axes, no fitting or audio inference. External visibility stays local."""
+        axes = (
+            _mood_axis("x", MOOD_AXES[0].pos),
+            _mood_axis("y", MOOD_AXES[1].pos),
+        )
+        if axes[0].pos == axes[1].pos:
+            raise ApiValidationError("x and y mood axes must differ")
         if not embeddings_mod.is_model_ready():
             return jsonify(ok=False, error="Mood needs the semantic model to be ready"), 503
-        directions = mood_axes.directions(embeddings_mod.generate_text_embeddings)
+        directions = _mood_direction_encoder(axes).directions(
+            embeddings_mod.generate_text_embeddings
+        )
         if directions is None:
             return jsonify(ok=False, error="Mood directions unavailable"), 503
         infos = _cached_infos("", True)
         fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
         vectors = feature_cache.get_all("clap", fps, version=embedding_version)
-        return jsonify(ok=True, positions=mood_positions(infos, vectors, directions))
+        positions = mood_positions(infos, vectors, directions, axes)
+        if not positions:
+            return (
+                jsonify(
+                    ok=False,
+                    error="Mood axes is waiting for AllMusicCaps analysis/embeddings to finish",
+                ),
+                503,
+            )
+        return jsonify(
+            ok=True,
+            positions=positions,
+            x=axes[0].pos,
+            y=axes[1].pos,
+            axes=[
+                {
+                    "pos": a.pos,
+                    "neg": a.neg,
+                    "reliability": a.reliability,
+                    "category": a.category,
+                }
+                for a in AXES
+            ],
+        )
 
     @bp.route("/api/embeddings/status")
     def api_embeddings_status():
@@ -467,12 +519,18 @@ def create_api_embeddings_blueprint(
         """Tracks that cannot be analysed: no fingerprint, or a terminal job failure.
 
         The coverage panel shows only *counts*; this is the actionable list behind them,
-        so a damaged file can be found, re-encoded, or deleted.
+        so a damaged file can be found, re-encoded, or deleted. Only live analysis
+        stages on tracks still in the library count: bookkeeping failures (preview
+        matching) and stale rows for removed/moved files are not broken tracks.
         """
         infos = _cached_infos("", True)
+        present_paths = {t["path"] for t in infos}
         unfingerprinted = [t["path"] for t in infos if not t.get("fingerprint")]
+        analysis_kinds = {KIND_FEATURES, KIND_STRUCTURE, KIND_MAEST, KIND_MERT, KIND_CLAP}
         by_path: dict[str, dict[str, Any]] = {}
         for f in job_queue.failures(None, limit=1000):
+            if f["kind"] not in analysis_kinds or f["key"] not in present_paths:
+                continue
             entry = by_path.setdefault(
                 f["key"], {"path": f["key"], "kinds": [], "errors": []}
             )
@@ -720,6 +778,7 @@ def create_api_embeddings_blueprint(
                             proj.tsne_early_exaggeration_iter
                         ),
                         "perplexity": proj.perplexity,
+                        "tuning": projection_tuning_deviations(proj),
                     }
                 )
             except Exception:
@@ -784,6 +843,7 @@ def create_api_embeddings_blueprint(
                 tsne_early_exaggeration_iter=getattr(proj, "tsne_early_exaggeration_iter", None),
                 perplexity=getattr(proj, "perplexity", None),
                 gauge_scope=gauge_scope_for(library_root_ids()),
+                **projection_tuning_kwargs(proj),
             )
         else:
             _layout_progress("jacobian", 0, 0)

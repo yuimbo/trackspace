@@ -43,6 +43,7 @@ import {
   availableLenses,
   camelotGuide,
   colorModeTabs,
+  moodAxisLabel,
   scopeLenses,
   spiralGuide,
   trackTempoNorm,
@@ -547,6 +548,8 @@ export class CanvasView {
   viewTabs: TabHit[] = [];
   /** Clickable colour-mode tabs in the persistent top tabber. */
   colorTabs: TabHit[] = [];
+  /** Clickable Mood-axis pole labels (id is "x" or "y"). */
+  moodAxisHits: TabHit[] = [];
   private _waitTimer = 0;
   _rafId = 0;
   /** Bottom of the top tabbers this frame, so status pills dock below the bloom chip. */
@@ -1111,6 +1114,7 @@ export class CanvasView {
     this.lensTabs = [];
     this.viewTabs = [];
     this.colorTabs = [];
+    this.moodAxisHits = [];
     this._txBox = null;
     this._txWorld = null;
     this._txAllowBoxDrag = false;
@@ -1201,19 +1205,83 @@ export class CanvasView {
       const [cx, cy] = this.w2s(0.5, 0.5);
       const [left, top] = this.w2s(0, 1);
       const [right, bottom] = this.w2s(1, 0);
+      // Axes live along the outer rim, never through the dot cloud's centre.
       ctx.beginPath();
-      ctx.moveTo(left, cy);
-      ctx.lineTo(right, cy);
-      ctx.moveTo(cx, top);
-      ctx.lineTo(cx, bottom);
+      ctx.rect(left, top, right - left, bottom - top);
       ctx.stroke();
+      const ticks = m.moodSpreadTicks;
+      if (ticks.x.length === 5 && ticks.y.length === 5) {
+        const refs = [0, 0.25, 0.5, 0.75, 1];
+        ctx.save();
+        ctx.strokeStyle = tokenAlpha("--canvas-guide-stroke", 0.34);
+        ctx.fillStyle = tokenAlpha("--canvas-guide-label", 0.6);
+        ctx.font = "8px monospace";
+        ctx.textBaseline = "middle";
+        for (let i = 0; i < 5; i++) {
+          const tx = left + (right - left) * ticks.x[i];
+          ctx.beginPath();
+          ctx.moveTo(tx, bottom - 3);
+          ctx.lineTo(tx, bottom + 3);
+          ctx.stroke();
+          if (i === 0 || i === 2 || i === 4) {
+            ctx.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";
+            ctx.fillText(`${Math.round(refs[i] * 100)}%`, tx, bottom - 9);
+          }
+          const ty = bottom + (top - bottom) * ticks.y[i];
+          ctx.beginPath();
+          ctx.moveTo(left - 3, ty);
+          ctx.lineTo(left + 3, ty);
+          ctx.stroke();
+          if (i === 0 || i === 2 || i === 4) {
+            ctx.textAlign = "left";
+            ctx.fillText(`${Math.round(refs[i] * 100)}%`, left + 7, ty);
+          }
+        }
+        ctx.restore();
+      }
       ctx.fillStyle = tokenAlpha("--canvas-guide-label", 0.85);
-      ctx.fillText("Energetic", cx, top - 10);
-      ctx.fillText("Loungy", cx, bottom + 10);
-      ctx.textAlign = "left";
-      ctx.fillText("Melancholic", left, cy - 10);
-      ctx.textAlign = "right";
-      ctx.fillText("Euphoric", right, cy - 10);
+      const xAxis = m.moodAxisOptions.find((a) => a.pos === m.moodXAxis);
+      const yAxis = m.moodAxisOptions.find((a) => a.pos === m.moodYAxis);
+      if (xAxis && yAxis) {
+        const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+        const canvasW = this._frameW || this.$canvas.clientWidth;
+        const leftMax = Math.max(12, left - 4);
+        const rightMax = Math.max(12, canvasW - right - 4);
+        const labels: {
+          which: "x" | "y";
+          text: string;
+          x: number;
+          y: number;
+          align: CanvasTextAlign;
+          maxWidth?: number;
+          title: string;
+        }[] = [
+          { which: "y", text: cap(yAxis.neg), x: cx, y: top - 10, align: "center", title: `Click to choose Y axis (${moodAxisLabel(yAxis)})` },
+          { which: "y", text: cap(yAxis.pos), x: cx, y: bottom + 10, align: "center", title: `Click to choose Y axis (${moodAxisLabel(yAxis)})` },
+          { which: "x", text: cap(xAxis.pos), x: left - 4, y: cy - 10, align: "right", maxWidth: leftMax, title: `Click to choose X axis (${moodAxisLabel(xAxis)})` },
+          { which: "x", text: cap(xAxis.neg), x: right + 4, y: cy - 10, align: "left", maxWidth: rightMax, title: `Click to choose X axis (${moodAxisLabel(xAxis)})` },
+        ];
+        for (const label of labels) {
+          ctx.textAlign = label.align;
+          ctx.fillText(label.text, label.x, label.y, label.maxWidth);
+          const measured = ctx.measureText(label.text).width;
+          const w = label.maxWidth ? Math.min(measured, label.maxWidth) : measured;
+          const x0 =
+            label.align === "left"
+              ? label.x
+              : label.align === "right"
+                ? label.x - w
+                : label.x - w / 2;
+          this.moodAxisHits.push({
+            id: label.which,
+            x0: x0 - 4,
+            y0: label.y - 9,
+            x1: x0 + w + 4,
+            y1: label.y + 9,
+            title: label.title,
+          });
+        }
+      }
     } else {
       const pts = spiralGuide();
       ctx.beginPath();
@@ -1457,6 +1525,12 @@ export class CanvasView {
     return tabAt(this.colorTabs, sx, sy);
   }
 
+  /** Mood axis ("x" horizontal / "y" vertical) label under *sx,sy*, else null. */
+  moodAxisLabelAt(sx: number, sy: number): "x" | "y" | null {
+    const id = tabAt(this.moodAxisHits, sx, sy);
+    return id === "x" || id === "y" ? id : null;
+  }
+
   /** Tooltip for the clickable tab under *sx,sy*, else null. */
   tabTitleAt(sx: number, sy: number): string | null {
     for (const tabs of [
@@ -1464,6 +1538,7 @@ export class CanvasView {
       this.lensTabs,
       this.colorTabs,
       this.viewTabs,
+      this.moodAxisHits,
     ]) {
       const hit = tabs.find(
         (t) => sx >= t.x0 && sx <= t.x1 && sy >= t.y0 && sy <= t.y1,
@@ -1522,7 +1597,13 @@ export class CanvasView {
     const m = this.model;
     if (m.viewMode === "embeddings") {
       const ep = m.embeddingPositions.get(t.path);
-      if (ep) return { wx: ep.x, wy: ep.y, wz: ep.z };
+      if (ep) {
+        const spread = m.moodSpread
+          ? m.moodSpreadPositions.get(t.path)
+          : undefined;
+        if (spread) return { wx: spread.x, wy: spread.y, wz: ep.z };
+        return { wx: ep.x, wy: ep.y, wz: ep.z };
+      }
       // No embedding → hide the track (don't fall back to tag positions)
       return null;
     }

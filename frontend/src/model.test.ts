@@ -337,6 +337,34 @@ describe("Model lens", () => {
     expect(m2.lensPresets[0].baseLens).toBe("timbre");
   });
 
+  it("persists the selected Mood axes", () => {
+    localStorage.clear();
+    const m = new Model();
+    m.moodXAxis = "dark";
+    m.moodYAxis = "warm";
+    m.saveLS();
+    const m2 = new Model();
+    m2.loadLS();
+    expect(m2.moodXAxis).toBe("dark");
+    expect(m2.moodYAxis).toBe("warm");
+
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({ moodXAxis: "dark", moodYAxis: "dark" }),
+    );
+    const m3 = new Model();
+    m3.loadLS();
+    expect(m3.moodXAxis).toBe("dark");
+    expect(m3.moodYAxis).toBe("loungy");
+    expect(m3.moodSpread).toBe(false);
+
+    m.moodSpread = true;
+    m.saveLS();
+    const m4 = new Model();
+    m4.loadLS();
+    expect(m4.moodSpread).toBe(true);
+  });
+
   it("persists the colour mode and migrates the legacy cluster flag", () => {
     localStorage.clear();
     const m = new Model();
@@ -1128,7 +1156,8 @@ describe("Model layout mode and perplexity", () => {
     m2.loadLS();
     expect(m2.layoutModeFor()).toBe("tsne");
     expect(m2.perplexityFor()).toBe(35);
-    // The default 20 clears the override rather than recording it explicitly.
+    expect(Model.DEFAULT_PERPLEXITY).toBe(75);
+    // The default 75 clears the override rather than recording it explicitly.
     m2.setPerplexityForActiveView(Model.DEFAULT_PERPLEXITY);
     expect(m2.perplexityFor()).toBeNull();
     // Invalid persisted values fall back to the defaults.
@@ -1140,6 +1169,49 @@ describe("Model layout mode and perplexity", () => {
     m3.loadLS();
     expect(m3.layoutModeFor()).toBe("hierarchical");
     expect(m3.perplexityFor()).toBeNull();
+  });
+});
+
+describe("Model projection tuning persistence", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("defaults to the production tuning and persists changes", () => {
+    const m = new Model();
+    expect(m.projectionTuning.pcaDim).toBe(50);
+    expect(m.projectionTuning.folderBasisMode).toBe("centroids");
+    expect(m.projectionTuning.featuresMask).toBe("111111");
+    m.setProjectionTuningForActiveView({
+      ...m.projectionTuning,
+      pcaDim: 32,
+      featuresMask: "101011",
+      scaleFolders: false,
+    });
+    m.saveLS();
+    const m2 = new Model();
+    m2.loadLS();
+    expect(m2.projectionTuning.pcaDim).toBe(32);
+    expect(m2.projectionTuning.featuresMask).toBe("101011");
+    expect(m2.projectionTuning.scaleFolders).toBe(false);
+    // Invalid stored fields fall back per field, out-of-range values clamp.
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({
+        projectionTuning: {
+          pcaDim: 9999,
+          folderBasisMode: "bogus",
+          featuresMask: "102",
+          coarseLevels: "x",
+          scaleFolders: "yes",
+        },
+      }),
+    );
+    const m3 = new Model();
+    m3.loadLS();
+    expect(m3.projectionTuning.pcaDim).toBe(512);
+    expect(m3.projectionTuning.folderBasisMode).toBe("centroids");
+    expect(m3.projectionTuning.featuresMask).toBe("111111");
+    expect(m3.projectionTuning.coarseLevels).toBe(16);
+    expect(m3.projectionTuning.scaleFolders).toBe(true);
   });
 });
 
