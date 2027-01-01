@@ -216,7 +216,7 @@ export class Controller {
       getSearchSection: (path) => this.model.searchSections.get(path),
       getNeighbors: (path, limit) => {
         const m = this.model;
-        return nearestNeighborPaths(
+        const neighbors = nearestNeighborPaths(
           m.embeddingPositions.keys(),
           path,
           (candidate) => {
@@ -229,6 +229,10 @@ export class Controller {
           },
           limit,
         );
+        // Warm the same neighbours' structure rows so their first audition can
+        // drop straight into the detected section instead of starting at 0.
+        for (const neighbor of neighbors) this._fetchStructure(neighbor);
+        return neighbors;
       },
       onPlaybackBlocked: () => {
         if (this._autoplayHintShown) return;

@@ -488,6 +488,96 @@ describe("Controller playback glow", () => {
   });
 });
 
+describe("Controller neighbour structure warming", () => {
+  function setupNeighbors() {
+    const h = makeHarness();
+    h.model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+      makeTrack({ path: "c.mp3" }),
+      makeTrack({ path: "d.mp3" }),
+    ]);
+    h.model.embeddingPositions = new Map([
+      ["a.mp3", { x: 0, y: 0 }],
+      ["b.mp3", { x: 0.1, y: 0 }],
+      ["c.mp3", { x: 0.2, y: 0 }],
+      ["d.mp3", { x: 0.9, y: 0 }],
+    ]);
+    const internals = h.ctrl as unknown as {
+      audio: { deps: { getNeighbors(path: string, limit: number): string[] } };
+      structureQueue: Set<string>;
+    };
+    return { h, internals };
+  }
+
+  const emptyStructure = {
+    intro_end: null,
+    peak_start: null,
+    peak_end: null,
+    break_start: null,
+    break_end: null,
+  };
+
+  it("queues neighbours' structure rows once and skips cached tracks", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { h, internals } = setupNeighbors();
+    h.model.trackStructure.set("c.mp3", { ...emptyStructure });
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        urls.push(url);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () =>
+            Promise.resolve({
+              ok: true,
+              tracks: [
+                { path: "b.mp3", ...emptyStructure },
+                { path: "d.mp3", ...emptyStructure },
+              ],
+            }),
+        });
+      }),
+    );
+
+    const getNeighbors = internals.audio.deps.getNeighbors;
+    expect(getNeighbors("a.mp3", 20)).toEqual(["b.mp3", "c.mp3", "d.mp3"]);
+    // A repeated neighbour lookup reuses the pending queue and cached row.
+    expect(getNeighbors("a.mp3", 20)).toEqual(["b.mp3", "c.mp3", "d.mp3"]);
+    expect([...internals.structureQueue]).toEqual(["b.mp3", "d.mp3"]);
+
+    await vi.advanceTimersByTimeAsync(50);
+    const structureUrls = urls.filter((u) => u.includes("/api/tracks/structure"));
+    expect(structureUrls).toHaveLength(1);
+    const params = new URL(structureUrls[0], "http://localhost").searchParams;
+    expect(params.getAll("paths")).toEqual(["b.mp3", "d.mp3"]);
+    expect(h.model.trackStructure.has("b.mp3")).toBe(true);
+    expect(h.model.trackStructure.has("d.mp3")).toBe(true);
+    expect(internals.structureQueue.size).toBe(0);
+  });
+
+  it("ignores structure fetch failures while warming neighbours", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { internals } = setupNeighbors();
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        urls.push(url);
+        return Promise.reject(new Error("offline"));
+      }),
+    );
+
+    internals.audio.deps.getNeighbors("a.mp3", 20);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(urls.filter((u) => u.includes("/api/tracks/structure"))).toHaveLength(1);
+    expect(internals.structureQueue.size).toBe(0);
+  });
+});
+
 describe("Controller selection inspector", () => {
   it("preserves an explicit playlist choice while the centroid request resolves", async () => {
     const h = makeHarness();

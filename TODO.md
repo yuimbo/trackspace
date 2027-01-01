@@ -211,12 +211,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   cadence. Files: `frontend/src/coordinators/embedding-coordinator.ts`,
   `backend/routes/api_embeddings.py`, `backend/embeddings/layout.py`.
 
-- [ ] **Warm neighbour structure rows with the audio preload.** Hovering a track
-      prefetches its map neighbours' audio, but a neighbour's first audition still
-      fetches `/api/tracks/structure` lazily and plays from 0 until the drop row
-      lands. Queue the same neighbours through `Controller._fetchStructure` when
-      `getNeighbors` runs (the queue already batches up to 64 paths). Files:
-      `frontend/src/controller.ts` (`getNeighbors`), `audio-preview-context.ts`.
 - [ ] **Map-native nearest-search hotkey.** Explore a modifier + scroll over a track that
       runs the nearest/anti-track search immediately, shows the proximity slider next to the
       cursor, and anchors a small widget on the track (keeping the existing view-modifier

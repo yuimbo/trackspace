@@ -1058,7 +1058,9 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   suspended while the previewed track buffers (and aborted on `waiting`), then
   once it is playing its closest map neighbours (`NEIGHBOR_PRELOAD_LIMIT`, from
   `model.embeddingPositions` with scope overrides) are fetched nearest-first so
-  moving to an adjacent dot hits the browser cache. Background fetches are
+  moving to an adjacent dot hits the browser cache; the same neighbours' structure
+  rows are queued through `Controller._fetchStructure` so their preview starts at
+  the detected section immediately. Background fetches are
   aborted as the preview moves, completed prefetches are remembered for the
   session, and playlist playback never warms them. If the browser blocks
   `play()` with `NotAllowedError`, the controller shows a sticky dismissible
