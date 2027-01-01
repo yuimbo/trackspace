@@ -282,8 +282,8 @@ export interface EmbeddingDeps {
     hoveredIdx?: number;
     /** True while *t* projects inside the canvas viewport. */
     isTrackInView?(t: Track): boolean;
-    /** Viewport-frame coords for a raw map position (current camera applied). */
-    viewPosForMapPos?(pos: MapPos): { wx: number; wy: number };
+    /** Viewport-frame coords for a raw map position (camera/blend applied). */
+    viewPosForMapPos?(pos: MapPos, blend?: number): { wx: number; wy: number };
   };
   /** Render the effective projection configuration in View options. A null
    *  *settings* means "nothing to show"; *error* explains an unavailable payload. */
@@ -380,9 +380,9 @@ export class EmbeddingCoordinator {
   /**
    * Track whose on-screen position the next applied layout should keep (hovered
    * track first, else the focused selected track). Captured when a lens switch
-   * starts; consumed by `_applyPositions`.
+   * or 2-D↔3-D toggle starts; consumed by `_applyPositions`.
    */
-  private _lensAlignAnchorPath: string | null = null;
+  private _alignAnchorPath: string | null = null;
   private _fixedMaps = new Map<string, Promise<FixedMap | null>>();
   /** Monotonic request id for scope recomputes (lens switch / resize). */
   private _scopeSeq = latestSeq();
@@ -1143,6 +1143,7 @@ export class EmbeddingCoordinator {
   async setView3D(on: boolean): Promise<void> {
     const m = this.deps.model;
     if (this._evalInert || m.view3d.on === on) return;
+    const anchorPath = this._lensAlignAnchor();
     m.view3d.on = on;
     m.saveLS();
     this.deps.status.update(m);
@@ -1157,6 +1158,7 @@ export class EmbeddingCoordinator {
       // re-toggle just overwrites the target; a fetch that never applies
       // (failure, superseded, nothing to place) still completes the camera in
       // `finally` below.
+      this._alignAnchorPath = anchorPath;
       this._toggleTarget = on ? 1 : 0;
       try {
         if (m.embeddingPositions.size === 0) await this.ensureAndProject();
@@ -1164,7 +1166,10 @@ export class EmbeddingCoordinator {
       } finally {
         const target = this._toggleTarget;
         this._toggleTarget = null;
-        if (target !== null) this._tweenBlend(target);
+        if (target !== null) {
+          this._alignAnchorPath = null;
+          this._tweenBlend(target);
+        }
       }
     } else {
       // Deterministic lenses never render 3-D: flip the blend instantly.
@@ -2414,11 +2419,15 @@ export class EmbeddingCoordinator {
     if (m.scope) this._invalidateScopeCaches();
     const target = this._toggleTarget;
     this._toggleTarget = null;
-    const alignPath = this._lensAlignAnchorPath;
-    this._lensAlignAnchorPath = null;
+    const alignPath = this._alignAnchorPath;
+    this._alignAnchorPath = null;
     const viewportTarget =
       alignPath !== null
-        ? this._anchorViewportTarget(alignPath, newPositions)
+        ? this._anchorViewportTarget(
+            alignPath,
+            newPositions,
+            target ?? undefined,
+          )
         : null;
     if (m.embeddingPositions.size > 0) {
       this._animatePositionUpdate(
@@ -2479,6 +2488,7 @@ export class EmbeddingCoordinator {
   private _anchorViewportTarget(
     path: string,
     newPositions: Map<string, MapPos>,
+    blend?: number,
   ): { ox: number; oy: number; zoom: number } | null {
     const m = this.deps.model;
     const track = m.trackByPath(path);
@@ -2487,8 +2497,10 @@ export class EmbeddingCoordinator {
     if (!next) return null;
     const oldView = this.deps.canvas.worldPosForTrack(track);
     if (!oldView) return null;
-    const newView =
-      this.deps.canvas.viewPosForMapPos?.(next) ?? { wx: next.x, wy: next.y };
+    const newView = this.deps.canvas.viewPosForMapPos?.(next, blend) ?? {
+      wx: next.x,
+      wy: next.y,
+    };
     const dx = newView.wx - oldView.wx;
     const dy = newView.wy - oldView.wy;
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
@@ -2555,7 +2567,7 @@ export class EmbeddingCoordinator {
     if (this._evalInert) return;
     target = musicalLensId(target);
     if (m.lensId === target) return;
-    this._lensAlignAnchorPath = this._lensAlignAnchor();
+    this._alignAnchorPath = this._lensAlignAnchor();
     // A scope re-lays out its tracks over the *outer* lens; switching that lens
     // would leave the scope's positions describing a space that is no longer shown.
     if (m.scope) {

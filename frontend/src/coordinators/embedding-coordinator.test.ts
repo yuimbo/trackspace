@@ -152,7 +152,7 @@ interface Harness {
     hoveredPath: string | null;
     hoveredIdx: number;
     isTrackInView: ReturnType<typeof vi.fn>;
-    viewPosForMapPos(p: MapPos): { wx: number; wy: number };
+    viewPosForMapPos(p: MapPos, blend?: number): { wx: number; wy: number };
   };
   coord: EmbeddingCoordinator;
   fetchSpy: ReturnType<typeof vi.fn>;
@@ -206,7 +206,7 @@ function makeHarness(
     hoveredPath: null as string | null,
     hoveredIdx: -1,
     isTrackInView: vi.fn((_t: Track) => true),
-    viewPosForMapPos: (p: MapPos) => ({ wx: p.x, wy: p.y }),
+    viewPosForMapPos: (p: MapPos, _blend?: number) => ({ wx: p.x, wy: p.y }),
   };
   const viewMods = makeViewMods();
   const coord = new EmbeddingCoordinator({
@@ -1512,6 +1512,49 @@ describe("EmbeddingCoordinator 3-D view", () => {
     expect(model.view3dBlend).toBeCloseTo(0.5, 5);
     pump(600);
     expect(model.view3dBlend).toBe(1);
+  });
+
+  it("pans the camera across a 2-D↔3-D toggle so the focused track keeps its screen position", async () => {
+    const { model, coord, canvas } = makeHarness(dimsRoute);
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    model.lensId = "combined";
+    model.setAllTracks([
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" },
+    ]);
+    model.replaceSelection(["a.mp3"]);
+    canvas.focusedPath = "a.mp3";
+    const project = (
+      p: MapPos,
+      blend = model.view3dBlend,
+    ): { wx: number; wy: number } => ({
+      wx: p.x + blend * (p.z ?? 0),
+      wy: p.y + blend * (p.z ?? 0) * 0.5,
+    });
+    canvas.worldPosForTrack = (t: Track) => {
+      const p = model.embeddingPositions.get(t.path);
+      if (!p) return null;
+      return { ...project(p), wz: p.z };
+    };
+    canvas.viewPosForMapPos = (p: MapPos, blend?: number) =>
+      project(p, blend ?? model.view3dBlend);
+
+    await coord.ensureAndProject(); // 2-D layout cached
+    pump(400);
+    model.vp = { ox: 0.1, oy: 0.2, zoom: 2 };
+
+    await coord.setView3D(true);
+    pump(600);
+    // 2-D a (0.2, 0.3) → 3-D a (0.5, 0.6, 0.7): view coords (1.2, 0.95).
+    expect(model.vp.ox).toBeCloseTo(1.1, 10);
+    expect(model.vp.oy).toBeCloseTo(0.85, 10);
+    expect(model.vp.zoom).toBe(2);
+    expect(1.2 - model.vp.ox).toBeCloseTo(0.2 - 0.1, 10);
+    expect(0.95 - model.vp.oy).toBeCloseTo(0.3 - 0.2, 10);
+
+    await coord.setView3D(false);
+    pump(600);
+    expect(model.vp.ox).toBeCloseTo(0.1, 10);
+    expect(model.vp.oy).toBeCloseTo(0.2, 10);
   });
 
   it("toggles back to 2-D with blend and positions moving together", async () => {

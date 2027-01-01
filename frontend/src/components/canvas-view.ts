@@ -1847,15 +1847,21 @@ export class CanvasView {
     );
   }
 
-  /** Viewport-frame (rx, ry) coords a raw map position draws at (camera applied). */
-  viewPosForMapPos(pos: MapPos): { wx: number; wy: number } {
-    if (!this.model.shows3d) return { wx: pos.x, wy: pos.y };
-    const { rx, ry } = this._viewFrame({
-      wx: pos.x,
-      wy: pos.y,
-      wz: pos.z,
-      billboard: pos.billboard,
-    });
+  /**
+   * Viewport-frame (rx, ry) coords a raw map position draws at. *blend* overrides
+   * the current 3-D camera blend (a pending 2-D↔3-D toggle aligns to its target).
+   */
+  viewPosForMapPos(
+    pos: MapPos,
+    blend = this.model.view3dBlend,
+  ): { wx: number; wy: number } {
+    const m = this.model;
+    const shows3d = m.evalMode
+      ? m.evalDims === 3 || blend > 0
+      : (m.view3d.on || blend > 0) && m.lens().kind === "projection";
+    if (!shows3d) return { wx: pos.x, wy: pos.y };
+    const cam = blendCamera(m.view3d, blend, this.persp);
+    const [rx, ry] = orbitProject(cam, pos.x, pos.y, pos.z, cam.persp);
     return { wx: rx, wy: ry };
   }
 
