@@ -1154,6 +1154,51 @@ describe("CanvasView glow dot", () => {
     ).toBe(true);
   });
 
+  it("draws a previewed track like a selected dot: bigger with an outline stroke", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+    ]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.4, y: 0.5 }],
+      ["b.mp3", { x: 0.6, y: 0.5 }],
+    ]);
+    const cv = new CanvasView(m);
+    const points = { supported: true as const, render: vi.fn(), canvas: {} };
+    (cv as unknown as { points: unknown }).points = points;
+    (cv as unknown as { glow: unknown }).glow = {
+      render: vi.fn(),
+      canvas: { style: { visibility: "" } },
+    };
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    cv.draw();
+    const { sx, sy, scale } = (
+      cv as unknown as {
+        _trackScreen(p: { wx: number; wy: number }): {
+          sx: number;
+          sy: number;
+          scale: number;
+        };
+      }
+    )._trackScreen({ wx: 0.6, wy: 0.5 });
+
+    arcs.length = 0;
+    m.previewTrackPath = "b.mp3";
+    // A hover-only redraw must still rebuild the scatter when the preview changes.
+    cv.draw(true);
+    const near = arcs.filter((a) => Math.hypot(a.x - sx, a.y - sy) < 1);
+    expect(
+      near.some((a) => Math.abs(a.r - 6 * scale) < 1e-6),
+    ).toBe(true);
+    expect(
+      near.some((a) => Math.abs(a.r - (6 * scale + 1)) < 1e-6),
+    ).toBe(true);
+    expect(near.some((a) => Math.abs(a.r - 4 * scale) < 1e-6)).toBe(false);
+  });
+
   it("draws one iso-selection silhouette rather than per-dot selection strokes", () => {
     const m = new Model();
     m.setAllTracks([

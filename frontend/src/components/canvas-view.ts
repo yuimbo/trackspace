@@ -518,6 +518,7 @@ export class CanvasView {
   private _scatterCtx: CanvasRenderingContext2D | null = null;
   private _retainedTracks: Track[] | null = null;
   private _retainedSelection = -1;
+  private _retainedPreviewPath: string | null = null;
   private _hoverOnly = false;
   // Track order is stable across camera frames. Keep one path index and write
   // projections into dense slots instead of rebuilding a string map per frame.
@@ -1258,6 +1259,7 @@ export class CanvasView {
     }
     const reuse = hoverOnly && this._retainedTracks === this.model.tracks &&
       this._retainedSelection === this.model.selectionVersion &&
+      this._retainedPreviewPath === this.model.previewTrackPath &&
       !this.animPositions && this._motionSettled &&
       (!this.hoveredPath || this._projection(this.hoveredPath) !== undefined);
     this._hoverOnly = false;
@@ -1346,6 +1348,7 @@ export class CanvasView {
       if (base) {
         this._retainedTracks = tracks;
         this._retainedSelection = m.selectionVersion;
+        this._retainedPreviewPath = m.previewTrackPath;
       }
     }
     this._renderGlow(tracks, reuse);
@@ -1365,7 +1368,12 @@ export class CanvasView {
     if (base && this.hoveredIdx >= 0) {
       const t = tracks[this.hoveredIdx];
       const p = t && this._projection(t.path);
-      if (p && p.fog === undefined && !m.selected.has(t.path)) {
+      if (
+        p &&
+        p.fog === undefined &&
+        !m.selected.has(t.path) &&
+        m.previewTrackPath !== t.path
+      ) {
         this._dot(p.sx, p.sy, t, p.idx, p.scale);
       }
     }
@@ -2054,6 +2062,7 @@ export class CanvasView {
   private _drawScatter(tracks: Track[]): void {
     const m = this.model;
     const supported = this.points.supported;
+    const previewPath = m.previewTrackPath;
     // Reuse the per-frame buffers: allocating three fresh containers for ~14k
     // tracks on every animation frame is pure GC pressure.
     this._pointSpecs.length = 0;
@@ -2143,9 +2152,13 @@ export class CanvasView {
       // selection keeps most of its strength (`SELECTION_FOG_SCALE`) so the
       // active colouring never washes out.
       const selected = m.selected.has(t.path);
+      const previewed = previewPath !== null && t.path === previewPath;
+      // A previewed track reads like a selected one: bigger dot, lifted fill
+      // and the same selection outline, even when it belongs to no selection.
+      const emphasized = selected || previewed;
       const fog = inScope
         ? 0
-        : fogAmount(depth, fogBias) * (selected ? SELECTION_FOG_SCALE : 1);
+        : fogAmount(depth, fogBias) * (emphasized ? SELECTION_FOG_SCALE : 1);
       const reachable = ghost < 0.5 && fog < FOG_BACKGROUND;
       if (reachable) {
         const projected = { idx: i, sx, sy, depth, scale };
@@ -2173,8 +2186,9 @@ export class CanvasView {
       }
       if (!supported) {
         const fade = 1 - FOG_FADE * fog;
-        if (selected) {
-          const baseR = t.path === this.focusedPath ? FOCUSED_DOT_R : DOT_R_SEL;
+        if (emphasized) {
+          const baseR =
+            selected && t.path === this.focusedPath ? FOCUSED_DOT_R : DOT_R_SEL;
           deferredSelected.push({
             sx,
             sy,
@@ -2189,7 +2203,8 @@ export class CanvasView {
         }
         return;
       }
-      const crisp = selected || (!this._scatterCtx && this.hoveredIdx === i);
+      const crisp =
+        emphasized || (!this._scatterCtx && this.hoveredIdx === i);
       if (crisp && reachable) {
         this._crispDots.push({ sx, sy, idx: i, depth, scale });
       } else {
@@ -2251,7 +2266,10 @@ export class CanvasView {
     // A selected dot that is not drawn crisp (it is ghosted, i.e. pushed out of a
     // sphere scope) still reads as selected: it keeps the lifted track colour
     // rather than a solid selection fill.
-    const colour = this.model.selected.has(track.path)
+    const emphasized =
+      this.model.selected.has(track.path) ||
+      this.model.previewTrackPath === track.path;
+    const colour = emphasized
       ? this._selectionFill(track)
       : this.trackColor(track);
     const shows3d = this._frame3d;
@@ -2540,7 +2558,8 @@ export class CanvasView {
   private _drawCrispDots(tracks: Track[]): void {
     if (!this.points.supported) return;
     const selected = this.model.selected;
-    if (!selected.size) {
+    const previewPath = this.model.previewTrackPath;
+    if (!selected.size && previewPath === null) {
       for (const c of this._crispDots)
         this._dot(c.sx, c.sy, tracks[c.idx], c.idx, c.scale);
       return;
@@ -2548,6 +2567,8 @@ export class CanvasView {
     const ctx = this.ctx;
     // Batch selected dots: one fill path per colour, cut out of a single
     // expanded selection silhouette that forms the iso-outline of the set.
+    // A previewed (auditioned) track joins the batch even when unselected so
+    // it gets the same bigger dot and selection outline stroke.
     const fillGroups = new Map<
       string,
       Array<{ sx: number; sy: number; r: number }>
@@ -2557,11 +2578,13 @@ export class CanvasView {
     const selectedDots: Array<{ sx: number; sy: number; r: number }> = [];
     for (const c of this._crispDots) {
       const track = tracks[c.idx];
-      if (!selected.has(track.path)) {
+      const isSelected = selected.has(track.path);
+      const isPreview = !isSelected && track.path === previewPath;
+      if (!isSelected && !isPreview) {
         this._dot(c.sx, c.sy, track, c.idx, c.scale);
         continue;
       }
-      const isFocused = this.focusedPath === track.path;
+      const isFocused = isSelected && this.focusedPath === track.path;
       const isHovered =
         this.hoveredIdx === c.idx ||
         this.hoveredPath === track.path ||
@@ -3006,6 +3029,8 @@ export class CanvasView {
     fade = 1,
   ): void {
     const sel = this.model.selected.has(track.path);
+    const preview = !sel && this.model.previewTrackPath === track.path;
+    const selectedLike = sel || preview;
     const focused = sel && this.focusedPath === track.path;
     const hov =
       this.hoveredIdx === idx ||
@@ -3014,31 +3039,32 @@ export class CanvasView {
         this.hoverTarget.path === track.path);
     // Glow mode: a NON-selected dot carrying a halo — the hovered dot, or a bloom
     // family member drawn crisp. It grows in *screen* px so the small halo and the
-    // dot stay one unit at any perspective scale. Selection keeps the track's own
-    // (slightly lifted) colour and no growth, with a separate hover ring so a
-    // hovered selected dot is still legible; its outline is drawn around the union.
-    const glowing = !sel && (hov || this._inHoverGlow(track));
-    const baseR = sel ? (focused ? FOCUSED_DOT_R : DOT_R_SEL) : DOT_R;
+    // dot stay one unit at any perspective scale. Selection and preview keep the
+    // track's own (slightly lifted) colour and no growth, with a separate hover
+    // ring so a hovered dot is still legible; its outline is drawn around the union.
+    const glowing = !selectedLike && (hov || this._inHoverGlow(track));
+    const baseR = selectedLike ? (focused ? FOCUSED_DOT_R : DOT_R_SEL) : DOT_R;
     const r = baseR * scale + (glowing ? GLOW_DOT_GROW : 0);
     const ctx = this.ctx;
 
     let color: string;
-    if (sel) color = this._selectionFill(track);
+    if (selectedLike) color = this._selectionFill(track);
     else color = this.trackColor(track);
 
     // External-root tracks (shown via the sidebar toggle) read as secondary —
     // except in eval mode, where the artifact cohort is the whole comparison and
     // every drawn track must carry equal visual weight.
     const external =
-      !sel &&
+      !selectedLike &&
       !hov &&
       !this.model.evalMode &&
       this.model.isExternalTrack(track);
     // While a search is active, tracks it did not match fade into the map so the
-    // results stand out. The selected set *is* the result set, so `!sel` covers it.
+    // results stand out. The selected set *is* the result set, so `!selectedLike`
+    // covers it.
     const faded =
       this.searchResults !== null &&
-      !sel &&
+      !selectedLike &&
       !hov &&
       !this.searchResults.has(track.path);
     ctx.globalAlpha = (faded ? 0.15 : external ? this.model.externalOpacity : 1) * fade;
@@ -3060,9 +3086,9 @@ export class CanvasView {
       ctx.stroke();
     }
 
-    // A selected dot's fill/border don't change on hover, so give it a separate
-    // outer target-glow ring — the same cue hover targets use.
-    if (sel && hov && !focused) {
+    // A selected/previewed dot's fill/border don't change on hover, so give it a
+    // separate outer target-glow ring — the same cue hover targets use.
+    if (selectedLike && hov && !focused) {
       ctx.beginPath();
       ctx.arc(sx, sy, r + HOVER_SELECTED_RING_GAP, 0, Math.PI * 2);
       ctx.strokeStyle = TARGET_GLOW_COLOR;

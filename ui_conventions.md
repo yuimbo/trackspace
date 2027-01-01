@@ -165,8 +165,11 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   is currently audible (`previewTrackPath` / `previewPlaying`) carries a pulsing halo at its own
   position and in its own colour — including a transient hover preview that moves with the
   cursor — pulsing at the track's BPM (driven by the live audio clock via
-  `CanvasView.previewClock`, kept animating by a glow-only canvas frame). The same pulse
-  reacts to the realtime playing audio: `PreviewStream` splits off a silent analysis branch
+  `CanvasView.previewClock`, kept animating by a glow-only canvas frame). The previewed track
+  (`previewTrackPath`) also draws with the selected dot look even when it is not in the
+  selection: the larger `DOT_R_SEL` radius, lifted selection fill and the selection iso-outline
+  stroke around it (the scatter layer is rebuilt when the previewed path changes).
+  The same pulse reacts to the realtime playing audio: `PreviewStream` splits off a silent analysis branch
   (source → 60 Hz high-pass → analyser → zero-gain sink) before the preview volume gain, so
   sub-bass rumble is filtered from detection without colouring playback; the analyser uses a
   wide −80..0 dB window and is unsmoothed at 1024 points (~21 ms). `lib/bass-flux.ts` reads the 60–180 Hz
