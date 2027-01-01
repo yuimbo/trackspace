@@ -555,9 +555,8 @@ export class Controller {
       canvasView.hoverTarget = target;
       canvasView.scheduleGlowDraw();
     };
-    // A Describe-tab term is a semantic search: show the Search tab and run it.
+    // A Describe-tab term is a semantic search: fill the search row and run it.
     inspectorView.onSearchTerm = (term) => {
-      this.leftPanel.setTab("search");
       this.searchView.setQuery(term);
     };
     // Map-native proximity widget: its slider/toggle drive the same proximity
@@ -591,7 +590,6 @@ export class Controller {
       onFolderExclusionToggle: (prefix) => this._toggleFolderExclusion(prefix),
       // Selection-description rows run as semantic searches like Describe terms.
       onSearchTerm: (term) => {
-        this.leftPanel.setTab("search");
         this.searchView.setQuery(term);
       },
       // The overlay's Clusters-tab slider drives the same granularity level as
@@ -748,14 +746,13 @@ export class Controller {
     };
     this.searchView.onSelectAll = () => this.search.selectAllResults();
     this.searchView.onFocusResult = (path) => this.search.focusResult(path);
-    // Enter or a result click commits: the popup closes, the search stays live
-    // as a chip. The canvas field follows the search's active state.
+    // Enter or a result click commits: focus releases to the map, the search
+    // stays live as a row + chip. The canvas field follows the search active state.
     this.searchView.onCommit = () => this.searchView.close();
     this.searchView.onActiveChange = (active) => {
       this.canvas.searchActive = active;
       this.canvas.scheduleDraw();
     };
-    this.searchView.onEmptyDismiss = () => this.leftPanel.restorePreviousTab();
 
     // Active-view-modifier chips: × dismisses one (the coordinator runs its
     // clear callback), the inline controls drive the same model state the panels do.
@@ -1848,10 +1845,7 @@ export class Controller {
 
     this._bindModalGuard();
 
-    hk.on("focus-search", () => {
-      this.leftPanel.setTab("search");
-      this.searchView.focusInput();
-    });
+    hk.on("focus-search", () => this.searchView.focusInput());
 
     // M is owned by CanvasInteractionController (bare tap toggles, hold + scroll
     // adjusts the volume), so HotkeyManager lists it but does not dispatch it.

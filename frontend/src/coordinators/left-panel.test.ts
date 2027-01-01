@@ -5,11 +5,9 @@ import { LeftPanelBinder } from "./left-panel";
 const PANEL_HTML = `
   <aside id="sidebar">
     <nav id="sidebar-tabs">
-      <button type="button" class="panel-tab" data-sidebar-tab="search"></button>
       <button type="button" class="panel-tab" data-sidebar-tab="folders"></button>
       <button type="button" class="panel-tab" data-sidebar-tab="clusters"></button>
     </nav>
-    <section id="search-panel" data-sidebar-panel="search"></section>
     <section id="folder-section" data-sidebar-panel="folders"></section>
     <section id="cluster-section" data-sidebar-panel="clusters"></section>
   </aside>
@@ -38,7 +36,6 @@ describe("LeftPanelBinder", () => {
     new LeftPanelBinder({ model }).bind();
 
     expect(panel("folders").hidden).toBe(false);
-    expect(panel("search").hidden).toBe(true);
     expect(panel("clusters").hidden).toBe(true);
     expect(tab("folders").classList.contains("active")).toBe(true);
     expect(tab("folders").getAttribute("aria-selected")).toBe("true");
@@ -79,29 +76,12 @@ describe("LeftPanelBinder", () => {
     tab("clusters").dispatchEvent(
       new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
     );
-    expect(model.sidebarTab).toBe("search");
+    expect(model.sidebarTab).toBe("folders");
 
-    tab("search").dispatchEvent(
+    tab("folders").dispatchEvent(
       new KeyboardEvent("keydown", { key: "End", bubbles: true }),
     );
     expect(model.sidebarTab).toBe("clusters");
-  });
-
-  it("restores the previous tab when Search is dismissed", () => {
-    const model = new Model();
-    const binder = new LeftPanelBinder({ model });
-    binder.bind();
-
-    binder.setTab("clusters");
-    binder.setTab("search");
-    binder.restorePreviousTab();
-    expect(model.sidebarTab).toBe("clusters");
-    expect(panel("clusters").hidden).toBe(false);
-
-    // Already away from Search: a stray restore is a no-op.
-    binder.setTab("folders");
-    binder.restorePreviousTab();
-    expect(model.sidebarTab).toBe("folders");
   });
 
   it("ignores an unknown persisted tab", () => {

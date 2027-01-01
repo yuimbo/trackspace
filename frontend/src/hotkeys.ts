@@ -73,8 +73,8 @@ const IS_MAC =
 const MOD_SYMBOL = IS_MAC ? "⌘" : "Ctrl+";
 
 export const HOTKEY_MAP: HotkeyBinding[] = [
-  { action: "focus-search",   key: "/",      mod: false, shift: false, alt: false, label: "/",                      title: "Focus search",    description: "Focus the sidebar search panel" },
-  { action: "focus-search",   key: "f",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}F`,         title: "Focus search",    description: "Focus the sidebar search panel" },
+  { action: "focus-search",   key: "/",      mod: false, shift: false, alt: false, label: "/",                      title: "Focus search",    description: "Focus the search row" },
+  { action: "focus-search",   key: "f",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}F`,         title: "Focus search",    description: "Focus the search row" },
   { action: "toggle-preview",  key: "m",      mod: false, shift: false, alt: false, label: "M",                      title: "Hover preview",   description: "Toggle the hover preview", dispatch: false },
   { action: "preview-volume",  key: "m",      mod: false, shift: false, alt: false, gesture: "scroll", label: "M+scroll", title: "Preview volume", description: "Adjust the hover-preview volume", dispatch: false },
   { action: "fit-view",        key: "h",      mod: false, shift: false, alt: false, label: "H",                      title: "Fit view",        description: "Fit the view to the hovered element or track's folder, else the full map" },

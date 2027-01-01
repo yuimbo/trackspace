@@ -225,8 +225,9 @@ size.
   `push(mod, clear)`, `update(id, patch)`, `dismiss(id)`, `remove(id)`,
   `popNewest()`, `find(kind)`. A modifier owns only its *descriptor*; the
   coordinator owns the callback that undoes it, so the clear runs in one place.
-- `ViewModifierView` renders the stack as chips in `#view-modifiers` (bottom-left,
-  above the status bar, under an **Active viewport filters:** heading). Each chip has
+- `ViewModifierView` renders the stack as chips in `#view-modifiers` inside the
+  `#view-corner` overlay; the search prompt is a permanent static row at the end of
+  the same list, and the search results list hangs under the stack. Each chip has
   a label, an optional detail readout, and a `×` — unless it is a **permanent** view
   filter (the external visibility chip), which has no `×` and is never popped. A
   `proximity` chip exposes its slider inline (the A+scroll map gesture additionally

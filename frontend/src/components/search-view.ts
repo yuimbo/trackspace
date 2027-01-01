@@ -1,9 +1,9 @@
 // ─── SearchView ─────────────────────────────────────────────
 //
-// The search palette folded into the left sidebar (never modal, so the map stays
-// fully interactive while searching). Focused by `/` or `⌘/Ctrl+F`. It is hybrid:
-// metadata text matches are computed locally and merged with server-side AllMusicCaps
-// semantic similarity.
+// The search prompt lives as a row in the active filters list, with the ranked
+// results list underneath (never modal, so the map stays fully interactive while
+// searching). Focused by `/` or `⌘/Ctrl+F`. It is hybrid: metadata text matches
+// are computed locally and merged with server-side AllMusicCaps semantic similarity.
 //
 // The result list is virtualised: only the rows inside the scroll viewport are in
 // the DOM, and nearing the end asks the coordinator to load the next page.
@@ -136,8 +136,9 @@ export class SearchView {
     headSource.className = "col-source";
     headSource.textContent = "source";
     this.$head.append(headScore, headTrack, headSource);
-    section.insertBefore(this.$resultsBar, this.$results);
-    section.insertBefore(this.$head, this.$results);
+    const resultsParent = this.$results.parentElement ?? section;
+    resultsParent.insertBefore(this.$resultsBar, this.$results);
+    resultsParent.insertBefore(this.$head, this.$results);
     this._syncClearButton();
 
     this.$input.setAttribute("role", "combobox");
@@ -203,7 +204,7 @@ export class SearchView {
     }
   }
 
-  /** Focus the sidebar query box (``/`` or ``⌘/Ctrl+F``). */
+  /** Focus the search row (``/`` or ``⌘/Ctrl+F``). */
   open(): void {
     this._open = true;
     this.$input.focus();
@@ -212,7 +213,7 @@ export class SearchView {
     this._renderWindow();
   }
 
-  /** Release focus to the map, leaving the live search active in the sidebar. */
+  /** Release focus to the map, leaving the live search active. */
   close(): void {
     this._open = false;
     this.$input.blur();
@@ -224,7 +225,7 @@ export class SearchView {
     return this._open;
   }
 
-  /** Focus the query box (``/`` or ``⌘/Ctrl+F`` hotkey). */
+  /** Focus the search row (``/`` or ``⌘/Ctrl+F`` hotkey). */
   focusInput(): void {
     this.open();
   }
@@ -250,7 +251,7 @@ export class SearchView {
   /**
    * Run a query that did not come from typing (a Describe-tab term click).
    *
-   * The sidebar box is filled and focused, so the applied query is visible and
+   * The search row is filled and focused, so the applied query is visible and
    * the canvas highlights the matches.
    */
   setQuery(query: string): void {

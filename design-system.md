@@ -136,8 +136,9 @@ groups, reveals, and responds**.
   (`#upload-modal`, `.upload-panel`) has no scrim, leaves the rest of the UI
   interactive, and hands progress to the Status popout once an upload starts.
   Destructive actions inside it (cancel upload) confirm inline.
-- Search is not a modal: its panel is folded into the left sidebar (see
-  `ui_conventions.md` → *Search panel and map highlight*).
+- Search is not a modal: its prompt is a row in the corner active filters list
+  and the results list hangs underneath (see
+  `ui_conventions.md` → *Search prompt and map highlight*).
 
 ### Canvas chrome
 - Persistent top tabbers are the single feedback for lens/colour modes; they

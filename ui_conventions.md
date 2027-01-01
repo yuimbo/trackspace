@@ -456,8 +456,9 @@ its top-tabber reserve when the inspector toggles:
 - The right panel holds only the selection-driven inspector; there is no tag/batch
   editor or tab strip. View options live in the status-bar View popout
   (`#view-options-popout`).
-- **Search is not here.** It is the **Search** tab of the left sidebar (see *Search panel
-  and map highlight*), and commits to an **active view modifier** chip.
+- **Search is not here.** It is a row in the corner active filters list, with its
+  results underneath (see *Search prompt and map highlight*), and commits to an
+  **active view modifier** chip.
 - **View options are not here either.** Lens and colour live in the persistent top
   tabbers (a click or **E** / **C**); hover preview lives in the status bar (see
   *Hover preview and tooltip*); and the contextual display toggles live in the
@@ -870,13 +871,12 @@ so a cluster can be read in a different space without leaving the map.
   (clamped to the existing min/max scope extents).
 - While a scope is open, switching the outer lens drops the scope.
 
-### Left sidebar tabs (Search, Folder, Clusters)
+### Left sidebar tabs (Folder, Clusters)
 
-The left sidebar (`#sidebar`) owns three mutually exclusive full-height views behind
+The left sidebar (`#sidebar`) owns two mutually exclusive full-height views behind
 a sticky tab strip (`#sidebar-tabs`, `LeftPanelBinder`, shared `PanelTabsBinder` with
 the right panel):
 
-- **Search** (`#search-panel`) — the non-modal `⌘F` query input and ranked results.
 - **Folder** (`#folder-section`, default) — the folder tree.
 - **Clusters** (`#cluster-section`) — microgenre granularity slider, cluster
   tree and **Rebuild clusters**. The tree is cut at the active **Granularity**
@@ -906,21 +906,21 @@ the right panel):
   tree and folder swatches live, and **Load defaults** restores it.
 
 The active tab persists as `model.sidebarTab` in `localStorage`; an unknown stored
-value falls back to **Folder**. `/` or **⌘/Ctrl+F** (and a Describe / selection
-term search) switches to **Search** before focusing the input. ArrowLeft/Right and
-Home/End move between tabs, with roving `tabindex`.
+value falls back to **Folder**. ArrowLeft/Right and Home/End move between tabs, with
+roving `tabindex`.
 
-### Search panel and map highlight
+### Search prompt and map highlight
 
-**Search is a non-modal `⌘F` tab of the left sidebar.** The query input
-and ranked result list live in `#search-panel` (`SearchView`) — no backdrop, no
-focus trap, and the map stays fully interactive while searching. The result list
-scrolls inside its own sidebar tab and collapses to nothing when empty.
-**Esc** inside the box clears the search and releases focus; **Enter** (or a result
-click) releases focus back to the map while the search stays live as a **search view
-modifier** chip and the results stay visible in the panel. Clicking the map blurs
-the box without clearing the search; global hotkeys resume once focus leaves the
-input (text-entry focus suppresses them).
+**Search is a non-modal `⌘F` row in the active filters list.** The query input is
+the permanent `.vm-search` row at the end of `#view-modifiers` (the corner active
+filters stack), and the ranked result list (`#search-panel` + `#search-results`,
+`SearchView`) hangs directly underneath the stack — no backdrop, no focus trap, and
+the map stays fully interactive while searching. The result list collapses to
+nothing when empty. **Esc** inside the box clears the search and releases focus;
+**Enter** (or a result click) releases focus back to the map while the search stays
+live as a **search view modifier** chip and the results stay visible. Clicking the
+map blurs the box without clearing the search; global hotkeys resume once focus
+leaves the input (text-entry focus suppresses them).
 
 Search is **hybrid**: local metadata text matching (`lib/track-search.ts`) merged
 with server-side AllMusicCaps semantic similarity (`/api/search`; legacy cache key
@@ -941,7 +941,7 @@ both sources is deduplicated and keeps the better relevance score.
   blend, not additive) with a gradual Gaussian falloff, so a dense region reads as
   one soft zone rather than a pile of bright circles.
 
-- `/` or **⌘/Ctrl+F** focuses the sidebar box. The box searches **as you type**
+- `/` or **⌘/Ctrl+F** focuses the search row. The box searches **as you type**
   (debounced ~300 ms; Enter commits at once, an emptied box clears at once). The input
   stays editable during a fetch, and a response superseded by a newer query is dropped.
   While a fetch is in flight the box dims and a **Searching…** row shows above the

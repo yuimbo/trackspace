@@ -40,7 +40,7 @@ const status = new StatusView();
 status.update(model);
 const search = new SearchView(
   model,
-  document.getElementById("search-panel")!,
+  document.getElementById("view-corner")!,
 );
 const viewModifiers = new ViewModifierView(
   document.getElementById("view-modifiers")!,

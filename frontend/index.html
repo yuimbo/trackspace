@@ -24,36 +24,12 @@
 
 <!-- component: sidebar -->
 <aside id="sidebar">
-  <!-- Left-panel tabs: one view at a time. Search stays non-modal so the map
-       remains interactive. -->
+  <!-- Left-panel tabs: one view at a time. -->
   <nav id="sidebar-tabs" role="tablist" aria-label="Sidebar views">
-    <button type="button" class="panel-tab" data-sidebar-tab="search" role="tab" aria-selected="false" aria-controls="search-panel">Search</button>
     <button type="button" class="panel-tab" data-sidebar-tab="folders" role="tab" aria-selected="false" aria-controls="folder-section">Folder</button>
     <button type="button" class="panel-tab" data-sidebar-tab="clusters" role="tab" aria-selected="false" aria-controls="cluster-section">Clusters</button>
   </nav>
 
-  <!-- component: search-panel (⌘F): non-modal hybrid query + ranked results -->
-  <section id="search-panel" data-sidebar-panel="search" role="tabpanel" aria-label="Search tracks">
-    <div class="search-input-wrap">
-      <input
-        id="search-input"
-        type="search"
-        placeholder="Search tracks or describe a sound…"
-        spellcheck="false"
-        autocomplete="off"
-        aria-label="Search tracks by title, artist, folder or sound"
-        title="Search metadata text and semantic similarity"
-      />
-      <button
-        id="search-clear"
-        type="button"
-        class="search-clear hidden"
-        title="Clear search"
-        aria-label="Clear search"
-      >×</button>
-    </div>
-    <div id="search-results" role="listbox" aria-label="Search results"></div>
-  </section>
   <!-- component: folder-panel (folder list fragment from GET /partials/folder-tree via HTMX) -->
   <section id="folder-section" data-sidebar-panel="folders" role="tabpanel" x-data>
     <div id="folder-head">
@@ -109,10 +85,40 @@
     <span class="root-drop-label">Drop to remove</span>
   </div>
 
-  <!-- Active view modifiers (search, proximity, scope, exclusions, filters,
-       external): one dismissible chip each, oldest → newest. Esc pops the newest
-       dismissible one; the external visibility chip is permanent (no ×). -->
-  <div id="view-modifiers" class="view-modifiers hidden" role="list" aria-label="Active view modifiers"></div>
+  <!-- Canvas corner overlay: active view modifiers (proximity, scope,
+       exclusions, filters, external) plus the search prompt row, with the
+       ranked search results list directly underneath. Esc pops the newest
+       dismissible modifier; the external visibility chip is permanent (no ×). -->
+  <div id="view-corner" class="view-corner">
+    <div id="view-modifiers" class="view-modifiers" role="list" aria-label="Active view modifiers">
+      <!-- component: search-prompt (⌘F): non-modal hybrid query row -->
+      <div class="view-modifier vm-search" data-modifier-static role="listitem">
+        <label class="vm-label" for="search-input">Search</label>
+        <div class="search-input-wrap">
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Search tracks or describe a sound…"
+            spellcheck="false"
+            autocomplete="off"
+            aria-label="Search tracks by title, artist, folder or sound"
+            title="Search metadata text and semantic similarity"
+          />
+          <button
+            id="search-clear"
+            type="button"
+            class="search-clear hidden"
+            title="Clear search"
+            aria-label="Clear search"
+          >×</button>
+        </div>
+      </div>
+    </div>
+    <!-- component: search-results (⌘F): ranked results under the filters list -->
+    <section id="search-panel" aria-label="Search results">
+      <div id="search-results" role="listbox" aria-label="Search results"></div>
+    </section>
+  </div>
 
   <!-- View options popout: contextual display toggles for the current view,
        opened from its status-bar button (same panel style as Status).

@@ -399,7 +399,7 @@ function _migrateLensPresets(raw: unknown): LensPreset[] {
 }
 
 /** Left-sidebar view tabs, in tab-strip order. */
-export const SIDEBAR_TABS = ["search", "folders", "clusters"] as const;
+export const SIDEBAR_TABS = ["folders", "clusters"] as const;
 export type SidebarTab = (typeof SIDEBAR_TABS)[number];
 
 /**
