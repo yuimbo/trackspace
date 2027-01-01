@@ -441,17 +441,56 @@ describe("InspectCoordinator", () => {
     h.model.replaceSelection(["a.mp3"]);
     await h.coord.action("proximity", "a.mp3", 10);
 
-    // The map centroid of a/c/d is nearest c, so proximity re-homes to c.
+    // The map centroid of a/c/d is nearest c, so the selection reference is c,
+    // and the ranking request asks for the whole selection's centroid.
     h.model.replaceSelection(["a.mp3", "c.mp3", "d.mp3"]);
     await flush();
+    expect(h.fetchSimilar).toHaveBeenCalledWith(
+      "c.mp3",
+      "near",
+      PROXIMITY_ALL,
+      ["a.mp3", "c.mp3", "d.mp3"],
+    );
     expect(h.viewMods.stack[0]).toMatchObject({ label: "c.mp3" });
     expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(false);
     expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(false);
-    expect(h.model.isTrackHidden(h.model.trackByPath("a.mp3")!)).toBe(true);
+    // Every selected track stays visible under a multi-selection centroid filter.
+    expect(h.model.isTrackHidden(h.model.trackByPath("a.mp3")!)).toBe(false);
     expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(true);
   });
 
-  it("does not refetch when the selection changes but its reference track does not", async () => {
+  it("ranks a multi-selection from its centroid and keeps every selected track", async () => {
+    const h = makeHarness();
+    h.fetchSimilar.mockImplementation(async (_path, _mode, k, paths) => {
+      if (k !== PROXIMITY_ALL) return { ok: true, results: [] };
+      if (paths) return { ok: true, ranking: ["b.mp3", "c.mp3"] };
+      return { ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] };
+    });
+    setTracks(h);
+    h.model.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.2, y: 0.5 }],
+      ["d.mp3", { x: 0.8, y: 0.5 }],
+      ["b.mp3", { x: 0.5, y: 0.5 }],
+    ]);
+    h.model.replaceSelection(["a.mp3", "d.mp3"]);
+    await h.coord.action("proximity", "a.mp3", 50);
+    // 50 % of 2 → b, plus both selected tracks a and d; c is hidden.
+    expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(true);
+    expect(h.model.isTrackHidden(h.model.trackByPath("a.mp3")!)).toBe(false);
+    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(false);
+    expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(false);
+  });
+
+  it("does not send paths for a single-track selection", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
+    setTracks(h);
+    h.model.replaceSelection(["a.mp3"]);
+    await h.coord.action("proximity", "a.mp3", 50);
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "near", PROXIMITY_ALL);
+    expect(h.fetchSimilar.mock.calls[0]).toHaveLength(3);
+  });
+
+  it("re-homes when the selection set grows even if its reference track does not change", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
     setTracks(h);
     h.model.embeddingPositions = new Map([
@@ -463,10 +502,16 @@ describe("InspectCoordinator", () => {
     await h.coord.action("proximity", "a.mp3", 50);
     h.fetchSimilar.mockClear();
 
-    // Adding c keeps a as the centroid's nearest member: no re-home, no fetch.
+    // Adding c keeps a as the reference track but changes the centroid query,
+    // so the ranking refetches for the new selection set.
     h.model.replaceSelection(["a.mp3", "b.mp3", "c.mp3"]);
     await flush();
-    expect(h.fetchSimilar).not.toHaveBeenCalled();
+    expect(h.fetchSimilar).toHaveBeenCalledWith(
+      "a.mp3",
+      "near",
+      PROXIMITY_ALL,
+      ["a.mp3", "b.mp3", "c.mp3"],
+    );
     expect(h.viewMods.stack).toHaveLength(1);
     expect(h.viewMods.stack[0]).toMatchObject({ label: "a.mp3", value: 50 });
   });

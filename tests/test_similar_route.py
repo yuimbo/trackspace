@@ -11,7 +11,11 @@ import numpy as np
 from flask import Flask
 
 from backend.factory import _register_error_handlers
-from backend.routes.api_similar import MAX_K, create_api_similar_blueprint
+from backend.routes.api_similar import (
+    MAX_K,
+    MAX_SELECTION_PATHS,
+    create_api_similar_blueprint,
+)
 from backend.services.analysis_pipeline import AnalysisDeps
 from backend.services.similarity import SimilarityIndex
 
@@ -162,6 +166,70 @@ def test_similar_rebuilds_when_background_analysis_writes_embeddings():
     cache.epoch += 1
     client.get("/api/tracks/similar?path=t0.mp3")
     assert len(build_calls) == 2
+
+
+def test_similar_paths_ranks_from_the_selection_centroid():
+    client, _ = _app()
+    # Mean of t0 (1,0) and t2 (0,1) leans toward t1; t3 is opposite.
+    body = client.get(
+        "/api/tracks/similar?paths=t0.mp3,t2.mp3&k=2"
+    ).get_json()
+    assert body["ok"] is True
+    assert body["paths"] == ["t0.mp3", "t2.mp3"]
+    assert [r["path"] for r in body["results"]] == ["t1.mp3", "t3.mp3"]
+    assert body["results"][0]["score"] > body["results"][1]["score"]
+
+    far = client.get(
+        "/api/tracks/similar?paths=t0.mp3&paths=t2.mp3&mode=far&k=2"
+    ).get_json()
+    assert [r["path"] for r in far["results"]] == ["t3.mp3", "t1.mp3"]
+
+
+def test_similar_paths_all_excludes_every_selected_track():
+    client, _ = _app()
+    body = client.get(
+        "/api/tracks/similar?paths=t0.mp3,t2.mp3&all=1"
+    ).get_json()
+    assert body["ok"] is True
+    assert body["ranking"] == ["t1.mp3", "t3.mp3"]
+    assert "results" not in body
+
+
+def test_similar_paths_dedupes_and_ignores_missing_tracks():
+    client, _ = _app()
+    body = client.get(
+        "/api/tracks/similar?paths=t0.mp3,t2.mp3,t0.mp3,missing.mp3&k=2"
+    ).get_json()
+    assert body["paths"] == ["t0.mp3", "t2.mp3", "missing.mp3"]
+    assert [r["path"] for r in body["results"]] == ["t1.mp3", "t3.mp3"]
+    r = client.get("/api/tracks/similar?paths=missing.mp3")
+    assert r.status_code == 404
+    assert r.get_json()["ok"] is False
+
+
+def test_similar_paths_reuses_the_cached_index():
+    build_calls: list[int] = []
+    client, _ = _app(build_calls=build_calls)
+    client.get("/api/tracks/similar?paths=t0.mp3,t2.mp3&all=1")
+    client.get("/api/tracks/similar?paths=t1.mp3,t3.mp3&k=2")
+    client.get("/api/tracks/similar?path=t0.mp3&k=2")
+    assert len(build_calls) == 1
+
+
+def test_similar_paths_validation_is_bounded():
+    client, _ = _app()
+    r = client.get("/api/tracks/similar?paths=")
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
+    r = client.get("/api/tracks/similar?paths=,,,")
+    assert r.status_code == 400
+    too_many = ",".join(f"t{i}.mp3" for i in range(MAX_SELECTION_PATHS + 1))
+    r = client.get(f"/api/tracks/similar?paths={too_many}")
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
+    r = client.get("/api/tracks/similar?paths=" + "x" * 1025)
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
 
 
 def test_similar_unknown_track_is_404():

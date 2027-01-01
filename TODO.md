@@ -210,13 +210,14 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       entry point (e.g. from the inspector Audio features rows or View options) that
       calls `Model.setFilterRange`. Files: `frontend/src/model.ts`,
       `frontend/src/components/view-modifier-view.ts`, `frontend/src/controller.ts`.
-- [ ] **True multi-selection centroid proximity ranking.** The proximity filter now
-      re-homes to the selection's reference track (`mostCentralSelectedTrack`) because
-      `/api/tracks/similar` takes one `path`; a spread-out multi-selection still ranks
-      from one member, not the set centroid. Add optional `paths`/centroid support to
-      `/api/tracks/similar` (reusing `/api/tracks/centroid`'s distance math) and pass the
-      selection when more than one track is selected. Files:
-      `backend/routes/api_similar.py`, `frontend/src/coordinators/inspect-coordinator.ts`,
+- [ ] **Large-selection centroid proximity over GET.** Multi-selection proximity now
+      sends repeated `paths` to `GET /api/tracks/similar` (bounded at 2000 paths), but
+      browser/proxy URL limits bite far earlier (~100–200 long paths), so a very large
+      selection fails the ranking request. Add a POST variant or a cached centroid
+      handle so large selections rank from their centroid without a long URL, and fall
+      back to the reference track when the selection exceeds the GET budget. Files:
+      `backend/routes/api_similar.py`,
+      `frontend/src/coordinators/inspect-coordinator.ts`,
       `frontend/src/controller.ts`.
 - [ ] **Lens presets are unreachable.** The lens `<select>` and the Save/Delete
       preset buttons were removed from the view panel (options-panel has no preset UI),

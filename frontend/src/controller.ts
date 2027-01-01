@@ -401,13 +401,17 @@ export class Controller {
       model,
       view: inspectorView,
       viewMods: this.viewMods,
-      fetchSimilar: (path, mode, k) =>
-        api<SimilarResponse>(
-          `/api/tracks/similar?path=${encodeURIComponent(path)}&mode=${mode}` +
-            (k === PROXIMITY_ALL ? "&all=1" : `&k=${k}`),
+      fetchSimilar: (path, mode, k, paths) => {
+        const params = new URLSearchParams({ path, mode });
+        if (k === PROXIMITY_ALL) params.set("all", "1");
+        else params.set("k", String(k));
+        for (const selectedPath of paths ?? []) params.append("paths", selectedPath);
+        return api<SimilarResponse>(
+          `/api/tracks/similar?${params.toString()}`,
           undefined,
           true,
-        ),
+        );
+      },
       fetchDescribe: (path, limit, phrases) => {
         const params = new URLSearchParams({
           path,

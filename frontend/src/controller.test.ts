@@ -497,6 +497,44 @@ describe("Controller selection inspector", () => {
     ]);
   });
 
+  it("sends repeated paths for a multi-selection proximity ranking", async () => {
+    const h = makeHarness();
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        urls.push(url);
+        const body = url.includes("/api/tracks/describe")
+          ? { ok: true, results: [], coordinates: [] }
+          : url.includes("/api/tracks/similar")
+            ? { ok: true, results: [], ranking: ["c.mp3"] }
+            : { ok: true };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () => Promise.resolve(body),
+        });
+      }),
+    );
+    h.model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+      makeTrack({ path: "c.mp3" }),
+    ]);
+    h.model.replaceSelection(["a.mp3", "b.mp3"]);
+    await flush();
+    const internals = h.ctrl as unknown as {
+      inspect: { action(action: string, path: string, value?: number): Promise<void> };
+    };
+    await internals.inspect.action("proximity", "a.mp3", 50);
+    const similarUrl = urls.find((u) => u.includes("/api/tracks/similar?"));
+    expect(similarUrl).toBeTruthy();
+    const params = new URL(similarUrl!, "http://localhost").searchParams;
+    expect(params.getAll("paths")).toEqual(["a.mp3", "b.mp3"]);
+    expect(params.get("all")).toBe("1");
+  });
+
   it("continues a clicked hovered selected track after the pointer leaves its dot", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const h = makeHarness();

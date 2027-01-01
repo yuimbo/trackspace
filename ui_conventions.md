@@ -994,11 +994,13 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
 - **Search** — `SearchCoordinator` (one chip, refreshed in place per query).
 - **Proximity** — `InspectCoordinator`: the distance slider pushes a chip whose inline
   slider still works after the card closes, and whose clear reveals every track it hid.
-  Its anchor is the current selection's reference track (`mostCentralSelectedTrack`),
-  decoupled from which track the inspector shows: selecting different/fewer/more tracks
-  re-homes the ranking around the new selection reference (no refetch when that
-  reference is unchanged), and an empty selection or a close with nothing selected drops
-  the chip and reveals every track. Proximity hides are tracked in
+  Its anchor is the current selection: a multi-selection ranks from the selection
+  centroid (`GET /api/tracks/similar?paths=…`), using `mostCentralSelectedTrack` as the
+  chip's reference track/label; a single selection or no selection falls back to the
+  reference track alone. It is decoupled from which track the inspector shows:
+  selecting different/fewer/more tracks re-homes the ranking around the new selection
+  query (no refetch when the centroid query is unchanged), and an empty selection or a
+  close with nothing selected drops the chip and reveals every track. Proximity hides are tracked in
   `proximityHiddenPaths`, **apart** from the explicit `hiddenPaths`, so the two chips
   never mask each other and each is dismissed independently.
 - **Scope** — `EmbeddingCoordinator`: an open scope pushes a chip naming its lens;
@@ -1219,13 +1221,16 @@ same seam as `SearchCoordinator`:
   library is visible). Narrowing keeps the nearest *proximity*% of the ranked library
   (or the furthest *proximity*% in anti-track mode), and hides the rest. It
   deliberately does **not** re-home the view, so adjusting the filter never yanks the
-  camera. The full ranking is fetched once per anchor track (`…&all=1`, paths
+  camera. The full ranking is fetched once per anchor query (`…&all=1`, paths
   only, no scores), **pre-loaded when the track is selected** and cached, so a drag
   never hits the network; widening reveals exactly what the previous step hid
-  (`Model.setProximityKeep`). Its anchor is the selection's reference track, so a
-  selection change re-homes the filter around the new reference (same-percent/rank
-  mode, cached ranking, no fetch when the reference is unchanged; an unavailable
-  ranking clears the stale filter); an empty selection clears it. The slider is
+  (`Model.setProximityKeep`). A selection of more than one track passes its selected
+  `paths` so the server ranks against the mean embedding vector (the same centroid
+  math as `/api/tracks/centroid`); one or zero selected tracks use the single
+  reference track. A selection change re-homes the filter around the new query
+  (same-percent/rank mode, cached ranking, no fetch when the centroid query is
+  unchanged; an unavailable ranking clears the stale filter); every selected track
+  stays kept alongside the nearest slice, and an empty selection clears it. The slider is
   excluded from the card's re-render key, so dragging does not rebuild the input
   under the pointer. Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst
   applies the first step at once and the last on the trailing edge, so the filter

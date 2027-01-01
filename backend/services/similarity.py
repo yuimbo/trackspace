@@ -28,6 +28,35 @@ log = logging.getLogger(__name__)
 
 #: Refuse to hold a matrix larger than this (float32 elements ≈ 4 bytes each).
 MAX_CACHED_ELEMENTS = 120_000_000  # ~480 MB
+#: Row batch size for centroid accumulation / distance reads.
+_CENTROID_BATCH = 512
+
+
+def centroid_vector(matrix: np.ndarray, indices: list[int]) -> np.ndarray:
+    """Mean vector of ``matrix[indices]``, accumulated in bounded batches.
+
+    Shared by the selection centroid endpoint and multi-selection similarity so
+    both rank against exactly the same mean vector.
+    """
+    center = np.zeros(matrix.shape[1], dtype=np.float64)
+    for start in range(0, len(indices), _CENTROID_BATCH):
+        center += matrix[indices[start:start + _CENTROID_BATCH]].sum(
+            axis=0, dtype=np.float64
+        )
+    center /= len(indices)
+    return center
+
+
+def centroid_distances(
+    matrix: np.ndarray, indices: list[int], center: np.ndarray
+) -> np.ndarray:
+    """Euclidean distances of ``matrix[indices]`` from *center*, batched."""
+    return np.concatenate([
+        np.linalg.norm(
+            matrix[indices[start:start + _CENTROID_BATCH]] - center, axis=1
+        )
+        for start in range(0, len(indices), _CENTROID_BATCH)
+    ])
 
 
 class SimilarityIndex:
@@ -113,4 +142,32 @@ class SimilarityIndex:
             else np.argsort(-scores, kind="stable")
         )
         picks = [int(i) for i in order if int(i) != row][:k]
+        return [{"path": paths[i], "score": float(scores[i])} for i in picks]
+
+    def rank_centroid(
+        self,
+        paths: list[str],
+        matrix: np.ndarray,
+        indices: list[int],
+        k: int,
+        mode: str,
+    ) -> list[dict[str, Any]]:
+        """Rank tracks by cosine similarity to the centroid of *indices*.
+
+        Uses the same mean vector and distance ordering as
+        ``POST /api/tracks/centroid`` (unit rows: nearest Euclidean distance to
+        the mean equals highest cosine with the mean direction). The selected
+        rows themselves are excluded, mirroring ``rank`` excluding the query row.
+        """
+        center = centroid_vector(matrix, indices)
+        norm = float(np.linalg.norm(center))
+        direction = center / norm if norm > 0.0 else center
+        scores = matrix @ direction
+        order = (
+            np.argsort(scores, kind="stable")
+            if mode == "far"
+            else np.argsort(-scores, kind="stable")
+        )
+        excluded = {int(i) for i in indices}
+        picks = [int(i) for i in order if int(i) not in excluded][:k]
         return [{"path": paths[i], "score": float(scores[i])} for i in picks]

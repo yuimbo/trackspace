@@ -530,7 +530,12 @@ revision includes the transform tokens. `CLUSTERING_VERSION` bumped to 3 for the
 change. The inspection similarity index (`services/similarity.py`) caches this same
 matrix keyed on `(clustering revision, source weights, library mtime signature,
 FeatureCache.write_epoch())` with no TTL, so a background analysis batch that fills in
-embeddings for existing files invalidates the cached matrix on the next lookup.
+embeddings for existing files invalidates the cached matrix on the next lookup. The
+same cached matrix serves single-track `/api/tracks/similar?path=…` rankings and
+multi-selection centroid rankings (`?paths=…`, `POST /api/tracks/centroid` ordering):
+both sum the selected unit rows in bounded batches into one mean vector, and the
+similarity route ranks by cosine against that mean direction (excluding the selected
+rows), which preserves the centroid endpoint's Euclidean ordering.
 
 **Semantic weighting with composite vectors:** folder centroid decomposition uses the
 **full** composite matrix. AllMusicCaps text directions (tags, folder fallbacks) go in

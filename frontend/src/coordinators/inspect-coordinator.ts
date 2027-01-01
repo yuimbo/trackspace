@@ -71,11 +71,15 @@ export interface InspectCoordinatorDeps {
   view: InspectViewLike;
   /** The active-view-modifier stack: the proximity filter is one chip. */
   viewMods: ViewModifierSink;
-  /** Fetch a ranking (injectable so tests avoid `fetch`). */
+  /**
+   * Fetch a ranking (injectable so tests avoid `fetch`). *paths* is present for
+   * a multi-selection centroid query; *path* remains the reference track.
+   */
   fetchSimilar(
     path: string,
     mode: "near" | "far",
     k: number,
+    paths?: string[],
   ): Promise<SimilarResponse>;
   /** Fetch the zero-shot AllMusicCaps descriptions (injectable so tests avoid `fetch`). */
   fetchDescribe(
@@ -100,17 +104,32 @@ export interface InspectCoordinatorDeps {
   stopPreview(path: string): void;
 }
 
+/** The proximity filter's ranking query: one track, or a selection centroid. */
+interface ProximityQuery {
+  /** Reference track (chip label and single-track fallback). */
+  path: string;
+  /** Selected paths for a centroid query, or null for a single track. */
+  paths: string[] | null;
+}
+
+function proximityKey(query: ProximityQuery): string {
+  if (!query.paths || query.paths.length < 2) return query.path;
+  // Centroid is order-independent, so key on the sorted set.
+  return `sel:${[...query.paths].sort().join("\u0000")}`;
+}
+
 export class InspectCoordinator {
   /** Paths the proximity slider hid on its last step (revealed on the next). */
   private _proximityHidden = new Set<string>();
-  /** Cached full near ranking for the inspected path (one fetch per pin). */
-  private _rankingPath: string | null = null;
+  /** Cached full near ranking for the active query (one fetch per anchor). */
+  private _rankingKey: string | null = null;
   private _ranking: string[] = [];
-  /** One shared ranking fetch per path, so a drag burst shares one request. */
+  /** One shared ranking fetch per query, so a drag burst shares one request. */
   private _rankingFlight = keyedInFlight<string, string[] | null>();
   /** Leading+trailing throttle for the distance-filter slider. */
   private _proximity = throttle(
-    (path: string, percent: number) => this._runProximity(path, percent),
+    (query: ProximityQuery, percent: number) =>
+      this._runProximity(query, percent),
     PROXIMITY_THROTTLE_MS,
   );
   /** Monotonic step id: a stale async apply must not overwrite a newer one. */
@@ -129,6 +148,8 @@ export class InspectCoordinator {
   private _proximityModifierId: string | null = null;
   /** Selection reference track the proximity modifier filters around. */
   private _proximityPath: string | null = null;
+  /** Selected paths when the proximity ranking is a selection centroid. */
+  private _proximityPaths: string[] | null = null;
   /** Last applied proximity percent, so a direction flip can refresh the chip. */
   private _proximityPercent = 100;
   /** Monotonic steering request id: stale responses never overwrite newer ones. */
@@ -180,7 +201,7 @@ export class InspectCoordinator {
       this.deps.view.startInspect(path);
       this.deps.view.setInspect({ mode: "near" });
       void this.ensureDescribe(path);
-      void this.rankedFor(path);
+      void this.rankedFor(this._queryForSelection(path));
       void this.rank(path, "near");
       void this.loadSteerSuggestions(path);
       return;
@@ -202,9 +223,9 @@ export class InspectCoordinator {
       if (next === this._rankMode && action !== "toggle-rank-mode") return;
       this._rankMode = next;
       await this.rank(path, this._rankMode);
-      const anchor = this._proximityPath;
-      if (this._proximityModifierId && anchor) {
-        await this._reapplyProximity(anchor);
+      const query = this._activeQuery();
+      if (this._proximityModifierId && query) {
+        await this._reapplyProximity(query);
       }
       return;
     }
@@ -253,7 +274,10 @@ export class InspectCoordinator {
       return;
     }
     if (action === "proximity") {
-      await this._scheduleProximity(path, value ?? 100);
+      await this._scheduleProximity(
+        this._queryForSelection(path),
+        value ?? 100,
+      );
     }
   }
 
@@ -437,13 +461,16 @@ export class InspectCoordinator {
    * promise resolves once the applied step has finished, which keeps the tests
    * deterministic without exposing the timer.
    */
-  private _scheduleProximity(path: string, percent: number): Promise<void> {
-    return this._proximity.call(path, percent);
+  private _scheduleProximity(
+    query: ProximityQuery,
+    percent: number,
+  ): Promise<void> {
+    return this._proximity.call(query, percent);
   }
 
   /** Apply the pending slider step with a fresh sequence token. */
-  private _runProximity(path: string, percent: number): Promise<void> {
-    return this.setProximity(path, percent, this._proximitySeq.next()).catch(
+  private _runProximity(query: ProximityQuery, percent: number): Promise<void> {
+    return this.setProximity(query, percent, this._proximitySeq.next()).catch(
       () => {},
     );
   }
@@ -462,7 +489,7 @@ export class InspectCoordinator {
    * step must not apply its stale result.
    */
   private async setProximity(
-    path: string,
+    query: ProximityQuery,
     percent: number,
     seq: number,
   ): Promise<void> {
@@ -471,10 +498,10 @@ export class InspectCoordinator {
     if (p >= 100) {
       const all = new Set(m.allTracks.map((t) => t.path));
       this._proximityHidden = m.setProximityKeep(all, this._proximityHidden);
-      this._syncProximityModifier(path, p);
+      this._syncProximityModifier(query, p);
       return;
     }
-    const ranked = await this.rankedFor(path);
+    const ranked = await this.rankedFor(query);
     if (ranked === null) {
       if (this._proximitySeq.isCurrent(seq)) {
         this.deps.view.setInspect({
@@ -485,44 +512,72 @@ export class InspectCoordinator {
       return;
     }
     if (!this._proximitySeq.isCurrent(seq)) return;
-    this._applyProximityKeep(path, p, ranked);
+    this._applyProximityKeep(query, p, ranked);
   }
 
-  /** Re-home the active proximity filter to the selection's reference track. */
+  /**
+   * Resolve the ranking query: a multi-selection ranks from its centroid, a
+   * single/missing selection falls back to the reference track.
+   */
+  private _queryForSelection(fallbackPath: string): ProximityQuery {
+    const m = this.deps.model;
+    const selected = [...m.selected];
+    if (selected.length > 1) {
+      const ref = mostCentralSelectedTrack(m)?.path ?? fallbackPath;
+      return { path: ref, paths: selected };
+    }
+    if (selected.length === 1) return { path: selected[0], paths: null };
+    return { path: fallbackPath, paths: null };
+  }
+
+  /** The query behind the active proximity modifier, if any. */
+  private _activeQuery(): ProximityQuery | null {
+    if (!this._proximityPath) return null;
+    return { path: this._proximityPath, paths: this._proximityPaths };
+  }
+
+  /** Re-home the active proximity filter to the current selection. */
   private _syncProximityToSelection(): void {
     if (!this._proximityModifierId || !this._proximityPath) return;
-    const anchor = mostCentralSelectedTrack(this.deps.model)?.path ?? null;
+    const m = this.deps.model;
+    if (m.selected.size === 0) {
+      this._clearProximity();
+      return;
+    }
+    const anchor = mostCentralSelectedTrack(m)?.path ?? null;
     if (!anchor) {
       this._clearProximity();
       return;
     }
-    if (anchor === this._proximityPath) return;
+    const next = this._queryForSelection(anchor);
+    const current = this._activeQuery();
+    if (current && proximityKey(current) === proximityKey(next)) return;
     this._cancelProximity();
-    void this._reapplyProximity(anchor);
+    void this._reapplyProximity(next);
   }
 
   /**
-   * Apply the current proximity percent/mode around *path*. Used when the
+   * Apply the current proximity percent/mode around *query*. Used when the
    * selection anchor or ranking direction changes; the ranking is cached per
-   * path, so an unchanged anchor never refetches. If the new anchor has no
+   * query, so an unchanged anchor never refetches. If the new query has no
    * ranking, the stale old-anchor filter is cleared instead of kept.
    */
-  private async _reapplyProximity(path: string): Promise<void> {
+  private async _reapplyProximity(query: ProximityQuery): Promise<void> {
     const p = this._proximityPercent;
     if (p >= 100) return;
     const seq = this._proximitySeq.next();
-    this._syncProximityModifier(path, p);
-    const ranked = await this.rankedFor(path);
+    this._syncProximityModifier(query, p);
+    const ranked = await this.rankedFor(query);
     if (!this._proximitySeq.isCurrent(seq)) return;
     if (ranked === null) {
       this._clearProximity();
       return;
     }
-    this._applyProximityKeep(path, p, ranked);
+    this._applyProximityKeep(query, p, ranked);
   }
 
   private _applyProximityKeep(
-    path: string,
+    query: ProximityQuery,
     percent: number,
     ranked: string[],
   ): void {
@@ -531,22 +586,28 @@ export class InspectCoordinator {
       this._rankMode === "far"
         ? ranked.slice(Math.max(0, ranked.length - keepCount))
         : ranked.slice(0, keepCount);
-    const keep = new Set<string>([path, ...slice]);
+    // The selection (or the single reference track) is always kept alongside
+    // the centroid's nearest slice, mirroring the single-track anchor.
+    const keep = new Set<string>([
+      query.path,
+      ...(query.paths ?? []),
+      ...slice,
+    ]);
     this._proximityHidden = this.deps.model.setProximityKeep(
       keep,
       this._proximityHidden,
     );
-    this._syncProximityModifier(path, percent);
+    this._syncProximityModifier(query, percent);
   }
 
   /**
-   * The proximity chip's slider moved. Applies the filter around the track the
+   * The proximity chip's slider moved. Applies the filter around the query the
    * modifier belongs to, so it works after the inspect card has closed.
    */
   async setProximityFromChip(percent: number): Promise<void> {
-    const path = this._proximityPath;
-    if (!path) return;
-    await this._scheduleProximity(path, percent);
+    const query = this._activeQuery();
+    if (!query) return;
+    await this._scheduleProximity(query, percent);
   }
 
   /**
@@ -554,16 +615,17 @@ export class InspectCoordinator {
    * refreshed in place on each step, removed at 100 %. The chip's clear reveals
    * every track the slider hid.
    */
-  private _syncProximityModifier(path: string, percent: number): void {
+  private _syncProximityModifier(query: ProximityQuery, percent: number): void {
     const p = clamp(percent, 0, 100);
     this._proximityPercent = p;
     if (p >= 100) {
       this._removeProximityModifier();
       return;
     }
-    const label = this.deps.model.trackByPath(path)?.filename ?? path;
+    const label = this.deps.model.trackByPath(query.path)?.filename ?? query.path;
     const detail = `${this._rankMode === "far" ? "anti-track" : "nearest"} ${Math.round(p)}%`;
-    this._proximityPath = path;
+    this._proximityPath = query.path;
+    this._proximityPaths = query.paths;
     if (this._proximityModifierId) {
       this.deps.viewMods.update(this._proximityModifierId, {
         label,
@@ -590,6 +652,7 @@ export class InspectCoordinator {
     const id = this._proximityModifierId;
     this._proximityModifierId = null;
     this._proximityPath = null;
+    this._proximityPaths = null;
     this._proximityPercent = 100;
     if (id) this.deps.viewMods.remove(id);
   }
@@ -611,15 +674,24 @@ export class InspectCoordinator {
    * slider filters locally instead of paying a request per drag step. A drag burst
    * before the first fetch resolves shares that one in-flight request.
    */
-  private rankedFor(path: string): Promise<string[] | null> {
-    if (this._rankingPath === path && this._ranking.length) {
+  private rankedFor(query: ProximityQuery): Promise<string[] | null> {
+    const key = proximityKey(query);
+    if (this._rankingKey === key && this._ranking.length) {
       return Promise.resolve(this._ranking);
     }
-    return this._rankingFlight.run(path, () => this.fetchRanking(path));
+    return this._rankingFlight.run(key, () => this.fetchRanking(query, key));
   }
 
-  private async fetchRanking(path: string): Promise<string[] | null> {
-    const res = await this.fetch(path, "near", PROXIMITY_ALL);
+  private async fetchRanking(
+    query: ProximityQuery,
+    key: string,
+  ): Promise<string[] | null> {
+    const res = await this.fetch(
+      query.path,
+      "near",
+      PROXIMITY_ALL,
+      query.paths ?? undefined,
+    );
     // The pre-load is silent: the error is only surfaced when the slider
     // actually needs the ranking (see `setProximity`).
     if (!res.ok || !res.ranking?.length) {
@@ -627,7 +699,7 @@ export class InspectCoordinator {
       return null;
     }
     this._rankingError = null;
-    this._rankingPath = path;
+    this._rankingKey = key;
     this._ranking = res.ranking;
     return res.ranking;
   }
@@ -637,9 +709,12 @@ export class InspectCoordinator {
     path: string,
     mode: "near" | "far",
     k: number,
+    paths?: string[],
   ): Promise<SimilarResponse> {
     try {
-      return await this.deps.fetchSimilar(path, mode, k);
+      return paths && paths.length
+        ? await this.deps.fetchSimilar(path, mode, k, paths)
+        : await this.deps.fetchSimilar(path, mode, k);
     } catch (err) {
       return {
         ok: false,

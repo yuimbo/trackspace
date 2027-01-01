@@ -21,13 +21,18 @@ from flask import Blueprint, jsonify, request
 
 from backend.services.analysis_pipeline import gather_source_blocks
 from backend.services.request_validation import (
+    ApiValidationError,
     one_of,
     opt_int,
     parse_json_body,
     require_str_list,
     require_str,
 )
-from backend.services.similarity import SimilarityIndex
+from backend.services.similarity import (
+    SimilarityIndex,
+    centroid_distances,
+    centroid_vector,
+)
 from backend.services.track_infos import resolve_track_infos
 
 log = logging.getLogger(__name__)
@@ -35,6 +40,27 @@ log = logging.getLogger(__name__)
 DEFAULT_K = 5
 MAX_K = 25
 MAX_PATH_LEN = 1024
+#: Query-string bound for multi-selection centroid queries.
+MAX_SELECTION_PATHS = 2000
+
+
+def _parse_selected_paths(raw: list[str]) -> list[str]:
+    """Validate repeated or comma-separated ``paths`` query args."""
+    if len(raw) == 1 and "," in raw[0]:
+        raw = raw[0].split(",")
+    selected = [p.strip() for p in raw if p.strip()]
+    if not selected:
+        raise ApiValidationError("field 'paths' must not be empty")
+    if len(selected) > MAX_SELECTION_PATHS:
+        raise ApiValidationError(
+            f"field 'paths' has too many items (max {MAX_SELECTION_PATHS})"
+        )
+    for path in selected:
+        if len(path) > MAX_PATH_LEN:
+            raise ApiValidationError(
+                f"field 'paths' item is too long (max {MAX_PATH_LEN})"
+            )
+    return list(dict.fromkeys(selected))
 
 
 def create_api_similar_blueprint(
@@ -112,18 +138,8 @@ def create_api_similar_blueprint(
         if not indices:
             return jsonify(ok=True, path=None)
 
-        # Bound temporary storage even when the selection spans the library.
-        def batches():
-            for start in range(0, len(indices), 512):
-                yield matrix[indices[start:start + 512]]
-
-        center = np.zeros(matrix.shape[1], dtype=np.float64)
-        for batch in batches():
-            center += batch.sum(axis=0, dtype=np.float64)
-        center /= len(indices)
-        distances = np.concatenate([
-            np.linalg.norm(batch - center, axis=1) for batch in batches()
-        ])
+        center = centroid_vector(matrix, indices)
+        distances = centroid_distances(matrix, indices, center)
         order = [paths[indices[int(i)]] for i in np.argsort(distances, kind="stable")]
         return jsonify(ok=True, path=order[0], order=order)
 
@@ -142,7 +158,13 @@ def create_api_similar_blueprint(
 
     @bp.route("/api/tracks/similar")
     def api_similar():
-        path = require_str(request.args, "path", max_len=MAX_PATH_LEN)
+        raw_paths = request.args.getlist("paths")
+        selected: list[str] | None = None
+        if raw_paths:
+            selected = _parse_selected_paths(raw_paths)
+            path: str | None = None
+        else:
+            path = require_str(request.args, "path", max_len=MAX_PATH_LEN)
         k = opt_int(request.args, "k", DEFAULT_K, lo=1, hi=MAX_K)
         assert k is not None  # a default was supplied
         mode = one_of(request.args.get("mode", "near"), ("near", "far"), field="mode")
@@ -160,36 +182,46 @@ def create_api_similar_blueprint(
             return jsonify({"ok": False, "error": "No usable embedding vectors"}), 503
 
         paths, matrix, row = hit
-        idx = row.get(path)
-        if idx is None:
-            return (
-                jsonify(
-                    {"ok": False, "error": "This track has no cached embedding"}
-                ),
-                404,
+        if selected is not None:
+            indices = [row[p] for p in selected if p in row]
+            if not indices:
+                return (
+                    jsonify(
+                        {
+                            "ok": False,
+                            "error": "None of the selected tracks have cached embeddings",
+                        }
+                    ),
+                    404,
+                )
+            rank_fn = lambda n: index.rank_centroid(  # noqa: E731
+                paths, matrix, indices, n, mode
             )
+        else:
+            assert path is not None
+            idx = row.get(path)
+            if idx is None:
+                return (
+                    jsonify(
+                        {"ok": False, "error": "This track has no cached embedding"}
+                    ),
+                    404,
+                )
+            rank_fn = lambda n: index.rank(paths, matrix, idx, n, mode)  # noqa: E731
 
+        payload: dict[str, Any] = {
+            "ok": True,
+            "path": path,
+            "mode": mode,
+            "n_tracks": len(paths),
+        }
+        if selected is not None:
+            payload["paths"] = selected
         if all_scores:
-            ranked = index.rank(paths, matrix, idx, len(paths), mode)
-            return jsonify(
-                {
-                    "ok": True,
-                    "path": path,
-                    "mode": mode,
-                    "n_tracks": len(paths),
-                    "ranking": [r["path"] for r in ranked],
-                }
-            )
-
-        results = index.rank(paths, matrix, idx, k, mode)
-        return jsonify(
-            {
-                "ok": True,
-                "path": path,
-                "mode": mode,
-                "n_tracks": len(paths),
-                "results": results,
-            }
-        )
+            ranked = rank_fn(len(paths))
+            payload["ranking"] = [r["path"] for r in ranked]
+            return jsonify(payload)
+        payload["results"] = rank_fn(k)
+        return jsonify(payload)
 
     return bp
