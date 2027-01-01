@@ -155,13 +155,16 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   polar around an energy×dance axis) against the §8 fidelity harness — only keep it
   if neighbourhood recall improves. Files:
   `backend/embeddings/feature_encoding.py`, `tests/`.
-- [ ] **The semantic axes are hand-authored and reference-calibrated.** `AXES`
-      carries a mean/std/reliability fitted on AllMusicCaps v6 vectors from the
-      499-track / 21-genre evaluation cohort; the wider live library may drift.
-      Re-fit the reference distribution from the live library (cached by
-      AllMusicCaps write epoch) when that shows. A validation harness — new axes
-      must separate known folder pairs (Techno vs Ambient, …) at |Cohen's d| ≥ 0.5
-      — would catch a junk axis before it ships.
+- [ ] **Adopt a live-library axis reference when drift shows.** `AXES` mean/std/
+      reliability remain fitted on the frozen cohort. The validation/refit harness
+      (`python -m backend.embeddings.axis_validation --mode validate|refit`)
+      already checks known pairs/split replication and reports a read-only live
+      cache candidate (which already shows mean/std drift on the current library).
+      Deliberately decide whether to ship a refit after drift shows; do not
+      auto-refit per request. If wired into the server, cache the
+      fitted stats by AllMusicCaps version + `FeatureCache.write_epoch` and keep
+      reliability cohort-labelled (folder labels are not in the vector cache).
+      Files: `backend/embeddings/axis_validation.py`, `research.md`.
 - [ ] **Reference distribution for localized axes.** `AXES` mean/std are calibrated on
       pooled AllMusicCaps embeddings, but single-track `/api/tracks/describe` now scores
       non-structural axes on per-segment vectors and keeps the strongest `|z|`, which

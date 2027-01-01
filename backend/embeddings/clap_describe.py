@@ -19,7 +19,9 @@ The reference mean/std/reliability per axis are calibrated on AllMusicCaps v6
 embeddings (see the parity/calibration note below). ``reliability`` is |Cohen's d| of the best folder-genre
 contrast the axis separates; it weights the axis, because pole separation alone
 misleads (``dark <-> bright`` has near-identical poles yet separates genres at
-d = 2.58). Re-calibrate when the collection changes materially.
+d = 2.58). Re-calibrate when the collection changes materially; run
+``python -m backend.embeddings.axis_validation --mode validate`` before shipping
+axis changes and ``--mode refit`` to inspect live-cache drift (see research.md).
 """
 
 from __future__ import annotations

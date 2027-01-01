@@ -21,6 +21,29 @@ separate reference before treating localized percentiles as calibrated. Multi-tr
 selection centroids, the Mood axes map, and the structural repetitive/static axes remain
 whole-track pooled.
 
+**Semantic-axis validation and reference drift.** `AXES` is gated by
+`backend/embeddings/axis_validation.py` (pure, no import-time model/cache side
+effects):
+
+```sh
+python -m backend.embeddings.axis_validation --mode validate  # exit 1 on failure
+python -m backend.embeddings.axis_validation --mode refit     # read-only live candidate
+```
+
+`validate` projects the frozen 500-track manifest (all cached v6 rows; the
+original 499 figure excluded one failed MERT decode) and requires every axis to
+reach |Cohen's d| ≥ 0.5 on some folder pair and to replicate its best dev pair
+with the same sign on held-out rows; curated known pairs assert expected
+directions (Techno vs Ambient beat-driven/stimulating/energetic, Deep House vs
+Ambient warmer, Dnb vs Ambient percussive/drums, Techno vs Downtempo
+energetic/explosive, Dubstep vs Ambient bass-led, Dub Techno vs Ambient calm).
+Current 30 axes pass (smallest max-|d| 2.58; all held-out replications pass).
+`refit` recomputes candidate mean/std over all current AllMusicCaps cached rows
+and preserves reliability, since folder labels are absent from the vector cache;
+it only prints/optionally writes JSON and never mutates the DB or `AXES`.
+Runtime auto-refit is intentionally not wired: percentiles are user-visible and
+mean/std should change only in a reviewed constants update (see `TODO.md`).
+
 ### AllMusicCaps prompt comparison
 
 The [authors’ paper, sections 3.1, 4.4 and 5.1](https://arxiv.org/html/2608.25244v1)
