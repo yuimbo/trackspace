@@ -179,7 +179,16 @@ def create_api_search_blueprint(
     # Bounded LRU of recent ranked queries, so paging through one search does not
     # re-encode or re-score the library, and switching back to a recent query is
     # cheap as well.
-    ranked_cache: OrderedDict[tuple[Any, str], dict[str, Any]] = OrderedDict()
+    ranked_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+
+    def _text_checkpoint_identity() -> str:
+        """Current text-tower identity; ranks computed by another tower never hit."""
+        getter = getattr(caption_cache, "checkpoint_identity", None)
+        if callable(getter):
+            return str(getter())
+        from backend.embeddings import allmusiccaps
+
+        return allmusiccaps.text_checkpoint_identity()
 
     def _infos_and_token() -> tuple[list[dict[str, Any]], str]:
         if track_infos_cached is not None and library_mtime_signature is not None:
@@ -266,7 +275,7 @@ def create_api_search_blueprint(
 
         infos, key_track = _infos_and_token()
         key = (embedding_version, _write_epoch(), key_track)
-        cache_key = (key, query)
+        cache_key = (key, _text_checkpoint_identity(), query)
         hit = ranked_cache.get(cache_key)
         if hit is not None:
             ranked_cache.move_to_end(cache_key)

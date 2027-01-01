@@ -236,6 +236,40 @@ def test_search_reuses_cached_vectors_and_rankings_across_query_switch():
     assert clap.queries == [["alpha"], ["beta"]]
 
 
+def test_search_ranked_cache_keys_by_text_checkpoint_identity(monkeypatch):
+    from backend.embeddings import allmusiccaps
+
+    identity = {"value": "checkpoint-a"}
+    monkeypatch.setattr(
+        allmusiccaps, "text_checkpoint_identity", lambda: identity["value"]
+    )
+    clap = _FakeClap()
+
+    def embed(texts):
+        clap.queries.append(list(texts))
+        row = [1.0, 0.0] if identity["value"] == "checkpoint-a" else [0.0, 1.0]
+        return np.array([row for _ in texts], dtype=np.float32)
+
+    clap.generate_text_embeddings = embed
+    c = _client(clap=clap)
+
+    first = c.get("/api/search?q=alpha").get_json()
+    assert [x["path"] for x in first["results"]] == ["a.mp3", "c.mp3", "b.mp3"]
+    # Same checkpoint identity: the ranked entry and query vector are reused.
+    again = c.get("/api/search?q=alpha").get_json()
+    assert again["results"] == first["results"]
+    assert len(clap.queries) == 1
+
+    # A new text tower invalidates the ranked entry even for the same query.
+    identity["value"] = "checkpoint-b"
+    swapped = c.get("/api/search?q=alpha").get_json()
+    assert [x["path"] for x in swapped["results"]] == ["b.mp3", "c.mp3", "a.mp3"]
+    assert len(clap.queries) == 2
+
+    c.get("/api/search?q=alpha")
+    assert len(clap.queries) == 2
+
+
 def test_search_reuses_caption_vectors_after_ranked_cache_eviction():
     clap = _FakeClap()
     c = _client(clap=clap)

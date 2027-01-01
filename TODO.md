@@ -314,13 +314,12 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       after a library change can both walk the tree and read metadata. Share one
       future per `(folder, recursive, signature)` key. Files:
       `backend/app.py`, `backend/services/embedding_status_cache.py`.
-- [ ] **Key `/api/search` ranked entries by text-checkpoint identity.** Caption rows,
-      assembled describe banks and axis directions now invalidate when
-      `allmusiccaps.text_checkpoint_identity()` changes, but `api_search.ranked_cache`
-      is keyed only by `(embedding_version, write_epoch, track_set, query)` and would
-      still serve a ranking computed with the previous text tower's query vector.
-      Include the caption-cache checkpoint identity in that key. Files:
-      `backend/routes/api_search.py`, `tests/test_search.py`.
+- [ ] **Share the search-index key builder between search and steer.** `/api/search`
+      and `/api/tracks/steer` each build `(embedding_version, write_epoch, track_set)`
+      inline before `SearchIndex.lookup/build` (`backend/routes/api_search.py`), so a
+      new invalidation input can drift between the two call sites just as the ranked
+      cache key did. Extract one helper inside the blueprint. Files:
+      `backend/routes/api_search.py`.
 - [ ] **Structure pool sizing.** The `structure` stage defaults to
   `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a

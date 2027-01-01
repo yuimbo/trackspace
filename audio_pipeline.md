@@ -270,8 +270,10 @@ parameter scopes the candidate list to a virtual folder prefix before pagination
 `a/b` matches `a/b/…`); it is validated (no `.`/`..`/empty components, no backslashes,
 bounded length) and returned normalised, with `total`/`searched` counting only the
 scoped ranked tracks while `total_tracks` stays the whole library. Whole-library scores
-stay in a bounded LRU keyed by cache epoch + query, so switching folder scope or
-returning to a recent distinct query reuses its ranking; query text vectors also live in
+stay in a bounded LRU keyed by cache epoch + text-checkpoint identity + query, so a
+text-tower swap never serves a ranking built from the previous tower's query vector,
+while switching folder scope or returning to a recent distinct query under the same
+identity reuses its ranking; query text vectors also live in
 the shared per-caption `CaptionEmbeddingCache`, so a query overlapping an axis pole or
 an evicted ranked entry still avoids a text forward. The frontend
 merges semantic hits with local metadata text matching (`frontend/src/lib/track-search.ts`),
