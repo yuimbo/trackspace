@@ -517,9 +517,6 @@ run and listening pass are done.
       remove the risk that a new mode silently misses a bloom slot (head mode already
       has no bloom slot) or label; deferred as the three domains (colour by, bloom
       range, clustering weight) may not share enough to justify one registry.
-- [ ] **Split `backend/embeddings/layout_evaluation.py`** (2601 lines): the seams
-      are recipes + registry / fit primitives + alignment / generation + manifest
-      IO.
 - [ ] **Purge leftover EffNet cache rows.** `data/audio_features.db` still holds
       `effnet_embedding` / `effnet_version` columns and rows from before the source
       was deleted (~14.5 MB of rows at the audited library size) and
