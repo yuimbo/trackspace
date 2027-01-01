@@ -261,6 +261,13 @@ export class CanvasInteractionController {
     const $c = this.deps.canvas.$canvas;
     $c.addEventListener("mouseenter", () => {
       this._pointerOverCanvas = true;
+      // Navigation targets live off-canvas; a target left over from a rebuilt
+      // row must not outrank the canvas dot under the pointer.
+      const cv = this.deps.canvas;
+      if (cv.hoverTarget !== null) {
+        cv.hoverTarget = null;
+        cv.scheduleHoverDraw();
+      }
     });
     $c.addEventListener("mousedown", (e) => this._onDown(e));
     $c.addEventListener("mousemove", (e) => this._onMove(e));
@@ -1351,17 +1358,26 @@ export class CanvasInteractionController {
     this._applyVp(this._computeFitVP());
   }
 
+  /** The track under a live canvas hover, if any. */
+  private _hoveredCanvasTrack(): Track | null {
+    const cv = this.deps.canvas;
+    if (cv.hoveredBloomTrack) return cv.hoveredBloomTrack;
+    if (cv.hoveredIdx >= 0) {
+      return this.deps.model.tracks[cv.hoveredIdx] ?? null;
+    }
+    return null;
+  }
+
   /**
-   * The navigation element under the pointer: a card/sidebar hover target wins,
-   * otherwise the hovered canvas dot's folder (Library root = ``""``).
+   * The navigation element under the pointer: the live hovered canvas dot's
+   * folder (Library root = ``""``) wins over any navigation target, otherwise
+   * the hovered off-canvas target (card/sidebar row).
    */
   effectiveHoverTarget(): HoverTarget | null {
     const cv = this.deps.canvas;
+    const hoveredDot = this._hoveredCanvasTrack();
+    if (hoveredDot) return { kind: "folder", prefix: hoveredDot.folder ?? "" };
     if (cv.hoverTarget) return cv.hoverTarget;
-    if (cv.hoveredIdx >= 0) {
-      const t = this.deps.model.tracks[cv.hoveredIdx];
-      if (t) return { kind: "folder", prefix: t.folder ?? "" };
-    }
     return null;
   }
 
@@ -1409,13 +1425,14 @@ export class CanvasInteractionController {
    */
   solo(): SoloOutcome | null {
     const m = this.deps.model;
-    const cv = this.deps.canvas;
 
-    // A hovered dot blooms a class: S isolates exactly that class.
-    if (cv.hoverTarget === null && cv.hoveredBloomTrack) {
-      const keep = m.bloomPaths(cv.hoveredBloomTrack);
+    // A hovered dot blooms a class: S isolates exactly that class. The live
+    // canvas hover wins over any lingering off-canvas target.
+    const hoveredDot = this._hoveredCanvasTrack();
+    if (hoveredDot) {
+      const keep = m.bloomPaths(hoveredDot);
       if (keep.size === 0) return null;
-      const outcome = this._isolate(keep, m.bloomRule(cv.hoveredBloomTrack));
+      const outcome = this._isolate(keep, m.bloomRule(hoveredDot));
       m.saveLS();
       return outcome;
     }
@@ -1456,16 +1473,16 @@ export class CanvasInteractionController {
    */
   selectFromHover(append: boolean): string | null {
     const m = this.deps.model;
-    const cv = this.deps.canvas;
 
     // A hovered dot selects its bloom class, exactly as S isolates it.
-    if (cv.hoverTarget === null && cv.hoveredBloomTrack) {
-      const keep = m.bloomPaths(cv.hoveredBloomTrack);
+    const hoveredDot = this._hoveredCanvasTrack();
+    if (hoveredDot) {
+      const keep = m.bloomPaths(hoveredDot);
       if (keep.size === 0) return null;
       m.selectPaths(keep, append);
       if (m.selectionBloom === "folder") {
         return folderAncestor(
-          cv.hoveredBloomTrack.folder ?? "",
+          hoveredDot.folder ?? "",
           bloomFolderLevels(m.bloomRange()),
         );
       }

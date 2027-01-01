@@ -51,10 +51,11 @@ type HoverTarget =
 | **F** select | `CanvasInteractionController.selectFromHover()` → `Model.selectPaths` | over a bloomed dot: select its bloom class (folder subtree for folder colour), else the target's tracks; again on the same selection clears; **Shift+F** appends; a folder resolution opens in the left browser |
 | **Shift+S** exclude | folder: `hideFolderTree`; others: `hidePaths` | hide the target; press again on a fully hidden target to reveal it |
 
-`solo()` and `selectFromHover()` resolve a hovered **bloomed dot** first (`Model.bloomPaths`),
-then the target through `CanvasInteractionController.effectiveHoverTarget()`: a hovered target
-wins, otherwise the hovered canvas dot's folder. That fallback is why **S**/**H**/**F** over a
-bare dot still mean "this dot's folder".
+`solo()` and `selectFromHover()` resolve a live hovered **bloomed dot** first
+(`Model.bloomPaths`), then the target through `CanvasInteractionController.effectiveHoverTarget()`:
+the live hovered canvas dot wins (its folder is the target), otherwise the hovered off-canvas
+target. A selected set is only the fallback for **S** when nothing is hovered; a stale navigation
+target can never outrank the dot under the pointer.
 
 **Adding a new navigation target kind.** Four steps, no new branches:
 

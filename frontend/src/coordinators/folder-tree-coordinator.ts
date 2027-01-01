@@ -192,6 +192,12 @@ export class FolderTreeCoordinator {
 
   /** Grace before clearing canvas hover, so crossing the gap to the popout keeps it. */
   private _hoverClear = clearOnNewTimer();
+  /** Folder-row hover target this coordinator currently owns on the canvas. */
+  private _folderHoverTarget: HoverTarget | null = null;
+  /** Which list supplied the owned folder hover (`tree` survives rebuilds, `overlay` does not). */
+  private _folderHoverSource: "tree" | "overlay" | null = null;
+  /** Non-folder overlay row hover target this coordinator currently owns. */
+  private _overlayHoverTarget: HoverTarget | null = null;
 
   /** Active tab of the selected-tracks overlay; falls back to folders when empty. */
   private _overlayTab: OverlayTab = "folders";
@@ -632,25 +638,40 @@ export class FolderTreeCoordinator {
     else canvas.scheduleDraw();
   }
 
-  /** Clear the canvas hover unless a new row/popout claims it first. */
+  /** Clear the canvas hover unless a new row/surface claimed it first. */
   private _scheduleHoverClear(): void {
+    const owned = this._folderHoverTarget;
     this._hoverClear.set(() => {
+      this._folderHoverTarget = null;
+      this._folderHoverSource = null;
       if (this.deps.isPointerBusy()) return;
-      this.deps.canvas.hoverTarget = null;
+      const cv = this.deps.canvas;
+      if (owned === null || cv.hoverTarget !== owned) return;
+      cv.hoverTarget = null;
       this._scheduleHoverDraw();
     }, 90);
   }
 
   /** Point the canvas hover at a folder row (or clear it when *row* is null). */
-  private _setHoveredRow(row: HTMLElement | null): void {
+  private _setHoveredRow(
+    row: HTMLElement | null,
+    source: "tree" | "overlay" | null = null,
+  ): void {
     const path = row?.dataset.folderPath;
     if (row == null || path == null) return;
     this._hoverClear.cancel();
     const prefix = path === "." ? "" : path;
     const current = this.deps.canvas.hoverTarget;
     this.deps.canvas.hoveredBloomTrack = null;
-    if (current?.kind === "folder" && current.prefix === prefix) return;
-    this.deps.canvas.hoverTarget = { kind: "folder", prefix };
+    this._overlayHoverTarget = null;
+    if (source) this._folderHoverSource = source;
+    if (current?.kind === "folder" && current.prefix === prefix) {
+      this._folderHoverTarget = current;
+      return;
+    }
+    const target: HoverTarget = { kind: "folder", prefix };
+    this._folderHoverTarget = target;
+    this.deps.canvas.hoverTarget = target;
     this._scheduleHoverDraw();
   }
 
@@ -767,9 +788,24 @@ export class FolderTreeCoordinator {
 
   private _afterFolderTreeSwap(): void {
     this._hideActions();
+    // The swapped-in tree replaces every row: drop a tree-row hover target
+    // instead of letting it outlive the pointer's element. Overlay-owned
+    // targets are untouched because only the tree DOM was replaced.
+    if (this._folderHoverSource === "tree") {
+      this._hoverClear.cancel();
+      if (
+        this._folderHoverTarget !== null &&
+        this.deps.canvas.hoverTarget === this._folderHoverTarget
+      ) {
+        this.deps.canvas.hoverTarget = null;
+        this._scheduleHoverDraw();
+      }
+      this._folderHoverTarget = null;
+      this._folderHoverSource = null;
+    }
     for (const row of this.$folderTree.querySelectorAll(".folder-row")) {
       row.addEventListener("mouseenter", () => {
-        this._setHoveredRow(row as HTMLElement);
+        this._setHoveredRow(row as HTMLElement, "tree");
         this._showFolderActions(row as HTMLElement);
       });
       row.addEventListener("mouseleave", (e) => {
@@ -1688,6 +1724,26 @@ export class FolderTreeCoordinator {
       this._selectionDescribe = null;
     }
     const active = tabs.find((c) => c.id === this._overlayTab) ?? tabs[0];
+    // Rebuilding the rows removes whichever row the pointer hovered; release
+    // only an overlay-owned target so a tree-row hover stays intact.
+    if (this._overlayHoverTarget !== null) {
+      if (this.deps.canvas.hoverTarget === this._overlayHoverTarget) {
+        this.deps.canvas.hoverTarget = null;
+        this._scheduleHoverDraw();
+      }
+      this._overlayHoverTarget = null;
+    }
+    if (
+      this._folderHoverSource === "overlay" &&
+      this._folderHoverTarget !== null
+    ) {
+      if (this.deps.canvas.hoverTarget === this._folderHoverTarget) {
+        this.deps.canvas.hoverTarget = null;
+        this._scheduleHoverDraw();
+      }
+      this._folderHoverTarget = null;
+      this._folderHoverSource = null;
+    }
     host.innerHTML = "";
     const title = document.createElement("div");
     title.className = "selected-folders-title";
@@ -2213,12 +2269,15 @@ export class FolderTreeCoordinator {
     row.addEventListener("mouseenter", () => {
       row.classList.add("folder-hover");
       if (isFolder) {
-        this._setHoveredRow(row);
+        this._setHoveredRow(row, "overlay");
         this._showFolderActions(row);
         return;
       }
       this._hoverClear.cancel();
       this.deps.canvas.hoveredBloomTrack = null;
+      this._folderHoverTarget = null;
+      this._folderHoverSource = null;
+      this._overlayHoverTarget = item.hover;
       this.deps.canvas.hoverTarget = item.hover;
       this._scheduleHoverDraw();
     });
@@ -2236,6 +2295,9 @@ export class FolderTreeCoordinator {
         this._scheduleHideActions();
         return;
       }
+      const owned = this._overlayHoverTarget;
+      this._overlayHoverTarget = null;
+      if (owned !== null && this.deps.canvas.hoverTarget !== owned) return;
       this.deps.canvas.hoverTarget = null;
       this._scheduleHoverDraw();
     });

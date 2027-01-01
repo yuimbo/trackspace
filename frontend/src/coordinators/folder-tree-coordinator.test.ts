@@ -1133,6 +1133,21 @@ describe("FolderTreeCoordinator hover", () => {
     vi.useRealTimers();
   });
 
+  it("does not clear a newer hover target claimed by another surface", async () => {
+    vi.useFakeTimers();
+    const { canvas, coord } = makeHarness();
+    await coord.refresh();
+    mouseenter(row("House"));
+    mouseleave(row("House"));
+    // Moving from the folder tree to another surface within the grace period:
+    // that surface's target must survive the folder tree's pending clear.
+    const other: HoverTarget = { kind: "track", path: "House/a.mp3" };
+    canvas.hoverTarget = other;
+    vi.advanceTimersByTime(150);
+    expect(canvas.hoverTarget).toBe(other);
+    vi.useRealTimers();
+  });
+
   it("keeps the hover while a canvas drag is active", async () => {
     const { canvas, coord, isPointerBusy } = makeHarness();
     await coord.refresh();

@@ -1666,6 +1666,22 @@ describe("CanvasInteractionController solo", () => {
     expect(outcome?.keep).toEqual(new Set(["a.mp3", "b.mp3"]));
   });
 
+  it("isolates the hovered folder even when a selection exists", () => {
+    const { model, canvas, coord } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+      makeTrack({ path: "Disco/c.mp3", folder: "Disco" }),
+    ]);
+    model.selected.add("Disco/c.mp3");
+    canvas.hoverTarget = { kind: "folder", prefix: "House" };
+    const outcome = coord.solo();
+    expect(outcome?.rule?.value).toBe("House");
+    expect(model.isTrackHidden(model.trackByPath("Techno/b.mp3")!)).toBe(true);
+    expect(model.isTrackHidden(model.trackByPath("Disco/c.mp3")!)).toBe(true);
+    expect(model.isTrackHidden(model.trackByPath("House/a.mp3")!)).toBe(false);
+  });
+
   it("isolates the hovered folder's whole subtree for folder colour", () => {
     const { model, canvas, coord } = makeHarness();
     model.setAllTracks([
@@ -1771,6 +1787,26 @@ describe("CanvasInteractionController solo", () => {
     expect(model.hasExclusions).toBe(false);
   });
 
+  it("lets the live hovered dot win over a selection and a lingering target", () => {
+    const { model, canvas, coord } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House", bpm: 128 }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno", bpm: 150 }),
+      makeTrack({ path: "Disco/c.mp3", folder: "Disco", bpm: 128 }),
+    ]);
+    model.selectionBloom = "folder";
+    model.selected.add("Techno/b.mp3");
+    // A stale folder target left over from a rebuilt sidebar row.
+    canvas.hoverTarget = { kind: "folder", prefix: "Techno" };
+    canvas.hoveredBloomTrack = model.trackByPath("House/a.mp3")!;
+    canvas.hoveredIdx = 0;
+
+    const outcome = coord.solo();
+    expect(outcome?.rule?.value).toBe("House");
+    expect(model.isTrackHidden(model.trackByPath("Techno/b.mp3")!)).toBe(true);
+    expect(model.isTrackHidden(model.trackByPath("House/a.mp3")!)).toBe(false);
+  });
+
   it("still isolates the selection when nothing is hovered", () => {
     const { model, coord } = makeHarness();
     model.setAllTracks([makeTrack({ path: "a.mp3" }), makeTrack({ path: "b.mp3" })]);
@@ -1829,6 +1865,21 @@ describe("CanvasInteractionController select from hover (F)", () => {
     canvas.hoveredBloomTrack = model.trackByPath("House/a.mp3")!;
     coord.selectFromHover(false);
     expect(model.selected).toEqual(new Set(["House/a.mp3", "House/sub/b.mp3"]));
+  });
+
+  it("selects the live hovered dot over a lingering target and selection", () => {
+    const { model, canvas, coord } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    model.selectionBloom = "folder";
+    model.selected.add("Techno/b.mp3");
+    canvas.hoverTarget = { kind: "folder", prefix: "Techno" };
+    canvas.hoveredBloomTrack = model.trackByPath("House/a.mp3")!;
+    canvas.hoveredIdx = 0;
+    coord.selectFromHover(false);
+    expect(model.selected).toEqual(new Set(["House/a.mp3"]));
   });
 
   it("selects the hovered navigation element", () => {

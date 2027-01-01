@@ -604,10 +604,12 @@ Implementation still uses `hiddenPaths` and `hiddenFolderPrefixes` on the model.
 
 **S** first solos the **hovered dot's bloom class** (`Model.bloomPaths`) — for folder colour that is the
 whole subtree under the bloom's ancestor, i.e. the left-browser folder-click behaviour; for every other
-variable it is the range-aware bloom class. With no dot hovered it falls back to the *hovered navigation
-element* — a folder row, a cluster row, or a card chip (key/BPM). That is one `HoverTarget` descriptor
-resolved by `CanvasInteractionController.effectiveHoverTarget()` (hovered target first, else the hovered dot's
-folder); `Model.trackMatchesHoverTarget` is the only place a target is interpreted. See
+variable it is the range-aware bloom class. With no dot hovered it acts on the *hovered navigation
+element* — a folder row, a cluster row, or a card chip (key/BPM); the selection is only the fallback
+when nothing is hovered. The live hovered canvas dot always outranks a lingering off-canvas hover
+target. The navigation element is one `HoverTarget` descriptor resolved by
+`CanvasInteractionController.effectiveHoverTarget()` (live hovered dot first, else the hovered
+off-canvas target); `Model.trackMatchesHoverTarget` is the only place a target is interpreted. See
 `design-patterns.md` → *Navigation targets* before adding another element of this kind.
 
 **Cycle preview section** (action `"cycle-preview-section"`, **W**; backward with
@@ -624,7 +626,9 @@ coloured by one variable and bloom by another.
 **The cursor ring borrows the hovered class's colour** (`trackColor(hovered, selectionBloom)`), so it reads as
 that class; with nothing hovered it is the warm default. **The hover card** shows the hovered track's class in
 **all** colour modes at once (folder, cluster, tempo, key), each at its own bloom range, so a widened range's
-meaning (`+2 parent directories`, `±15% BPM`, `±3 steps`) is visible there alongside its value. **D** is owned by
+meaning (`+2 parent directories`, `±15% BPM`, `±3 steps`) is visible there alongside its value. The
+categories are laid out in two plain grid columns: tempo/key in the narrow left column, folder/cluster
+in the wider right column (the inspector header reuses the same grid); the compact card is 294 px wide. **D** is owned by
 `CanvasInteractionController` (`dispatch: false`): a bare tap moves the cursor, but
 **D + scroll** sets the bloom **range** and shows a cursor-adjacent panel (`CanvasView.showBloomHud`),
 mirroring **M**. Clicking a colour tab sets both the colour mode and the cursor, so the mouse can pick the bloom
