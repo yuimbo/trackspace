@@ -5,6 +5,7 @@ same strings without importing each other.
 
 Pipeline order (each stage's output feeds the next):
 
+    ingest    → transcode uploaded lossless audio to 320k CBR MP3 (CPU, parallel)
     scan      → ID3 metadata + Chromaprint fingerprint (cheap, CPU, parallel)
     features  → classical DSP / rhythm descriptors (CPU, librosa + madmom)
     structure → intro/drop/break timestamps (CPU, whole-track loudness envelope)
@@ -18,6 +19,7 @@ Pipeline order (each stage's output feeds the next):
 
 from __future__ import annotations
 
+KIND_INGEST = "ingest"
 KIND_SCAN = "scan"
 KIND_FEATURES = "features"
 KIND_STRUCTURE = "structure"
@@ -30,6 +32,7 @@ KIND_LAYOUT = "layout"
 
 #: Ordered by pipeline position — status UIs render them in this order.
 JOB_KINDS: tuple[str, ...] = (
+    KIND_INGEST,
     KIND_SCAN,
     KIND_FEATURES,
     KIND_STRUCTURE,
@@ -42,6 +45,7 @@ JOB_KINDS: tuple[str, ...] = (
 )
 
 _LABELS: dict[str, str] = {
+    KIND_INGEST: "Import / transcode",
     KIND_SCAN: "Library scan",
     KIND_FEATURES: "Audio features",
     KIND_STRUCTURE: "Track structure",

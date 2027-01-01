@@ -4,6 +4,8 @@ import os
 from collections.abc import Callable, Iterable, Mapping
 from werkzeug.exceptions import BadRequest, Forbidden, NotFound
 
+from backend.services.audio_formats import is_audio
+
 
 def root_and_rel_from_virtual(vpath: str, roots: Mapping[str, str]) -> tuple[str, str]:
     raw = (vpath or "").strip().lstrip("/")
@@ -49,7 +51,8 @@ def resolve_virtual_path(rel: str, roots: Mapping[str, str]) -> str:
 
 
 def is_mp3(name: str) -> bool:
-    return name.lower().endswith(".mp3")
+    """Backwards-compatible alias for :func:`audio_formats.is_audio`."""
+    return is_audio(name)
 
 
 def list_mp3s_under_abs(
@@ -58,23 +61,25 @@ def list_mp3s_under_abs(
     *,
     on_progress: Callable[[int], None] | None = None,
 ) -> list[str]:
-    """Return absolute paths of mp3 files in one absolute folder.
+    """Return absolute paths of all accepted audio files in one absolute folder.
 
-    *on_progress* is called with the running mp3 count after each directory, so a
+    The name is kept for existing callers; the walk accepts every extension in
+    ``audio_formats.AUDIO_EXTENSIONS`` (MP3, lossless, lossy non-MP3).
+    *on_progress* is called with the running file count after each directory, so a
     caller can report how far a large walk has got.
     """
     results = []
     if recursive:
         for dirpath, _, filenames in os.walk(folder):
             for filename in filenames:
-                if is_mp3(filename):
+                if is_audio(filename):
                     results.append(os.path.join(dirpath, filename))
             if on_progress is not None:
                 on_progress(len(results))
     else:
         for filename in os.listdir(folder):
             full = os.path.join(folder, filename)
-            if os.path.isfile(full) and is_mp3(filename):
+            if os.path.isfile(full) and is_audio(filename):
                 results.append(full)
         if on_progress is not None:
             on_progress(len(results))
@@ -89,12 +94,13 @@ def list_mp3s(
     root_ids: Iterable[str] | None = None,
     on_progress: Callable[[int], None] | None = None,
 ) -> list[str]:
-    """Return absolute mp3 paths for one virtual folder, or all roots when empty.
+    """Return absolute audio paths for one virtual folder, or all roots when empty.
 
+    The name is kept for existing callers; all accepted audio formats are listed.
     *root_ids* limits the empty-folder (all-roots) case to those roots — the
     projection passes the library roots so external roots are not walked at all.
     A specific folder is always resolved as given. *on_progress* is forwarded the
-    running mp3 count across roots.
+    running file count across roots.
     """
     if folder_vpath in ("", "."):
         selected = (

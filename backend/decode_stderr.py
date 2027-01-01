@@ -27,15 +27,20 @@ handle use per-handle state, so the expensive decode still runs in parallel.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Iterator
 
 import librosa as _librosa
+import numpy as _np
 import soundfile as _soundfile
 
 _ENV_LOG = "TRACKSPACE_DECODE_STDERR_LOG"
+_ENV_FFMPEG = "TRACKSPACE_FFMPEG"
+_ENV_FFPROBE = "TRACKSPACE_FFPROBE"
 
 #: Serialises the native libsndfile MP3 open across threads (see module docstring).
 _DECODE_LOCK = threading.Lock()
@@ -108,13 +113,98 @@ def silence_c_stderr() -> Iterator[None]:
                 _Silence.saved_fd = None
 
 
+def _find_ffmpeg() -> str:
+    exe = (os.environ.get(_ENV_FFMPEG) or "").strip() or shutil.which("ffmpeg")
+    if not exe:
+        raise RuntimeError(
+            "ffmpeg is required to decode this audio format but was not found "
+            f"(set {_ENV_FFMPEG} or install ffmpeg on PATH)"
+        )
+    return exe
+
+
+def _find_ffprobe() -> str:
+    exe = (os.environ.get(_ENV_FFPROBE) or "").strip() or shutil.which("ffprobe")
+    if not exe:
+        raise RuntimeError(
+            "ffprobe is required to probe this audio format but was not found "
+            f"(set {_ENV_FFPROBE} or install ffmpeg on PATH)"
+        )
+    return exe
+
+
+def _ffprobe_sample_rate(path: str) -> int:
+    proc = subprocess.run(
+        [
+            _find_ffprobe(),
+            "-v", "error",
+            "-select_streams", "a:0",
+            "-show_entries", "stream=sample_rate",
+            "-of", "default=nw=1:nk=1",
+            path,
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"ffprobe failed for {path}: {detail}")
+    try:
+        return int(proc.stdout.decode("utf-8", "replace").strip().splitlines()[0])
+    except (IndexError, ValueError) as exc:
+        raise RuntimeError(f"ffprobe returned no sample rate for {path}") from exc
+
+
+def _decode_with_ffmpeg(path, **kwargs):
+    """Decode a file through ffmpeg's pipe, preserving librosa.load kwargs."""
+    sr = kwargs.get("sr", 22050)
+    mono = kwargs.get("mono", True)
+    offset = kwargs.get("offset", 0.0) or 0.0
+    duration = kwargs.get("duration")
+    dtype = kwargs.get("dtype", _np.float32)
+
+    channels = 1 if mono else 2
+    if sr is None:
+        sr = _ffprobe_sample_rate(os.fspath(path))
+    sr = int(sr)
+
+    cmd = [_find_ffmpeg(), "-v", "error", "-nostdin"]
+    if offset:
+        cmd += ["-ss", f"{float(offset):.6f}"]
+    cmd += ["-i", os.fspath(path)]
+    if duration is not None:
+        cmd += ["-t", f"{float(duration):.6f}"]
+    cmd += [
+        "-vn",
+        "-f", "f32le",
+        "-acodec", "pcm_f32le",
+        "-ac", str(channels),
+        "-ar", str(sr),
+        "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, check=False)
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"ffmpeg failed to decode {path}: {detail}")
+    samples = _np.frombuffer(proc.stdout, dtype=_np.float32)
+    if mono:
+        y = samples
+    else:
+        usable = (samples.size // channels) * channels
+        y = samples[:usable].reshape(-1, channels).T
+    y = y.astype(dtype, copy=False)
+    return y, sr
+
+
 def librosa_load(path, **kwargs):
     """Like :func:`librosa.load`, but serialising the native MP3 open.
 
     The open is hoisted out of :func:`librosa.load` so the open lock covers only
     ``sf_open``; the read (the expensive part) still runs unlocked.  Anything
     soundfile cannot open falls back to librosa's own loader, exactly as it would
-    have without the hoist.
+    have without the hoist.  When both soundfile and librosa cannot decode
+    (formats libsndfile does not support, e.g. m4a/AAC/WMA), an ffmpeg pipe
+    decode is the last resort; MP3/FLAC/WAV behaviour is unchanged.
     """
     with silence_c_stderr():
         if isinstance(path, _soundfile.SoundFile):
@@ -122,12 +212,49 @@ def librosa_load(path, **kwargs):
         try:
             desc = _open_soundfile(path)
         except _soundfile.SoundFileRuntimeError:
-            return _librosa.load(path, **kwargs)
+            try:
+                return _librosa.load(path, **kwargs)
+            except Exception:
+                return _decode_with_ffmpeg(path, **kwargs)
         try:
             return _librosa.load(desc, **kwargs)
         except Exception:
             desc.close()
             raise
+
+
+def _mutagen_duration(path: str) -> float | None:
+    try:
+        import mutagen
+
+        audio = mutagen.File(path)
+        length = getattr(getattr(audio, "info", None), "length", None)
+        if length is not None and float(length) > 0:
+            return float(length)
+    except Exception:
+        return None
+    return None
+
+
+def _ffprobe_duration(path: str) -> float:
+    proc = subprocess.run(
+        [
+            _find_ffprobe(),
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=nw=1:nk=1",
+            path,
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"ffprobe failed to probe {path}: {detail}")
+    try:
+        return float(proc.stdout.decode("utf-8", "replace").strip().splitlines()[0])
+    except (IndexError, ValueError) as exc:
+        raise RuntimeError(f"ffprobe returned no duration for {path}") from exc
 
 
 def librosa_get_duration(**kwargs):
@@ -156,8 +283,15 @@ def librosa_get_duration(**kwargs):
             except Exception:
                 # librosa's own probe opens natively too, so it needs the same
                 # lock.
-                with _DECODE_LOCK:
-                    duration = _librosa.get_duration(**kwargs)
+                try:
+                    with _DECODE_LOCK:
+                        duration = _librosa.get_duration(**kwargs)
+                except Exception:
+                    # Formats libsndfile cannot open: container tags first,
+                    # then ffprobe. Neither touches libsndfile, so no lock.
+                    duration = _mutagen_duration(os.fspath(path))
+                    if duration is None:
+                        duration = _ffprobe_duration(os.fspath(path))
         else:
             duration = _librosa.get_duration(**kwargs)
     if cache_key is not None:
