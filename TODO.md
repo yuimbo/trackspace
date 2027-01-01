@@ -477,9 +477,6 @@ run and listening pass are done.
   URL can browse and stream the whole library. If routine sharing is wanted, add an
   access gate on the user server (`backend/app.py` `main()`).
 
-- [ ] **`services/analysis_pipeline.py` — split if it grows again** (2474 lines).
-      Handlers are already one factory function per stage; the cluster store and the
-      enqueue helpers are the natural next seams.
 - [ ] **Finish consolidating UI status into one store.** There is no `/api/status`
       yet; the jobs SSE snapshot carries queue + models + clusters but omits MERT in
       the models payload and carries no coverage, while `EmbeddingCoordinator` polls
