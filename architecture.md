@@ -428,8 +428,9 @@ legacy library.
   header-probed duration), `/api/tracks/steer` (directional `unit(seed + alpha *
   direction)` ranking + track-specific suggestion axes), and `/api/tracks/similar`
   (nearest/anti-track over the composite vectors; optional bounded repeated/comma
-  `paths` ranks against the selection centroid using the same mean-vector math as
-  `/api/tracks/centroid`, keeping single-`path` and `all=1` semantics) never
+  GET `paths` or a POST JSON `paths` list ranks against the selection centroid using
+  the same mean-vector math as `/api/tracks/centroid`, keeping single-`path` and
+  `all=1` semantics; the POST variant avoids URL limits for large selections) never
   re-encode a track's *audio* on a request thread. `/api/search`, `/api/tracks/describe` and `/api/tracks/steer`
   run only the AllMusicCaps text tower, under
   `allmusiccaps.inference_lock`; describe's base bank/axis directions are encoded once

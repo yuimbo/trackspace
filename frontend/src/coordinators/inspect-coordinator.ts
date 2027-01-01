@@ -26,6 +26,10 @@ import { keyedInFlight, latestSeq, throttle } from "../lib/async";
 export const PROXIMITY_ALL = 0;
 /** Similar-result page size: scrolling near the end fetches the next page. */
 export const SIMILAR_PAGE_SIZE = 20;
+/** Server-side cap on selected paths in a centroid query. */
+export const SIMILAR_MAX_SELECTION_PATHS = 2000;
+/** URL length above which multi-selection centroid queries switch to POST. */
+export const SIMILAR_GET_MAX_URL_CHARS = 4000;
 /** Fixed phrase count requested from AllMusicCaps for the Describe block. */
 export const DESCRIBE_LIMIT = 5;
 /**
@@ -39,7 +43,7 @@ export const PROXIMITY_THROTTLE_MS = 100;
 /** Percentage points added per unit of A+scroll factor (scroll up widens). */
 export const PROXIMITY_SCROLL_STEP = 25;
 
-/** Shape of ``GET /api/tracks/similar``. */
+/** Shape of ``GET``/``POST /api/tracks/similar``. */
 export interface SimilarResponse {
   ok: boolean;
   error?: string;
@@ -580,13 +584,17 @@ export class InspectCoordinator {
 
   /**
    * Resolve the ranking query: a multi-selection ranks from its centroid, a
-   * single/missing selection falls back to the reference track.
+   * single/missing selection falls back to the reference track. Selections past
+   * the server's path cap also fall back to the reference track.
    */
   private _queryForSelection(fallbackPath: string): ProximityQuery {
     const m = this.deps.model;
     const selected = [...m.selected];
     if (selected.length > 1) {
       const ref = mostCentralSelectedTrack(m)?.path ?? fallbackPath;
+      if (selected.length > SIMILAR_MAX_SELECTION_PATHS) {
+        return { path: ref, paths: null };
+      }
       return { path: ref, paths: selected };
     }
     if (selected.length === 1) return { path: selected[0], paths: null };

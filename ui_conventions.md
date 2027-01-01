@@ -1006,8 +1006,10 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
 - **Proximity** — `InspectCoordinator`: the distance slider pushes a chip whose inline
   slider still works after the card closes, and whose clear reveals every track it hid.
   Its anchor is the current selection: a multi-selection ranks from the selection
-  centroid (`GET /api/tracks/similar?paths=…`), using `mostCentralSelectedTrack` as the
-  chip's reference track/label; a single selection or no selection falls back to the
+  centroid (`GET /api/tracks/similar?paths=…`, switching to `POST /api/tracks/similar`
+  with a JSON `paths` list when the encoded GET URL would exceed the safe budget),
+  using `mostCentralSelectedTrack` as the chip's reference track/label; a single
+  selection, no selection, or a selection past the server's path cap falls back to the
   reference track alone. It is decoupled from which track the inspector shows:
   selecting different/fewer/more tracks re-homes the ranking around the new selection
   query (no refetch when the centroid query is unchanged); closing the inspector or

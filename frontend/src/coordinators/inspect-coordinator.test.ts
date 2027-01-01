@@ -5,6 +5,7 @@ import {
   DESCRIBE_LIMIT,
   InspectCoordinator,
   PROXIMITY_ALL,
+  SIMILAR_MAX_SELECTION_PATHS,
   SIMILAR_PAGE_SIZE,
   type DescribeResponse,
   type InspectViewLike,
@@ -496,6 +497,19 @@ describe("InspectCoordinator", () => {
     expect(h.model.isTrackHidden(h.model.trackByPath("a.mp3")!)).toBe(false);
     expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(false);
     expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(false);
+  });
+
+  it("falls back to the reference track past the centroid path cap", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3"] });
+    const tracks = Array.from(
+      { length: SIMILAR_MAX_SELECTION_PATHS + 1 },
+      (_, i) => makeTrack({ path: `t${i}.mp3`, filename: `t${i}.mp3` }),
+    );
+    h.model.setAllTracks(tracks);
+    h.model.replaceSelection(tracks.map((t) => t.path));
+    await h.coord.action("proximity", "t0.mp3", 50);
+    expect(h.fetchSimilar).toHaveBeenCalledWith("t0.mp3", "near", PROXIMITY_ALL);
+    expect(h.fetchSimilar.mock.calls[0]).toHaveLength(3);
   });
 
   it("does not send paths for a single-track selection", async () => {

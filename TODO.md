@@ -219,15 +219,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       `frontend/src/components/canvas-view.ts`,
       `frontend/src/coordinators/inspect-coordinator.ts`,
       `frontend/src/components/view-modifier-view.ts`.
-- [ ] **Large-selection centroid proximity over GET.** Multi-selection proximity now
-      sends repeated `paths` to `GET /api/tracks/similar` (bounded at 2000 paths), but
-      browser/proxy URL limits bite far earlier (~100–200 long paths), so a very large
-      selection fails the ranking request. Add a POST variant or a cached centroid
-      handle so large selections rank from their centroid without a long URL, and fall
-      back to the reference track when the selection exceeds the GET budget. Files:
-      `backend/routes/api_similar.py`,
-      `frontend/src/coordinators/inspect-coordinator.ts`,
-      `frontend/src/controller.ts`.
 - [ ] **Lens presets are unreachable.** The lens `<select>` and the Save/Delete
       preset buttons were removed from the view panel (options-panel has no preset UI),
       so `Model.addLensPreset` / `applyLensPreset` / `deleteLensPreset` and

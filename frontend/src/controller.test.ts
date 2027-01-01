@@ -724,6 +724,48 @@ describe("Controller selection inspector", () => {
     expect(params.get("all")).toBe("1");
   });
 
+  it("switches a large multi-selection proximity ranking to POST", async () => {
+    const h = makeHarness();
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        const body = url.includes("/api/tracks/describe")
+          ? { ok: true, results: [], coordinates: [] }
+          : url.includes("/api/tracks/similar")
+            ? { ok: true, results: [], ranking: ["c.mp3"] }
+            : { ok: true };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () => Promise.resolve(body),
+        });
+      }),
+    );
+    const longSegment = "x".repeat(80);
+    const tracks = Array.from({ length: 100 }, (_, i) =>
+      makeTrack({ path: `/music/${longSegment}/${i}.mp3` }),
+    );
+    h.model.setAllTracks(tracks);
+    h.model.replaceSelection(tracks.map((t) => t.path));
+    await flush();
+    const internals = h.ctrl as unknown as {
+      inspect: { action(action: string, path: string, value?: number): Promise<void> };
+    };
+    await internals.inspect.action("proximity", tracks[0].path, 50);
+    const similarCalls = calls.filter((c) =>
+      c.url.includes("/api/tracks/similar"),
+    );
+    const post = similarCalls.find((c) => c.init?.method === "POST");
+    expect(post).toBeTruthy();
+    expect(post!.url).toBe("/api/tracks/similar");
+    const body = JSON.parse(String(post!.init!.body));
+    expect(body.paths).toEqual(tracks.map((t) => t.path));
+    expect(body.all).toBe(true);
+  });
+
   it("continues a clicked hovered selected track after the pointer leaves its dot", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const h = makeHarness();

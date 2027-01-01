@@ -67,6 +67,7 @@ import {
 import {
   InspectCoordinator,
   PROXIMITY_ALL,
+  SIMILAR_GET_MAX_URL_CHARS,
   type DescribeResponse,
   type SimilarResponse,
   type SteerResponse,
@@ -471,11 +472,18 @@ export class Controller {
         else params.set("k", String(k));
         if (offset) params.set("offset", String(offset));
         for (const selectedPath of paths ?? []) params.append("paths", selectedPath);
-        return api<SimilarResponse>(
-          `/api/tracks/similar?${params.toString()}`,
-          undefined,
-          true,
-        );
+        const url = `/api/tracks/similar?${params.toString()}`;
+        if (!paths?.length || url.length <= SIMILAR_GET_MAX_URL_CHARS) {
+          return api<SimilarResponse>(url, undefined, true);
+        }
+        // A large selection overflows browser/proxy URL limits; send it in a
+        // JSON POST body instead.
+        const body: Record<string, unknown> = { mode };
+        if (k === PROXIMITY_ALL) body.all = true;
+        else body.k = k;
+        if (offset) body.offset = offset;
+        body.paths = paths;
+        return postJSON<SimilarResponse>("/api/tracks/similar", body, true);
       },
       fetchDescribe: (path, limit) => {
         const params = new URLSearchParams({

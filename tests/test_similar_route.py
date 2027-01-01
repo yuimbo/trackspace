@@ -238,6 +238,96 @@ def test_similar_paths_dedupes_and_ignores_missing_tracks():
     assert r.get_json()["ok"] is False
 
 
+def test_similar_post_matches_get_centroid_ranking():
+    client, _ = _app()
+    post = client.post(
+        "/api/tracks/similar",
+        json={"paths": ["t0.mp3", "t2.mp3"], "k": 2},
+    ).get_json()
+    get = client.get("/api/tracks/similar?paths=t0.mp3,t2.mp3&k=2").get_json()
+    assert post == get
+
+    post_far = client.post(
+        "/api/tracks/similar",
+        json={"paths": ["t0.mp3", "t2.mp3"], "mode": "far", "k": 2},
+    ).get_json()
+    assert [r["path"] for r in post_far["results"]] == ["t3.mp3", "t1.mp3"]
+
+    post_all = client.post(
+        "/api/tracks/similar",
+        json={"paths": ["t0.mp3", "t2.mp3"], "all": True},
+    ).get_json()
+    assert post_all["ranking"] == ["t1.mp3", "t3.mp3"]
+    assert "results" not in post_all
+
+    post_page = client.post(
+        "/api/tracks/similar",
+        json={"paths": ["t0.mp3", "t2.mp3"], "k": 1, "offset": 1},
+    ).get_json()
+    assert post_page["total"] == 2
+    assert [r["path"] for r in post_page["results"]] == ["t3.mp3"]
+
+
+def test_similar_post_single_path_ranks_like_get():
+    client, _ = _app()
+    post = client.post(
+        "/api/tracks/similar", json={"path": "t0.mp3", "k": 2}
+    ).get_json()
+    get = client.get("/api/tracks/similar?path=t0.mp3&k=2").get_json()
+    assert post == get
+
+
+def test_similar_post_accepts_a_large_selection():
+    client, _ = _app()
+    paths = ["t0.mp3", "t2.mp3"] + [f"missing{i}.mp3" for i in range(1998)]
+    assert len(paths) == MAX_SELECTION_PATHS
+    body = client.post(
+        "/api/tracks/similar", json={"paths": paths, "all": True}
+    ).get_json()
+    assert body["ok"] is True
+    assert body["ranking"] == ["t1.mp3", "t3.mp3"]
+
+
+def test_similar_post_validation_is_bounded_and_json():
+    client, _ = _app()
+    assert client.post("/api/tracks/similar").status_code == 400
+    r = client.post("/api/tracks/similar", json=[])
+    assert r.status_code == 400
+    assert r.get_json()["ok"] is False
+    r = client.post("/api/tracks/similar", json={})
+    assert r.status_code == 400
+    assert "path" in r.get_json()["error"]
+    r = client.post("/api/tracks/similar", json={"paths": []})
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
+    r = client.post("/api/tracks/similar", json={"paths": "t0.mp3"})
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
+    r = client.post("/api/tracks/similar", json={"paths": [1]})
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
+    r = client.post("/api/tracks/similar", json={"paths": ["x" * 1025]})
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
+    too_many = [f"t{i}.mp3" for i in range(MAX_SELECTION_PATHS + 1)]
+    r = client.post("/api/tracks/similar", json={"paths": too_many})
+    assert r.status_code == 400
+    assert "paths" in r.get_json()["error"]
+    r = client.post(
+        "/api/tracks/similar", json={"path": "t0.mp3", "mode": "sideways"}
+    )
+    assert r.status_code == 400
+    assert "mode" in r.get_json()["error"]
+    r = client.post("/api/tracks/similar", json={"path": "t0.mp3", "k": 0})
+    assert r.status_code == 400
+    assert "k" in r.get_json()["error"]
+    r = client.post(
+        "/api/tracks/similar", json={"path": "t0.mp3", "offset": -1}
+    )
+    assert r.status_code == 400
+    assert "offset" in r.get_json()["error"]
+
+
 def test_similar_paths_reuses_the_cached_index():
     build_calls: list[int] = []
     client, _ = _app(build_calls=build_calls)

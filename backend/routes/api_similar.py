@@ -22,6 +22,7 @@ from flask import Blueprint, jsonify, request
 from backend.services.request_validation import (
     ApiValidationError,
     one_of,
+    opt_bool,
     opt_int,
     parse_json_body,
     require_str_list,
@@ -39,14 +40,11 @@ log = logging.getLogger(__name__)
 DEFAULT_K = 5
 MAX_K = 25
 MAX_PATH_LEN = 1024
-#: Query-string bound for multi-selection centroid queries.
+#: Selection bound for multi-selection centroid queries (GET query string or POST body).
 MAX_SELECTION_PATHS = 2000
 
 
-def _parse_selected_paths(raw: list[str]) -> list[str]:
-    """Validate repeated or comma-separated ``paths`` query args."""
-    if len(raw) == 1 and "," in raw[0]:
-        raw = raw[0].split(",")
+def _clean_selected_paths(raw: list[str]) -> list[str]:
     selected = [p.strip() for p in raw if p.strip()]
     if not selected:
         raise ApiValidationError("field 'paths' must not be empty")
@@ -60,6 +58,13 @@ def _parse_selected_paths(raw: list[str]) -> list[str]:
                 f"field 'paths' item is too long (max {MAX_PATH_LEN})"
             )
     return list(dict.fromkeys(selected))
+
+
+def _parse_selected_paths(raw: list[str]) -> list[str]:
+    """Validate repeated or comma-separated ``paths`` query args."""
+    if len(raw) == 1 and "," in raw[0]:
+        raw = raw[0].split(",")
+    return _clean_selected_paths(raw)
 
 
 def create_api_similar_blueprint(
@@ -129,28 +134,50 @@ def create_api_similar_blueprint(
     #: Server-side entry point for background callers (analysis drain handler).
     bp.warm_similarity_index = warm_similarity_index  # type: ignore[attr-defined]
 
-    @bp.route("/api/tracks/similar")
+    @bp.route("/api/tracks/similar", methods=["GET", "POST"])
     def api_similar():
-        raw_paths = request.args.getlist("paths")
-        selected: list[str] | None = None
-        if raw_paths:
-            selected = _parse_selected_paths(raw_paths)
-            path: str | None = None
+        # POST takes the same query fields in a JSON body so large selections rank
+        # from their centroid without tripping URL-length limits; GET stays for the
+        # common single-path and small-selection calls.
+        if request.method == "POST":
+            data = parse_json_body()
+            if data.get("paths") is not None:
+                selected: list[str] | None = _clean_selected_paths(
+                    require_str_list(data, "paths", max_items=MAX_SELECTION_PATHS)
+                )
+                path: str | None = None
+            else:
+                selected = None
+                path = require_str(data, "path", max_len=MAX_PATH_LEN)
+            k = opt_int(data, "k", DEFAULT_K, lo=1, hi=MAX_K)
+            assert k is not None  # a default was supplied
+            offset = opt_int(data, "offset", 0, lo=0)
+            assert offset is not None  # a default was supplied
+            mode = one_of(data.get("mode", "near"), ("near", "far"), field="mode")
+            all_scores = opt_bool(data, "all", False)
         else:
-            path = require_str(request.args, "path", max_len=MAX_PATH_LEN)
-        k = opt_int(request.args, "k", DEFAULT_K, lo=1, hi=MAX_K)
-        assert k is not None  # a default was supplied
-        offset = opt_int(request.args, "offset", 0, lo=0)
-        assert offset is not None  # a default was supplied
-        mode = one_of(request.args.get("mode", "near"), ("near", "far"), field="mode")
-        # ``all=1`` returns the full near ranking (paths only, no scores) so the
-        # inspect card's proximity slider can filter locally as it is dragged
-        # instead of paying one request per step.
-        all_scores = request.args.get("all", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
+            raw_paths = request.args.getlist("paths")
+            selected = None
+            if raw_paths:
+                selected = _parse_selected_paths(raw_paths)
+                path = None
+            else:
+                path = require_str(request.args, "path", max_len=MAX_PATH_LEN)
+            k = opt_int(request.args, "k", DEFAULT_K, lo=1, hi=MAX_K)
+            assert k is not None  # a default was supplied
+            offset = opt_int(request.args, "offset", 0, lo=0)
+            assert offset is not None  # a default was supplied
+            mode = one_of(
+                request.args.get("mode", "near"), ("near", "far"), field="mode"
+            )
+            # ``all=1`` returns the full near ranking (paths only, no scores) so the
+            # inspect card's proximity slider can filter locally as it is dragged
+            # instead of paying one request per step.
+            all_scores = request.args.get("all", "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
 
         hit = _index()
         if hit is None:

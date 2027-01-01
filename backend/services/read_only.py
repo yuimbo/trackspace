@@ -37,6 +37,7 @@ READ_ONLY_POST_ALLOWLIST = frozenset(
     {
         "/api/tracks/describe",
         "/api/tracks/centroid",
+        "/api/tracks/similar",
         "/api/tracks/similar/warm",
         "/api/embeddings/projection",
         "/api/embeddings/umap",
