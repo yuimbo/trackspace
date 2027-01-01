@@ -497,6 +497,12 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
       if (bpm == null) continue;
       const tnorm = trackTempoNorm(track);
       const others = alternateTempos(track, bpm);
+      const source = track.tempo_source && {
+        audio: "Audio estimate", catalogue: "ReccoBeats",
+        sections: "Multi-excerpt estimate", tag: "File tag", ranked: "Tempo ranking model",
+      }[track.tempo_source];
+      const details = source ? [`${Number(bpm.toFixed(2))} BPM · ${source}`] : [];
+      if (others.length) details.push("Other tempo estimates:", ...others);
       rows.push({
         label: m.axisDisplayName(k),
         value: 0,
@@ -504,9 +510,7 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
         chip: true,
         color: tnorm != null ? tempoColor(tnorm) : undefined,
         target: { kind: "bpm", value: bpm },
-        ...(others.length
-          ? { info: `Other tempo estimates:\n${others.join("\n")}` }
-          : {}),
+        ...(details.length ? { info: details.join("\n") } : {}),
       });
       continue;
     }

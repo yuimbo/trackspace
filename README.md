@@ -68,6 +68,9 @@ workflow, keeping the tunnel URL stable, and the security checks.
 
 - **Explore musical maps** — switch lenses with `E`: Genre (default), Timbre, Rhythm,
   Mood, Character, Harmony, Key, Tagging and Tempo; toggle 3-D with `3`.
+- **Compare grooves** — [Rhythm](musical-lenses.md#rhythm-and-resolved-tempo) combines
+  beat similarity with a model trained on your library. Tempo uses a shared BPM
+  estimate for spiral position and colour. Hover the BPM chip to see its source.
 - **Explore compatible keys** — Harmony blends sound and key proximity. Key
   gives fixed key positions. Select a track to compare the file tags with audio
   analysis. An optional [local key model](musical-lenses.md#resolving-key-and-comparing-estimates)

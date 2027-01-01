@@ -11,13 +11,13 @@ versions, not the tab id, saved scopes or preset migration.
 | Lens | Kind | Current source | Coordinates |
 |------|------|----------------|-------------|
 | **Timbre** (`timbre`) | projection | `MUSICAL_PROJECTIONS["timbre"]` → `mert_l14` (Instrument) | t-SNE fit over the MERT L14 similarity space |
-| **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `mert_l21` (Beat) | t-SNE fit over the MERT L21 similarity space |
+| **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `mert_l21` (Beat) | L21 plus optional library-trained groove vectors and timing descriptors |
 | **Mood** (`mood`) | projection | `MUSICAL_PROJECTIONS["mood"]` → `mert_l16` (Mood/theme) | t-SNE fit over the MERT L16 similarity space |
 | **Character** (`mood_axes`) | deterministic | pooled AllMusicCaps vectors (legacy cache key `clap`) | `/api/lenses/mood`: two AllMusicCaps-v6-calibrated contrasts, fixed percentiles |
 | **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4` (Key) | Calibrated L4 with a source-weighted key vector |
 | **Key** (`camelot`) | deterministic | file tag, local model or DSP | client-side Camelot wheel (`camelot_xy`); same-key points spread radially from Harmony map positions |
 | **Tagging** (`tagging`) | projection | `MUSICAL_PROJECTIONS["tagging"]` → `mert_l22` (Tagging) | t-SNE fit over the MERT L22 similarity space |
-| **Tempo** (`tempo`) | deterministic | cached `features` tempo | client-side spiral; same-BPM points spread radially from Rhythm map positions |
+| **Tempo** (`tempo`) | deterministic | resolved BPM | client-side spiral; same-BPM points spread radially from Rhythm map positions |
 
 The unified **Genre** map (`genre_full`) combines the genre blocks: MAEST
 logits/embedding/layer-7, **MERT L19 + L23** (the .15 MERT budget split .075/.075),
@@ -50,6 +50,206 @@ map positions keep the fixed marker. **Character** uses the AllMusicCaps-v6-cali
 view (legacy cache key `clap`). The guide's all-layer Emotion and Chords MLPs
 remain separate research options.
 
+### Rhythm and resolved tempo
+
+**Rhythm** represents beat and groove, while **Tempo** places recordings on a
+BPM spiral. Rhythm always requires MERT L21. The optional personal model adds
+predictions from audio, including for previously unsorted tracks.
+
+Run `python -m backend.benchmark_rhythm --export mlp` from the repo root and
+restart the backend. The command compares L21, timing fusion, logistic regression
+and a 64-unit ReLU network. It saves derived vectors in `data/rhythm_head.npz`.
+Use `--skip-map` to omit the flat 2D comparison. Without a compatible snapshot
+the app uses the original L21 map. New fingerprints have no extra evidence until
+the next export. Re-export after large additions or folder reorganisations.
+
+Training uses the first folder under the GENRES root as a weak label. Deep House
+and Tech House form House. Dub Techno remains separate. Ambiguous fingerprints
+and files without an artist stay out of training. The five target families need
+at least five named artists each. Exact case-folded artist strings group the five
+folds. Aliases, collaborations and related mixes can still cross folds. Tracks
+never receive their own folder label as a coordinate. Each gets scores from a
+model that excluded its artist. Unseen artists use an average across folds.
+
+Inputs combine centred, normalised L21 with eight standardised timing descriptors
+(onsets, beat confidence, pulse clarity, syncopation, kick periodicity and
+complexity). The map appends square roots of class probabilities scaled by 0.55
+and a small timing block scaled by 0.20. The soft scores allow intermediate
+grooves. A snapshot digest versions the composite, incremental fit and layout.
+The original audio caches remain unchanged.
+
+**Local benchmark.** The export covered 15,598 recordings. In a first split
+with 4,481 training and 1,120 test tracks, average same-family share among ten
+neighbours in flat openTSNE was 40.6% for L21, 38.8% with timing alone added,
+52.5% for the linear head and 53.2% for the MLP. This small difference between
+heads does not establish a general winner.
+
+For the five-fold check, run the hierarchical 2D projection separately on each
+held-out fold with fresh calibration and no folder weighting. Compare the same
+ten-neighbour metric before and after the exported head, averaging each family
+equally across folds. All labelled genres compete for neighbour positions.
+
+| Family | Original L21 | MLP blend |
+|---|---:|---:|
+| Techno | 69.1% | 79.9% |
+| House | 42.0% | 50.7% |
+| Garage | 10.6% | 22.5% |
+| Drum and bass | 71.2% | 82.8% |
+| Dubstep | 26.6% | 43.5% |
+| Five-family mean | 43.9% | 55.9% |
+
+Original high-dimensional L21 neighbour retention fell from 28.7% to 24.6%.
+Mean neighbour distance in the timing descriptors fell from 0.776 to 0.753.
+Both the labels and descriptors influenced training. These measures cannot
+establish that every region has a perceptually distinct drum pattern.
+
+**Percussion features.** The current optional refinement adds 12 frequency-band
+onset, periodicity and beat-phase statistics at a weight of 0.12. Across five
+artist-held-out folds (5,597 of 5,601 recordings analysed), mean same-family
+share among 10 neighbours in the hierarchical 2D map went from 55.96% to 56.37%.
+Garage moved from 23.08% to 23.29%, drum and bass from 82.96% to 84.02%, and
+Dubstep from 43.17% to 43.97%. House fell slightly from 50.62% to 50.56%.
+Raw-space macro fell from 55.87% to 55.74%. Retraining the MLP with the same
+features yielded 55.15% in 2D. The direct append preserves the existing
+predictions and made the larger gain on the map in this comparison.
+The released snapshot has percussion evidence for 15,508 of 15,598 recordings.
+
+To refresh or reproduce this comparison:
+
+```sh
+python -m backend.benchmark_tempo_grid --limit 20000 --window 16 --positions .5 --output data/rhythm_percussion.json --reuse
+python -m backend.benchmark_rhythm --percussion data/rhythm_percussion.json --percussion-output data/rhythm_head_percussion.npz
+```
+
+The second command requires the baseline `rhythm_head.npz` and compares its
+map to both percussion variants. Restart the backend after export. Fingerprints
+without descriptors retain their baseline vectors. The optional percussion
+snapshot also falls back to baseline after a baseline export changes its hash.
+
+**Tempo** chooses a valid matched catalogue reading unless the local detectors
+agree within 2% and contradict it. Without a match, multi-section consensus takes
+priority over the beat tracker. When the section estimate is near two-thirds
+or four-thirds of the tracker, the latter wins to avoid triplet errors. A file
+tag can settle half/double conflicts or provide a last resort. Valid candidates
+span 60–250 BPM. The original measurements remain available. The spiral, colour,
+selection and BPM navigation use the same fractional estimate.
+
+Refresh with `python -m backend.benchmark_tempo --limit 20000 --include-untagged --export`
+and check with `python -m backend.benchmark_resolved_tempo`. The latter hides tags
+from the resolver, then uses them as references. The full run analysed 15,598
+recordings and accepted 15,057 section estimates. On 5,555 tagged tracks, the
+fraction within 4% rose from 75.6% to 83.6% (522 gains, 78 losses). Allowing
+half/double BPM gave 91.5% and 96.4%. Below 105 BPM exact agreement slipped
+from 36.5% to 34.9%. At 160 BPM and above it rose from 38.2% to 47.9%.
+The triplet rule was tuned on this library, so this is a local comparison.
+The live resolver additionally used tags to settle 194 octave choices.
+
+### Beat grids and tempo ranking
+
+The longer grid analysis uses three local 32-second windows. It measures
+onsets in separate low, mid and high frequency bands, compares periodicities
+across several beats and adjusts fractional BPM using phase drift. It retains
+competing pulse rates and per-window evidence. On a stratified pilot of 540
+tagged recordings, the grid plus the previous resolver offered a candidate
+within 4% on 535 tracks. Taking the strongest grid pulse with fallback matched
+291, compared with 337 for the previous resolver. For tags below 105 BPM the
+strongest grid pulse matched 90/180, up from 66/180.
+
+The full pass produced usable BPM candidates for 15,520 of 15,598 recordings.
+On 5,498 in-range tagged tracks, the previous resolver matched 4,643 within 4%.
+The strongest grid pulse with fallback matched 3,566 overall and 424/822 slow
+tracks (previously 306/822). The combined candidate set contained a match for
+5,457 tracks. That last count uses tags to choose the nearest candidate and
+measures how much room the resolver has to improve.
+
+The tempo ranker uses candidates from the original beat tracker, the
+multi-excerpt detector, the longer grid and any available Beat This!, madmom or
+Essentia runs. It considers whole, half and double pulses, agreement across
+excerpts, stability and cached rhythm descriptors. File BPM tags supply
+training targets and benchmark references. File tags, catalogue BPM and
+genre folder names are absent from the model inputs. Catalogue evidence
+continues to use the existing resolver, and a matching file tag can settle an
+octave dispute. The original measurements remain available in the inspector.
+
+Compare logistic regression, gradient boosting and a small MLP on
+artist-disjoint development folds. Select the model and cutoff on those folds,
+then verify them on a separate artist split. Export runs keep each known
+artist's tracks out of their own model. Files without a compatible snapshot
+entry use the previous resolver. These benchmarks measure tag agreement.
+Artist aliases and mixed credits can still connect related recordings across
+folds.
+
+On the final 910-track artist holdout, gradient boosting won development
+selection. The released settings use a 0.50 candidate score cutoff and 0.90
+grid stability for small fractional refinements. The comparisons use the same
+reference tags and artist split.
+
+| Metric | Previous resolver | Cached audio ranking | Add longer grids | Add optional trackers |
+|---|---:|---:|---:|---:|
+| Within 4% | 788 | 810 | 822 | 826 |
+| Within 1% | 783 | 804 | 820 | 823 |
+| Within 0.1 BPM | 558 | 553 | 614 | 622 |
+| Within 4% allowing half or double | 877 | 881 | 893 | 894 |
+
+The full resolver matched 56/63 tags at 160 BPM and above, up from 27/63.
+Below 105 BPM it matched 47/117, down from 48/117. The optional tracker
+outputs covered 297 recordings, including only 33 in the final holdout.
+The export changes or refines the fallback tempo for 9,112 fingerprints.
+Across the 4,726 cross-fitted reference tracks, agreement within 4% went
+from 4,153 to 4,299. The development folds contributed to model selection,
+so the 910-track holdout is the independent score for the shipped settings.
+
+The optional comparison reads local audio only. Install the detector packages
+in the benchmark environment and supply a local checkpoint for Beat This!.
+Trackspace itself can load the exported scores without those packages.
+[Beat This! setup](https://github.com/CPJKU/beat_this),
+[madmom downbeat documentation](https://madmom.readthedocs.io/en/latest/modules/features/downbeats.html),
+[Essentia installation](https://essentia.upf.edu/installing.html).
+
+The standalone comparison used the same 300 local recordings, including
+225 valid tags divided evenly across slow, middle and fast ranges. Where a
+detector lacked excerpt consensus, the score uses the previous resolver.
+
+| Candidate source | Within 4% | Allowing half or double tempo |
+|---|---:|---:|
+| Previous resolver | 129/225 | 208/225 |
+| Beat This! | 131/225 | 215/225 |
+| madmom joint beat and downbeat | 136/225 | 214/225 |
+| Essentia MultiFeature | 117/225 | 205/225 |
+| Essentia Percival | 111/225 | 207/225 |
+
+Madmom matched 44/75 fast tracks versus 29/75 for the previous resolver.
+Beat This! matched 31/75 slow tracks and Essentia Percival matched 33/75,
+compared with 25/75. Essentia often selected half tempo on fast material.
+
+| Command | Purpose |
+|---|---|
+| `python -m backend.benchmark_tempo_grid --limit 20000 --workers 8 --export --reuse` | Refresh local grid candidates and percussion descriptors. |
+| `python -m backend.benchmark_beat_trackers --help` | Run an optional detector and export its local results to `data/beat_trackers.json`. |
+| `python -m backend.benchmark_tempo_ranker --evidence cached` | Measure candidate ranking with the existing audio caches. |
+| `python -m backend.benchmark_tempo_ranker --evidence grid` | Add longer beat grids and exclude optional tracker outputs. |
+| `python -m backend.benchmark_tempo_ranker --export` | Compare the full candidate set and write `data/ranked_tempo.json` if held-out agreement improves. Restart the backend to load it. |
+
+### Independent key checks
+
+Run `python -m backend.validate_keys --per-group 48 --review` to sample tagged
+major, tagged minor and untagged recordings. A separate madmom CNN listens to
+ten seconds at 20%, 50% and 80% of each file. Two sections must agree.
+This measures agreement between methods, without assuming either is correct.
+
+On 144 recordings (48 per group), the CNN reached consensus on 107 and
+abstained on 37. The displayed key matched 49/107, compared with 41/107 for
+the original audio detector. For tagged major tracks the displayed key matched
+9/35 versus 12/35, for tagged minor 23/42 versus 14/42, and for untagged
+17/30 versus 15/30. The displayed key follows the tag in both tagged groups.
+The low major-key agreement warrants listening before changing key priorities.
+
+For human validation, open the private local `data/key_review.html` in a browser,
+listen without visible predictions, record a key or uncertainty and export your
+answers. Use `python -m backend.validate_keys --score /path/to/key_reviews.json`
+before replacing the sample. The review page links to local files. Keep it
+private. The scorer excludes uncertain answers from exact-key agreement.
+
 ### Resolving key and comparing estimates
 
 With Key colouring active, open **Key colours** in the footer to see all 12
@@ -58,8 +258,7 @@ Camelot pairs. Relative major and minor keys share a hue. Major keys are brighte
 The map, key colour, navigation and inspector prefer a valid ID3 key, followed
 by an accepted multi-excerpt key, a pooled MERT prediction, then the audio estimate. Trackspace reads
 standard, Camelot and Open Key notation without writing to music files. The
-inspector preserves disagreements for review. File BPM is a comparison value.
-The tempo spiral still follows the cached audio estimate.
+inspector preserves disagreements for review. The Tempo lens uses the resolved BPM described below.
 
 Harmony requires MERT L4. After reference calibration, the backend appends the
 unit direction of (cos θ, sin θ, ±0.45), with θ on the Camelot wheel and the
@@ -121,9 +320,9 @@ to the layout. It cannot establish tag accuracy.
 
 These commands run offline unless explicitly given `--fetch`. Run from the
 project root with the backend environment active. Restart the backend after
-replacing snapshots. The inspector compares the sources in **Key & tempo**.
+replacing snapshots. Hover the BPM or key chip in the inspector to compare sources.
 Only the local key estimates participate in fallback for untagged tracks.
-The tempo spiral and BPM navigation still use the cached audio detector.
+The tempo spiral and BPM navigation share the same resolved estimate.
 
 | Command | Result |
 |---|---|
@@ -330,14 +529,13 @@ These are descriptor-agreement measurements on one cohort, not listening tests a
 without confidence intervals. The semantic-model mood score is a proxy, not ground truth;
 the table above is the pre-swap legacy CLAP v5 run, not the production AllMusicCaps v6
 source. The proxy evaluation only covered six probe layers; L21/L22 were never measured,
-so the Rhythm and Tagging maps are guide-driven trials. Production stores all 24 layers
+so that study did not evaluate the current Rhythm map. Production stores all 24 layers
 (MERT v7) and maps the guide's specific layers to lenses; Character and Camelot wheel
 remain available as the earlier deterministic views. The guide's supervised probe heads
 (Emotion/Chords all-layer MLPs, Tagging/Genre/Instrument probe training and their
-learning rates) are not implemented; our lens mappings use raw-layer t-SNE similarity.
+learning rates) are not implemented; the optional Rhythm classifier is trained separately on local examples.
 The earlier layer-proxy evaluation still reported DSP rhythm stronger than MERT on its
-rhythm descriptor proxy, so the L21 Rhythm map is a guide-driven trial rather than a
-validated replacement. A key-labelled Harmony map would need a separate alignment fit;
+rhythm descriptor proxy. The newer comparison above evaluates the combined Rhythm representation. A key-labelled Harmony map would need a separate alignment fit;
 no key → embedding-position map is assumed. Top-50 (L13) has no lens; L13 is stored only
 as part of the full 24-layer capture.
 

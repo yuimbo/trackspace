@@ -7,7 +7,8 @@ from typing import Any
 
 from backend import catalogue, key_predictions
 from backend.metadata import key_fifths_mode
-from backend.tempo_resolver import resolve_tempo
+from backend.services.library_context import LEGACY_LIBRARY_ID, current_library_id
+from backend.tempo_resolver import ranked_snapshot, resolve_tempo
 from backend.tuning import BPM_HI, BPM_LO
 
 
@@ -69,10 +70,14 @@ def track_dict_from_read(
     if not key and isinstance(fp, str) and fp:
         source = "predicted_key"
         key = key_predictions.lookup(fp)
-    if isinstance(fp, str) and fp:
+    ranked = None
+    # Offline catalogue and section snapshots are scoped to roots.json.
+    if isinstance(fp, str) and fp and current_library_id() == LEGACY_LIBRARY_ID:
         if source == "predicted_key" and key and key_predictions.fused_key(fp):
             track["key_fused"] = True
-        pulse = key_predictions.tempo_snapshot(key_predictions.data_dir()).get(fp)
+        data_dir = key_predictions.data_dir()
+        ranked = ranked_snapshot(data_dir).get(fp)
+        pulse = key_predictions.tempo_snapshot(data_dir).get(fp)
         if pulse is not None:
             track["fused_bpm"] = pulse
         reference = catalogue.lookup(fp)
@@ -87,7 +92,8 @@ def track_dict_from_read(
     if audio_features_payload is not None:
         audio_bpm = BPM_LO + audio_features_payload["tempo"] * (BPM_HI - BPM_LO)
     resolved = resolve_tempo(audio=audio_bpm, sections=track.get("fused_bpm"),
-                             catalogue=track.get("catalogue_bpm"), tag=track.get("embedded_bpm"))
+                             catalogue=track.get("catalogue_bpm"), tag=track.get("embedded_bpm"),
+                             ranked=ranked)
     if resolved is not None:
         track["resolved_bpm"] = resolved.bpm
         track["tempo_source"] = resolved.source

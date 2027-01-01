@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -64,3 +65,64 @@ def test_rhythm_revision_and_projection_fallback(monkeypatch, tmp_path):
     path.write_bytes(b"partial")
     head._load.cache_clear()
     assert head.snapshot() is None
+
+
+def test_percussion_rows_are_validated_and_scaled_using_training_only(tmp_path):
+    p = tmp_path / "tempo_grid.json"
+    p.write_text(json.dumps({
+        "version": bench.tempo_grid.VERSION, "features_version": bench.FEATURES_VERSION,
+        "descriptors": bench.tempo_grid.DESCRIPTORS,
+        "tracks": {
+            "a": {"descriptors": [0] * bench.PERCUSSION_WIDTH},
+            "b": {"descriptors": [2] * bench.PERCUSSION_WIDTH},
+            "c": {"descriptors": [10] * bench.PERCUSSION_WIDTH},
+            "invalid": {"descriptors": [2]},
+        },
+    }))
+    rows, covered = bench.load_percussion(p, ["a", "b", "c", "missing", "invalid"])
+    assert covered.tolist() == [True, True, True, False, False]
+    normalized = bench.percussion_features(rows, covered, np.array([0, 1]))
+    assert np.allclose(normalized[0], -normalized[1])
+    assert np.allclose(normalized[2], 3 * normalized[1])
+    assert not normalized[3:].any()
+
+
+def test_percussion_benchmark_preserves_uncovered_rows(monkeypatch):
+    y = np.array([*bench.TARGETS] * 15)
+    groups = np.array([f"a{i // 5}" for i in range(len(y))])
+    rng = np.random.default_rng(42)
+    x = rng.normal(size=(len(y), 4))
+    t = rng.normal(size=(len(y), 8))
+    fps = np.array([str(i) for i in range(len(y))])
+    percussion = rng.normal(size=(len(y), bench.PERCUSSION_WIDTH))
+    covered = np.arange(len(y)) % 3 == 0
+    old = {fp: rng.uniform(size=13) for fp in fps}
+
+    def predict(features, y, train, test, method):
+        assert not set(groups[train]).intersection(groups[test])
+        assert covered[test].all()
+        return np.full((len(test), 5), .2)
+
+    monkeypatch.setattr(bench, "predict", predict)
+    vectors, report = bench.percussion_benchmark(fps, x, t, y, groups, percussion, covered,
+                                                  old, project=False)
+    assert report["covered"] == covered.sum()
+    for data in vectors.values():
+        assert np.allclose(data[~covered, :13], [old[fp] for fp in fps[~covered]])
+        assert not data[~covered, 13:].any()
+        assert (data[covered, 13:] != 0).any()
+
+
+def test_percussion_snapshot_requires_its_baseline(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRACKSPACE_DATA_DIR", str(tmp_path))
+    baseline = tmp_path / head.FILENAME
+    percussion = tmp_path / head.PERCUSSION_FILENAME
+    fps = labels = np.array(["song"])
+    bench.write_snapshot(baseline, fps, [[.2]], labels, "mlp")
+    old_token, _ = head.snapshot()
+    bench.write_snapshot(percussion, fps, [[.2, .4]], labels, "mlp-percussion", old_token)
+    head._load.cache_clear()
+    assert np.allclose(head.block(["song"])[0], [[.2, .4]])
+    bench.write_snapshot(baseline, fps, [[.3]], labels, "mlp")
+    head._load.cache_clear()
+    assert np.allclose(head.block(["song"])[0], [[.3]])

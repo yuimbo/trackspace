@@ -10,18 +10,26 @@ from zipfile import BadZipFile
 import numpy as np
 
 from backend.key_predictions import data_dir
-from .versions import MERT_VERSION, RHYTHM_VERSION
+from backend.services.library_context import LEGACY_LIBRARY_ID, current_library_id
+from .versions import FEATURES_VERSION, MERT_VERSION, RHYTHM_VERSION
 
 SOURCES = ("mert_l21",)
 FILENAME = "rhythm_head.npz"
 VERSION = 1
+PERCUSSION_FILENAME = "rhythm_head_percussion.npz"
+PERCUSSION_VERSION = 1
 
 
 @lru_cache(maxsize=2)
-def _load(path: Path):
+def _load(path: Path, baseline_token: str | None = None):
     try:
         with np.load(path, allow_pickle=False) as store:
             if store["versions"].tolist() != [VERSION, MERT_VERSION, RHYTHM_VERSION]:
+                return None
+            if baseline_token is not None and (
+                store["baseline_token"].item() != baseline_token
+                or store["percussion_versions"].tolist() != [PERCUSSION_VERSION, FEATURES_VERSION]
+            ):
                 return None
             fps = store["fps"].tolist()
             rows = store["vectors"].astype(np.float32)
@@ -40,7 +48,15 @@ def _load(path: Path):
 
 
 def snapshot():
-    return _load(data_dir() / FILENAME)
+    # The offline training cohort belongs to roots.json, even when a user
+    # library contains a copy of the same recording.
+    if current_library_id() != LEGACY_LIBRARY_ID:
+        return None
+    root = data_dir()
+    baseline = _load(root / FILENAME)
+    if baseline:
+        return _load(root / PERCUSSION_FILENAME, baseline[0]) or baseline
+    return None
 
 
 def block(fps: list[str]):

@@ -22,7 +22,7 @@ legacy CLAP 12.2% / 15.8%) is not proof of better audio-cluster geometry.
 
 **Current decisions.** Combined map uses AllMusicCaps at `clap: 0.10`; Folder-head input
 `0.10`; `genre_full` stays at `clap: 0.00` until an audio-geometry
-ablation clears. Timbre, Rhythm, Mood and Tagging use single MERT layers.
+ablation clears. Timbre, Mood and Tagging use single MERT layers. Rhythm can add an MLP head to L21.
 Harmony blends L4 with key evidence. Camelot and Tempo are deterministic.
 AllMusicCaps already drives Tags/Describe/search and Mood axes. Correctness guard
 implemented in `b208e25`: `project_supervised_missing` skips a head whose recorded
@@ -86,11 +86,18 @@ input sources on clap v6 (2026-12-31).
 The source-normalisation rationale is in `audio_pipeline.md` → *Composite vector
 construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
 
-- [ ] **Check tempo estimates across genres.** Compare fast and slow subsets
-  before using section votes for the tempo spiral. The prior in
-  `backend/benchmark_tempo.py:50` favours dance tempos and could suppress
-  genuine half-time material. Check catalogue disagreements by ear and
-  retain source labels when resolving them.
+- [ ] **Review disputed slow tempos.** Below 105 BPM the ranked resolver
+  matched 47/117 held-out tags versus 48/117 before the update. Listen to
+  disagreements before adjusting the candidate selection in
+  `backend/benchmark_tempo_ranker.py`. The strongest grid pulse improved
+  standalone slow-track agreement and may help on a larger reviewed cohort.
+- [ ] **Refresh tempo evidence when new files arrive.** The current ranked
+  tempo and percussion maps consume offline snapshots. Add a versioned analysis
+  job using `backend/tempo_grid.py` and compare its refill time with the
+  existing offline benchmark before enabling it by default.
+- [ ] **Distinguish syncopated Garage grooves.** The three-band fusion in
+  `backend/benchmark_rhythm.py` raised Garage same-family neighbours from 23.1%
+  to 23.3%. Test bar-relative kick and snare placement with blind listening.
 - [ ] **Handle missing Harmony/Rhythm maps in deterministic spread.** Camelot and
   Tempo now spread same-class tracks radially from the Harmony/Rhythm map
   positions (`frontend/src/lib/lenses.ts`, `_spreadOffsets` in
@@ -100,18 +107,15 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   another cached embedding or a small deterministic orbit) and validate the
   per-class radial magnitudes and neighbour-interpolation gains against real
   libraries.
-- [ ] **Benchmark Harmony against independent keys.** Extend the January study
-  in `musical-lenses.md` with mix-family holdouts, verified major-key references,
-  and compare CNN and HPCP with the multi-excerpt MERT combiner. Major keys still
-  have only 26% agreement after fallback on held-out artists. See
-  `backend/embeddings/librosa_audio_features.py:93` and
-  `backend/embeddings/projection_config.py:522`.
+- [ ] **Score musician-reviewed keys.** Collect blind reviews using
+  `backend/validate_keys.py` and compare against tags, DSP and the CNN by
+  mode. Prioritise major disagreements and check related mixes together.
 - [ ] **Validate the layer-guide lens mappings and train probe heads.** Production
   stores all 24 MERT hidden layers (`mert_l1` … `mert_l24`, `MERT_VERSION=7`) and
-  maps the guide layers to lenses: L14→Timbre, L21→Rhythm,
+  maps the guide layers to lenses: L14→Timbre, L21 + optional MLP→Rhythm,
   L16→Mood, L4 + key→Harmony, L22→Tagging; the unified Genre map combines L19+L23
   (.075/.075 split of the MERT budget). The old Mood axes/Camelot wheel remain
-  separate deterministic lenses. Except for Harmony these are raw-layer
+  separate deterministic lenses. Except for Harmony and Rhythm these are raw-layer
   similarity maps, not the guide's trained probes (Emotion/Chords all-layer MLPs,
   Tagging/Genre/Instrument supervised heads, LRs). Validate with listening tests
   before trusting defaults; the earlier proxy experiment still favored DSP for

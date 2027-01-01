@@ -368,6 +368,7 @@ describe("renderTooltip", () => {
     const card = buildTooltip(t, new Model(), pinned());
     const tempo = card.features.find(f => f.label === "Tempo")!;
     expect(tempo.readout).toBe("130 BPM");
+    expect(tempo.info).toContain("130.12 BPM · ReccoBeats");
     expect(tempo.info).toContain("65 BPM · Audio estimate");
     expect(tempo).toMatchObject({
       target: { kind: "bpm", value: 130.12 },

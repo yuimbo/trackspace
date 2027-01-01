@@ -170,7 +170,7 @@ export interface Track {
   bpm?: number | null;
   /** Backend-selected tempo, separate from the original audio measurement. */
   resolved_bpm?: number | null;
-  tempo_source?: "catalogue" | "sections" | "audio" | "tag";
+  tempo_source?: "catalogue" | "sections" | "audio" | "tag" | "ranked";
   musical_key?: string | null;
   /** Canonical file tags and optional model fallback, kept separate from analysis. */
   embedded_key?: string | null;

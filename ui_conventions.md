@@ -688,7 +688,9 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   the key positions. Key colour, wheel geometry, bloom, filtering and navigation
   use the file tag, then the optional library model, then the DSP estimate.
   The inspector identifies the source and shows differing audio estimates.
-  Embedded BPM is shown for comparison without changing tempo geometry.
+  Tempo geometry, colour and navigation use `resolved_bpm` with legacy fallback.
+  The BPM chip shows its source on hover. A file tag can settle half/double
+  disputes. Rhythm uses L21 and an optional library-trained groove vector.
 
 - `model.lensId` selects the lens. The built-ins (`BUILTIN_LENSES` in `lib/lenses.ts`,
   in **E**-cycle order) are `combined`, `maest`, `supervised`, `timbre`, `rhythm`,

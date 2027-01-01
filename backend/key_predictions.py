@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from backend.embeddings.versions import FEATURES_VERSION, MERT_VERSION
+from backend.services.library_context import LEGACY_LIBRARY_ID, current_library_id
 
 _DEFAULT_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 VERSION = 1
@@ -56,6 +57,8 @@ def _load(path: Path) -> dict[str, str]:
 
 
 def lookup(fp: str) -> str | None:
+    if current_library_id() != LEGACY_LIBRARY_ID:
+        return None
     return fused_key(fp) or (_load(data_dir() / FILENAME).get(fp) if fp else None)
 
 
