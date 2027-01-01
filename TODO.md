@@ -313,13 +313,13 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       after a library change can both walk the tree and read metadata. Share one
       future per `(folder, recursive, signature)` key. Files:
       `backend/app.py`, `backend/services/embedding_status_cache.py`.
-- [ ] **Share caption embeddings across describe axes and search queries.**
-      `CaptionEmbeddingCache` now backs `PromptBankCache`, but `AxisDirections` still
-      encodes all 2×`len(AXES)` pole captions in one cold pass and `/api/search`
-      re-encodes query A after switching to B (only one `ranked_cache` entry). Route
-      both through a shared per-caption cache so repeated queries and overlapping
-      captions hit cached unit vectors. Files:
-      `backend/embeddings/clap_describe.py`, `backend/routes/api_search.py`.
+- [ ] **Share the caption cache with the mood lens and offline axis callers.**
+      Describe, steer and `/api/search` now share one process-lifetime
+      `CaptionEmbeddingCache`, but `/api/lenses/mood` still builds a private cache per
+      axis pair (`backend/routes/api_embeddings.py:328`) and the offline
+      `axis_validation` / `musical_lenses` callers each construct a fresh
+      `AxisDirections`. Thread the shared cache from `backend/factory.py` into the
+      embeddings blueprint so mood pairs with overlapping `AXES` poles reuse vectors.
 - [ ] **Structure pool sizing.** The `structure` stage defaults to
   `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a

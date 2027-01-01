@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from .clap_describe import AXES, Axis, coordinates
+from .clap_describe import AXES, Axis, CaptionEmbeddingCache, coordinates
 from .linalg_utils import l2_normalize
 
 DEFAULT_STEER_ALPHA = 0.5
@@ -43,21 +43,30 @@ def text_direction(
     embed_fn: Callable[[list[str]], np.ndarray | None],
     toward: str,
     away: str | None = None,
+    *,
+    caption_cache: CaptionEmbeddingCache | None = None,
 ) -> np.ndarray | None:
     """Unit direction for a free-text steer.
 
     With an ``away`` prompt the direction is the contrast between the two text
     embeddings; with only ``toward`` the text embedding itself is the direction.
+    When *caption_cache* is supplied, prompts resolve through it so repeated or
+    axis-overlapping wording reuses cached unit vectors.
     """
     if not away and toward.casefold() in ("fast", "slow"):
         toward = f"{toward.casefold()} tempo"
     texts = [toward] + ([away] if away else [])
-    vecs = embed_fn(texts)
-    if vecs is None:
-        return None
-    mat = np.asarray(vecs, dtype=np.float32)
-    if mat.ndim != 2 or mat.shape[0] != len(texts) or mat.shape[1] == 0:
-        return None
+    if caption_cache is not None:
+        mat = caption_cache.matrix(texts, embed_fn)
+        if mat is None:
+            return None
+    else:
+        vecs = embed_fn(texts)
+        if vecs is None:
+            return None
+        mat = np.asarray(vecs, dtype=np.float32)
+        if mat.ndim != 2 or mat.shape[0] != len(texts) or mat.shape[1] == 0:
+            return None
     if not np.all(np.isfinite(mat)):
         return None
     units = l2_normalize(mat)

@@ -220,8 +220,12 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
   the structural repetitive/static axes). Describe candidates are the built-in caption
   bank plus library cluster style labels and optional user phrases; `PromptBankCache`
   caches assembled matrices per exact prompt tuple (bounded LRU) while sharing a bounded
-  per-caption text-embedding LRU, so adding/removing phrases encodes only new captions
-  (including cue-blended captions). A pooled row without segments is re-queued once.
+  per-caption text-embedding LRU (`CaptionEmbeddingCache`), so adding/removing phrases
+  encodes only new captions (including cue-blended captions). The app factory shares that
+  same caption cache with `AxisDirections` (describe coordinates and steer suggestions)
+  and `/api/search` query/free-text-steer encoding, so pole captions and repeated or
+  overlapping queries reuse cached unit vectors instead of re-running the text tower.
+  A pooled row without segments is re-queued once.
 - **Queue stage.** `KIND_CLAP` drains one job per track through `make_clap_handler`
   (label "AllMusicCaps analysis"). The handler calls
   `allmusiccaps.analyze_batch_segments` (one batched forward per chunk inside
@@ -259,7 +263,10 @@ parameter scopes the candidate list to a virtual folder prefix before pagination
 `a/b` matches `a/b/…`); it is validated (no `.`/`..`/empty components, no backslashes,
 bounded length) and returned normalised, with `total`/`searched` counting only the
 scoped ranked tracks while `total_tracks` stays the whole library. Whole-library scores
-stay cached per query, so switching folder scope reuses one text encode. The frontend
+stay in a bounded LRU keyed by cache epoch + query, so switching folder scope or
+returning to a recent distinct query reuses its ranking; query text vectors also live in
+the shared per-caption `CaptionEmbeddingCache`, so a query overlapping an axis pole or
+an evicted ranked entry still avoids a text forward. The frontend
 merges semantic hits with local metadata text matching (`frontend/src/lib/track-search.ts`),
 selects and highlights them, and lists them in the Search panel; clicking a result
 selects it alone and fits the viewport. The panel also has a current-folder scope

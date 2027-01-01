@@ -17,6 +17,7 @@ from backend.embeddings.clap_describe import (
     FACET_MOOD,
     Axis,
     AxisDirections,
+    CaptionEmbeddingCache,
     Prompt,
     PromptBank,
     PromptBankCache,
@@ -328,6 +329,99 @@ def test_prompt_bank_cache_is_thread_safe_and_encodes_shared_captions_once():
         matrix is not None and matrix.shape == (len(phrase_sets[i % 3]), 2)
         for i, matrix in enumerate(matrices)
     )
+
+
+def test_caption_cache_is_thread_safe_for_overlapping_caption_sets():
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        time.sleep(0.01)
+        return np.array(
+            [[float(sum(map(ord, t))) + 1.0, 1.0] for t in texts],
+            dtype=np.float32,
+        )
+
+    cache = CaptionEmbeddingCache(max_entries=32)
+    batches = (
+        ("a", "b"),
+        ("b", "c"),
+        ("a", "c"),
+        ("a", "d"),
+        ("b", "d"),
+    )
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        matrices = list(
+            pool.map(lambda i: cache.matrix(batches[i % len(batches)], embed), range(20))
+        )
+    encoded = [text for batch in calls for text in batch]
+    for caption in ("a", "b", "c", "d"):
+        assert encoded.count(caption) == 1
+    assert all(m is not None and m.shape == (2, 2) for m in matrices)
+
+
+def test_axis_directions_reuse_shared_caption_cache_and_distinct_poles_only():
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.array(
+            [[float(sum(map(ord, t))) + 1.0, 2.0] for t in texts],
+            dtype=np.float32,
+        )
+
+    cache = CaptionEmbeddingCache(max_entries=4)
+    axes = (
+        Axis("dark", "bright", 0.0, 1.0, 1.0, captions=("A dark mix", "A bright mix")),
+        Axis("warm", "cold", 0.0, 1.0, 1.0),
+    )
+    first = AxisDirections(axes, caption_cache=cache)
+    dirs = first.directions(embed)
+    assert dirs is not None and dirs.shape == (2, 2)
+    assert calls == [["A dark mix", "warm music", "A bright mix", "cold music"]]
+
+    # A second axes set sharing the cache encodes neither overlapping pole.
+    overlapping = AxisDirections(axes[:1], caption_cache=cache)
+    shared_dirs = overlapping.directions(embed)
+    assert shared_dirs is not None
+    np.testing.assert_allclose(shared_dirs[0], dirs[0])
+    assert len(calls) == 1
+
+    # Only the new poles are encoded for an extended axes set.
+    extended = AxisDirections(
+        axes + (Axis("solo", "choral", 0.0, 1.0, 1.0),),
+        caption_cache=cache,
+    )
+    extended_dirs = extended.directions(embed)
+    assert extended_dirs is not None and extended_dirs.shape == (3, 2)
+    assert calls[-1] == ["solo music", "choral music"]
+    assert len(calls) == 2
+
+
+def test_caption_cache_vector_lru_evicts_least_recently_used():
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.array(
+            [[float(sum(map(ord, t))) + 1.0, 1.0] for t in texts],
+            dtype=np.float32,
+        )
+
+    cache = CaptionEmbeddingCache(max_entries=2)
+    one = cache.vector("one", embed)
+    cache.vector("two", embed)
+    assert cache.vector("one", embed) is not None
+    np.testing.assert_allclose(cache.vector("one", embed), one)
+    cache.vector("three", embed)
+    assert calls == [["one"], ["two"], ["three"]]
+    cache.vector("one", embed)
+    assert len(calls) == 3
+    cache.vector("two", embed)
+    assert calls[-1] == ["two"]
 
 
 # ─── coordinates ──────────────────────────────────────────

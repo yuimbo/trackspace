@@ -22,6 +22,7 @@ risk.
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -29,7 +30,11 @@ import numpy as np
 from flask import Blueprint, jsonify, request
 
 from backend.embeddings.clap_describe import (
-    TEMPORAL_POLES, AxisDirections, segment_zscores, track_stability,
+    TEMPORAL_POLES,
+    AxisDirections,
+    CaptionEmbeddingCache,
+    segment_zscores,
+    track_stability,
 )
 from backend.embeddings.linalg_utils import l2_normalize
 from backend.embeddings.semantic_steering import (
@@ -60,6 +65,9 @@ MAX_FOLDER_LEN = 1024
 DEFAULT_STEER_K = 5
 MAX_STEER_K = 25
 MAX_STEER_PATH_LEN = 1024
+# Keep whole-library rankings for recent distinct queries so switching A → B → A
+# reuses the scored order as well as the cached query vector.
+RANKED_CACHE_MAX = 8
 
 
 def _normalize_folder_prefix(raw: str) -> str:
@@ -157,13 +165,21 @@ def create_api_search_blueprint(
     library_mtime_signature: Callable[[str, bool], str] | None = None,
     search_index: SearchIndex | None = None,
     axis_directions: AxisDirections | None = None,
+    caption_cache: CaptionEmbeddingCache | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_search", __name__)
     index = search_index if search_index is not None else SearchIndex()
-    steer_axes = axis_directions or AxisDirections()
-    # Last ranked query, so paging through one search does not re-encode the
-    # text or re-score the whole library on every page request.
-    ranked_cache: dict[str, Any] = {}
+    if caption_cache is None:
+        caption_cache = (
+            axis_directions.caption_cache
+            if axis_directions is not None
+            else CaptionEmbeddingCache()
+        )
+    steer_axes = axis_directions or AxisDirections(caption_cache=caption_cache)
+    # Bounded LRU of recent ranked queries, so paging through one search does not
+    # re-encode or re-score the library, and switching back to a recent query is
+    # cheap as well.
+    ranked_cache: OrderedDict[tuple[Any, str], dict[str, Any]] = OrderedDict()
 
     def _infos_and_token() -> tuple[list[dict[str, Any]], str]:
         if track_infos_cached is not None and library_mtime_signature is not None:
@@ -250,37 +266,37 @@ def create_api_search_blueprint(
 
         infos, key_track = _infos_and_token()
         key = (embedding_version, _write_epoch(), key_track)
-        hit = ranked_cache.get("entry")
-        if (
-            hit is not None
-            and hit["key"] == key
-            and hit["query"] == query
-        ):
+        cache_key = (key, query)
+        hit = ranked_cache.get(cache_key)
+        if hit is not None:
+            ranked_cache.move_to_end(cache_key)
             data = hit["data"]
             scores = hit["scores"]
             sections = hit["sections"]
             order = hit["order"]
         else:
-            text_vecs = clap_mod.generate_text_embeddings([query])
-            if text_vecs is None or len(text_vecs) == 0:
+            query_vec = caption_cache.vector(
+                query, clap_mod.generate_text_embeddings
+            )
+            if query_vec is None:
                 return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
 
-            dim = int(np.asarray(text_vecs[0]).reshape(-1).size)
+            dim = int(np.asarray(query_vec).reshape(-1).size)
             data = index.lookup(key)
             if data is None:
                 tracks = _build_entries(infos, dim)
                 data = index.build(key, tracks)
 
-            scores, sections = data.score_tracks(text_vecs[0])
+            scores, sections = data.score_tracks(query_vec)
             order = np.argsort(-scores, kind="stable")
-            ranked_cache["entry"] = {
-                "key": key,
-                "query": query,
+            ranked_cache[cache_key] = {
                 "data": data,
                 "scores": scores,
                 "sections": sections,
                 "order": order,
             }
+            while len(ranked_cache) > RANKED_CACHE_MAX:
+                ranked_cache.popitem(last=False)
         # Folder scope narrows the ranked candidate list before pagination (and
         # therefore before limit/offset), so a scoped page never spends its limit
         # on out-of-folder tracks. The whole-library scores stay cached so query
@@ -406,7 +422,10 @@ def create_api_search_blueprint(
                     temporal = TEMPORAL_POLES.index(pole)
             else:
                 direction = text_direction(
-                    clap_mod.generate_text_embeddings, toward, away
+                    clap_mod.generate_text_embeddings,
+                    toward,
+                    away,
+                    caption_cache=caption_cache,
                 )
             if direction is None:
                 return (

@@ -14,6 +14,7 @@ from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from backend.decode_stderr import librosa_get_duration
+from backend.embeddings.clap_describe import CaptionEmbeddingCache
 from backend.routes.api_describe import create_api_describe_blueprint
 from backend.routes.api_embeddings import create_api_embeddings_blueprint
 from backend.routes.api_folders import create_api_folders_blueprint
@@ -223,6 +224,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             executor=deps.executor,
         )
     )
+    caption_cache = CaptionEmbeddingCache()
     app.register_blueprint(
         create_api_search_blueprint(
             clap_mod=deps.embeddings_mod,
@@ -231,6 +233,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             build_track_infos_fn=deps.build_track_infos_fn,
             track_infos_cached=deps.track_infos_cached,
             library_mtime_signature=deps.library_mtime_signature,
+            caption_cache=caption_cache,
         )
     )
     app.register_blueprint(
@@ -241,6 +244,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             resolve_virtual_path=deps.resolve_virtual_path,
             cached_read_all=deps.cached_read_all,
             clusters=deps.clusters,
+            caption_cache=caption_cache,
         )
     )
     app.register_blueprint(

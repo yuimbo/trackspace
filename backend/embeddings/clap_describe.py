@@ -638,6 +638,17 @@ class CaptionEmbeddingCache:
         self._dim: int | None = None
         self._lock = threading.Lock()
 
+    def vector(
+        self,
+        caption: str,
+        embed_fn: Callable[[list[str]], np.ndarray | None],
+    ) -> np.ndarray | None:
+        """Unit-normalised embedding for one caption, or ``None`` if unavailable."""
+        mat = self.matrix([caption], embed_fn)
+        if mat is None or mat.shape[0] != 1:
+            return None
+        return mat[0]
+
     def matrix(
         self,
         captions: Sequence[str],
@@ -762,14 +773,20 @@ class PromptBankCache:
         base: PromptBank | None = None,
         max_entries: int = 16,
         max_captions: int = 1024,
+        *,
+        caption_cache: CaptionEmbeddingCache | None = None,
     ) -> None:
         self._max_entries = max(1, int(max_entries))
-        self._captions = CaptionEmbeddingCache(max_captions)
+        self._captions = caption_cache or CaptionEmbeddingCache(max_captions)
         self._banks: OrderedDict[tuple[Prompt, ...], PromptBank] = OrderedDict()
         if base is not None:
             base._caption_cache = self._captions
             self._banks[tuple(base.prompts)] = base
         self._lock = threading.Lock()
+
+    @property
+    def caption_cache(self) -> CaptionEmbeddingCache:
+        return self._captions
 
     def bank(self, prompts: Sequence[Prompt]) -> PromptBank:
         key = tuple(prompts)
@@ -793,12 +810,27 @@ class PromptBankCache:
 
 
 class AxisDirections:
-    """Unit direction per axis, from the two pole text embeddings (cached)."""
+    """Unit direction per axis, from the two pole text embeddings (cached).
 
-    def __init__(self, axes: Sequence[Axis] = AXES) -> None:
+    Pole captions resolve through a shared :class:`CaptionEmbeddingCache` when one
+    is supplied, so overlapping axis captions and search queries reuse unit rows
+    instead of re-running the text tower.
+    """
+
+    def __init__(
+        self,
+        axes: Sequence[Axis] = AXES,
+        *,
+        caption_cache: CaptionEmbeddingCache | None = None,
+    ) -> None:
         self.axes: tuple[Axis, ...] = tuple(axes)
         self._lock = threading.Lock()
         self._directions: np.ndarray | None = None
+        self._caption_cache = caption_cache or CaptionEmbeddingCache()
+
+    @property
+    def caption_cache(self) -> CaptionEmbeddingCache:
+        return self._caption_cache
 
     def directions(self, embed_fn: Callable[[list[str]], np.ndarray | None]) -> np.ndarray | None:
         """Unit axis matrix ``(len(axes), dim)``, or ``None`` if unavailable."""
@@ -810,11 +842,10 @@ class AxisDirections:
             poles = [a.captions[0] if a.captions else pole_caption(a.pos) for a in self.axes] + [
                 a.captions[1] if a.captions else pole_caption(a.neg) for a in self.axes
             ]
-            vecs = embed_fn(poles)
-            if vecs is None:
+            mat = self._caption_cache.matrix(poles, embed_fn)
+            if mat is None:
                 return None
-            mat = np.asarray(vecs, dtype=np.float32)
-            if mat.ndim != 2 or mat.shape[0] != 2 * len(self.axes):
+            if mat.shape[0] != 2 * len(self.axes):
                 return None
             pos, neg = mat[: len(self.axes)], mat[len(self.axes) :]
             diff = pos - neg

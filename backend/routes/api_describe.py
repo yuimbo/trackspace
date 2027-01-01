@@ -32,6 +32,7 @@ from backend.embeddings.clap_describe import (
     TEMPORAL_POLES,
     track_stability,
     AxisDirections,
+    CaptionEmbeddingCache,
     PromptBank,
     PromptBankCache,
     centroid_vector,
@@ -128,11 +129,20 @@ def create_api_describe_blueprint(
     axis_directions: AxisDirections | None = None,
     clusters: Any = None,
     prompt_cache: PromptBankCache | None = None,
+    caption_cache: CaptionEmbeddingCache | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_describe", __name__)
     prompt_bank = bank or PromptBank()
-    bank_cache = prompt_cache or PromptBankCache(prompt_bank)
-    axes = axis_directions or AxisDirections()
+    if caption_cache is None:
+        caption_cache = (
+            prompt_cache.caption_cache
+            if prompt_cache is not None
+            else CaptionEmbeddingCache()
+        )
+    bank_cache = prompt_cache or PromptBankCache(
+        prompt_bank, caption_cache=caption_cache
+    )
+    axes = axis_directions or AxisDirections(caption_cache=caption_cache)
 
     @bp.route("/api/tracks/describe", methods=["GET", "POST"])
     def api_describe():

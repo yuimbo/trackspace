@@ -9,8 +9,10 @@ from __future__ import annotations
 import numpy as np
 from flask import Flask
 
+from backend.embeddings.clap_describe import Axis, AxisDirections
 from backend.factory import _register_error_handlers
 from backend.routes.api_search import (
+    RANKED_CACHE_MAX,
     _score_entries,
     create_api_search_blueprint,
     rank_by_similarity,
@@ -223,6 +225,61 @@ def test_search_passes_query_to_text_encoder():
     c = _client(clap=clap)
     c.get("/api/search?q=dark%20ambient")
     assert clap.queries == [["dark ambient"]]
+
+
+def test_search_reuses_cached_vectors_and_rankings_across_query_switch():
+    clap = _FakeClap()
+    c = _client(clap=clap)
+    c.get("/api/search?q=alpha")
+    c.get("/api/search?q=beta")
+    c.get("/api/search?q=alpha")
+    assert clap.queries == [["alpha"], ["beta"]]
+
+
+def test_search_reuses_caption_vectors_after_ranked_cache_eviction():
+    clap = _FakeClap()
+    c = _client(clap=clap)
+    c.get("/api/search?q=alpha")
+    for i in range(RANKED_CACHE_MAX):
+        c.get(f"/api/search?q=q{i}")
+    c.get("/api/search?q=alpha")
+    # The ranked entries cycled past their bound, but the caption cache still holds
+    # alpha's unit vector, so the text tower is not called for it again.
+    assert clap.queries.count(["alpha"]) == 1
+    assert len(clap.queries) == 1 + RANKED_CACHE_MAX
+
+
+def test_search_shares_caption_cache_with_axis_directions():
+    class _TextMapClap(_FakeClap):
+        def generate_text_embeddings(self, texts):
+            self.queries.append(list(texts))
+            return np.array(
+                [
+                    [float(sum(map(ord, t))) + 1.0, 1.0]
+                    for t in texts
+                ],
+                dtype=np.float32,
+            )
+
+    axes = (
+        Axis("dark", "bright", 0.0, 1.0, 1.0, captions=("pole a", "pole b")),
+        Axis("sparse", "dense", 0.0, 1.0, 1.0, captions=("pole c", "pole d")),
+    )
+    clap = _TextMapClap()
+    bp = create_api_search_blueprint(
+        clap_mod=clap,
+        feature_cache=_FakeCache(_ROWS),
+        embedding_version=2,
+        build_track_infos_fn=lambda folder, recursive: list(_INFOS),
+        axis_directions=AxisDirections(axes),
+    )
+    c = _app(bp).test_client()
+    assert c.get("/api/tracks/steer?path=a.mp3").status_code == 200
+    assert clap.queries == [["pole a", "pole c", "pole b", "pole d"]]
+    body = c.get("/api/search?q=pole%20a").get_json()
+    assert body["ok"] is True
+    # The query hits the axis pole caption already cached by AxisDirections.
+    assert clap.queries == [["pole a", "pole c", "pole b", "pole d"]]
 
 
 def test_search_limit_is_applied():
