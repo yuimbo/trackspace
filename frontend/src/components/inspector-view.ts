@@ -10,9 +10,11 @@ import {
   buildTooltip,
   emptyDescribe,
   emptySteer,
+  renderSimilarWindow,
   renderTooltip,
   updateSeekProgress,
   updateSeekbar,
+  SIMILAR_RESULT_ROW_HEIGHT,
   type InspectState,
   type SteerState,
   type TooltipCard,
@@ -26,8 +28,6 @@ export class InspectorView {
   onHoverTarget: ((target: HoverTarget | null) => void) | null = null;
   onSeek: ((path: string, fraction: number) => void) | null = null;
   onSearchTerm: ((term: string) => void) | null = null;
-  onDescribePhraseAdd: ((phrase: string) => void) | null = null;
-  onDescribePhraseRemove: ((phrase: string) => void) | null = null;
   onSteer:
     | ((
         path: string,
@@ -42,6 +42,9 @@ export class InspectorView {
   private _previewRow: HTMLElement | null = null;
   private _hoveredTarget: HTMLElement | null = null;
   private _seekDragging = false;
+  private _card: TooltipCard | null = null;
+  private _resultsScrollKey = "";
+  private _resultsScrollTop = 0;
 
   constructor(
     private model: Model,
@@ -55,6 +58,7 @@ export class InspectorView {
     this.$el.addEventListener("mouseover", (e) => this._onOver(e));
     this.$el.addEventListener("mouseout", (e) => this._onOut(e));
     this.$el.addEventListener("mouseleave", () => this._onLeave());
+    this.$el.addEventListener("scroll", this._onScroll, true);
   }
 
   /** Start inspecting a newly selected track. */
@@ -73,6 +77,8 @@ export class InspectorView {
     };
     this._key = "";
     this._seekKey = "";
+    this._resultsScrollKey = "";
+    this._resultsScrollTop = 0;
     this.render();
   }
 
@@ -109,8 +115,11 @@ export class InspectorView {
   /** Hide and clear the inspector (no single selected track). */
   clearInspect(): void {
     this.state = null;
+    this._card = null;
     this._key = "";
     this._seekKey = "";
+    this._resultsScrollKey = "";
+    this._resultsScrollTop = 0;
     this._previewRow = null;
     this._clearHoverTarget();
     this.$el.replaceChildren();
@@ -131,6 +140,7 @@ export class InspectorView {
     }
     this.$el.classList.remove("hidden");
     const card = buildTooltip(track, this.model, state);
+    this._card = card;
     if (card.key !== this._key) {
       this._key = card.key;
       this._seekKey = card.seekKey;
@@ -151,7 +161,20 @@ export class InspectorView {
   private _renderCard(card: TooltipCard): void {
     const targetKey = this._hoveredTarget?.dataset.hoverTarget ?? null;
     const previewPath = this._previewRow?.dataset.preview ?? null;
+    const scrollKey = `${card.inspect?.path ?? ""}:${card.inspect?.mode ?? ""}`;
+    const prevScroll = this.$el.querySelector<HTMLElement>("[data-results-scroll]");
+    if (scrollKey === this._resultsScrollKey && prevScroll) {
+      this._resultsScrollTop = prevScroll.scrollTop;
+    } else {
+      this._resultsScrollKey = scrollKey;
+      this._resultsScrollTop = 0;
+    }
     renderTooltip(this.$el, card);
+    const scroll = this.$el.querySelector<HTMLElement>("[data-results-scroll]");
+    if (scroll) {
+      scroll.scrollTop = this._resultsScrollTop;
+      renderSimilarWindow(scroll, card.results);
+    }
     this._hoveredTarget = null;
     if (targetKey) {
       this._hoveredTarget =
@@ -173,17 +196,6 @@ export class InspectorView {
 
   private _onClick(e: MouseEvent): void {
     const t = e.target as HTMLElement;
-    const removePhrase = t.closest<HTMLElement>("[data-describe-phrase-remove]");
-    if (removePhrase) {
-      this.onDescribePhraseRemove?.(
-        removePhrase.dataset.describePhraseRemove ?? "",
-      );
-      return;
-    }
-    if (t.closest("[data-describe-phrase-add]")) {
-      this._addDescribePhrase();
-      return;
-    }
     const term = t.closest<HTMLElement>("[data-search-term]");
     if (term) {
       this.onSearchTerm?.(term.dataset.searchTerm!);
@@ -265,51 +277,41 @@ export class InspectorView {
 
   private _onChange(e: Event): void {
     const target = e.target as HTMLElement;
-    const k = target.closest<HTMLInputElement>("[data-inspect-k]");
-    if (k) {
-      const value = Number(k.value);
-      if (Number.isFinite(value)) {
-        this.onInspectAction?.("set-k", this._path(), value);
-      }
-      return;
-    }
     const alpha = target.closest<HTMLInputElement>("[data-steer-alpha]");
     if (!alpha || !this.state?.steer) return;
     if (this.state.steer.toward.trim()) this._runSteer();
   }
 
+  private _onScroll = (e: Event): void => {
+    const scroll = e.target as HTMLElement | null;
+    if (!scroll?.matches?.("[data-results-scroll]")) return;
+    const state = this.state;
+    const results = this._card?.results;
+    if (!state || !results) return;
+    this._resultsScrollTop = scroll.scrollTop;
+    renderSimilarWindow(scroll, results);
+    if (
+      state.loadingMore ||
+      state.busy ||
+      !state.hasMore ||
+      scroll.clientHeight <= 0
+    ) {
+      return;
+    }
+    const nearBottom =
+      scroll.scrollTop + scroll.clientHeight >=
+      scroll.scrollHeight - SIMILAR_RESULT_ROW_HEIGHT * 3;
+    if (!nearBottom) return;
+    state.loadingMore = true;
+    this.onInspectAction?.("load-more", state.path);
+  };
+
   private _onKeyDown(e: KeyboardEvent): void {
     if (e.key !== "Enter") return;
     const target = e.target as HTMLElement;
-    if (target.closest?.("[data-describe-phrase-input]")) {
-      e.preventDefault();
-      this._addDescribePhrase();
-      return;
-    }
-    const k = target.closest?.<HTMLInputElement>("[data-inspect-k]");
-    if (k) {
-      e.preventDefault();
-      const value = Number(k.value);
-      if (Number.isFinite(value)) {
-        this.onInspectAction?.("set-k", this._path(), value);
-      }
-      k.blur();
-      return;
-    }
     if (!target.closest?.("[data-steer-toward]")) return;
     e.preventDefault();
     this._runSteer();
-  }
-
-  /** Submit the custom Describe phrase input, if non-empty. */
-  private _addDescribePhrase(): void {
-    const input = this.$el.querySelector<HTMLInputElement>(
-      "[data-describe-phrase-input]",
-    );
-    const phrase = input?.value.trim() ?? "";
-    if (!phrase) return;
-    if (input) input.value = "";
-    this.onDescribePhraseAdd?.(phrase);
   }
 
   /** Send the current steering controls to the coordinator. */

@@ -130,6 +130,8 @@ def create_api_similar_blueprint(
             path = require_str(request.args, "path", max_len=MAX_PATH_LEN)
         k = opt_int(request.args, "k", DEFAULT_K, lo=1, hi=MAX_K)
         assert k is not None  # a default was supplied
+        offset = opt_int(request.args, "offset", 0, lo=0)
+        assert offset is not None  # a default was supplied
         mode = one_of(request.args.get("mode", "near"), ("near", "far"), field="mode")
         # ``all=1`` returns the full near ranking (paths only, no scores) so the
         # inspect card's proximity slider can filter locally as it is dragged
@@ -157,9 +159,10 @@ def create_api_similar_blueprint(
                     ),
                     404,
                 )
-            rank_fn = lambda n: index.rank_centroid(  # noqa: E731
-                paths, matrix, indices, n, mode
+            rank_fn = lambda n, off=0: index.rank_centroid(  # noqa: E731
+                paths, matrix, indices, n, mode, offset=off
             )
+            total = len(paths) - len(indices)
         else:
             assert path is not None
             idx = row.get(path)
@@ -170,13 +173,17 @@ def create_api_similar_blueprint(
                     ),
                     404,
                 )
-            rank_fn = lambda n: index.rank(paths, matrix, idx, n, mode)  # noqa: E731
+            rank_fn = lambda n, off=0: index.rank(  # noqa: E731
+                paths, matrix, idx, n, mode, offset=off
+            )
+            total = len(paths) - 1
 
         payload: dict[str, Any] = {
             "ok": True,
             "path": path,
             "mode": mode,
             "n_tracks": len(paths),
+            "total": total,
         }
         if selected is not None:
             payload["paths"] = selected
@@ -184,7 +191,7 @@ def create_api_similar_blueprint(
             ranked = rank_fn(len(paths))
             payload["ranking"] = [r["path"] for r in ranked]
             return jsonify(payload)
-        payload["results"] = rank_fn(k)
+        payload["results"] = rank_fn(k, offset)
         return jsonify(payload)
 
     return bp

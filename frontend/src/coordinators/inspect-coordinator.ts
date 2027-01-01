@@ -6,7 +6,7 @@
 // (`lib/tooltip.ts`); this coordinator turns an interaction into one fetch plus model
 // mutations, so the view stays free of API calls — same seam as `SearchCoordinator`.
 
-import { type HoverTarget, type Model, normalizeInspectK } from "../model";
+import { type HoverTarget, type Model } from "../model";
 import {
   type CoordinateResult,
   type DescribeResult,
@@ -24,6 +24,10 @@ import { keyedInFlight, latestSeq, throttle } from "../lib/async";
 
 /** ``k`` sentinel for "the whole near ranking" (the server's ``all=1`` mode). */
 export const PROXIMITY_ALL = 0;
+/** Similar-result page size: scrolling near the end fetches the next page. */
+export const SIMILAR_PAGE_SIZE = 20;
+/** Fixed phrase count requested from AllMusicCaps for the Describe block. */
+export const DESCRIBE_LIMIT = 5;
 /**
  * Proximity-slider throttle window. A drag fires an input event per pointer
  * move, and every one of them re-hides the library, re-homes the camera and runs
@@ -38,6 +42,8 @@ export interface SimilarResponse {
   ok: boolean;
   error?: string;
   results?: TooltipResult[];
+  /** Number of ranked candidates across all pages. */
+  total?: number;
   /** Full near ranking (paths only), present in ``all`` mode. */
   ranking?: string[];
 }
@@ -80,13 +86,10 @@ export interface InspectCoordinatorDeps {
     mode: "near" | "far",
     k: number,
     paths?: string[],
+    offset?: number,
   ): Promise<SimilarResponse>;
   /** Fetch the zero-shot AllMusicCaps descriptions (injectable so tests avoid `fetch`). */
-  fetchDescribe(
-    path: string,
-    limit: number,
-    phrases: string[],
-  ): Promise<DescribeResponse>;
+  fetchDescribe(path: string, limit: number): Promise<DescribeResponse>;
   /** Fetch a steered ranking + track-specific suggestions. */
   fetchSteer(
     path: string,
@@ -136,9 +139,9 @@ export class InspectCoordinator {
   private _proximitySeq = latestSeq();
   /** Path whose descriptions loaded successfully (avoids repeated fetches). */
   private _describePath: string | null = null;
-  /** One shared describe fetch per path + phrase set. */
+  /** One shared describe fetch per path + result count. */
   private _describeFlight = keyedInFlight<string, DescribeResponse>();
-  /** Monotonic describe id: a stale response never overwrites newer phrases. */
+  /** Monotonic describe id: a stale response never overwrites a newer request. */
   private _describeSeq = latestSeq();
   /** Slider direction: keep the closest (near) or the furthest (anti-track). */
   private _rankMode: "near" | "far" = "near";
@@ -154,6 +157,14 @@ export class InspectCoordinator {
   private _proximityPercent = 100;
   /** Monotonic steering request id: stale responses never overwrite newer ones. */
   private _steerSeq = latestSeq();
+  /** Monotonic similar-results id: stale pages never append to another track. */
+  private _similarSeq = latestSeq();
+  /** Active similar-results query (track + direction) and loaded page state. */
+  private _similarPath: string | null = null;
+  private _similarMode: "near" | "far" = "near";
+  private _similarOffset = 0;
+  private _similarResults: TooltipResult[] = [];
+  private _similarHasMore = false;
   /** Last selection version seen by the proximity re-homing listener. */
   private _selectionVersion: number;
 
@@ -182,6 +193,10 @@ export class InspectCoordinator {
       this._describePath = null;
       this._describeSeq.next();
       this._steerSeq.next();
+      this._similarSeq.next();
+      this._similarPath = null;
+      this._similarResults = [];
+      this._similarHasMore = false;
       // Never leave the proximity filter anchored to a stale inspection: drop it
       // when the selection is empty, otherwise keep it homed to the selection.
       this._syncProximityToSelection();
@@ -193,16 +208,21 @@ export class InspectCoordinator {
       return;
     }
     if (action === "open") {
-      // A track was selected: default to nearest, load descriptions so the
-      // coordinates sit next to the audio features, list the nearest tracks, and
-      // pre-load the full ranking so the slider filters locally at once.
-      // Proximity is re-homed by the selection listener, not by inspection focus.
-      this._rankMode = "near";
+      // A track was selected: load descriptions so the coordinates sit next to
+      // the audio features, list the nearest tracks, and pre-load the full ranking
+      // so the slider filters locally at once. An active proximity filter keeps its
+      // direction and percent across inspection changes; without one, reset to
+      // nearest. Proximity is re-homed by the selection listener, not by focus.
+      if (!this._proximityModifierId) this._rankMode = "near";
+      const mode = this._rankMode;
       this.deps.view.startInspect(path);
-      this.deps.view.setInspect({ mode: "near" });
+      this.deps.view.setInspect({
+        mode,
+        proximity: this._proximityPercent,
+      });
       void this.ensureDescribe(path);
       void this.rankedFor(this._queryForSelection(path));
-      void this.rank(path, "near");
+      void this.rank(path, mode);
       void this.loadSteerSuggestions(path);
       return;
     }
@@ -250,15 +270,8 @@ export class InspectCoordinator {
       }
       return;
     }
-    if (action === "set-k") {
-      const k = normalizeInspectK(value);
-      if (k === this.deps.model.inspectK) return;
-      this.deps.model.inspectK = k;
-      this.deps.model.saveLS();
-      this.deps.model.emit("change");
-      this._describePath = null;
-      void this.rank(path, this._rankMode);
-      void this.ensureDescribe(path);
+    if (action === "load-more") {
+      await this.loadMoreSimilar(path);
       return;
     }
     if (action === "hover") {
@@ -389,16 +402,14 @@ export class InspectCoordinator {
    */
   private async ensureDescribe(path: string): Promise<void> {
     if (this._describePath === path) return;
-    const phrases = [...this.deps.model.describePhrases];
-    const k = normalizeInspectK(this.deps.model.inspectK);
-    const flightKey = `${path}\u0000${k}\u0000${phrases.join("\u0000")}`;
+    const flightKey = `${path}\u0000${DESCRIBE_LIMIT}`;
     if (this._describeFlight.has(flightKey)) return;
     const seq = this._describeSeq.next();
     this.deps.view.setInspect({ describe: emptyDescribe(path, true) });
     let res: DescribeResponse;
     try {
       res = await this._describeFlight.run(flightKey, () =>
-        this.deps.fetchDescribe(path, k, phrases),
+        this.deps.fetchDescribe(path, DESCRIBE_LIMIT),
       );
     } catch (err) {
       res = {
@@ -428,29 +439,79 @@ export class InspectCoordinator {
     });
   }
 
-  /** Re-rank Describe after the user's custom phrase list changed. */
-  async refreshDescribe(path: string): Promise<void> {
-    this._describePath = null;
-    await this.ensureDescribe(path);
-  }
-
   private async rank(path: string, mode: "near" | "far"): Promise<void> {
-    const limit = normalizeInspectK(this.deps.model.inspectK);
-    this.deps.view.setInspect({ busy: true, message: null, mode, results: [] });
-    const res = await this.fetch(path, mode, limit);
+    const seq = this._similarSeq.next();
+    this._similarPath = path;
+    this._similarMode = mode;
+    this._similarOffset = 0;
+    this._similarResults = [];
+    this._similarHasMore = false;
+    this.deps.view.setInspect({
+      busy: true,
+      message: null,
+      mode,
+      results: [],
+      hasMore: false,
+      loadingMore: false,
+    });
+    const res = await this.fetch(path, mode, SIMILAR_PAGE_SIZE);
+    if (!this._similarSeq.isCurrent(seq)) return;
     if (!res.ok) {
       this.deps.view.setInspect({
         busy: false,
         message: res.error ?? "Similarity lookup failed",
         results: [],
+        hasMore: false,
       });
       return;
     }
+    const results = res.results ?? [];
+    this._similarResults = results;
+    this._similarOffset = results.length;
+    const total = res.total ?? results.length;
+    this._similarHasMore = results.length < total;
     this.deps.view.setInspect({
       busy: false,
       message: null,
       mode,
-      results: res.results ?? [],
+      results,
+      hasMore: this._similarHasMore,
+      loadingMore: false,
+    });
+  }
+
+  /** Append the next page of similar results (called when the list nears its end). */
+  private async loadMoreSimilar(path: string): Promise<void> {
+    if (this._similarPath !== path || !this._similarHasMore) {
+      this.deps.view.setInspect({ loadingMore: false });
+      return;
+    }
+    const seq = this._similarSeq.next();
+    const offset = this._similarOffset;
+    this.deps.view.setInspect({ loadingMore: true });
+    const res = await this.fetch(
+      path,
+      this._similarMode,
+      SIMILAR_PAGE_SIZE,
+      undefined,
+      offset,
+    );
+    if (!this._similarSeq.isCurrent(seq)) return;
+    if (!res.ok) {
+      this._similarHasMore = false;
+      this.deps.view.setInspect({ loadingMore: false, hasMore: false });
+      return;
+    }
+    const page = res.results ?? [];
+    const results = [...this._similarResults, ...page];
+    this._similarResults = results;
+    this._similarOffset = offset + page.length;
+    const total = res.total ?? results.length;
+    this._similarHasMore = page.length > 0 && this._similarOffset < total;
+    this.deps.view.setInspect({
+      loadingMore: false,
+      results,
+      hasMore: this._similarHasMore,
     });
   }
 
@@ -536,19 +597,17 @@ export class InspectCoordinator {
     return { path: this._proximityPath, paths: this._proximityPaths };
   }
 
-  /** Re-home the active proximity filter to the current selection. */
+  /**
+   * Re-home the active proximity filter to the current selection. An empty
+   * selection keeps the filter anchored to its last query, so closing the
+   * inspector or clearing selection does not drop the view modifier.
+   */
   private _syncProximityToSelection(): void {
     if (!this._proximityModifierId || !this._proximityPath) return;
     const m = this.deps.model;
-    if (m.selected.size === 0) {
-      this._clearProximity();
-      return;
-    }
+    if (m.selected.size === 0) return;
     const anchor = mostCentralSelectedTrack(m)?.path ?? null;
-    if (!anchor) {
-      this._clearProximity();
-      return;
-    }
+    if (!anchor) return;
     const next = this._queryForSelection(anchor);
     const current = this._activeQuery();
     if (current && proximityKey(current) === proximityKey(next)) return;
@@ -566,13 +625,9 @@ export class InspectCoordinator {
     const p = this._proximityPercent;
     if (p >= 100) return;
     const seq = this._proximitySeq.next();
-    this._syncProximityModifier(query, p);
     const ranked = await this.rankedFor(query);
     if (!this._proximitySeq.isCurrent(seq)) return;
-    if (ranked === null) {
-      this._clearProximity();
-      return;
-    }
+    if (ranked === null) return;
     this._applyProximityKeep(query, p, ranked);
   }
 
@@ -667,6 +722,20 @@ export class InspectCoordinator {
       all,
       this._proximityHidden,
     );
+    this.deps.view.setInspect({ proximity: 100 });
+  }
+
+  /** Drop library-scoped proximity state when switching libraries in place. */
+  resetForLibrary(): void {
+    this._cancelProximity();
+    this._proximitySeq.next();
+    this._similarSeq.next();
+    this._removeProximityModifier();
+    this._proximityPercent = 100;
+    this._proximityHidden = new Set();
+    this._rankingKey = null;
+    this._ranking = [];
+    this._rankMode = "near";
   }
 
   /**
@@ -710,11 +779,22 @@ export class InspectCoordinator {
     mode: "near" | "far",
     k: number,
     paths?: string[],
+    offset = 0,
   ): Promise<SimilarResponse> {
     try {
-      return paths && paths.length
-        ? await this.deps.fetchSimilar(path, mode, k, paths)
-        : await this.deps.fetchSimilar(path, mode, k);
+      if (paths && paths.length)
+        return offset
+          ? await this.deps.fetchSimilar(path, mode, k, paths, offset)
+          : await this.deps.fetchSimilar(path, mode, k, paths);
+      if (offset)
+        return await this.deps.fetchSimilar(
+          path,
+          mode,
+          k,
+          undefined,
+          offset,
+        );
+      return await this.deps.fetchSimilar(path, mode, k);
     } catch (err) {
       return {
         ok: false,

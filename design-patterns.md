@@ -237,8 +237,8 @@ size.
 
 **Clear callbacks must be idempotent, and direct closes must remove their entry.**
 A modifier can be cleared from outside the chip (a lens switch drops a scope, **Alt+s**
-clears the exclusions, changing the selection re-homes the proximity filter and an empty
-selection clears it), so each owner
+clears the exclusions, a library switch drops library-scoped modifiers including the
+proximity filter), so each owner
 calls `viewMods.remove(id)` on its own direct-close path *as well as* registering the
 callback. `dismiss` removes the entry first and then runs the callback; `remove` removes
 it without running the callback, for a path that already reverted the state.

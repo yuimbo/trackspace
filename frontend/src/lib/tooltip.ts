@@ -16,20 +16,14 @@ import {
   type PreviewSection,
   type Track,
   type TrackAudioFeatures,
-  INSPECT_K_MAX,
-  INSPECT_K_MIN,
   LIBROSA_FEATURE_AXIS_IDS,
-  MAX_DESCRIBE_PHRASE_LEN,
-  normalizeInspectK,
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
 import { chip as buildChip, chipIcon, tagFill, type ChipParts } from "./chip";
 import {
   COLOR_MODES,
   COLOR_MODE_LABELS,
-  camelotCode,
   trackKey,
-  resolvedBpm,
   trackBpm,
   trackTempoNorm,
   type ColorMode,
@@ -51,6 +45,13 @@ import {
   type StructureMarker,
 } from "./structure";
 
+/** Height of one similar-track row in the virtual list (matches CSS). */
+export const SIMILAR_RESULT_ROW_HEIGHT = 38;
+/** Rows rendered around the similar-results viewport. */
+const SIMILAR_RESULT_OVERSCAN = 4;
+/** Similar-results viewport height in rows (matches the CSS max-height). */
+export const SIMILAR_RESULT_VIEWPORT_ROWS = 8;
+
 /** One stat row: a 0–1 bar (or a chip for categorical stats) plus its readout. */
 export interface TooltipBar {
   label: string;
@@ -62,6 +63,8 @@ export interface TooltipBar {
   color?: string;
   /** Navigation target when the row is a key/BPM stat (hover glows + S/H act on it). */
   target?: HoverTarget;
+  /** Provenance for competing estimates, shown on hover (newline-separated). */
+  info?: string;
 }
 
 export interface TooltipGenre {
@@ -219,9 +222,14 @@ export interface InspectState {
   proximity: number;
   /** Zero-shot descriptions + semantic coordinates, loaded on selection. */
   describe: DescribeState;
+  /** True while the next page of similar results is loading. */
+  loadingMore?: boolean;
+  /** True while more pages of similar results remain on the server. */
+  hasMore?: boolean;
   /** Directional semantic steering state + track-specific suggestions. */
   steer?: SteerState;
 }
+
 
 export interface TooltipCard {
   /** Identity of every rendered input; the canvas re-renders only when it changes. */
@@ -234,20 +242,6 @@ export interface TooltipCard {
   folderColors: string[];
   /** Hover target for the folder tag (the track's folder). */
   folderTarget: HoverTarget;
-  /** Folder head's predicted destination, or ``null`` when it has no prediction. */
-  projectedFolder: string | null;
-  /** True when the prediction differs and can be acted on with "Move here". */
-  canMoveToProjected: boolean;
-  /** True when the track is already in its predicted folder. */
-  projectedInPlace: boolean;
-  /** Icon colour stops for the projected folder (``[]`` when there is none). */
-  projectedColors: string[];
-  /**
-   * One short word for the projected row when the head has no destination to show:
-   * ``No head``, ``Not analysed``, or ``Loading…``. ``null`` when a projected
-   * folder is shown.
-   */
-  projectedNote: string | null;
   /** Bold primary line: the title, falling back to the filename. */
   title: string;
   /** Secondary artist line, or ``null`` when the track has no artist metadata. */
@@ -258,20 +252,14 @@ export interface TooltipCard {
   previewPlaying: boolean;
   genre: TooltipGenre | null;
   features: TooltipBar[];
-  /** Display-only provenance. Alternate estimates must not become navigation targets. */
-  musicSources: string[];
   /** Section currently auditioned by the hover preview (highlighted chip). */
   activeSection: PreviewSection | null;
   /** Pinned inspect card; ``null`` for the plain hover card. */
   inspect: InspectState | null;
-  /** User-added Describe phrases shown as editable chips in the inspector. */
-  describePhrases: string[];
   /** ``inspect.results`` resolved against the loaded library for display. */
   results: ResultRow[];
   /** ``inspect.steer.results`` resolved against the loaded library. */
   steerResults: ResultRow[];
-  /** Current user-tunable `k` for rankings and descriptions. */
-  inspectK: number;
 }
 
 /** A ranked neighbour resolved against the loaded library for display. */
@@ -438,29 +426,36 @@ export function buildHoverPreview(track: Track, m: Model): HoverPreviewCard {
   };
 }
 
-function musicSources(track: Track): string[] {
-  const { name, geometry, source } = trackKey(track);
+/** Competing key estimates (label · source), excluding the canonical value. */
+function alternateKeys(track: Track, canonical: string): string[] {
   const lines: string[] = [];
-  if (name) {
-    const code = geometry ? ` (${camelotCode(geometry.key, geometry.mode)})` : "";
-    lines.push(`${name}${code} · ${source}`);
-    if (track.musical_key && track.musical_key !== name)
-      lines.push(`${track.musical_key} · Audio estimate`);
-  }
-  const selected = resolvedBpm(track) == null ? null : track.tempo_source;
-  const used = (source: Track["tempo_source"]) => selected === source ? " · BPM in use" : "";
-  if (track.bpm != null && Number.isFinite(track.bpm))
-    lines.push(`${Math.round(track.bpm)} BPM · Audio estimate${used("audio")}`);
-  if (track.embedded_bpm != null && Number.isFinite(track.embedded_bpm))
-    lines.push(`${track.embedded_bpm} BPM · File tag${used("tag")}`);
-  if (track.fused_bpm != null && Number.isFinite(track.fused_bpm))
-    lines.push(`${track.fused_bpm} BPM · Multi-excerpt estimate${used("sections")}`);
-  const catalogue = [
-    track.catalogue_key,
-    track.catalogue_bpm != null && Number.isFinite(track.catalogue_bpm)
-      ? `${Number(track.catalogue_bpm.toFixed(2))} BPM` : undefined,
-  ].filter(Boolean);
-  if (catalogue.length) lines.push(`${catalogue.join(" · ")} · ReccoBeats${used("catalogue")}`);
+  const add = (name: string | null | undefined, source: string) => {
+    if (!name || name === canonical) return;
+    const line = `${name} · ${source}`;
+    if (!lines.includes(line)) lines.push(line);
+  };
+  add(track.embedded_key, "File tag");
+  add(
+    track.predicted_key,
+    track.key_fused ? "Multi-excerpt model" : "Library model",
+  );
+  add(track.musical_key, "Audio estimate");
+  add(track.catalogue_key, "ReccoBeats");
+  return lines;
+}
+
+/** Competing tempo estimates, excluding the canonical value. */
+function alternateTempos(track: Track, canonical: number): string[] {
+  const lines: string[] = [];
+  const add = (bpm: number | null | undefined, source: string) => {
+    if (bpm == null || !Number.isFinite(bpm)) return;
+    if (Math.round(bpm) === Math.round(canonical)) return;
+    lines.push(`${Number(bpm.toFixed(2))} BPM · ${source}`);
+  };
+  add(track.bpm, "Audio estimate");
+  add(track.embedded_bpm, "File tag");
+  add(track.fused_bpm, "Multi-excerpt estimate");
+  add(track.catalogue_bpm, "ReccoBeats");
   return lines;
 }
 
@@ -477,6 +472,7 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
     if (k === "key") {
       const { name, geometry } = trackKey(track);
       if (!name) continue;
+      const others = alternateKeys(track, name);
       rows.push({
         label: m.axisDisplayName(k),
         value: 0,
@@ -484,6 +480,9 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
         chip: true,
         color: geometry ? keyColor(geometry.key, geometry.mode) : undefined,
         target: { kind: "key", value: name },
+        ...(others.length
+          ? { info: `Other key estimates:\n${others.join("\n")}` }
+          : {}),
       });
       continue;
     }
@@ -493,6 +492,7 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
       const bpm = trackBpm(track);
       if (bpm == null) continue;
       const tnorm = trackTempoNorm(track);
+      const others = alternateTempos(track, bpm);
       rows.push({
         label: m.axisDisplayName(k),
         value: 0,
@@ -500,6 +500,9 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
         chip: true,
         color: tnorm != null ? tempoColor(tnorm) : undefined,
         target: { kind: "bpm", value: bpm },
+        ...(others.length
+          ? { info: `Other tempo estimates:\n${others.join("\n")}` }
+          : {}),
       });
       continue;
     }
@@ -554,23 +557,6 @@ export function buildTooltip(
   };
 
   const cid = m.clusterAssignments.get(track.path);
-  // The head's nearest learned folder, shown whenever the head has a prediction —
-  // including one equal to the current folder, so the chip always names where the
-  // head places the track rather than falling back to a bare "Same".
-  const predicted = m.folderPredictions.get(track.path);
-  const projected = predicted ?? null;
-  const projectedFolder = projected !== null ? displayFolderPath(projected) : null;
-  const projectedColors = projected !== null ? dirTagColors(projected) : [];
-  const projectedInPlace = projected !== null && projected === (track.folder ?? "");
-  const canMoveToProjected = projected !== null && !projectedInPlace;
-  // The row reads one short word when the head has nothing to say, so the chip
-  // keeps its width for the value itself.
-  let projectedNote: string | null = null;
-  if (projected === null) {
-    if (!m.folderPredictionsLoaded) projectedNote = "Loading…";
-    else if (!m.folderPredictionsAvailable) projectedNote = "No head";
-    else projectedNote = "Not analysed";
-  }
   const genre: TooltipGenre | null =
     cid === undefined
       ? null
@@ -581,7 +567,6 @@ export function buildTooltip(
         };
 
   const features = audioFeatureRows(track, m);
-  const sources = musicSources(track);
   // Descriptions are fetched per track: if a response for another track lands
   // after another track was selected, drop it rather than label this track with it.
   const effectiveInspect: InspectState | null =
@@ -601,15 +586,12 @@ export function buildTooltip(
     track.artist,
     track.title,
     track.folder ?? "",
-    sources.join("|"),
-    features.map((f) => `${f.label}:${f.readout}:${f.value}`).join("|"),
+    features
+      .map((f) => `${f.label}:${f.readout}:${f.value}:${f.info ?? ""}`)
+      .join("|"),
     cid ?? "",
     m.clusterResolution,
-    projectedFolder ?? "",
-    projectedNote ?? "",
     m.clusterRevision ?? "",
-    m.describePhrases.join("\u0001"),
-    normalizeInspectK(m.inspectK),
     effectiveInspect ? inspectKey(effectiveInspect) : "",
     effectiveInspect?.steer ? steerKey(effectiveInspect.steer) : "",
     previewPlaying ? "playing" : "paused",
@@ -629,24 +611,16 @@ export function buildTooltip(
     folder,
     folderColors: dirTagColors(folderPath),
     folderTarget: { kind: "folder", prefix: track.folder ?? "" },
-    projectedFolder,
-    projectedColors,
-    projectedNote,
-    canMoveToProjected,
-    projectedInPlace,
     title,
     artist,
     seek,
     genre,
     features,
-    musicSources: sources,
     activeSection,
     previewPlaying,
     inspect: effectiveInspect,
-    describePhrases: [...m.describePhrases],
     results,
     steerResults,
-    inspectK: normalizeInspectK(m.inspectK),
   };
 }
 
@@ -725,9 +699,8 @@ interface TooltipChipParts extends ChipParts {
 
 /**
  * The one chip in the card, built on the shared `chip`. Every pill — the
- * folder/cluster location tags, the genre rows, the tempo/key stats, the
- * projected-head state, and the structure sections — shares its geometry, fill, and
- * contrast rule.
+ * folder/cluster location tags, the genre rows, the tempo/key stats, and the
+ * structure sections — shares its geometry, fill, and contrast rule.
  */
 function chip(parts: TooltipChipParts): HTMLElement {
   const node = buildChip(parts);
@@ -763,21 +736,18 @@ function genreRow(
   colors: string[],
   target: HoverTarget | null,
   icon?: "folder" | "tag",
-  extra?: HTMLElement,
   splitValue?: boolean,
 ): HTMLElement {
   const row = el("div", "tt-genre-row");
   row.appendChild(el("div", "tt-genre-label", label));
   row.appendChild(chip({ icon, value, colors, target, splitValue }));
-  if (extra) row.appendChild(extra);
   return row;
 }
 
 /**
- * The genres list, expanded inline in the inspector: the track's Folder, the
- * folder head's Projected folder, and its Cluster — all styled the same, each a
- * caption above a chip. The folder and cluster chips are navigation targets, so the
- * S / H / F hotkeys act on them like a sidebar row.
+ * The genres list, expanded inline in the inspector: the track's Folder and its
+ * Cluster — styled the same, each a caption above a chip. Both chips are navigation
+ * targets, so the S / H / F hotkeys act on them like a sidebar row.
  */
 function genreList(card: TooltipCard): HTMLElement {
   const genre = card.genre;
@@ -791,40 +761,6 @@ function genreList(card: TooltipCard): HTMLElement {
       "folder",
     ),
   );
-  const predictedExtra = el("div", "tt-genre-sub");
-  if (card.projectedInPlace) {
-    predictedExtra.appendChild(
-      el("span", "tt-genre-note", "Already in the predicted folder."),
-    );
-  } else if (card.projectedFolder) {
-    predictedExtra.appendChild(
-      el("span", "tt-genre-note", "Where the folder head would file it."),
-    );
-    if (card.canMoveToProjected) {
-      const move = el("button", "tt-move-btn", "Move here") as HTMLButtonElement;
-      move.type = "button";
-      move.dataset.inspectAction = "move-projected";
-      move.setAttribute(
-        "aria-label",
-        `Move track to ${card.projectedFolder}`,
-      );
-      predictedExtra.appendChild(move);
-    }
-  } else {
-    predictedExtra.appendChild(
-      el("span", "tt-genre-note", "Where the folder head would file it."),
-    );
-  }
-  list.appendChild(
-    genreRow(
-      "Predicted folder",
-      card.projectedFolder ?? card.projectedNote ?? "—",
-      card.projectedColors,
-      null,
-      card.projectedFolder ? "folder" : undefined,
-      predictedExtra,
-    ),
-  );
   list.appendChild(
     genreRow(
       "Cluster",
@@ -832,11 +768,28 @@ function genreList(card: TooltipCard): HTMLElement {
       genre?.color ? [genre.color] : [],
       genre?.target ?? null,
       "tag",
-      undefined,
       true,
     ),
   );
   return list;
+}
+
+/** A categorical stat chip, with its competing estimates in a hover tip. */
+function statChip(r: TooltipBar): HTMLElement {
+  const node = chip({
+    label: r.label,
+    value: r.readout,
+    colors: r.color ? [r.color] : [],
+    target: r.target,
+  });
+  if (!r.info) return node;
+  const wrap = el("span", "tt-info-wrap");
+  wrap.appendChild(node);
+  const tip = el("span", "tt-info-tip");
+  for (const line of r.info.split("\n"))
+    tip.appendChild(el("span", "tt-info-line", line));
+  wrap.appendChild(tip);
+  return wrap;
 }
 
 function statSection(
@@ -853,14 +806,7 @@ function statSection(
       // chip in the same row style as the other stats. A feature-lens colour fills
       // it, so the card reads with the same palette as the map.
       chipBox ??= section.appendChild(el("div", "tt-stat-chips"));
-      chipBox.appendChild(
-        chip({
-          label: r.label,
-          value: r.readout,
-          colors: r.color ? [r.color] : [],
-          target: r.target,
-        }),
-      );
+      chipBox.appendChild(statChip(r));
       continue;
     }
     const row = el("div", "tt-stat");
@@ -882,16 +828,7 @@ function featureChips(rows: TooltipBar[]): HTMLElement | null {
   const chips = rows.filter((r) => r.chip);
   if (!chips.length) return null;
   const box = el("div", "tt-stat-chips tt-head-meta");
-  for (const r of chips) {
-    box.appendChild(
-      chip({
-        label: r.label,
-        value: r.readout,
-        colors: r.color ? [r.color] : [],
-        target: r.target,
-      }),
-    );
-  }
+  for (const r of chips) box.appendChild(statChip(r));
   return box;
 }
 
@@ -917,7 +854,7 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
     root.appendChild(
       seekbar(card.seek, card.activeSection, { playing: card.previewPlaying }),
     );
-    root.appendChild(describeBlock(card.inspect.describe, card.describePhrases));
+    root.appendChild(describeBlock(card.inspect.describe));
     root.appendChild(inspectorBody(card, card.inspect));
     host.replaceChildren(root);
     return;
@@ -947,58 +884,27 @@ function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
   placement.appendChild(genreList(card));
   details.appendChild(placement);
 
-  if (card.musicSources.length) {
-    const sources = el("div", "tt-block tt-music-sources");
-    sources.appendChild(el("div", "tt-section-title", "Key & tempo"));
-    for (const line of card.musicSources)
-      sources.appendChild(el("div", "tt-block-note", line));
-    details.appendChild(sources);
-  }
-
-  const featureBars = card.features.filter((f) => !f.chip);
-  if (featureBars.length)
-    details.appendChild(
-      statSection("Audio features", featureBars, "tt-features"),
-    );
-
   explore.appendChild(
-    similarTracksBlock(inspect, card.results, card.inspectK),
+    similarTracksBlock(inspect, card.results),
   );
 
   grid.appendChild(details);
   grid.appendChild(explore);
-  const coords = coordinatesBlock(inspect.describe);
+  const featureBars = card.features.filter((f) => !f.chip);
+  const coords = coordinatesBlock(inspect.describe, featureBars);
   if (coords) grid.appendChild(coords);
   if (inspect.steer) grid.appendChild(steeringBlock(inspect.steer, card.steerResults));
   return grid;
 }
 
-/** Similar tracks: select-nearest action + ranked neighbours + distance filter. */
+/** Similar tracks: ranked neighbours (scrolling loads further pages) + distance filter. */
 function similarTracksBlock(
   inspect: InspectState,
   results: ResultRow[],
-  inspectK: number,
 ): HTMLElement {
   const block = el("div", "tt-block tt-inspect");
   const head = el("div", "tt-inspect-head");
   head.appendChild(el("div", "tt-section-title", "Similar tracks"));
-  const kLabel = el("label", "tt-k");
-  kLabel.appendChild(el("span", "tt-k-label", "k"));
-  const kInput = document.createElement("input");
-  kInput.type = "number";
-  kInput.className = "tt-k-input";
-  kInput.min = String(INSPECT_K_MIN);
-  kInput.max = String(INSPECT_K_MAX);
-  kInput.step = "1";
-  kInput.value = String(normalizeInspectK(inspectK));
-  kInput.dataset.inspectK = "";
-  kInput.setAttribute(
-    "aria-label",
-    "Number of similar results and description phrases",
-  );
-  kInput.disabled = inspect.busy;
-  kLabel.appendChild(kInput);
-  head.appendChild(kLabel);
   block.appendChild(head);
 
   // Ranking direction as an explicit two-option control.
@@ -1061,23 +967,88 @@ function similarTracksBlock(
   } else if (results.length) {
     const listHead = el("div", "tt-results-head");
     listHead.appendChild(
-      el(
-        "span",
-        "tt-results-title",
-        `Top ${results.length} ${mode === "far" ? "farthest" : "nearest"}`,
-      ),
+      el("div", "tt-results-title", mode === "far" ? "Farthest" : "Nearest"),
     );
-    listHead.appendChild(el("span", "tt-results-col", "similarity"));
+    listHead.appendChild(el("div", "tt-results-col", "similarity"));
     block.appendChild(listHead);
-    const list = el("div", "tt-results");
-    for (const r of results) list.appendChild(resultRow(r));
+    const list = el("div", "tt-results tt-results-scroll");
+    list.dataset.resultsScroll = "";
+    list.style.maxHeight = `${SIMILAR_RESULT_VIEWPORT_ROWS * SIMILAR_RESULT_ROW_HEIGHT}px`;
+    const virtual = el("div", "tt-results-virtual");
+    virtual.dataset.resultsVirtual = "";
+    virtual.style.height = `${results.length * SIMILAR_RESULT_ROW_HEIGHT}px`;
+    list.appendChild(virtual);
     block.appendChild(list);
+    renderSimilarWindow(list, results);
+  }
+  if (inspect.loadingMore) {
+    block.appendChild(el("div", "tt-note tt-results-more", "Loading more…"));
   }
   return block;
 }
 
-/** Describe block: clickable AllMusicCaps character phrases + custom phrase editor. */
-function describeBlock(describe: DescribeState, phrases: string[]): HTMLElement {
+/**
+ * Render the similar-result rows intersecting the scroll viewport. The spacer
+ * keeps the full scroll height so rows outside the window cost no DOM.
+ */
+export function renderSimilarWindow(
+  scroll: HTMLElement,
+  results: ResultRow[],
+): void {
+  const virtual = scroll.querySelector<HTMLElement>("[data-results-virtual]");
+  if (!virtual) return;
+  virtual.style.height = `${results.length * SIMILAR_RESULT_ROW_HEIGHT}px`;
+  const n = results.length;
+  if (!n) {
+    virtual.replaceChildren();
+    return;
+  }
+  const scrollTop = scroll.scrollTop || 0;
+  const viewport =
+    scroll.clientHeight ||
+    SIMILAR_RESULT_VIEWPORT_ROWS * SIMILAR_RESULT_ROW_HEIGHT;
+  const first = Math.max(
+    0,
+    Math.floor(scrollTop / SIMILAR_RESULT_ROW_HEIGHT) - SIMILAR_RESULT_OVERSCAN,
+  );
+  const last = Math.min(
+    n,
+    Math.ceil((scrollTop + viewport) / SIMILAR_RESULT_ROW_HEIGHT) +
+      SIMILAR_RESULT_OVERSCAN,
+  );
+  const range = `${first}:${last}`;
+  if (virtual.dataset.range === range && virtual.childElementCount > 0) return;
+  virtual.dataset.range = range;
+  virtual.replaceChildren();
+  for (let i = first; i < last; i++) {
+    const row = resultRow(results[i]);
+    row.style.position = "absolute";
+    row.style.left = "0";
+    row.style.right = "0";
+    row.style.top = `${i * SIMILAR_RESULT_ROW_HEIGHT}px`;
+    row.style.height = `${SIMILAR_RESULT_ROW_HEIGHT}px`;
+    virtual.appendChild(row);
+  }
+}
+
+/** Strip caption wrappers ("a techno track", "a track with saxophone") to a keyword. */
+export function describeKeyword(text: string): string {
+  const trimmed = text.trim();
+  const withMatch = trimmed.match(
+    /^(?:a|an)\s+track\s+with\s+(?:(?:a|an)\s+)?(.+)$/i,
+  );
+  if (withMatch) return withMatch[1].trim() || trimmed;
+  const thatMatch = trimmed.match(/^(?:a|an)\s+track\s+that\s+(.+)$/i);
+  if (thatMatch) return thatMatch[1].trim() || trimmed;
+  const keyword = trimmed
+    .replace(/^(?:a|an)\s+/i, "")
+    .replace(/\s+track$/i, "")
+    .trim();
+  return keyword || trimmed;
+}
+
+/** Describe block: clickable AllMusicCaps keywords. */
+function describeBlock(describe: DescribeState): HTMLElement {
   const block = el("div", "tt-block tt-describe");
   const head = el("div", "tt-block-head");
   head.appendChild(el("div", "tt-section-title", "Describe"));
@@ -1094,76 +1065,61 @@ function describeBlock(describe: DescribeState, phrases: string[]): HTMLElement 
     );
   } else {
     for (const r of describe.results) {
-      const row = el("div", "tt-describe-row", r.text);
+      const keyword = describeKeyword(r.text);
+      const item = el("span", "tt-describe-item");
+      const row = el("div", "tt-describe-row", keyword);
       row.dataset.searchTerm = r.text;
-      if (typeof r.contrast === "number" && r.contrast > 0) {
-        row.title = "More specific to this track than its nearest neighbours";
-      }
       const section = sectionLabel(r.section);
-      if (section) {
-        const badge = el("span", "tt-describe-section", section);
-        badge.title = "Best-matching segment";
-        row.appendChild(badge);
+      const tipParts = [`strength ${r.score.toFixed(2)}`];
+      if (section) tipParts.push(`at ${section}`);
+      if (typeof r.contrast === "number" && r.contrast > 0) {
+        tipParts.push("more specific than neighbours");
       }
-      terms.appendChild(row);
+      item.dataset.tip = tipParts.join(" · ");
+      item.appendChild(row);
+      terms.appendChild(item);
     }
   }
   block.appendChild(terms);
-
-  const custom = el("div", "tt-describe-custom");
-  if (phrases.length) {
-    const list = el("div", "tt-describe-phrases");
-    for (const phrase of phrases) {
-      const item = el("span", "tt-describe-phrase");
-      const text = el(
-        "button",
-        "tt-describe-phrase-text",
-        phrase,
-      ) as HTMLButtonElement;
-      text.type = "button";
-      text.dataset.searchTerm = phrase;
-      item.appendChild(text);
-      const remove = el(
-        "button",
-        "tt-describe-phrase-remove",
-        "×",
-      ) as HTMLButtonElement;
-      remove.type = "button";
-      remove.dataset.describePhraseRemove = phrase;
-      remove.setAttribute("aria-label", `Remove phrase ${phrase}`);
-      item.appendChild(remove);
-      list.appendChild(item);
-    }
-    custom.appendChild(list);
-  }
-  const add = el("div", "tt-describe-add");
-  const input = document.createElement("input");
-  input.type = "text";
-  input.className = "tt-describe-phrase-input";
-  input.dataset.describePhraseInput = "";
-  input.placeholder = "Add a phrase…";
-  input.maxLength = MAX_DESCRIBE_PHRASE_LEN;
-  input.setAttribute("aria-label", "Add a description phrase");
-  add.appendChild(input);
-  const addBtn = el("button", "tt-describe-phrase-add", "Add") as HTMLButtonElement;
-  addBtn.type = "button";
-  addBtn.dataset.describePhraseAdd = "";
-  addBtn.setAttribute("aria-label", "Add description phrase");
-  add.appendChild(addBtn);
-  custom.appendChild(add);
-  block.appendChild(custom);
   return block;
 }
 
-/** Coordinates block: bipolar semantic axes, absent until data arrives. */
-function coordinatesBlock(describe: DescribeState): HTMLElement | null {
-  if (!describe.coordinates.length) return null;
+/**
+ * Coordinates block: the audio-feature sliders alongside the bipolar semantic
+ * axes. Audio features arrive with the track; semantic axes append once the
+ * AllMusicCaps fetch lands.
+ */
+function coordinatesBlock(
+  describe: DescribeState,
+  features: TooltipBar[],
+): HTMLElement | null {
+  if (!describe.coordinates.length && !features.length) return null;
   const block = el("div", "tt-block tt-coordinates");
   block.appendChild(el("div", "tt-section-title", "Coordinates"));
   const coords = el("div", "tt-coord-col");
+  for (const f of features) coords.appendChild(featureRow(f));
   for (const c of describe.coordinates) coords.appendChild(coordinateRow(c));
   block.appendChild(coords);
   return block;
+}
+
+/** Bipolar captions for the unipolar audio features (high pole first). */
+const AUDIO_FEATURE_POLES: Record<string, [string, string]> = {
+  Energy: ["high energy", "low energy"],
+  Dance: ["danceable", "not danceable"],
+};
+
+/**
+ * One audio-feature row, rendered like a semantic coordinate axis but running
+ * low → high left → right, so the positive wording is the rightward pole.
+ */
+function featureRow(f: TooltipBar): HTMLElement {
+  const value = clamp01(f.value);
+  const [high, low] = AUDIO_FEATURE_POLES[f.label] ?? [
+    f.label.toLowerCase(),
+    "low",
+  ];
+  return axisRow(low, high, 1 - value, value < 0.5, f.readout);
 }
 
 /** Directional semantic search: suggestions, free-text direction, strength, results. */
@@ -1573,25 +1529,38 @@ function sectionLabel(section: number | null | undefined): string | null {
 
 /** One coordinate row: poles over a bipolar track with a marker. */
 function coordinateRow(c: CoordinateResult): HTMLElement {
-  const pct = Math.round(c.percentile * 100);
-  const leansPos = c.pole === c.pos;
+  const pct = `${Math.round(clamp01(c.percentile) * 100)}%`;
+  const section = sectionLabel(c.section);
+  return axisRow(
+    c.pos,
+    c.neg,
+    c.percentile,
+    c.pole === c.pos,
+    section ? `${pct} · at ${section}` : pct,
+  );
+}
+
+/** One coordinate row: poles over a bipolar track with a marker. */
+function axisRow(
+  pos: string,
+  neg: string,
+  percentile: number,
+  leansPos: boolean,
+  tip: string,
+): HTMLElement {
+  const pct = Math.round(clamp01(percentile) * 100);
   const row = el("div", "tt-coord");
   const poles = el("div", "tt-coord-poles");
-  const pos = el("span", `tt-coord-pole${leansPos ? " lean" : ""}`, c.pos);
-  const neg = el("span", `tt-coord-pole${leansPos ? "" : " lean"}`, c.neg);
-  poles.append(pos, neg);
+  const posLabel = el("span", `tt-coord-pole${leansPos ? " lean" : ""}`, pos);
+  const negLabel = el("span", `tt-coord-pole${leansPos ? "" : " lean"}`, neg);
+  poles.append(posLabel, negLabel);
   const track = el("span", "tt-coord-track");
+  track.dataset.tip = tip;
   const marker = el("i", "tt-coord-marker");
   // Percentile increases toward the positive pole, which sits on the left.
   marker.style.left = `${100 - pct}%`;
   track.appendChild(marker);
   row.append(poles, track);
-  const section = sectionLabel(c.section);
-  if (section) {
-    const badge = el("span", "tt-coord-section", `at ${section}`);
-    badge.title = "Best-matching segment";
-    row.appendChild(badge);
-  }
   return row;
 }
 

@@ -57,39 +57,8 @@ describe("InspectorView", () => {
     });
     expect(host.querySelector(".tt-tabs")).toBeNull();
     expect(host.querySelector("[data-inspect-proximity]")).not.toBeNull();
-    expect(host.querySelector(".tt-describe-row")?.textContent).toBe(
-      "a techno track",
-    );
-  });
-
-  it("adds, removes and searches custom describe phrases", () => {
-    const onAdd = vi.fn();
-    const onRemove = vi.fn();
-    const onTerm = vi.fn();
-    view.onDescribePhraseAdd = onAdd;
-    view.onDescribePhraseRemove = onRemove;
-    view.onSearchTerm = onTerm;
-
-    const input = host.querySelector<HTMLInputElement>(
-      "[data-describe-phrase-input]",
-    )!;
-    input.value = "  mysig låt ";
-    host.querySelector<HTMLElement>("[data-describe-phrase-add]")!.click();
-    expect(onAdd).toHaveBeenCalledWith("mysig låt");
-    expect(input.value).toBe("");
-
-    input.value = "mörk rave";
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-    );
-    expect(onAdd).toHaveBeenLastCalledWith("mörk rave");
-
-    model.describePhrases = ["mysig låt"];
-    view.render();
-    host.querySelector<HTMLElement>(".tt-describe-phrase-text")!.click();
-    expect(onTerm).toHaveBeenCalledWith("mysig låt");
-    host.querySelector<HTMLElement>("[data-describe-phrase-remove]")!.click();
-    expect(onRemove).toHaveBeenCalledWith("mysig låt");
+    expect(host.querySelector(".tt-describe-row")?.textContent).toBe("techno");
+    expect(host.querySelector("[data-describe-phrase-input]")).toBeNull();
   });
 
   it("routes close, focus and describe-term actions", () => {
@@ -168,15 +137,28 @@ describe("InspectorView", () => {
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   });
 
-  it("keeps the proximity slider and exposes the tunable k control", () => {
-    expect(host.querySelector("[data-inspect-proximity]")).not.toBeNull();
-    expect(host.querySelector(".tt-similar-btn")).toBeNull();
-    const k = host.querySelector<HTMLInputElement>("[data-inspect-k]")!;
-    expect(k).not.toBeNull();
-    expect(k.value).toBe("5");
+  it("virtualizes similar results and requests more near the end", () => {
+    const onAction = vi.fn();
+    view.onInspectAction = onAction;
+    const results = Array.from({ length: 40 }, (_, i) => ({
+      path: `r${i}.mp3`,
+      score: 1 - i / 100,
+    }));
+    view.setInspect({ busy: false, mode: "near", results, hasMore: true });
+    expect(host.querySelector("[data-inspect-k]")).toBeNull();
+    const scroll = host.querySelector<HTMLElement>("[data-results-scroll]")!;
+    const virtual = scroll.querySelector<HTMLElement>("[data-results-virtual]")!;
+    expect(virtual.querySelectorAll("[data-inspect-focus]").length).toBe(12);
+
+    Object.defineProperty(scroll, "clientHeight", { value: 304, configurable: true });
+    Object.defineProperty(scroll, "scrollHeight", { value: 40 * 38, configurable: true });
+    scroll.scrollTop = 1300;
+    scroll.dispatchEvent(new Event("scroll"));
+    expect(onAction).toHaveBeenCalledWith("load-more", "a.mp3");
+    expect(virtual.querySelector<HTMLElement>("[data-inspect-focus]")?.dataset.inspectFocus).not.toBe("r0.mp3");
   });
 
-  it("delegates the k control change and result jump clicks", () => {
+  it("delegates result jump clicks", () => {
     const onAction = vi.fn();
     view.onInspectAction = onAction;
     view.setInspect({
@@ -184,10 +166,6 @@ describe("InspectorView", () => {
       mode: "near",
       results: [{ path: "b.mp3", score: 0.81 }],
     });
-    const k = host.querySelector<HTMLInputElement>("[data-inspect-k]")!;
-    k.value = "9";
-    k.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(onAction).toHaveBeenCalledWith("set-k", "a.mp3", 9);
 
     host
       .querySelector<HTMLElement>("[data-inspect-jump='select-folder']")!

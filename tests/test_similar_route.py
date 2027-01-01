@@ -131,6 +131,37 @@ def test_similar_far_returns_the_anti_track():
     assert scores == sorted(scores)
 
 
+def test_similar_offset_pages_through_the_ranking():
+    client, _ = _app()
+    first = client.get("/api/tracks/similar?path=t0.mp3&k=2&offset=0").get_json()
+    assert first["total"] == 3
+    assert [r["path"] for r in first["results"]] == ["t1.mp3", "t2.mp3"]
+    second = client.get("/api/tracks/similar?path=t0.mp3&k=2&offset=2").get_json()
+    assert second["total"] == 3
+    assert [r["path"] for r in second["results"]] == ["t3.mp3"]
+    past = client.get("/api/tracks/similar?path=t0.mp3&k=2&offset=3").get_json()
+    assert past["results"] == []
+    # The far ranking pages with the same offset contract.
+    far = client.get(
+        "/api/tracks/similar?path=t0.mp3&mode=far&k=1&offset=1"
+    ).get_json()
+    assert [r["path"] for r in far["results"]] == ["t2.mp3"]
+    # Centroid queries exclude every selected row from the total too.
+    centroid = client.get(
+        "/api/tracks/similar?paths=t0.mp3,t2.mp3&k=1&offset=1"
+    ).get_json()
+    assert centroid["total"] == 2
+    assert [r["path"] for r in centroid["results"]] == ["t3.mp3"]
+
+
+def test_similar_offset_rejects_negative_and_non_integers():
+    client, _ = _app()
+    for bad in ("-1", "abc", "1.5"):
+        r = client.get(f"/api/tracks/similar?path=t0.mp3&offset={bad}")
+        assert r.status_code == 400
+        assert "offset" in r.get_json()["error"]
+
+
 def test_similar_excludes_the_queried_track():
     client, _ = _app()
     body = client.get("/api/tracks/similar?path=t0.mp3&k=10").get_json()

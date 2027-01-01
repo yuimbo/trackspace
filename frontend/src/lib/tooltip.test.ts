@@ -4,6 +4,7 @@ import { keyColor, tempoColor } from "./colors";
 import {
   buildHoverPreview,
   buildTooltip,
+  describeKeyword,
   renderHoverPreview,
   renderTooltip,
   updateSeekbar,
@@ -139,68 +140,15 @@ describe("buildTooltip", () => {
     m.trackStructure = new Map([["a.mp3", structure({ peak_start: 10, genre_spanning: true })]]);
     const card = buildTooltip(makeTrack(), m);
     expect(card.genre).toBeNull();
-    expect(card.projectedNote).toBe("Loading…");
   });
 
-  it("describes every reason the head shows no projected folder", () => {
-    const m = new Model();
-    const card = (track: Track) => buildTooltip(track, m);
-
-    // No trained head yet.
-    const inside = makeTrack({ path: "a.mp3" });
-    m.folderPredictionsLoaded = true;
-    m.folderPredictionsAvailable = false;
-    expect(card(inside).projectedNote).toBe("No head");
-
-    // A track the supervised stage has not reached.
-    m.folderPredictionsAvailable = true;
-    expect(card(inside).projectedNote).toBe("Not analysed");
-
-    // The head keeps the track where it is: the folder still renders.
-    m.folderPredictions = new Map([["a.mp3", ""]]);
-    expect(card(inside).projectedFolder).toBe("Library root");
-    expect(card(inside).projectedNote).toBeNull();
-  });
-
-  it("predicts for external tracks like any other analysed track", () => {
-    const m = new Model();
-    m.externalRootIds = new Set(["ext"]);
-    m.folderPredictionsLoaded = true;
-    m.folderPredictionsAvailable = true;
-    m.folderPredictions = new Map([["ext/a.mp3", "Root/House"]]);
-
-    const card = buildTooltip(
-      makeTrack({ path: "ext/a.mp3", folder: "ext" }),
-      m,
-    );
-    expect(card.projectedFolder).toBe("Root/House");
-    expect(card.projectedNote).toBeNull();
-  });
-
-  it("shows the head's projected folder even when it matches the track's", () => {
-    const m = new Model();
-    m.clusterAssignments = new Map([["a.mp3", 3]]);
-    m.clusterNames = new Map([[3, "Techno"]]);
-    m.folderPredictions = new Map([["a.mp3", "Root/House"]]);
-    m.folderPredictionsLoaded = true;
-    m.folderPredictionsAvailable = true;
-
-    // Differs from the track's folder ("" here) → shown.
-    const differs = buildTooltip(makeTrack(), m);
-    expect(differs.projectedFolder).toBe("Root/House");
-
-    // Equal to the current folder → still shown, so the chip never hides a place.
-    m.folderPredictions = new Map([["a.mp3", ""]]);
-    expect(buildTooltip(makeTrack(), m).projectedFolder).toBe("Library root");
-  });
-
-  it("re-renders when the head's projection changes", () => {
+  it("ignores folder-head predictions in the inspector's card key", () => {
     const m = new Model();
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Techno"]]);
     const before = buildTooltip(makeTrack(), m).key;
     m.folderPredictions = new Map([["a.mp3", "Root/House"]]);
-    expect(buildTooltip(makeTrack(), m).key).not.toBe(before);
+    expect(buildTooltip(makeTrack(), m).key).toBe(before);
   });
 
   it("chips key and BPM and bars the remaining features", () => {
@@ -317,7 +265,6 @@ describe("buildTooltip", () => {
         score: -0.42,
       },
     ]);
-    expect(card.inspectK).toBe(5);
   });
 
   it("keeps a result for a track added since the library load", () => {
@@ -369,7 +316,7 @@ describe("buildTooltip", () => {
 });
 
 describe("renderTooltip", () => {
-  it("uses the tagged key for navigation and compares both estimates in the inspector", () => {
+  it("shows the tagged key and reveals the audio estimate in a hover tip", () => {
     const m = new Model();
     const t = makeTrack({
       embedded_key: "Am", embedded_key_turns: 0.75, embedded_bpm: 64.5,
@@ -380,30 +327,37 @@ describe("renderTooltip", () => {
     const key = card.features.find((f) => f.label === "Key")!;
     expect(key.readout).toBe("Am");
     expect(key.color).toBe(keyColor(0.75, 0));
+    expect(key.info).toContain("C · Audio estimate");
     expect(m.trackMatchesHoverTarget(t, key.target!)).toBe(true);
     expect(m.trackMatchesHoverTarget(t, { kind: "key", value: "C" })).toBe(false);
     const host = document.createElement("div");
     renderTooltip(host, card);
-    const notes = host.querySelector(".tt-music-sources")!;
-    expect(notes.textContent).toContain("Am (8A) · File tag");
-    expect(notes.textContent).toContain("C · Audio estimate");
-    expect(notes.textContent).toContain("129 BPM · Audio estimate");
-    expect(notes.textContent).toContain("64.5 BPM · File tag");
-    expect(notes.querySelector("[data-hover-target]")).toBeNull();
+    const tips = [...host.querySelectorAll<HTMLElement>(".tt-info-tip")];
+    expect(tips.map((tip) => tip.textContent)).toEqual([
+      "Other tempo estimates:64.5 BPM · File tag",
+      "Other key estimates:C · Audio estimate",
+    ]);
+    expect(host.querySelector("[title]")).toBeNull();
     expect(buildTooltip({ ...t, embedded_bpm: 99 }, m, pinned()).key).not.toBe(card.key);
   });
 
-  it("keeps catalogue and section estimates visible without changing navigation", () => {
+  it("keeps catalogue and section estimates in the tempo hover tip", () => {
     const t = makeTrack({
       predicted_key: "Am", predicted_key_turns: 0.75, key_fused: true,
-      fused_bpm: 120.5, catalogue_key: "Em", catalogue_bpm: 121.012,
+      fused_bpm: 120.5, catalogue_key: "Em", catalogue_bpm: 128.012,
+      resolved_bpm: 128.012, tempo_source: "catalogue",
     });
     const card = buildTooltip(t, new Model(), pinned());
-    expect(card.musicSources).toEqual([
-      "Am (8A) · Multi-excerpt model", "120.5 BPM · Multi-excerpt estimate",
-      "Em · 121.01 BPM · ReccoBeats",
-    ]);
-    expect(card.features[0].target).toEqual({ kind: "key", value: "Am" });
+    expect(card.features.find((f) => f.label === "Key")?.info).toContain(
+      "Em · ReccoBeats",
+    );
+    expect(card.features.find((f) => f.label === "Tempo")?.info).toContain(
+      "120.5 BPM · Multi-excerpt estimate",
+    );
+    expect(card.features.find((f) => f.label === "Key")?.target).toEqual({
+      kind: "key",
+      value: "Am",
+    });
   });
 
   it("uses precise resolved BPM for colour and navigation and identifies the source", () => {
@@ -412,17 +366,19 @@ describe("renderTooltip", () => {
       audio_features: { tempo: 0.02, key: 0.5, mode: 1, energy: 0.7, danceability: 0.6 },
     });
     const card = buildTooltip(t, new Model(), pinned());
-    expect(card.musicSources).toEqual(["65 BPM · Audio estimate", "130.12 BPM · ReccoBeats · BPM in use"]);
-    expect(card.features.find(f => f.label === "Tempo")).toMatchObject({
-      readout: "130 BPM", target: { kind: "bpm", value: 130.12 },
+    const tempo = card.features.find(f => f.label === "Tempo")!;
+    expect(tempo.readout).toBe("130 BPM");
+    expect(tempo.info).toContain("65 BPM · Audio estimate");
+    expect(tempo).toMatchObject({
+      target: { kind: "bpm", value: 130.12 },
       color: tempoColor((130.12 - 60) / 190),
     });
   });
 
   it("shows a model key before the audio estimate arrives", () => {
     const card = buildTooltip(makeTrack({ predicted_key: "C", predicted_key_turns: 0.5 }), new Model(), pinned());
-    expect(card.musicSources).toEqual(["C (8B) · Library model"]);
     expect(card.features[0].target).toEqual({ kind: "key", value: "C" });
+    expect(card.features[0].info).toBeUndefined();
   });
 
   it("renders seekbar markers, the active label, and stat bars", () => {
@@ -887,16 +843,97 @@ describe("renderTooltip", () => {
     expect(cluster.getAttribute("aria-label")).toContain("same cluster");
   });
 
-  it("renders the tunable k control in the similar-tracks header", () => {
+  it("virtualizes the similar-results list without a k picker", () => {
     const m = new Model();
-    m.inspectK = 12;
+    const results = Array.from({ length: 40 }, (_, i) => ({
+      path: `r${i}.mp3`,
+      score: 1 - i / 100,
+    }));
     const host = document.createElement("div");
-    renderTooltip(host, buildTooltip(makeTrack(), m, pinned()));
-    const k = host.querySelector<HTMLInputElement>("[data-inspect-k]")!;
-    expect(k.value).toBe("12");
-    expect(k.min).toBe("1");
-    expect(k.max).toBe("20");
-    expect(k.getAttribute("aria-label")).toContain("Number");
+    renderTooltip(
+      host,
+      buildTooltip(makeTrack(), m, { ...pinned(), results }),
+    );
+    expect(host.querySelector("[data-inspect-k]")).toBeNull();
+    const scroll = host.querySelector<HTMLElement>("[data-results-scroll]")!;
+    const virtual = scroll.querySelector<HTMLElement>("[data-results-virtual]")!;
+    expect(virtual.style.height).toBe(`${40 * 38}px`);
+    // Only the viewport window (plus overscan) is in the DOM.
+    expect(virtual.querySelectorAll("[data-inspect-focus]").length).toBe(12);
+    expect(scroll.style.maxHeight).toBe(`${8 * 38}px`);
+  });
+
+  it("renders audio features inside the coordinates block", () => {
+    const m = new Model();
+    const host = document.createElement("div");
+    renderTooltip(
+      host,
+      buildTooltip(
+        makeTrack({
+          audio_features: {
+            tempo: 0.5,
+            key: 0.3,
+            mode: 1,
+            energy: 0.75,
+            danceability: 0.6,
+          },
+        }),
+        m,
+        {
+          ...pinned(),
+          describe: {
+            path: "a.mp3",
+            busy: false,
+            message: null,
+            results: [],
+            coordinates: [
+              {
+                axis: "dark <-> bright",
+                pos: "dark",
+                neg: "bright",
+                pole: "dark",
+                z: 2,
+                percentile: 0.9,
+                reliability: 2,
+                section: null,
+              },
+            ],
+          },
+        },
+      ),
+    );
+    expect(host.querySelector(".tt-features")).toBeNull();
+    const coords = host.querySelector<HTMLElement>(".tt-coordinates")!;
+    const rows = [...coords.querySelectorAll<HTMLElement>(".tt-coord")];
+    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.className)).toEqual([
+      "tt-coord",
+      "tt-coord",
+      "tt-coord",
+    ]);
+    expect(coords.querySelector(".tt-coord-value")).toBeNull();
+    expect(coords.querySelector(".tt-coord-fill")).toBeNull();
+    expect(
+      [...rows[0].querySelectorAll(".tt-coord-pole")].map((p) => p.textContent),
+    ).toEqual(["low energy", "high energy"]);
+    expect(rows[0].querySelector(".tt-coord-pole.lean")?.textContent).toBe(
+      "high energy",
+    );
+    expect(rows[0].querySelector<HTMLElement>(".tt-coord-marker")?.style.left).toBe(
+      "75%",
+    );
+    expect(
+      [...rows[1].querySelectorAll(".tt-coord-pole")].map((p) => p.textContent),
+    ).toEqual(["not danceable", "danceable"]);
+    expect(rows[1].querySelector(".tt-coord-pole.lean")?.textContent).toBe(
+      "danceable",
+    );
+    expect(rows[1].querySelector<HTMLElement>(".tt-coord-marker")?.style.left).toBe(
+      "60%",
+    );
+    expect(rows[2].querySelector<HTMLElement>(".tt-coord-marker")?.style.left).toBe(
+      "10%",
+    );
   });
 
   it("shows a busy note while a ranking is in flight", () => {
@@ -975,45 +1012,25 @@ describe("renderTooltip", () => {
     // No tabs: both columns are rendered at once.
     expect(host.querySelector(".tt-tabs")).toBeNull();
     expect(host.querySelector(".tt-rank-btn")).not.toBeNull();
-    expect(host.querySelector(".tt-describe-row")?.textContent).toBe(
-      "a techno track",
-    );
+    expect(host.querySelector(".tt-describe-row")?.textContent).toBe("techno");
+    expect(host.querySelector("[data-describe-phrase-input]")).toBeNull();
     expect(host.querySelector(".tt-coord")).not.toBeNull();
     expect(host.querySelector(".tt-inspector-grid .tt-col-details")).not.toBeNull();
     expect(host.querySelector(".tt-inspector-grid .tt-col-explore")).not.toBeNull();
   });
 
-  it("renders editable custom describe phrases and keys the card on them", () => {
-    const m = new Model();
-    m.describePhrases = ["mysig låt"];
-    const state = {
-      ...pinned(),
-      describe: {
-        path: "a.mp3",
-        busy: false,
-        message: null,
-        results: [],
-        coordinates: [],
-      },
-    };
-    const host = document.createElement("div");
-    const card = buildTooltip(makeTrack(), m, state);
-    renderTooltip(host, card);
-    expect(host.querySelector(".tt-describe-phrase")?.textContent).toContain(
-      "mysig låt",
+  it("normalizes caption wrappers to the interesting keyword", () => {
+    expect(describeKeyword("a techno track")).toBe("techno");
+    expect(describeKeyword("an ambient interlude")).toBe("ambient interlude");
+    expect(describeKeyword("a track with saxophone")).toBe("saxophone");
+    expect(describeKeyword("a track with a sub-heavy low-end")).toBe(
+      "sub-heavy low-end",
     );
-    expect(
-      host.querySelector<HTMLElement>("[data-describe-phrase-remove]")?.dataset
-        .describePhraseRemove,
-    ).toBe("mysig låt");
-    expect(host.querySelector("[data-describe-phrase-input]")).not.toBeNull();
-    expect(host.querySelector("[data-describe-phrase-add]")).not.toBeNull();
-
-    m.describePhrases = ["mysig låt", "mörk rave"];
-    expect(buildTooltip(makeTrack(), m, state).key).not.toBe(card.key);
+    expect(describeKeyword("a track that drops hard")).toBe("drops hard");
+    expect(describeKeyword("Deep House")).toBe("Deep House");
   });
 
-  it("shows section badges on localized describe terms and coordinates", () => {
+  it("hides section figures and exposes strengths/numbers as hover tips", () => {
     const host = document.createElement("div");
     renderTooltip(
       host,
@@ -1036,10 +1053,18 @@ describe("renderTooltip", () => {
         },
       }),
     );
-    const describeSections = host.querySelectorAll(".tt-describe-section");
-    expect(describeSections).toHaveLength(1);
-    expect(describeSections[0].textContent).toBe("20%");
-    expect(host.querySelector(".tt-coord-section")?.textContent).toBe("at 80%");
+    expect(host.querySelector(".tt-describe-section")).toBeNull();
+    expect(host.querySelector(".tt-coord-section")).toBeNull();
+    const items = [...host.querySelectorAll<HTMLElement>(".tt-describe-item")];
+    expect(items.map((i) => i.dataset.tip)).toEqual([
+      "strength 0.31 · at 20%",
+      "strength 0.30",
+    ]);
+    expect(items[0].querySelector(".tt-describe-row")?.textContent).toBe("techno");
+    expect(
+      host.querySelector<HTMLElement>(".tt-coord-track")?.dataset.tip,
+    ).toBe("98% · at 80%");
+    expect(host.querySelector("[title]")).toBeNull();
   });
 });
 
@@ -1105,33 +1130,8 @@ describe("steering block", () => {
   });
 });
 
-describe("placement actions", () => {
-  it("offers Move here when the predicted folder differs and marks in-place matches", () => {
-    const m = new Model();
-    m.clusterAssignments = new Map([["a.mp3", 3]]);
-    m.clusterNames = new Map([[3, "Techno"]]);
-    m.folderPredictions = new Map([["a.mp3", "Root/House"]]);
-    m.folderPredictionsLoaded = true;
-    m.folderPredictionsAvailable = true;
-    const host = document.createElement("div");
-    renderTooltip(host, buildTooltip(makeTrack({ folder: "Techno" }), m, pinned()));
-    const btn = host.querySelector<HTMLButtonElement>(
-      "[data-inspect-action='move-projected']",
-    );
-    expect(btn?.textContent).toBe("Move here");
-
-    m.folderPredictions = new Map([["a.mp3", "Techno"]]);
-    renderTooltip(host, buildTooltip(makeTrack({ folder: "Techno" }), m, pinned()));
-    expect(host.querySelector("[data-inspect-action='move-projected']")).toBeNull();
-    expect(host.querySelector(".tt-genre-sub")?.textContent).toContain(
-      "Already in the predicted folder",
-    );
-  });
-
-});
-
 describe("genres list (pinned card)", () => {
-  it("expands Current folder, Predicted folder and Cluster inline with the same styling", () => {
+  it("expands Current folder and Cluster inline with the same styling", () => {
     const m = new Model();
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Very Long Genre Name That Would Truncate"]]);
@@ -1145,7 +1145,7 @@ describe("genres list (pinned card)", () => {
 
     const rows = [...host.querySelectorAll<HTMLElement>(".tt-genre-row")];
     expect(rows.map((r) => r.querySelector(".tt-genre-label")?.textContent)).toEqual(
-      ["Current folder", "Predicted folder", "Cluster"],
+      ["Current folder", "Cluster"],
     );
     // The label sits above the chip, so the chip gets the full row width.
     for (const r of rows) {
@@ -1154,14 +1154,16 @@ describe("genres list (pinned card)", () => {
       );
     }
     const chips = [...host.querySelectorAll<HTMLElement>(".tt-genres .chip")];
-    expect(chips).toHaveLength(3);
+    expect(chips).toHaveLength(2);
     expect(chips[0].textContent).toContain("Techno");
-    expect(chips[1].textContent).toContain("House");
-    expect(chips[2].textContent).toContain(
+    expect(chips[1].textContent).toContain(
       "Very Long Genre Name That Would Truncate",
     );
     // The compact location stack is replaced by the inline genres list when pinned.
     expect(host.querySelector(".tt-loc")).toBeNull();
+    // The folder-head prediction stays out of the inspector.
+    expect(host.textContent).not.toContain("Predicted folder");
+    expect(host.querySelector("[data-inspect-action='move-projected']")).toBeNull();
   });
 
   it("renders no browser title tooltips anywhere in the card", () => {
@@ -1184,15 +1186,12 @@ describe("genres list (pinned card)", () => {
     expect(host.querySelector("[title]")).toBeNull();
   });
 
-  it("shows a short note when the projected folder is missing", () => {
+  it("reads an em dash for an unclustered track", () => {
     const host = document.createElement("div");
     renderTooltip(host, buildTooltip(makeTrack(), new Model(), pinned()));
     const chips = [...host.querySelectorAll<HTMLElement>(".tt-genres .chip")];
-    expect(chips).toHaveLength(3);
-    // The projected row reads one short word.
-    expect(chips[1].textContent).toContain("Loading…");
-    // …while the cluster row still reads an em dash when there is none.
-    expect(chips[2].textContent).toContain("—");
+    expect(chips).toHaveLength(2);
+    expect(chips[1].textContent).toContain("—");
   });
 });
 

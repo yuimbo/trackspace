@@ -7,7 +7,6 @@ import {
   type TrackStructure,
   DEFAULT_EXTERNAL_OPACITY,
   isFullFilterRange,
-  normalizeDescribePhrases,
   previewGain,
 } from "./model";
 import { DEFAULT_PERSPECTIVE } from "./lib/camera3d";
@@ -33,10 +32,9 @@ import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
 import { withLibraryParam } from "./lib/library";
 import { sectionStartSeconds } from "./lib/structure";
-import { displayFolderPath } from "./lib/path-presenter";
 import { mostCentralSelectedTrack } from "./lib/selected-tracks";
 import { nearestNeighborPaths } from "./lib/neighbors";
-import { cycle, clamp, clamp01, confirmAction } from "./lib/util";
+import { cycle, clamp, clamp01 } from "./lib/util";
 import { bloomRangeLabel } from "./lib/bloom";
 import {
   CommandManager,
@@ -451,10 +449,11 @@ export class Controller {
       model,
       view: inspectorView,
       viewMods: this.viewMods,
-      fetchSimilar: (path, mode, k, paths) => {
+      fetchSimilar: (path, mode, k, paths, offset) => {
         const params = new URLSearchParams({ path, mode });
         if (k === PROXIMITY_ALL) params.set("all", "1");
         else params.set("k", String(k));
+        if (offset) params.set("offset", String(offset));
         for (const selectedPath of paths ?? []) params.append("paths", selectedPath);
         return api<SimilarResponse>(
           `/api/tracks/similar?${params.toString()}`,
@@ -462,12 +461,11 @@ export class Controller {
           true,
         );
       },
-      fetchDescribe: (path, limit, phrases) => {
+      fetchDescribe: (path, limit) => {
         const params = new URLSearchParams({
           path,
           limit: String(limit),
         });
-        for (const phrase of phrases) params.append("phrases", phrase);
         return api<DescribeResponse>(
           `/api/tracks/describe?${params.toString()}`,
           undefined,
@@ -520,10 +518,6 @@ export class Controller {
         this._togglePreviewPlayback(path);
         return;
       }
-      if (action === "move-projected") {
-        this._moveSelectedToPredicted(path);
-        return;
-      }
       void this.inspect.action(action, path, value);
     };
     // Navigation targets in the inspector glow matching dots exactly like a
@@ -536,15 +530,6 @@ export class Controller {
     inspectorView.onSearchTerm = (term) => {
       this.leftPanel.setTab("search");
       this.searchView.setQuery(term);
-    };
-    inspectorView.onDescribePhraseAdd = (phrase) => {
-      this._updateDescribePhrases([...this.model.describePhrases, phrase]);
-    };
-    inspectorView.onDescribePhraseRemove = (phrase) => {
-      const key = phrase.toLowerCase();
-      this._updateDescribePhrases(
-        this.model.describePhrases.filter((p) => p.toLowerCase() !== key),
-      );
     };
     // Clicking or dragging the inspector seekbar seeks the audition and resumes it.
     inspectorView.onSeek = (path, fraction) => this._seekPreview(path, fraction);
@@ -830,23 +815,6 @@ export class Controller {
     }
   }
 
-  /** Persist the user's custom Describe phrases and re-rank the inspected track. */
-  private _updateDescribePhrases(next: string[]): void {
-    const phrases = normalizeDescribePhrases(next);
-    const current = this.model.describePhrases;
-    if (
-      phrases.length === current.length &&
-      phrases.every((phrase, i) => phrase === current[i])
-    ) {
-      return;
-    }
-    this.model.describePhrases = phrases;
-    this.model.emit("change");
-    this.model.saveLS();
-    const path = this.inspector.state?.path;
-    if (path) void this.inspect.refreshDescribe(path);
-  }
-
   /** Opt in/out of refitting the layout with external tracks (persisted). */
   private _setExternalRefit(included: boolean): void {
     if (this.model.externalInProjection === included) return;
@@ -1091,6 +1059,7 @@ export class Controller {
     this.head.stop();
     this.search.clear();
     this.viewMods.resetForLibrary();
+    this.inspect.resetForLibrary();
     this.model.resetLibraryState();
     this.embedding.invalidateLayoutCache();
     this.canvas.hoverTarget = null;
@@ -1284,30 +1253,6 @@ export class Controller {
     }
     this.audio.toggleTrack(targetPath);
     this._refreshHoverUi();
-  }
-
-  /** Move the selected track into its predicted folder (undoable, confirmed). */
-  private _moveSelectedToPredicted(path: string): void {
-    if (isEvalReadOnly()) return;
-    const m = this.model;
-    const track = m.trackByPath(path);
-    const predicted = m.folderPredictions.get(path);
-    if (
-      !track ||
-      predicted === undefined ||
-      predicted === null ||
-      predicted === (track.folder ?? "")
-    ) {
-      return;
-    }
-    if (
-      !confirmAction(
-        `Move "${track.filename}" to predicted folder "${displayFolderPath(predicted)}"?`,
-      )
-    ) {
-      return;
-    }
-    void this.cmdMgr.run(new MoveTracksCommand([path], predicted), m);
   }
 
   /**

@@ -3091,32 +3091,6 @@ kbd {
   gap: 2px;
 }
 .tt-genre-row + .tt-genre-row { margin-top: 9px; }
-.tt-genre-sub {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  margin-top: 3px;
-}
-.tt-genre-note {
-  color: var(--text-muted);
-  font-size: 9.5px;
-  line-height: 1.35;
-}
-.tt-move-btn {
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--control-surface-deep);
-  color: var(--text-primary);
-  font-size: 9.5px;
-  padding: 1px 6px;
-  cursor: pointer;
-}
-.tt-move-btn:hover {
-  color: var(--accent-text);
-  border-color: var(--accent-border-soft);
-  background: var(--accent-surface-soft);
-}
 
 .tt-genre-label {
   color: var(--text-secondary);
@@ -3307,6 +3281,44 @@ kbd {
   margin-top: 6px;
   gap: 4px;
 }
+/* Competing key/tempo estimates revealed on hover over the canonical chip. */
+.tt-info-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.tt-info-wrap .chip-value {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.tt-info-tip {
+  display: none;
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 5;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-inspector);
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tt-info-tip .tt-info-line:first-child {
+  color: var(--text-muted);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.tt-info-wrap:hover .tt-info-tip,
+.tt-info-wrap:focus-within .tt-info-tip {
+  display: flex;
+}
 #inspector-section .tt-seek { margin: 0 8px 10px; padding-top: 20px; }
 #inspector-section .tt-seek-hint { display: none; }
 #inspector-section .tt-seek.has-transport { padding-left: 34px; }
@@ -3443,6 +3455,11 @@ kbd {
   gap: 4px;
   min-width: 0;
 }
+.tt-describe-item {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
 .tt-describe-row {
   max-width: 100%;
   padding: 2px 8px;
@@ -3459,94 +3476,6 @@ kbd {
 .tt-describe-row:hover {
   background: var(--accent-surface-soft);
   color: var(--accent-text);
-}
-.tt-describe-section {
-  margin-left: 5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-.tt-describe-row:hover .tt-describe-section {
-  color: inherit;
-  opacity: 0.75;
-}
-.tt-describe-custom {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 8px;
-}
-.tt-describe-phrases {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.tt-describe-phrase {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px 4px 1px 8px;
-  border-radius: 999px;
-  background: var(--surface-soft);
-  font-size: 10.5px;
-  line-height: 1.45;
-  max-width: 100%;
-}
-.tt-describe-phrase-text {
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tt-describe-phrase-text:hover { color: var(--accent-text); }
-.tt-describe-phrase-remove {
-  border: none;
-  background: transparent;
-  padding: 0 2px;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-}
-.tt-describe-phrase-remove:hover { color: var(--text-primary); }
-.tt-describe-add {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.tt-describe-phrase-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 10.5px;
-  padding: 3px 7px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface-input);
-  color: var(--text-primary);
-}
-.tt-describe-phrase-input:focus {
-  border-color: var(--accent);
-  outline: none;
-}
-.tt-describe-phrase-input::placeholder { color: var(--text-muted); }
-.tt-describe-phrase-add {
-  border: 1px solid var(--accent-border-strong);
-  border-radius: 6px;
-  background: var(--accent-raised);
-  color: var(--text-bright);
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 3px 9px;
-  cursor: pointer;
-}
-.tt-describe-phrase-add:hover {
-  background: var(--accent-raised-hover);
-  border-color: var(--accent);
 }
 
 /* Semantic coordinates: poles above a bipolar track with a marker. */
@@ -3609,10 +3538,37 @@ kbd {
   background: var(--category-group-text);
 }
 .tt-coord-col { min-width: 0; }
-.tt-coord-section {
+/* Hover-only readouts on coordinate bars and describe chips. */
+.tt-coord { position: relative; }
+.tt-coord:hover { z-index: 2; }
+.tt-coord-track[data-tip]::after,
+.tt-describe-item[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 6;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-inspector);
   color: var(--text-secondary);
-  font-size: 9.5px;
-  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+}
+.tt-coord-track[data-tip]::after {
+  left: 50%;
+  transform: translateX(-50%);
+}
+.tt-coord-track[data-tip]:hover::after,
+.tt-describe-item[data-tip]:hover::after {
+  opacity: 1;
+  visibility: visible;
 }
 
 /* Compact navigation controls in the explore column. */
@@ -3778,30 +3734,16 @@ kbd {
   cursor: ew-resize;
 }
 .tt-proximity-range:disabled { opacity: 0.4; cursor: default; }
-.tt-k {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--text-secondary);
-  font-size: 10px;
-}
-.tt-k-input {
-  width: 38px;
-  padding: 1px 4px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--surface-input);
-  color: var(--text-primary);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.tt-k-input:focus {
-  border-color: var(--accent);
-  outline: none;
-}
-.tt-k-input:disabled { opacity: 0.45; cursor: default; }
 .tt-results { display: flex; flex-direction: column; gap: 1px; }
+.tt-results-scroll {
+  display: block;
+  position: relative;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tt-results-virtual { position: relative; width: 100%; }
+.tt-results-virtual .tt-result { box-sizing: border-box; }
+.tt-results-more { margin-top: 3px; font-size: 9.5px; }
 
 .tt-note {
   color: var(--text-muted);
@@ -3812,19 +3754,6 @@ kbd {
 .tt-note-error { color: var(--danger-text); }
 
 /* Expand the anti-track list to the most-distant ranking. */
-.tt-more {
-  margin-top: 4px;
-  width: 100%;
-  font-size: 10px;
-  color: var(--text-muted);
-  background: transparent;
-  border: 1px solid var(--line-soft);
-  border-radius: 6px;
-  padding: 3px 6px;
-  cursor: pointer;
-}
-.tt-more:hover { color: var(--text-primary); background: var(--surface-tint); }
-
 .tt-result {
   display: flex;
   align-items: center;

@@ -226,12 +226,14 @@ class SimilarityIndex:
         row: int,
         k: int,
         mode: str,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """Rank other tracks by cosine similarity to row *row*.
 
         ``near`` returns the highest similarities, ``far`` the lowest (the
         "anti-track"); the queried row is always excluded, and ties keep
-        path-sorted order because both sorts are stable.
+        path-sorted order because both sorts are stable. *offset* skips the
+        first entries of the ranking for paged inspection.
         """
         scores = matrix @ matrix[row]
         order = (
@@ -239,7 +241,7 @@ class SimilarityIndex:
             if mode == "far"
             else np.argsort(-scores, kind="stable")
         )
-        picks = [int(i) for i in order if int(i) != row][:k]
+        picks = [int(i) for i in order if int(i) != row][offset:offset + k]
         return [{"path": paths[i], "score": float(scores[i])} for i in picks]
 
     def rank_centroid(
@@ -249,6 +251,7 @@ class SimilarityIndex:
         indices: list[int],
         k: int,
         mode: str,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """Rank tracks by cosine similarity to the centroid of *indices*.
 
@@ -267,5 +270,5 @@ class SimilarityIndex:
             else np.argsort(-scores, kind="stable")
         )
         excluded = {int(i) for i in indices}
-        picks = [int(i) for i in order if int(i) not in excluded][:k]
+        picks = [int(i) for i in order if int(i) not in excluded][offset:offset + k]
         return [{"path": paths[i], "score": float(scores[i])} for i in picks]

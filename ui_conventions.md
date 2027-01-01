@@ -416,20 +416,20 @@ its top-tabber reserve when the inspector toggles:
   and mirrored to `CanvasView.focusedPath`. The inspector `×` deselects the primary
   track only, handing the inspector to the next selected track (or collapsing the
   right panel when the selection empties). The rich content is **flattened** (no tabs/folds):
-  header with title/artist, BPM/key chips and close; a transport seekbar (play/pause
+  header with title/artist, canonical Key/BPM chips (competing estimates in a hover
+  tip) and close; a transport seekbar (play/pause
   + progress/time); a full-width **Describe** strip of clickable AllMusicCaps phrases
   (with a *click a phrase to search* hint); then a two-column grid — left is
-  **Placement** (Current folder / Predicted folder / Cluster navigation chips; the
-  predicted row carries a short explanation and, when it differs, a confirmed,
-  undoable **Move here** action; an in-place match says so) and **Audio features** (bar
-  rows only); right is a single **Similar tracks** group holding the quiet segmented
-  `Nearest | Farthest` ranking control, a persisted `k` number control (1–20, shared by
-  the similar rankings and the Describe phrase list, sent as `k`/`limit` and validated
-  server-side), the `Show nearest/farthest` slider and a
-  labelled ranked result list (`Top k nearest/farthest` + `similarity` column). Each
+  **Placement** (Current folder / Cluster navigation chips); right is a single
+  **Similar tracks** group holding the quiet segmented
+  `Nearest | Farthest` ranking control, the `Show nearest/farthest` slider and a
+  virtualized, scroll-paged ranked result list (`Nearest/Farthest` + `similarity`
+  column; each scroll near the end fetches the next 20-row page from
+  `GET /api/tracks/similar?offset=…`). Each
   result row also carries compact folder/tag jump targets that hover-glow and, on
   click, select and fit every visible track in that result's folder or cluster. A
-  full-width **Coordinates** gauge grid and then a full-width **Steer** block close
+  full-width **Coordinates** grid (audio-feature bars and semantic axes together) and
+  then a full-width **Steer** block close
   the panel. When the library finishes loading (not in read-only eval mode) the app
   fires a non-blocking `GET /api/tracks/similar/warm` so the server's whole-library
   similarity matrix is built before the first selection; opening the inspector never
@@ -635,9 +635,6 @@ the head places — a prediction equal to the track's current folder still takes
 panel, shown only while the *Predicted folder* tab is active. Checked (`model.headColorConfident`, the
 default) is the same rule the fan-out uses: a projection too weak to clear its class's match floor is also
 grey. Unchecked is *All nearest*: every track with a projected folder takes its nearest folder's colour.
-
-When the head has no prediction for a track, the genres pop-up's **Projected folder** row reads one short word
-instead of an em dash (`TooltipCard.projectedNote`): *No head*, *Not analysed*, or *Loading…*.
 
 **Show external tracks** (action `"toggle-external"`, **V**) toggles `model.showExternal`; the
 permanent **Library + External / Library Only** chip mirrors it and is the click target. Hiding externals
@@ -1014,8 +1011,11 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   chip's reference track/label; a single selection or no selection falls back to the
   reference track alone. It is decoupled from which track the inspector shows:
   selecting different/fewer/more tracks re-homes the ranking around the new selection
-  query (no refetch when the centroid query is unchanged), and an empty selection or a
-  close with nothing selected drops the chip and reveals every track. Proximity hides are tracked in
+  query (no refetch when the centroid query is unchanged); closing the inspector or
+  emptying the selection keeps the filter anchored to its last query (and a failed
+  re-home keeps the previous anchor). Reopening the inspector restores the filter's
+  percent and ranking direction onto its slider and mode toggle. Only dismissing the
+  chip (or switching libraries) clears the filter and reveals every track. Proximity hides are tracked in
   `proximityHiddenPaths`, **apart** from the explicit `hiddenPaths`, so the two chips
   never mask each other and each is dismissed independently.
 - **Scope** — `EmbeddingCoordinator`: an open scope pushes a chip naming its lens;
@@ -1139,20 +1139,20 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   a colour is **filled** (`chip-filled`; a nested folder gets a parent→own **gradient**,
   `dirTagColors`) with its text in the dark canvas colour for contrast. The
   **inspector shows the genres inline** (`genreList`): a caption **above** each
-  chip (so the chip gets the full row width), for the track's **Folder**, the head's
-  **Projected folder**, and its **Cluster**, all styled the same. The projected row
-  reads one short word when the head has no prediction for the track (*No head*, *Not
-  analysed*, *Loading…*). The folder and cluster chips are navigation targets, so
+  chip (so the chip gets the full row width), for the track's **Folder** and **Cluster**,
+  styled the same. The folder and cluster chips are navigation targets, so
   **S** / **H** / **F** act on them like a sidebar row. The compact hover preview
   keeps no location tags. The inspector (and the hover surfaces around it) carry no
-  native browser `title` tooltips, which would overlap the custom card. The
-  predictions are fetched the first time a track is selected. BPM/key are **not**
-  duplicated near the title: both render as **chips** in Features
-  (`TooltipBar.chip`) because a key or a BPM has no magnitude to bar. The BPM and key
+  native browser `title` tooltips, which would overlap the custom card. BPM/key render as
+  **chips** in the header (`TooltipBar.chip` via `featureChips`) because a key or a BPM
+  has no magnitude to bar; only the canonical value is shown, with competing estimates
+  in a custom `.tt-info-tip` hover tip. The BPM and key
   chips are **filled** with the same colours as the tempo/key colour modes
   (`tempoColor` / `keyColor`), so the card reads with the map's palette. **Mode** is
   folded into the Key chip — `musical_key` already carries the major/minor suffix
-  ("Am" = minor, "A" = major) — so it has no tooltip row of its own. The card has a
+  ("Am" = minor, "A" = major) — so it has no tooltip row of its own. Audio features
+  (Energy, Dance) render as unipolar bars inside the same **Coordinates** block as the
+  semantic axes, so the user-facing card does not expose the model split. The card has a
   **fixed width** (300 px) so rows wrap the same way for every track. `buildHoverPreview` / `buildTooltip` return a `key`; the canvas / inspector
   re-render the DOM only when that key changes, so pan/zoom and preview progress
   frames do not rebuild the card.
@@ -1304,9 +1304,11 @@ same seam as `SearchCoordinator`:
   The filter is a `proximity` **view modifier** chip whose inline slider drives the
   same anchor path, so it survives inspection changes and focus moves; its `×` reveals
   every track it hid.
-- **Nearest / Anti-track list** — the ranked rows for the toggle's current direction
-  (`mode=near` → `NEAR_K` closest; `mode=far` → `ANTI_K` furthest), fetched when
-  the track is selected and again when the toggle flips.
+- **Nearest / Anti-track list** — the ranked rows for the toggle's current direction,
+  fetched when the track is selected and again when the toggle flips. The list is
+  **virtualized** (`renderSimilarWindow`: fixed 38 px rows, 8-row viewport) and
+  **scroll-paged**: nearing the bottom fetches the next page with `offset=` (20 rows
+  per request; the response's `total` sets `hasMore`), appending until exhausted.
 - **Result row** — click focuses it: select alone (which re-opens the inspector on
   it), fit the view, audition it (only when hover preview is on). **Hovering** a row
   glows that track in the map (`{kind: "track", path}` hover target), shows the
@@ -1315,36 +1317,45 @@ same seam as `SearchCoordinator`:
   card and stops the audition.
 - **Describe** — rendered alongside Navigate (flattened, no tabs): the wrapped pill
   list of zero-shot phrases AllMusicCaps ranks closest to the track
-  (`GET /api/tracks/describe?path=…&limit=…`, `DESCRIBE_K`). Each term is a **search
+  (`GET /api/tracks/describe?path=…&limit=…`, fixed `DESCRIBE_LIMIT = 5`). Each term is a **search
   term**: clicking it runs it as a semantic query (`data-search-term` →
   `SearchView.setQuery` → `SearchCoordinator`), so the list is a way into the
   collection, not just a label. Phrases below the backend's similarity
   floor (`MIN_SIMILARITY`) are dropped, so the list stays short rather than padded
   with weak matches; the top phrase is always kept. A phrase localized to one of the
-  track's cached segments (its best-matching excerpt) carries a compact section badge
-  (`20%`, the segment centre as a fraction of duration); a pooled-only hit has none.
+  track's cached segments (its best-matching excerpt) records the segment centre as a
+  fraction of duration, but the chip shows no visible figure: hovering it reveals a
+  small tooltip with the phrase strength, the segment position (`at 20%`) and whether
+  it is more specific than its neighbours.
   AllMusicCaps has no text decoder, so these are ranked candidates, not generated text:
   the expanded built-in bank (Genre, Mood, Density, Motion, Texture, Low-end,
   Instruments, Vocals, Use, Production) is extended with the library's cluster style
-  labels and the user's own phrases. Single-track ranking adds local contrast against
-  the track's nearest map neighbours (phrases shared with the neighbourhood lose
-  their edge; phrases specific to this track rise) and greedily diversifies by
-  phrase-vector similarity and facet, so synonyms and eight genre variants do not
-  fill the list. Rows with positive local contrast carry a hover hint saying they are
-  more specific than the nearest neighbours. The Describe block carries a compact custom-phrase editor (add/remove
-  chips below the ranked pills); phrases are persisted in the model's `localStorage`
-  (`describePhrases`, bounded/deduped) and sent as repeated `phrases` args, so editing
-  them re-ranks the current track in any language. The fetch is lazy (a newly selected
-  track loads it) and cached per path + phrase set; the state carries the path and
-  stale-sequence guard, so a late response for a previous track or old phrase set is
-  never shown on the current inspector. The panel shows "Asking AllMusicCaps…" while
+  labels. Single-track ranking adds local contrast against the track's nearest map
+  neighbours (phrases shared with the neighbourhood lose their edge; phrases specific
+  to this track rise) and greedily diversifies by phrase-vector similarity and facet,
+  so synonyms and eight genre variants do not fill the list. Rows with positive local
+  contrast carry a hover hint saying they are more specific than the nearest
+  neighbours. The UI strips caption wrappers (`a techno track` → `techno`,
+  `a track with saxophone` → `saxophone`, `a track with a sub-heavy low-end` →
+  `sub-heavy low-end`) via `describeKeyword` in `lib/tooltip.ts`, while clicking still
+  searches the full caption (`data-search-term` keeps the backend phrase). The fetch is lazy (a newly selected
+  track loads it) and cached per path; the state carries the path and
+  stale-sequence guard, so a late response for a previous track is never
+  shown on the current inspector. The panel shows "Asking AllMusicCaps…" while
   loading and an inline error note on failure.
 - **Coordinates** — the track's position on the contrastive semantic axes
-  (`dark <-> bright`, …), rendered in the inspector's Coordinates block as a
-  **bipolar track**: both pole names above a track with the leaning pole highlighted
-  and a marker at the track's position, so the read is "leans this way, by this much"
-  rather than a percentile a non-statistician has to decode. Pole labels ellipsise
-  rather than shrinking the track.
+  (`dark <-> bright`, …) plus the **audio features** (energy, danceability),
+  rendered in one full-width Coordinates block as the same **bipolar tracks**:
+  both pole names above a track with the leaning pole highlighted and a marker at
+  the track's position, so the read is "leans this way, by this much" rather than a
+  percentile a non-statistician has to decode; pole labels ellipsise rather than
+  shrinking the track. Audio features use `low energy / high energy` and
+  `not danceable / danceable` poles with the value as the percentile, running
+  low → high left → right (positive wording on the right). Axis percentiles and
+  segment positions are not printed inline; hovering a bar shows its number in a
+  tooltip (`98% · at 80%` for a localized semantic axis, the numeric value for an
+  audio feature). The block shows immediately with audio features and appends
+  semantic axes when the describe fetch lands.
   Each axis is a difference of the two pole text embeddings, z-scored against a
   reference mean/std, and ranked by `|z| × reliability` (`AXES` in
   `embeddings/clap_describe.py`), so a non-discriminative axis does not crowd out the

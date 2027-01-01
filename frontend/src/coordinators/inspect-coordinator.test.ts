@@ -1,16 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  DEFAULT_INSPECT_K,
-  INSPECT_K_MAX,
-  INSPECT_K_MIN,
-  Model,
-  type Track,
-  type ViewModifier,
-} from "../model";
+import { Model, type Track, type ViewModifier } from "../model";
 import { emptySteer, type InspectState } from "../lib/tooltip";
 import {
+  DESCRIBE_LIMIT,
   InspectCoordinator,
   PROXIMITY_ALL,
+  SIMILAR_PAGE_SIZE,
   type DescribeResponse,
   type InspectViewLike,
   type SimilarResponse,
@@ -170,7 +165,7 @@ describe("InspectCoordinator", () => {
     });
     // Pinned defaults to nearest; the toggle inverts it to anti-track.
     await h.coord.action("toggle-rank-mode", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", DEFAULT_INSPECT_K);
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", SIMILAR_PAGE_SIZE);
     expect(lastInspect(h.view)).toMatchObject({
       busy: false,
       mode: "far",
@@ -178,7 +173,7 @@ describe("InspectCoordinator", () => {
     });
     // Toggling again goes back to nearest.
     await h.coord.action("toggle-rank-mode", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", DEFAULT_INSPECT_K);
+    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", SIMILAR_PAGE_SIZE);
     expect(lastInspect(h.view)).toMatchObject({ mode: "near" });
   });
 
@@ -188,13 +183,13 @@ describe("InspectCoordinator", () => {
       results: [{ path: "far.mp3", score: -0.42 }],
     });
     await h.coord.action("set-rank-far", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", DEFAULT_INSPECT_K);
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", SIMILAR_PAGE_SIZE);
     expect(lastInspect(h.view)).toMatchObject({ mode: "far" });
     // Clicking the already-active direction does not refetch.
     await h.coord.action("set-rank-far", "a.mp3");
     expect(h.fetchSimilar).toHaveBeenCalledTimes(1);
     await h.coord.action("set-rank-near", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", DEFAULT_INSPECT_K);
+    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", SIMILAR_PAGE_SIZE);
   });
 
   it("shows the backend error and clears the results", async () => {
@@ -371,13 +366,35 @@ describe("InspectCoordinator", () => {
     );
   });
 
-  it("clears the proximity chip when the inspector closes with no selection", async () => {
+  it("keeps the proximity filter when the inspector closes with no selection", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
     setTracks(h);
     await h.coord.action("proximity", "a.mp3", 50);
+    const hidden = new Set(h.model.proximityHiddenPaths);
     await h.coord.action("close", "a.mp3");
-    expect(h.viewMods.stack).toEqual([]);
-    expect(h.model.proximityHiddenPaths.size).toBe(0);
+    expect(h.viewMods.stack).toHaveLength(1);
+    expect(h.model.proximityHiddenPaths).toEqual(hidden);
+  });
+
+  it("restores the active proximity filter when reopening the inspector", async () => {
+    const h = makeHarness({
+      ok: true,
+      results: [{ path: "b.mp3", score: 0.9 }],
+      ranking: ["b.mp3", "c.mp3", "d.mp3"],
+      total: 3,
+    });
+    setTracks(h);
+    h.model.replaceSelection(["a.mp3"]);
+    await h.coord.action("proximity", "a.mp3", 10);
+    await h.coord.action("close", "a.mp3");
+    h.model.clearSelection();
+    await flush();
+    expect(h.viewMods.stack).toHaveLength(1);
+    expect(h.model.proximityHiddenPaths.size).toBeGreaterThan(0);
+
+    await h.coord.action("open", "b.mp3");
+    await flush();
+    expect(lastInspect(h.view)).toMatchObject({ mode: "near", proximity: 10 });
   });
 
   it("keeps the proximity chip when the inspector closes with a selection", async () => {
@@ -516,21 +533,22 @@ describe("InspectCoordinator", () => {
     expect(h.viewMods.stack[0]).toMatchObject({ label: "a.mp3", value: 50 });
   });
 
-  it("clears the proximity filter when the selection empties", async () => {
+  it("keeps the proximity filter when the selection empties", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
     setTracks(h);
     h.model.replaceSelection(["a.mp3"]);
     await h.coord.action("proximity", "a.mp3", 10);
-    expect(h.model.proximityHiddenPaths.size).toBeGreaterThan(0);
+    const hidden = new Set(h.model.proximityHiddenPaths);
+    expect(hidden.size).toBeGreaterThan(0);
 
     h.model.replaceSelection([]);
     await flush();
-    expect(h.viewMods.stack).toEqual([]);
-    expect(h.model.proximityHiddenPaths.size).toBe(0);
+    expect(h.viewMods.stack).toHaveLength(1);
+    expect(h.model.proximityHiddenPaths).toEqual(hidden);
     expect(h.fitToPaths).not.toHaveBeenCalled();
   });
 
-  it("clears a stale filter when the re-home ranking is unavailable", async () => {
+  it("keeps the previous filter when the re-home ranking is unavailable", async () => {
     const h = makeHarness();
     h.fetchSimilar.mockImplementation(async (path, _mode, k) => {
       if (k !== PROXIMITY_ALL) return { ok: true, results: [] };
@@ -540,12 +558,13 @@ describe("InspectCoordinator", () => {
     setTracks(h);
     h.model.replaceSelection(["a.mp3"]);
     await h.coord.action("proximity", "a.mp3", 10);
-    expect(h.model.proximityHiddenPaths.size).toBeGreaterThan(0);
+    const hidden = new Set(h.model.proximityHiddenPaths);
 
     h.model.replaceSelection(["b.mp3"]);
     await flush();
-    expect(h.viewMods.stack).toEqual([]);
-    expect(h.model.proximityHiddenPaths.size).toBe(0);
+    expect(h.viewMods.stack).toHaveLength(1);
+    expect(h.viewMods.stack[0]).toMatchObject({ label: "a.mp3", value: 10 });
+    expect(h.model.proximityHiddenPaths).toEqual(hidden);
   });
 
   it("does nothing on selection changes without an active proximity filter", async () => {
@@ -739,7 +758,7 @@ describe("InspectCoordinator", () => {
       },
     );
     await h.coord.action("open", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DEFAULT_INSPECT_K, []);
+    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DESCRIBE_LIMIT);
     expect(lastInspect(h.view)).toMatchObject({
       describe: {
         path: "a.mp3",
@@ -750,50 +769,46 @@ describe("InspectCoordinator", () => {
     });
   });
 
-  it("sends custom Describe phrases and refreshes when they change", async () => {
-    const h = makeHarness(
-      { ok: true, results: [] },
-      {
-        ok: true,
-        results: [{ text: "mysig låt", facet: "Custom", score: 0.4 }],
-        coordinates: [],
-      },
-    );
-    h.model.describePhrases = ["mysig låt"];
-    await h.coord.action("open", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DEFAULT_INSPECT_K, [
-      "mysig låt",
-    ]);
-
-    h.model.describePhrases = ["mysig låt", "mörk rave"];
-    await h.coord.refreshDescribe("a.mp3");
-    expect(h.fetchDescribe).toHaveBeenLastCalledWith("a.mp3", DEFAULT_INSPECT_K, [
-      "mysig låt",
-      "mörk rave",
-    ]);
-    expect(lastInspect(h.view).describe?.results).toEqual([
-      { text: "mysig låt", facet: "Custom", score: 0.4 },
-    ]);
-  });
-
-  it("tunes the result count via the persisted k control", async () => {
-    const h = makeHarness(
-      { ok: true, results: [] },
-      { ok: true, results: [], coordinates: [] },
-    );
+  it("pages further similar results as the list scrolls", async () => {
+    const first = Array.from({ length: SIMILAR_PAGE_SIZE }, (_, i) => ({
+      path: `r${i}.mp3`,
+      score: 1 - i / 100,
+    }));
+    const second = [{ path: "last.mp3", score: 0.1 }];
+    const h = makeHarness({
+      ok: true,
+      results: first,
+      total: SIMILAR_PAGE_SIZE + 1,
+    });
     h.model.setAllTracks([makeTrack({ path: "a.mp3" })]);
     await h.coord.action("open", "a.mp3");
+    await flush();
+    expect(lastInspect(h.view)).toMatchObject({
+      results: first,
+      hasMore: true,
+    });
     h.fetchSimilar.mockClear();
-    h.fetchDescribe.mockClear();
-    await h.coord.action("set-k", "a.mp3", 12);
-    expect(h.model.inspectK).toBe(12);
-    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "near", 12);
-    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", 12, []);
-    // Out-of-range values are clamped to the shared bounds.
-    await h.coord.action("set-k", "a.mp3", 999);
-    expect(h.model.inspectK).toBe(INSPECT_K_MAX);
-    await h.coord.action("set-k", "a.mp3", 0);
-    expect(h.model.inspectK).toBe(INSPECT_K_MIN);
+    h.fetchSimilar.mockResolvedValueOnce({
+      ok: true,
+      results: second,
+      total: SIMILAR_PAGE_SIZE + 1,
+    });
+    await h.coord.action("load-more", "a.mp3");
+    expect(h.fetchSimilar).toHaveBeenLastCalledWith(
+      "a.mp3",
+      "near",
+      SIMILAR_PAGE_SIZE,
+      undefined,
+      SIMILAR_PAGE_SIZE,
+    );
+    expect(lastInspect(h.view)).toMatchObject({
+      results: [...first, ...second],
+      hasMore: false,
+      loadingMore: false,
+    });
+    // No further fetch once the last page has landed.
+    await h.coord.action("load-more", "a.mp3");
+    expect(h.fetchSimilar).toHaveBeenCalledTimes(1);
   });
 
   it("selects and fits all tracks in a result's folder", async () => {
