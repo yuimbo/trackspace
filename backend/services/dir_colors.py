@@ -98,6 +98,8 @@ _FOLDER_C = 0.19
 _FOLDER_DL = 0.08
 _FOLDER_DC = 0.04
 _FOLDER_DH = 30.0
+# Always-on sibling hue wiggle (degrees at depth 1), decaying with depth.
+_FOLDER_SIBLING_DH = 6.0
 _DEFAULT_COLOR_CONTRAST = 1.4
 
 
@@ -121,10 +123,15 @@ def dir_color(
 
     # A subtree stays in the anchor's hue region; hue, lightness and chroma
     # deviate deterministically, halving per nesting level below the anchor.
-    # Contrast boosts only the within-family spread; 1× is the original palette.
+    # The sibling hue wiggle is always on so same-depth siblings separate; the
+    # contrast multiplier adds hue spread on top. The anchor itself is fixed.
     f = 0.5 ** (below - 1)
     spread = max(0.0, contrast - 1.0)
-    dh = _signed_unit(_hash_path(folder_path, 29, 5)) * _FOLDER_DH * f * spread
+    dh = (
+        _signed_unit(_hash_path(folder_path, 29, 5))
+        * (_FOLDER_SIBLING_DH + _FOLDER_DH * spread)
+        * f
+    )
     dl = _signed_unit(_hash_path(folder_path, 7, 11)) * _FOLDER_DL * f
     dc = _signed_unit(_hash_path(folder_path, 13, 23)) * _FOLDER_DC * f
     hue = (anchor_hue + dh) % 360

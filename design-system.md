@@ -57,7 +57,9 @@ groups, reveals, and responds**.
 - **Categorical data palette:** folder/cluster/tempo/key hues are generated in
   **OKLCH** by `lib/colors.ts` (constant perceptual lightness/chroma per tier,
   emitted as sRGB hex) and mirrored by the backend folder swatches; this algorithm
-  is shared data, not UI chrome. Everything else uses tokens.
+  is shared data, not UI chrome. Folder family tints keep the anchor hue fixed and
+  apply depth-decaying lightness/chroma deviation plus a small sibling hue wiggle
+  so same-depth siblings remain distinguishable. Everything else uses tokens.
 - **Shape:** `--radius-sm` (controls/inputs/chips), `--radius-md` (cards),
   `--radius-lg` (panels/modals). Never hard-code a radius where a token fits.
 - **Overlay ladder:** `--scrim` for modal backdrops; `--z-modal`, `--z-toast`,

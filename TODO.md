@@ -270,11 +270,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       "Computing layout…". The base `layout` phase itself is still one opaque step:
       neither the sklearn fallback nor mlx-vis exposes iteration callbacks, so a percent
       needs a custom optimize loop (openTSNE's `optimize` is a generator).
-- [ ] **Optional sibling hue wiggle.** Family tints currently differ only in
-      lightness/saturation (`frontend/src/lib/colors.ts` / `backend/services/dir_colors.py`).
-      If same-depth siblings still read too alike on the canvas, add a small hue deviation
-      that also decays with depth; bump the shared golden vectors in
-      `frontend/src/lib/dir-color-vectors.json` (asserted by both suites).
 - [ ] **Preview audio may need a user gesture.** The preview volume now tapers
       (`previewGain`) and defaults to a moderate 80 %, but a browser that blocks autoplay
       will silently drop the *first* hover's `play()` (`_startPreview` swallows the

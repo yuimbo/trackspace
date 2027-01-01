@@ -121,7 +121,8 @@ describe("dirColor", () => {
     setColorContrast(1);
     const anchorLow = toOklch(dirColor(anchor)).h;
     const low = hueDistance(toOklch(dirColor(path)).h, anchorLow);
-    expect(low).toBeLessThan(1);
+    // At 1× only the small base sibling wiggle (halved for depth 2) remains.
+    expect(low).toBeLessThan(4);
     setColorContrast(5);
     const anchorHigh = toOklch(dirColor(anchor)).h;
     const high = hueDistance(toOklch(dirColor(path)).h, anchorHigh);
@@ -147,6 +148,53 @@ describe("dirColor", () => {
     expect(dirColor("abc12345/GENRES/Rock")).not.toBe(
       dirColor("abc12345/GENRES/Jazz"),
     );
+  });
+
+  it("gives same-depth siblings a hue wiggle even at 1× contrast", () => {
+    const rock = "abc12345/GENRES/Rock";
+    const techno = "abc12345/GENRES/Techno";
+    setColorContrast(1);
+    const unitGap = hueDistance(
+      toOklch(dirColor(rock)).h,
+      toOklch(dirColor(techno)).h,
+    );
+    expect(unitGap).toBeGreaterThan(5);
+    setColorContrast(DEFAULT_COLOR_CONTRAST);
+    const defaultGap = hueDistance(
+      toOklch(dirColor(rock)).h,
+      toOklch(dirColor(techno)).h,
+    );
+    expect(defaultGap).toBeGreaterThan(10);
+  });
+
+  it("halves the sibling hue wiggle per nesting level", () => {
+    const anchor = "abc12345/GENRES";
+    const anchorHue = toOklch(dirColor(anchor)).h;
+    const names = [
+      "Rock",
+      "Pop",
+      "Jazz",
+      "Blues",
+      "Folk",
+      "Metal",
+      "House",
+      "Techno",
+      "Ambient",
+      "Disco",
+    ];
+    const maxDevs = [1, 2, 3].map((depth) => {
+      const devs = names.map((name) => {
+        const levels = Array.from({ length: depth - 1 }, (_, i) => `L${i + 1}`);
+        const path = `${anchor}/${[name, ...levels].join("/")}`;
+        return hueDistance(toOklch(dirColor(path)).h, anchorHue);
+      });
+      return Math.max(...devs);
+    });
+    expect(maxDevs[0]).toBeLessThanOrEqual(18.5);
+    expect(maxDevs[1]).toBeLessThanOrEqual(9.5);
+    expect(maxDevs[2]).toBeLessThanOrEqual(5.0);
+    expect(maxDevs[1]).toBeLessThan(maxDevs[0]);
+    expect(maxDevs[2]).toBeLessThan(maxDevs[1]);
   });
 
   it("is deterministic", () => {

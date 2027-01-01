@@ -357,7 +357,10 @@ folder-tree swatches.
   folder inherits its top-level ancestor's hue. OKLCH lightness/chroma deviate by a
   per-path hash and the deviation halves per nesting level below the anchor
   (`0.5^(below-1)`), so a subtree reads as one colour family that tightens as it
-  deepens. Hue is exactly the anchor's — only lightness/chroma vary.
+  deepens. A small always-on sibling hue wiggle (`FOLDER_SIBLING_DH`, ±6° at depth 1)
+  joins that decay so same-depth siblings separate in hue, while the hue-contrast
+  multiplier adds extra within-family hue spread on top. The anchor's own hue stays
+  fixed, preserving the family base colour.
 - `backend/services/folder_anchors.py` overrides the anchor per folder with a semantic
   one: a folder is a *variation* of its parent when the two subtree centroids are at
   least `VARIATION_MIN_COSINE` similar in the map's weighted space, and a variation

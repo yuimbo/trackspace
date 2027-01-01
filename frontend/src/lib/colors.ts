@@ -204,6 +204,8 @@ const FOLDER_C = 0.19;
 const FOLDER_DL = 0.08;
 const FOLDER_DC = 0.04;
 const FOLDER_DH = 30;
+/** Always-on sibling hue wiggle (degrees at depth 1), decaying with depth. */
+const FOLDER_SIBLING_DH = 6;
 
 export const DEFAULT_COLOR_CONTRAST = 1.4;
 export const COLOR_CONTRAST_MIN = 0.5;
@@ -238,10 +240,14 @@ export function dirColor(folderPath: string): string {
   } else {
     // A subtree stays in the anchor's hue region; hue, lightness and chroma
     // deviate deterministically, halving per nesting level below the anchor.
-    // Contrast boosts only the within-family spread; 1× is the original palette.
+    // The sibling hue wiggle is always on so same-depth siblings separate; the
+    // contrast multiplier adds hue spread on top. The anchor itself is fixed.
     const f = Math.pow(0.5, below - 1);
     const spread = Math.max(0, colorContrast - 1);
-    const dh = signedUnit(hashPath(folderPath, 29, 5)) * FOLDER_DH * f * spread;
+    const dh =
+      signedUnit(hashPath(folderPath, 29, 5)) *
+      (FOLDER_SIBLING_DH + FOLDER_DH * spread) *
+      f;
     const dl = signedUnit(hashPath(folderPath, 7, 11)) * FOLDER_DL * f;
     const dc = signedUnit(hashPath(folderPath, 13, 23)) * FOLDER_DC * f;
     color = oklchToHex(

@@ -91,6 +91,52 @@ def test_sibling_subfolders_get_distinct_tints() -> None:
     assert dir_color("abc12345/GENRES/Rock") != dir_color("abc12345/GENRES/Jazz")
 
 
+def test_siblings_differ_in_hue_even_without_contrast_spread() -> None:
+    rock = "abc12345/GENRES/Rock"
+    techno = "abc12345/GENRES/Techno"
+    # The base sibling hue wiggle is always on, so hue separates siblings at 1×.
+    unit_gap = _hue_distance(
+        _to_oklch(dir_color(rock, contrast=1.0))[2],
+        _to_oklch(dir_color(techno, contrast=1.0))[2],
+    )
+    assert unit_gap > 5
+    default_gap = _hue_distance(
+        _to_oklch(dir_color(rock))[2],
+        _to_oklch(dir_color(techno))[2],
+    )
+    assert default_gap > 10
+
+
+def test_sibling_hue_wiggle_decays_with_depth() -> None:
+    anchor = "abc12345/GENRES"
+    anchor_hue = _to_oklch(dir_color(anchor))[2]
+    names = [
+        "Rock",
+        "Pop",
+        "Jazz",
+        "Blues",
+        "Folk",
+        "Metal",
+        "House",
+        "Techno",
+        "Ambient",
+        "Disco",
+    ]
+    max_devs = []
+    for depth in (1, 2, 3):
+        devs = []
+        for name in names:
+            path = anchor + "/" + "/".join([name] + [f"L{k}" for k in range(1, depth)])
+            devs.append(_hue_distance(_to_oklch(dir_color(path))[2], anchor_hue))
+        max_devs.append(max(devs))
+    # The base wiggle (±6°) plus default contrast spread (±12°) halves per level.
+    assert max_devs[0] <= 18.5
+    assert max_devs[1] <= 9.5
+    assert max_devs[2] <= 5.0
+    assert max_devs[1] < max_devs[0]
+    assert max_devs[2] < max_devs[1]
+
+
 def test_deterministic() -> None:
     path = "abc12345/GENRES/Rock/70s"
     assert dir_color(path) == dir_color(path)
