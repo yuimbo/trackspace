@@ -210,6 +210,8 @@ export class FolderTreeCoordinator {
   private _overlaySyncKey = "";
   /** Last folder whose active label class was applied. */
   private _lastActiveFolder: string | null = null;
+  /** Whether the active-folder highlight was shown with the last selection state. */
+  private _lastActiveSelection = false;
   /** Last selection/visibility state reflected on folder rows. */
   private _highlightKey = "";
   /** Last hovered-track state; lets hover updates patch only changed rows. */
@@ -884,6 +886,7 @@ export class FolderTreeCoordinator {
     )) {
       const raw = row.dataset.folderPath ?? "";
       const path = raw === "." ? "" : raw;
+      row.style.setProperty("--folder-color", dirColor(path));
       const sw = row.querySelector<HTMLElement>(".folder-swatch");
       if (sw) sw.style.background = dirColor(path);
     }
@@ -1212,14 +1215,20 @@ export class FolderTreeCoordinator {
   /** Apply the `active` class to labels matching the current folder. */
   syncActiveLabels(force = false): void {
     const m = this.deps.model;
-    if (force || m.folder !== this._lastActiveFolder) {
+    const showActive = m.selected.size > 0;
+    if (
+      force ||
+      m.folder !== this._lastActiveFolder ||
+      showActive !== this._lastActiveSelection
+    ) {
       this._lastActiveFolder = m.folder;
+      this._lastActiveSelection = showActive;
       const activeNorm = m.folder;
       for (const label of document.querySelectorAll<HTMLElement>(
         "#folder-tree .folder-label[data-path], #selected-folders-overlay .folder-label[data-path]",
       )) {
         const norm = this._normFolderPath(label.dataset.path ?? ".");
-        label.classList.toggle("active", norm === activeNorm);
+        label.classList.toggle("active", showActive && norm === activeNorm);
       }
     }
     const key = this._overlayInputKey();
@@ -2307,7 +2316,7 @@ export class FolderTreeCoordinator {
         this.deps.model.selectOnlyHoverTarget(item.hover);
       });
     }
-    if (item.depth) row.style.paddingLeft = `${item.depth * 12}px`;
+    if (item.depth) row.style.paddingLeft = `${item.depth * 10}px`;
     const arrow = document.createElement("span");
     arrow.className = "folder-arrow";
     arrow.textContent = "\u2003";
@@ -2322,7 +2331,12 @@ export class FolderTreeCoordinator {
     label.className = "folder-label";
     if (isFolder) {
       const norm = this._normFolderPath(item.folderPath ?? ".");
-      if (this.deps.model.folder === norm) label.classList.add("active");
+      if (
+        this.deps.model.selected.size > 0 &&
+        this.deps.model.folder === norm
+      ) {
+        label.classList.add("active");
+      }
       label.dataset.path = item.folderPath ?? ".";
       label.setAttribute("role", "button");
       label.setAttribute("aria-haspopup", "menu");

@@ -758,12 +758,16 @@ describe("FolderTreeCoordinator highlights", () => {
 // ─── Active labels + overlay ─────────────────────────────
 
 describe("FolderTreeCoordinator active labels and overlay", () => {
-  it("marks the focused folder label active", () => {
+  it("marks the focused folder label active only while tracks are selected", () => {
     const { model, coord } = makeHarness();
     model.folder = "House";
+    model.selected.add("House/a.mp3");
     coord.syncActiveLabels();
     expect(label("House").classList.contains("active")).toBe(true);
     expect(label("Techno").classList.contains("active")).toBe(false);
+    model.selected.clear();
+    coord.syncActiveLabels();
+    expect(label("House").classList.contains("active")).toBe(false);
   });
 
   it("renders the selected-folders overlay sorted by count", () => {
@@ -811,9 +815,9 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     );
     expect(labels).toEqual([
       "House (3) @0px",
-      "Latin (2) @12px",
-      "Deep (1) @24px",
-      "Disco (1) @12px",
+      "Latin (2) @10px",
+      "Deep (1) @20px",
+      "Disco (1) @10px",
       "Ambient (1) @0px",
       "Techno (1) @0px",
     ]);
@@ -1078,8 +1082,8 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
     );
     expect(labels).toEqual([
       "Root (20) @0px",
-      "Deep House / House (12) @12px",
-      "Techno (7) @12px",
+      "Deep House / House (12) @10px",
+      "Techno (7) @10px",
     ]);
     rows[1].dispatchEvent(new MouseEvent("mouseenter"));
     expect(canvas.hoverTarget).toEqual({
