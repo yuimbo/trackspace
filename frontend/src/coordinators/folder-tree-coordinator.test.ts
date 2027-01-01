@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model, type HoverTarget, type Track } from "../model";
 import { FolderTreeCoordinator } from "./folder-tree-coordinator";
+import { setActiveLibraryId } from "../lib/library";
 
 vi.mock("htmx.org", () => ({ default: { ajax: vi.fn() } }));
 import htmx from "htmx.org";
@@ -197,6 +198,19 @@ describe("FolderTreeCoordinator refresh", () => {
     expect(String(url)).toContain("active_folders=House");
     expect(String(url)).toContain("pending_rename=");
     expect(opts).toMatchObject({ target: "#folder-tree", swap: "innerHTML" });
+  });
+
+  it("scopes the HTMX refresh URL to the active library", async () => {
+    setActiveLibraryId("lib-alice");
+    try {
+      const { coord } = makeHarness();
+      await coord.refresh();
+      const url = String(vi.mocked(htmx.ajax).mock.calls[0][1]);
+      expect(url).toContain("/partials/folder-tree?");
+      expect(url).toContain("library=lib-alice");
+    } finally {
+      setActiveLibraryId(null);
+    }
   });
 
   it("uses the root marker when no folder is focused", async () => {
@@ -1300,6 +1314,28 @@ describe("FolderTreeCoordinator roots", () => {
     input.value = "/typed/path";
     await new Promise((r) => setTimeout(r, 0));
     expect(input.value).toBe("/typed/path");
+  });
+
+  it("never opens the legacy root modal on the shared user port", async () => {
+    const { model, coord, fetchSpy } = makeHarness();
+    model.readOnly = true;
+    await coord.refresh();
+
+    document.getElementById("btn-add-root")!.click();
+    expect(
+      document.getElementById("root-add-modal")!.classList.contains("hidden"),
+    ).toBe(true);
+
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.assign(ev, {
+      dataTransfer: { files: [{ path: "/music/root" }], getData: () => "" },
+    });
+    document.getElementById("folder-section")!.dispatchEvent(ev);
+    expect(
+      document.getElementById("root-add-modal")!.classList.contains("hidden"),
+    ).toBe(true);
+    const urls = fetchSpy.mock.calls.map(([u]) => String(u));
+    expect(urls.filter((u) => u.includes("/api/roots/add"))).toHaveLength(0);
   });
 
   it("ignores a drop without an absolute path", () => {

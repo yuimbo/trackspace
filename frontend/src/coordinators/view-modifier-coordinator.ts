@@ -120,6 +120,24 @@ export class ViewModifierCoordinator {
     this._render();
   }
 
+  /**
+   * Drop every transient modifier when switching libraries in place: their
+   * state (search hits, proximity filter, folder scope, ...) belongs to the old
+   * library. Permanent view toggles (external root visibility) survive.
+   */
+  resetForLibrary(): void {
+    const keep = new Set(
+      this.deps.model.viewRules.filter((m) => m.permanent).map((m) => m.id),
+    );
+    for (const id of [...this._clearers.keys()]) {
+      if (!keep.has(id)) this._clearers.delete(id);
+    }
+    this.deps.model.viewRules = this.deps.model.viewRules.filter(
+      (m) => m.permanent,
+    );
+    this._render();
+  }
+
   private _render(): void {
     this.deps.view.render(this.deps.model.viewRules);
   }

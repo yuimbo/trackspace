@@ -21,9 +21,16 @@ import type {
   SearchView,
   ViewModifierView,
 } from "./components";
-import { toast, showLoad, hideLoad, setLoadBar, clearLoadBar } from "./lib/toast";
+import {
+  toast,
+  showLoad,
+  hideLoad,
+  setLoadBar,
+  clearLoadBar,
+} from "./lib/toast";
 import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
+import { withLibraryParam } from "./lib/library";
 import { sectionStartSeconds } from "./lib/structure";
 import { displayFolderPath } from "./lib/path-presenter";
 import { mostCentralSelectedTrack } from "./lib/selected-tracks";
@@ -819,20 +826,56 @@ export class Controller {
 
   // ── Background library loading state ──────────────────────
   private _libFlushTimer = 0;
-  private _libPending: Track[] = [];
+  /** Generation counter: a newer _loadLibrary cancels the previous stream. */
+  private _libLoadGen = 0;
+  private _libStream: EventSource | null = null;
+  private _libCancel: (() => void) | null = null;
 
   private _loadLibrary(): Promise<void> {
     const $progress = document.getElementById("loading-progress");
     const m = this.model;
+    // Cancel any previous load first so switching libraries rapidly cannot
+    // interleave tracks from two libraries or leave an old promise pending.
+    this._libCancel?.();
+    this._libCancel = null;
+    this._libStream?.close();
+    this._libStream = null;
+    clearInterval(this._libFlushTimer);
+    this._libFlushTimer = 0;
+    const gen = ++this._libLoadGen;
+    const isCurrent = () => gen === this._libLoadGen;
     m.setAllTracks([]);
 
     return new Promise((resolve) => {
       let firstFlushDone = false;
       let streamDone = false;
+      let settled = false;
+      let timer = 0;
+      let es: EventSource | null = null;
+      const pending: Track[] = [];
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const cancel = () => {
+        streamDone = true;
+        es?.close();
+        if (es && this._libStream === es) this._libStream = null;
+        if (timer) clearInterval(timer);
+        if (this._libFlushTimer === timer) this._libFlushTimer = 0;
+        if (this._libCancel === cancel) this._libCancel = null;
+        done();
+      };
+      this._libCancel = cancel;
 
       const flush = (final = false) => {
-        if (this._libPending.length) {
-          const batch = this._libPending.splice(0);
+        if (!isCurrent()) {
+          done();
+          return;
+        }
+        if (pending.length) {
+          const batch = pending.splice(0);
           m.appendTracks(batch);
           this.canvas.scheduleDraw();
           this.status.update(m);
@@ -842,12 +885,12 @@ export class Controller {
           firstFlushDone = true;
           if ($progress) $progress.textContent = "";
           clearLoadBar();
-          resolve();
+          done();
         }
 
         if (final) {
-          clearInterval(this._libFlushTimer);
-          this._libFlushTimer = 0;
+          if (timer) clearInterval(timer);
+          if (this._libFlushTimer === timer) this._libFlushTimer = 0;
           m.libraryLoadProgress = null;
           clearLoadBar();
           // Eligible paths / layout_revision depend on the track set; drop layout cache
@@ -858,26 +901,31 @@ export class Controller {
       };
 
       // Flush buffered tracks to the canvas every 150 ms while stream is open.
-      this._libFlushTimer = setInterval(() => {
-        if (!streamDone) flush();
+      timer = setInterval(() => {
+        if (!streamDone && isCurrent()) flush();
       }, 150) as unknown as number;
+      this._libFlushTimer = timer;
 
-      const es = new EventSource("/api/library/stream?folder=&recursive=1");
+      es = new EventSource(
+        withLibraryParam("/api/library/stream?folder=&recursive=1"),
+      );
+      this._libStream = es;
 
       es.addEventListener("progress", ((e: MessageEvent) => {
-        const { done, total, tracks: batch } = parseLibraryProgressEvent(e.data);
-        for (const t of batch) this._libPending.push(t);
+        if (!isCurrent()) return;
+        const { done: doneCount, total, tracks: batch } = parseLibraryProgressEvent(e.data);
+        for (const t of batch) pending.push(t);
         const tr = batch.length ? batch[batch.length - 1] : undefined;
         m.libraryLoadProgress = {
-          done,
+          done: doneCount,
           total,
           lastPath: tr?.path,
           lastTitle: tr?.title?.trim() || undefined,
         };
         if ($progress) {
-          $progress.textContent = `Loading library… ${done} / ${total}`;
+          $progress.textContent = `Loading library… ${doneCount} / ${total}`;
         }
-        setLoadBar(total > 0 ? done / total : null);
+        setLoadBar(total > 0 ? doneCount / total : null);
       }) as EventListener);
 
       // One finish step for both endings: close the stream, flush the final
@@ -886,9 +934,18 @@ export class Controller {
       // until later batches — without this, an errored stream would leave the
       // eval view showing the whole library instead of the map's tracks.
       const finish = () => {
-        es.close();
+        if (!isCurrent()) {
+          es?.close();
+          done();
+          return;
+        }
+        if (streamDone) return;
         streamDone = true;
+        es?.close();
+        if (es && this._libStream === es) this._libStream = null;
+        if (this._libCancel === cancel) this._libCancel = null;
         flush(true);
+        done();
         if (this._evalOn) this.eval.onLibraryLoaded();
         // Warm the whole-library similarity matrix in the background so the
         // first inspection does not pay the gather. Read-only eval skips it.
@@ -897,12 +954,14 @@ export class Controller {
 
       es.addEventListener("done", (() => {
         finish();
+        if (!isCurrent()) return;
         // The colour anchors are computed off the request thread; refetch the
         // tree once the scan is done so its swatches pick them up.
         void this.folders.refresh();
       }) as EventListener);
 
       es.onerror = () => {
+        if (!isCurrent()) return;
         if ($progress) $progress.textContent = "";
         finish();
       };
@@ -977,6 +1036,51 @@ export class Controller {
     this.playlist.render();
     this.canvas.scheduleDraw();
     this.status.update(this.model);
+    void this.embedding.ensureAndProject();
+  }
+
+  /**
+   * Switch the active library in place (no page reload): stop work bound to the
+   * old library, clear library-scoped model state, then reload folders, tracks,
+   * projection, analysis status and head info for the new scope. The active
+   * library id itself is set by LibraryCoordinator before this call.
+   */
+  async switchLibrary(_libraryId: string): Promise<void> {
+    if (isEvalReadOnly()) return;
+    this.audio.endPreview();
+    this._stopPreview();
+    this.audio.stopPlaylist();
+    this.audio.discardSuspended("selection");
+    this.audio.discardSuspended("playlist");
+    this.analysis.stop();
+    this.embedding.stop();
+    this.head.stop();
+    this.search.clear();
+    this.viewMods.resetForLibrary();
+    this.model.resetLibraryState();
+    this.embedding.invalidateLayoutCache();
+    this.canvas.hoverTarget = null;
+    this.canvas.hoveredPath = null;
+    this.canvas.scheduleHoverDraw();
+    this._primaryPath = null;
+    this._primaryExplicit = false;
+    this._inspectorPath = null;
+    this.inspector.render();
+    this.playlist.render();
+    showLoad();
+    setLoadBar(null);
+    try {
+      await Promise.all([this.folders.refresh(), this._loadLibrary()]);
+    } finally {
+      hideLoad();
+    }
+    this.inspector.render();
+    this.playlist.render();
+    this.canvas.resize();
+    this.canvas.scheduleDraw();
+    this.status.update(this.model);
+    this.analysis.start();
+    this.head.start();
     void this.embedding.ensureAndProject();
   }
 
@@ -1419,6 +1523,12 @@ export class Controller {
       },
       true,
     );
+  }
+
+  /** Open the unified Status panel (used when an upload starts). */
+  showStatusPanel(): void {
+    this._setAnalysisPopout(true);
+    this.status.update(this.model);
   }
 
   private _setAnalysisPopout(open: boolean): void {

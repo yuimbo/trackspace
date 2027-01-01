@@ -1538,12 +1538,9 @@ describe("AnalysisCoordinator panel bindings", () => {
     vi.spyOn(coord, "fetchFolderPredictions").mockResolvedValue();
 
     coord.cycleColorMode();
-    expect(model.colorMode).toBe("head");
+    expect(model.colorMode).toBe("cluster");
     expect(syncViewOptions).toHaveBeenCalled();
     expect(scheduleDraw).toHaveBeenCalled();
-
-    coord.cycleColorMode();
-    expect(model.colorMode).toBe("cluster");
 
     coord.cycleColorMode();
     expect(model.colorMode).toBe("tempo");
@@ -1574,14 +1571,14 @@ describe("AnalysisCoordinator panel bindings", () => {
     const { model, coord, scheduleDraw } = makeHarness();
     model.clustersAvailable = false;
     // Start one step before cluster so the refused cycle is the one under test.
-    model.colorMode = "head";
+    model.colorMode = "folder";
     coord.bindPanel();
     const fetchSpy = vi.spyOn(coord, "fetchClusters").mockResolvedValue();
     vi.mocked(toast).mockClear();
 
     coord.cycleColorMode();
 
-    expect(model.colorMode).toBe("head");
+    expect(model.colorMode).toBe("folder");
     expect(toast).toHaveBeenCalledWith(
       expect.stringContaining("Rebuild clusters"),
       "warn",
@@ -1609,7 +1606,7 @@ describe("AnalysisCoordinator panel bindings", () => {
 
     coord.moveSelectionBloom(1);
 
-    expect(model.selectionBloom).toBe("head");
+    expect(model.selectionBloom).toBe("cluster");
     // The dot colour is untouched: the cursor is a separate selection.
     expect(model.colorMode).toBe("folder");
     expect(scheduleDraw).toHaveBeenCalled();
@@ -1673,7 +1670,7 @@ describe("AnalysisCoordinator panel bindings", () => {
     coord.bindPanel();
     expect(model.folderPredictionsLoaded).toBe(false);
 
-    coord.cycleColorMode(); // folder → head
+    coord.applyColorMode("head", true);
     await flush();
 
     expect(model.colorMode).toBe("head");
@@ -1692,7 +1689,7 @@ describe("AnalysisCoordinator panel bindings", () => {
     coord.bindPanel();
     vi.mocked(toast).mockClear();
 
-    coord.cycleColorMode(); // folder → head
+    coord.applyColorMode("head", true);
     await flush();
 
     expect(model.colorMode).toBe("head");
@@ -1741,7 +1738,7 @@ describe("AnalysisCoordinator panel bindings", () => {
   it("does not refetch when cycling colouring", () => {
     const { model, coord } = makeHarness();
     model.clustersAvailable = true;
-    model.colorMode = "head";
+    model.colorMode = "folder";
     coord.bindPanel();
     const fetchSpy = vi.spyOn(coord, "fetchClusters").mockResolvedValue();
     coord.cycleColorMode();

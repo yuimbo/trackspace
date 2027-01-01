@@ -32,6 +32,7 @@ import type { DescribeResult } from "../lib/tooltip";
 import { Modal, buildTabStrip, createKbd, placeAt, renderClusterName, renderSelectedTotalCount } from "../lib/dom";
 import { displayFolderLeaf, displayFolderPath } from "../lib/path-presenter";
 import { hotkeyLabel } from "../hotkeys";
+import { withLibraryParam } from "../lib/library";
 import htmx from "htmx.org";
 
 /** Hotkey-driven canvas actions the folder popout can trigger. */
@@ -839,6 +840,9 @@ export class FolderTreeCoordinator {
     };
     /** Open the modal; *prefill* (a Finder drop) skips the clipboard guess. */
     const openModal = async (prefill?: string) => {
+      // Adding a root by path is a local-admin operation. Shared user-port
+      // callers add music through the resumable browser upload instead.
+      if (this.deps.model.readOnly) return;
       $modal.open();
       if ($external) $external.checked = false;
       if ($input) {
@@ -887,6 +891,10 @@ export class FolderTreeCoordinator {
     }
     if (!$section) return;
     $section.addEventListener("dragover", (e) => {
+      if (this.deps.model.readOnly) {
+        e.preventDefault();
+        return;
+      }
       const dt = e.dataTransfer;
       if (!dt) return;
       e.preventDefault();
@@ -899,6 +907,7 @@ export class FolderTreeCoordinator {
     $section.addEventListener("drop", (e) => {
       e.preventDefault();
       $section.classList.remove("root-drop-active");
+      if (this.deps.model.readOnly) return;
       // An internal root-row drag is not a Finder drop: releasing it in place is
       // a cancel, so it must not offer to add a root.
       if (this._rootDragId) {
@@ -1250,7 +1259,7 @@ export class FolderTreeCoordinator {
     params.set("active", m.folder === "" ? "." : m.folder);
     params.append("active_folders", m.folder === "" ? "." : m.folder);
     try {
-      await htmx.ajax("get", `/partials/folder-tree?${params}`, {
+      await htmx.ajax("get", withLibraryParam(`/partials/folder-tree?${params}`), {
         target: "#folder-tree",
         swap: "innerHTML",
       });

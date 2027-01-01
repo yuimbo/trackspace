@@ -1,10 +1,41 @@
-import type { Model, QueueStatus } from "../model";
-import { pipelineProgress, phaseLabel, stageDetail } from "../lib/pipeline";
+import type { Model } from "../model";
+import { activityRows, type ActivityRow } from "../lib/pipeline";
 import { escapeHtml as esc } from "../lib/util";
 import { clearOnNewTimer } from "../lib/async";
 import { placeAt } from "../lib/dom";
 
 const PANEL_HIDE_MS = 140;
+
+function activityBarHtml(row: ActivityRow): string {
+  if (row.indeterminate) {
+    return `<div class="progress-mini-bar indeterminate"><span></span></div>`;
+  }
+  if (row.fraction == null) return "";
+  const pct = Math.round(Math.max(0, Math.min(1, row.fraction)) * 100);
+  return `<div class="progress-mini-bar"><span style="width:${pct}%"></span></div>`;
+}
+
+function rowHtml(row: ActivityRow): string {
+  const failed =
+    row.failed > 0
+      ? ` · <span class="status-detail-bad">${row.failed} failed</span>`
+      : "";
+  const stateTag =
+    row.state === "paused"
+      ? `<span class="progress-state paused">paused</span>`
+      : row.state === "error"
+        ? `<span class="progress-state error">attention</span>`
+        : row.state === "done"
+          ? `<span class="progress-state done">done</span>`
+          : "";
+  return `<div class="progress-row ${row.state}">
+  <div class="progress-row-head">
+    <span class="progress-row-label">${esc(row.label)}</span>
+    <span class="progress-row-detail">${esc(row.detail)}${failed}${stateTag}</span>
+  </div>
+  ${activityBarHtml(row)}
+</div>`;
+}
 
 export class StatusView {
   $el: HTMLElement;
@@ -13,13 +44,11 @@ export class StatusView {
   private _boundPosition: () => void;
   private _model!: Model;
   private _hoverAnchor: HTMLElement | null = null;
-  /** Stable status segments: updated in place so SSE ticks never replace DOM. */
+  /** Stable status nodes: updated in place so SSE ticks never replace the DOM. */
   private _base!: HTMLElement;
-  private _segs!: Record<
-    "library" | "predicting" | "queue" | "layout" | "colors",
-    { sep: HTMLElement; content: HTMLElement }
-  >;
+  private _activity!: { sep: HTMLElement; content: HTMLElement };
   private _panelHtml = "";
+  private _overviewHtml = "";
   private _readOnlyBadge: HTMLElement | null = null;
 
   constructor() {
@@ -38,17 +67,20 @@ export class StatusView {
 
     window.addEventListener("resize", this._boundPosition);
 
-    this.$el.addEventListener("mouseover", (e) => {
+    const anchorFrom = (e: Event): HTMLElement | null => {
       const el = (e.target as HTMLElement).closest<HTMLElement>(
         ".status-hoverable",
       );
-      if (!el || !this.$el.contains(el)) return;
-      if (this._hoverAnchor === el) return;
+      if (!el || !this.$el.contains(el)) return null;
+      return el;
+    };
+
+    this.$el.addEventListener("mouseover", (e) => {
+      const el = anchorFrom(e);
+      if (!el || this._hoverAnchor === el) return;
       this._hoverAnchor = el;
       this._clearHideTimer();
-      const kind = el.dataset.detailKind;
-      if (kind !== "library" && kind !== "queue" && kind !== "colors") return;
-      this._showPanel(el, this._panelHtmlFor(kind), kind);
+      this._showPanel(el, this._panelHtmlFor(), "activity");
     });
 
     this.$el.addEventListener("mouseout", (e) => {
@@ -63,15 +95,11 @@ export class StatusView {
     });
 
     this.$el.addEventListener("focusin", (e) => {
-      const el = (e.target as HTMLElement).closest<HTMLElement>(
-        ".status-hoverable",
-      );
-      if (!el || !this.$el.contains(el)) return;
+      const el = anchorFrom(e);
+      if (!el) return;
       this._clearHideTimer();
-      const kind = el.dataset.detailKind;
-      if (kind !== "library" && kind !== "queue" && kind !== "colors") return;
       this._hoverAnchor = el;
-      this._showPanel(el, this._panelHtmlFor(kind), kind);
+      this._showPanel(el, this._panelHtmlFor(), "activity");
     });
 
     this.$el.addEventListener("focusout", (e) => {
@@ -111,40 +139,23 @@ export class StatusView {
       if (className) el.className = className;
       return el;
     };
-    const sep = (): HTMLElement => make("status-sep");
-    const content = (
-      kind: "library" | "predicting" | "queue" | "layout" | "colors",
-    ): HTMLElement => {
-      const el = make("status-content");
-      if (kind === "library" || kind === "queue" || kind === "colors") {
-        el.className = "status-hoverable";
-        el.dataset.detailKind = kind;
-        el.tabIndex = 0;
-        el.setAttribute("aria-describedby", "status-detail-panel");
-      }
-      return el;
-    };
 
     this._base = make("status-base");
     this.$el.appendChild(this._base);
-    const kinds = ["library", "predicting", "queue", "layout", "colors"] as const;
-    this._segs = {} as StatusView["_segs"];
-    for (const kind of kinds) {
-      const s = sep();
-      const c = content(kind);
-      s.classList.add("hidden");
-      c.classList.add("hidden");
-      this.$el.appendChild(s);
-      this.$el.appendChild(c);
-      this._segs[kind] = { sep: s, content: c };
-    }
+
+    const sep = make("status-sep hidden");
+    const content = make("status-content status-hoverable");
+    content.dataset.detailKind = "activity";
+    content.tabIndex = 0;
+    content.setAttribute("aria-describedby", "status-detail-panel");
+    content.classList.add("hidden");
+    this.$el.appendChild(sep);
+    this.$el.appendChild(content);
+    this._activity = { sep, content };
   }
 
-  private _setSegment(
-    kind: "library" | "predicting" | "queue" | "layout" | "colors",
-    text: string | null,
-  ): HTMLElement {
-    const seg = this._segs[kind];
+  private _setActivity(text: string | null): void {
+    const seg = this._activity;
     const show = text !== null;
     if (seg.content.classList.contains("hidden") === show) {
       seg.content.classList.toggle("hidden", !show);
@@ -156,13 +167,6 @@ export class StatusView {
     } else if (!show && seg.content.textContent !== "") {
       seg.content.textContent = "";
     }
-    return seg.content;
-  }
-
-  private _panelHtmlFor(kind: "library" | "queue" | "colors"): string {
-    if (kind === "library") return this._libraryPanelHtml(this._model);
-    if (kind === "colors") return this._colorsPanelHtml(this._model);
-    return this._queuePanelHtml(this._model);
   }
 
   private _clearHideTimer(): void {
@@ -183,15 +187,14 @@ export class StatusView {
       ? document.getElementById(this._panel.dataset.anchorId)
       : null;
     if (!anchor || this._panel.hidden) return;
-    const r = anchor.getBoundingClientRect();
-    placeAt(this._panel, r, { side: "above", gap: 8, margin: 8 });
+    placeAt(this._panel, anchor.getBoundingClientRect(), {
+      side: "above",
+      gap: 8,
+      margin: 8,
+    });
   }
 
-  private _showPanel(
-    anchor: HTMLElement,
-    html: string,
-    kind: string,
-  ): void {
+  private _showPanel(anchor: HTMLElement, html: string, kind: string): void {
     this._clearHideTimer();
     const id = anchor.id || `status-hover-${kind}`;
     if (!anchor.id) anchor.id = id;
@@ -216,10 +219,8 @@ export class StatusView {
   /** Update an open detail panel in place without rebuilding the status line. */
   private _refreshOpenPanel(): void {
     if (this._panel.hidden) return;
-    const kind = this._panel.dataset.openKind;
-    if (kind !== "library" && kind !== "queue" && kind !== "colors") return;
-    const anchor = this._segs[kind]?.content ?? null;
-    if (!anchor || anchor.classList.contains("hidden")) {
+    const anchor = this._activity.content;
+    if (anchor.classList.contains("hidden")) {
       this._clearHideTimer();
       this._hoverAnchor = null;
       this._panel.hidden = true;
@@ -227,9 +228,7 @@ export class StatusView {
       window.removeEventListener("scroll", this._boundPosition, true);
       return;
     }
-    // Touch only the panel body: updating while the pointer has already left
-    // must not cancel the pending hide timer or re-show a closing panel.
-    const html = this._panelHtmlFor(kind);
+    const html = this._panelHtmlFor();
     if (html !== this._panelHtml) {
       this._panelHtml = html;
       this._panel.innerHTML = html;
@@ -237,81 +236,62 @@ export class StatusView {
     }
   }
 
-  private _libraryPanelHtml(model: Model): string {
-    const p = model.libraryLoadProgress!;
-    const pct =
-      p.total > 0 ? Math.round((100 * p.done) / p.total) : 0;
-    const last =
-      p.lastPath || p.lastTitle
-        ? `<div class="status-detail-kv"><span>Last file</span><span class="status-detail-mono">${esc(p.lastPath || p.lastTitle || "")}</span></div>${
-            p.lastPath && p.lastTitle
-              ? `<div class="status-detail-kv"><span>Title</span><span>${esc(p.lastTitle)}</span></div>`
-              : ""
-          }`
+  private _summary(model: Model) {
+    return activityRows({
+      upload: model.uploadProgress,
+      libraryLoadProgress: model.libraryLoadProgress,
+      folderPredictionsLoading: model.folderPredictionsLoading,
+      queueStatus: model.queueStatus,
+      projectionPending: model.projectionPending,
+      layoutProgress: model.layoutProgress,
+      projectionStartedAt: model.projectionStartedAt,
+      lensLabel: model.lens?.().label,
+      colorsProgress: model.colorsProgress,
+    });
+  }
+
+  private _panelHtmlFor(): string {
+    const summary = this._summary(this._model);
+    if (!summary.rows.length) {
+      return `
+<div class="status-detail-title">Progress</div>
+<div class="status-detail-note">Nothing running — the library is up to date.</div>`;
+    }
+    const rows = summary.rows.map(rowHtml).join("\n");
+    const upload = this._model.uploadProgress;
+    const uploadDetail = upload?.lastError
+      ? `<div class="status-detail-kv"><span>Upload issue</span><span class="status-detail-bad">${esc(upload.lastError)}</span></div>`
+      : upload?.lastRelpath
+        ? `<div class="status-detail-kv"><span>Last file</span><span class="status-detail-mono">${esc(upload.lastRelpath)}</span></div>`
+        : "";
+    const lp = this._model.libraryLoadProgress;
+    const lastLibrary =
+      lp && (lp.lastPath || lp.lastTitle)
+        ? `<div class="status-detail-kv"><span>Last scanned</span><span class="status-detail-mono">${esc(lp.lastPath || lp.lastTitle || "")}</span></div>`
         : "";
     return `
-<div class="status-detail-title">Library scan</div>
-<div class="status-detail-kv"><span>Progress</span><span>${p.done} / ${p.total} (${pct}%)</span></div>
-${last}
-<div class="status-detail-note">Each track loads ID3 metadata and a Chromaprint fingerprint. SQLite caches results by path and file modification time; cache hits avoid opening the MP3.</div>`;
+<div class="status-detail-title">Progress</div>
+${rows}
+${uploadDetail}
+${lastLibrary}
+<div class="status-detail-note">Uploads, library scans, analysis stages, layouts and folder colours run in the background. Open Status in the status bar for controls and details.</div>`;
   }
 
-  private _colorsPanelHtml(model: Model): string {
-    const c = model.colorsProgress!;
-    const detail =
-      c.total > 0
-        ? `${c.done} / ${c.total} (${Math.round((100 * c.done) / c.total)}%)`
-        : `${c.done} found`;
-    return `
-<div class="status-detail-title">Folder colours</div>
-<div class="status-detail-kv"><span>${esc(phaseLabel(c.phase))}</span><span>${detail}</span></div>
-<div class="status-detail-note">The semantic colour anchors are gathered from the cached embeddings on a background thread, so the library load never waits on them. The folder tree is refetched when the scan and each analysis run finish.</div>`;
-  }
-
-  private _queuePanelHtml(model: Model): string {
-    const q: QueueStatus | null = model.queueStatus;
-    if (!q) {
-      return `
-<div class="status-detail-title">Analysis queue</div>
-<div class="status-detail-note">No analysis queued.</div>`;
+  /** Render the unified activity list inside the Status popout. */
+  private _renderProgressOverview(model: Model): void {
+    const host = document.getElementById("progress-overview");
+    if (!host) return;
+    const summary = this._summary(model);
+    let html: string;
+    if (!summary.rows.length) {
+      html = `<div class="progress-empty">Nothing running — the library is up to date.</div>`;
+    } else {
+      html = summary.rows.map(rowHtml).join("\n");
     }
-    const rows: string[] = [];
-    for (const kind of q.order) {
-      const k = q.kinds[kind];
-      if (!k || k.total === 0) continue;
-      const pct = Math.round((100 * k.done) / k.total);
-      const failed =
-        k.failed > 0
-          ? ` · <span class="status-detail-bad">${k.failed} failed</span>`
-          : "";
-      // Singleton stages report a named phase instead of a track count.
-      const progressText = k.stage
-        ? esc(stageDetail(kind, k))
-        : `${k.done} / ${k.total} (${pct}%)`;
-      rows.push(
-        `<div class="status-detail-kv"><span>${esc(k.label)}</span><span>${progressText}${failed}</span></div>`,
-      );
+    if (html !== this._overviewHtml) {
+      this._overviewHtml = html;
+      host.innerHTML = html;
     }
-    let newest: { path: string; at: number } | null = null;
-    for (const kind of q.order) {
-      const last = q.kinds[kind]?.last;
-      if (!last || !last.path) continue;
-      if (!newest || last.at > newest.at) {
-        newest = { path: last.path, at: last.at };
-      }
-    }
-    const lastRow = newest
-      ? `<div class="status-detail-kv"><span>Last</span><span class="status-detail-mono">${esc(newest.path)}</span></div>`
-      : "";
-    const maestError = q.models?.maest_error
-      ? `<div class="status-detail-kv"><span>MAEST</span><span class="status-detail-bad">${esc(q.models.maest_error)}</span></div>`
-      : "";
-    return `
-<div class="status-detail-title">Analysis queue</div>
-${rows.join("\n")}
-${lastRow}
-${maestError}
-<div class="status-detail-note">Analysis work is persisted in a SQLite queue, so progress survives a restart and interrupted jobs resume automatically. Failed jobs are retried a few times before being listed.</div>`;
   }
 
   update(model: Model): void {
@@ -326,50 +306,15 @@ ${maestError}
       : `${model.tracks.length} tracks`;
     if (this._base.textContent !== baseText) this._base.textContent = baseText;
 
-    const lp = model.libraryLoadProgress;
-    this._setSegment(
-      "library",
-      lp ? `loading ${lp.done}/${lp.total}` : null,
-    );
-
-    this._setSegment(
-      "predicting",
-      model.folderPredictionsLoading ? "Predicting folders…" : null,
-    );
-
-    const prog = pipelineProgress(model.queueStatus);
-    this._setSegment(
-      "queue",
-      prog
-        ? prog.indeterminate
-          ? `${prog.label} ${prog.detail}`
-          : `${prog.label} ${prog.detail} · ${Math.round(prog.fraction * 100)}%`
+    const summary = this._summary(model);
+    const primary = summary.primary;
+    this._setActivity(
+      primary
+        ? `${primary.text}${summary.extraCount > 0 ? ` · +${summary.extraCount} more` : ""}`
         : null,
     );
 
-    let layoutText: string | null = null;
-    if (model.projectionPending) {
-      const p = model.layoutProgress;
-      const phase = p ? phaseLabel(p.phase) : "computing";
-      const counts = p && p.total > 1 ? ` ${p.done} / ${p.total}` : "";
-      const elapsed =
-        model.projectionStartedAt != null
-          ? ` · ${Math.max(0, Math.round((Date.now() - model.projectionStartedAt) / 1000))}s`
-          : "";
-      layoutText = `Layout (${model.lens().label}): ${phase}${counts}${elapsed}`;
-    }
-    this._setSegment("layout", layoutText);
-
-    const c = model.colorsProgress;
-    this._setSegment(
-      "colors",
-      c
-        ? `colours: ${phaseLabel(c.phase)}${
-            c.total > 0 ? ` ${c.done}/${c.total}` : ""
-          }`
-        : null,
-    );
-
+    this._renderProgressOverview(model);
     this._refreshOpenPanel();
   }
 }

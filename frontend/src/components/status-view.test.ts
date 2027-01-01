@@ -152,6 +152,66 @@ describe("StatusView analysis progress", () => {
     expect(badge.classList.contains("hidden")).toBe(false);
   });
 
+  it("folds upload progress into the single status activity", () => {
+    document.body.innerHTML =
+      '<span id="status-text"></span><div id="progress-overview"></div>';
+    const view = new StatusView();
+    const model = new Model();
+    model.uploadProgress = {
+      libraryId: "lib",
+      libraryName: "Jazz",
+      state: "uploading",
+      filesTotal: 4,
+      importedCount: 1,
+      settledCount: 1,
+      skippedCount: 0,
+      failedCount: 0,
+      rejectedCount: 0,
+      bytesUploaded: 40,
+      bytesTotal: 100,
+      fraction: 0.4,
+    };
+    view.update(model);
+    expect(statusText()).toContain("Uploading to Jazz · 1/4 files · 40%");
+    const overview = document.getElementById("progress-overview")!.textContent ?? "";
+    expect(overview).toContain("Uploading to Jazz");
+    expect(overview).toContain("1/4 files");
+
+    model.uploadProgress = { ...model.uploadProgress!, state: "paused" };
+    view.update(model);
+    expect(statusText()).toContain("Upload paused");
+    expect(document.getElementById("progress-overview")!.textContent).toContain("paused");
+  });
+
+  it("summarises multiple active activities with a +N more suffix", () => {
+    const view = new StatusView();
+    const model = new Model();
+    model.uploadProgress = {
+      libraryId: "lib",
+      state: "uploading",
+      filesTotal: 2,
+      importedCount: 0,
+      settledCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      rejectedCount: 0,
+      bytesUploaded: 0,
+      bytesTotal: 10,
+      fraction: 0,
+    };
+    model.queueStatus = queue({
+      active: true,
+      outstanding: 1,
+      total: 2,
+      finished: 1,
+      order: ["features"],
+      kinds: { features: kind({ outstanding: 1, total: 2, finished: 1 }) },
+    });
+    view.update(model);
+    expect(statusText()).toContain("Uploading");
+    expect(statusText()).toContain("+1 more");
+  });
+
   it("shows a note while the head's predictions are being fetched", () => {
     const view = new StatusView();
     const model = new Model();

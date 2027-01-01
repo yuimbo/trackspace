@@ -482,7 +482,7 @@ describe("Model selection bloom", () => {
     const m = new Model();
     m.selectionBloom = "folder";
     m.moveSelectionBloom(1);
-    expect(m.selectionBloom).toBe("head");
+    expect(m.selectionBloom).toBe("cluster");
     m.moveSelectionBloom(-1);
     expect(m.selectionBloom).toBe("folder");
     // Backward from the first wraps to the last.
@@ -1395,5 +1395,65 @@ describe("Model per-dimensionality t-SNE iteration budget", () => {
     m.setTsneIterationForActiveView(null, null);
     expect(m.tsneIterationFor()).toEqual({ nIter: 250, early: 150 });
     expect(Object.keys(m.tsneIteration)).toHaveLength(0);
+  });
+});
+
+describe("Model resetLibraryState", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("clears library-scoped state in place while keeping persistent view settings", () => {
+    const m = new Model();
+    m.setAllTracks([track("a.mp3", "r/one"), track("b.mp3", "r/two")]);
+    m.selected.add("a.mp3");
+    m.folder = "r/one";
+    m.embeddingPositions.set("a.mp3", { x: 0.2, y: 0.3 });
+    m.scopePositions.set("a.mp3", { x: 0.4, y: 0.5 });
+    m.scope = { cx: 0.5, cy: 0.5, cz: 0.5, r: 0.2 } as never;
+    m.clusterAssignments.set("a.mp3", 1);
+    m.clusterNames.set(1, "Techno");
+    m.clusterRevision = "rev-1";
+    m.clustersAvailable = true;
+    m.clusterResolutions = [1, 1.5];
+    m.clusterTree = [{ id: 1, children: [], size: 2 } as never];
+    m.trackStructure.set("a.mp3", {} as never);
+    m.searchSections.set("a.mp3", 0.5);
+    m.folderPredictions.set("a.mp3", "r/one");
+    m.folderPredictionsLoaded = true;
+    m.hiddenPaths.add("a.mp3");
+    m.hiddenFolderPrefixes.add("r/one");
+    m.filterRanges = { camelot_x: [0, 0.5] };
+    m.queueStatus = { kinds: {}, order: [], epoch: 1 } as never;
+    m.vp = { ox: 12, oy: -4, zoom: 2 };
+    // Persistent view settings must survive the switch.
+    m.colorMode = "cluster";
+    const weightsBefore = { ...m.clusterWeights };
+    const lensBefore = m.lens().id;
+
+    m.resetLibraryState();
+
+    expect(m.allTracks).toEqual([]);
+    expect(m.selected.size).toBe(0);
+    expect(m.folder).toBe("");
+    expect(m.embeddingPositions.size).toBe(0);
+    expect(m.scopePositions.size).toBe(0);
+    expect(m.scope).toBeNull();
+    expect(m.clusterAssignments.size).toBe(0);
+    expect(m.clusterNames.size).toBe(0);
+    expect(m.clusterRevision).toBeNull();
+    expect(m.clustersAvailable).toBe(false);
+    expect(m.clusterResolutions).toEqual([]);
+    expect(m.clusterTree).toEqual([]);
+    expect(m.trackStructure.size).toBe(0);
+    expect(m.searchSections.size).toBe(0);
+    expect(m.folderPredictions.size).toBe(0);
+    expect(m.folderPredictionsLoaded).toBe(false);
+    expect(m.hiddenPaths.size).toBe(0);
+    expect(m.hiddenFolderPrefixes.size).toBe(0);
+    expect(m.filterRanges).toEqual({});
+    expect(m.queueStatus).toBeNull();
+    expect(m.vp).toEqual({ ox: 0, oy: 0, zoom: 1 });
+    expect(m.colorMode).toBe("cluster");
+    expect(m.clusterWeights).toEqual(weightsBefore);
+    expect(m.lens().id).toBe(lensBefore);
   });
 });

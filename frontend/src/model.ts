@@ -135,6 +135,25 @@ export interface QueueStatus {
   clusters?: { available: boolean; revision: string | null };
 }
 
+/** Slim upload status mirrored from the coordinator for the status bar/panel. */
+export interface UploadProgressView {
+  libraryId: string;
+  libraryName?: string;
+  state: "idle" | "uploading" | "paused" | "completed" | "failed" | "cancelled";
+  filesTotal: number;
+  importedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  rejectedCount: number;
+  settledCount: number;
+  bytesUploaded: number;
+  bytesTotal: number;
+  fraction: number;
+  lastRelpath?: string;
+  lastError?: string;
+  authRequired?: boolean;
+}
+
 export interface Track {
   path: string;
   filename: string;
@@ -1125,6 +1144,13 @@ export class Model extends EventBus {
    */
   queueStatus: QueueStatus | null = null;
 
+  /**
+   * Active/recent folder upload, folded into the unified progress view. Lives
+   * outside library-scoped state because an upload can keep running while the
+   * user browses another library.
+   */
+  uploadProgress: UploadProgressView | null = null;
+
   /* ── Clustering ─────────────────────────────────────────────
    * ``clusterAssignments`` maps track path → cluster id at the currently
    * selected resolution; ``clusterNames`` labels those ids.
@@ -1502,6 +1528,61 @@ export class Model extends EventBus {
     this.allTracks = tracks;
     this._dirty();
     this.selected.clear();
+    this.emit("change");
+  }
+
+  /**
+   * Clear every library-scoped transient before switching to another library
+   * in place (no page reload). Persistent view settings (lens, weights,
+   * layout options, colour mode, folder-head training selection) stay; the
+   * track set, selection, map positions, clusters, search sections, structure,
+   * predictions, queue mirror and per-session filters/scopes/selection are
+   * dropped so nothing from the previous library can leak into the new view.
+   * The caller re-fetches folders/tracks/projection/clusters afterwards.
+   */
+  resetLibraryState(): void {
+    this.allTracks = [];
+    this._dirty();
+    this.selected.clear();
+    this.folder = "";
+    this.scope = null;
+    this.scopePositions = new Map();
+    this.scopeRefining = false;
+    this.scopeResizing = false;
+    this.embeddingPositions = new Map();
+    this.embeddingsReady = false;
+    this.embeddingsGenerating = false;
+    this.projectionPending = false;
+    this.pendingProjectionQuery = null;
+    this.projectionStartedAt = null;
+    this.layoutProgress = null;
+    this.colorsProgress = null;
+    this.embeddingModelsLoading = false;
+    this.queueStatus = null;
+    this.clusterAssignments = new Map();
+    this.clusterNames = new Map();
+    this.clusterSizes = new Map();
+    this.clusterCentroidPaths = new Map();
+    this.clusterLevelAssignments = new Map();
+    this.clusterLevelNames = new Map();
+    this.clusterLevelSizes = new Map();
+    this.clusterLevelCentroidPaths = new Map();
+    this.clusterTree = [];
+    this.clusterResolutions = [];
+    this.clusterRevision = null;
+    this.clustersAvailable = false;
+    this.trackStructure = new Map();
+    this.searchSections = new Map();
+    this.folderPredictions = new Map();
+    this.folderPredictionMatches = new Set();
+    this.folderPredictionsLoaded = false;
+    this.folderPredictionsAvailable = false;
+    this.folderPredictionsLoading = false;
+    this.hiddenPaths.clear();
+    this.hiddenFolderPrefixes.clear();
+    this.filterRanges = {};
+    this.libraryLoadProgress = null;
+    this.vp = { ox: 0, oy: 0, zoom: 1 };
     this.emit("change");
   }
 

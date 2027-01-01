@@ -1,18 +1,58 @@
 // ─── Toasts ──────────────────────────────────────────────────
 import { clamp01 } from "./util";
 
+export interface ToastOptions {
+  /** Auto-dismiss delay in ms; `0` keeps the toast until its handle is dismissed. */
+  durationMs?: number;
+  /** Add a close button (implies pointer-interactive notice). */
+  dismissible?: boolean;
+}
+
+export interface ToastHandle {
+  el: HTMLElement;
+  dismiss(): void;
+}
+
 let _$toasts: HTMLElement | null = null;
 export function toast(
   msg: string,
   type: "info" | "ok" | "error" | "warn" = "info",
   /** Optional viewport point to anchor the toast near (e.g. a failed drop). */
   at?: { x: number; y: number },
-): void {
-  _$toasts ??= document.getElementById("toast-container");
+  opts: ToastOptions = {},
+): ToastHandle {
+  if (!_$toasts || !_$toasts.isConnected) {
+    _$toasts = document.getElementById("toast-container");
+  }
   const el = document.createElement("div");
-  el.className = `toast toast-${type}`;
-  el.textContent = msg;
+  const sticky = opts.durationMs === 0;
+  el.className = `toast toast-${type}${sticky ? " toast-sticky" : ""}`;
+  const text = document.createElement("span");
+  text.className = "toast-text";
+  text.textContent = msg;
+  el.appendChild(text);
   el.setAttribute("role", type === "error" ? "alert" : "status");
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    el.classList.add("out");
+    setTimeout(() => el.remove(), 400);
+  };
+  if (opts.dismissible) {
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "Dismiss");
+    close.textContent = "×";
+    close.addEventListener("pointerdown", (e) => e.stopPropagation());
+    close.addEventListener("touchstart", (e) => e.stopPropagation());
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dismiss();
+    });
+    el.appendChild(close);
+  }
   if (at) {
     // Anchor it at the point the user acted, rather than the global stack.
     el.classList.add("toast-anchored");
@@ -35,10 +75,8 @@ export function toast(
   } else {
     _$toasts!.appendChild(el);
   }
-  setTimeout(() => {
-    el.classList.add("out");
-    setTimeout(() => el.remove(), 400);
-  }, 3200);
+  if (!sticky) setTimeout(dismiss, opts.durationMs ?? 3200);
+  return { el, dismiss };
 }
 
 // ─── Loading overlay ─────────────────────────────────────────

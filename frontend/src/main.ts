@@ -13,6 +13,7 @@ import {
   ViewModifierView,
 } from "./components";
 import { Controller } from "./controller";
+import { LibraryCoordinator } from "./coordinators/library-coordinator";
 import {
   applyHotkeyLabels,
   hotkeyKey,
@@ -21,6 +22,7 @@ import {
   renderShortcutOverlay,
 } from "./hotkeys";
 import { Modal } from "./lib/dom";
+import { throttle } from "./lib/async";
 
 window.htmx = htmx;
 
@@ -52,7 +54,22 @@ const ctrl = new Controller(
   search,
   viewModifiers,
 );
-void ctrl.init();
+// Resolve the active library before the controller starts its own fetches so
+// every request/stream is scoped to it. Library clicks switch in place through
+// Controller.switchLibrary instead of reloading the page.
+const flushStatus = throttle(() => status.update(model), 100);
+const library = new LibraryCoordinator({
+  onSelectLibrary: (id) => ctrl.switchLibrary(id),
+  onUploadProgress: (progress) => {
+    model.uploadProgress = progress;
+    void flushStatus.call();
+  },
+  onShowProgress: () => ctrl.showStatusPanel(),
+});
+library.bind();
+void library.init().finally(() => {
+  void ctrl.init();
+});
 
 const shortcutList = document.getElementById("shortcut-list")!;
 renderShortcutOverlay(shortcutList);

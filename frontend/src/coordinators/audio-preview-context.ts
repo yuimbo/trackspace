@@ -17,6 +17,7 @@ import { BufferingNoise } from "../lib/buffering-noise";
 import { PreviewStream } from "../lib/preview-stream";
 import type { PreviewSection, TrackStructure } from "../model";
 import { previewStartSeconds } from "../lib/structure";
+import { withLibraryParam } from "../lib/library";
 
 export type PlaybackOwner = "playlist" | "selection";
 export type PlaybackSource = PlaybackOwner | "hover";
@@ -78,7 +79,7 @@ export interface AudioPreviewDeps {
 export const HOVER_PREVIEW_DEBOUNCE_MS = 50;
 
 function audioSrc(path: string): string {
-  return `/api/audio/${encodeURIComponent(path)}`;
+  return withLibraryParam(`/api/audio/${encodeURIComponent(path)}`);
 }
 
 function createAudioPreload(): AudioPreloadElement {

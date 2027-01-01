@@ -32,4 +32,22 @@ describe("anchored toast clamping", () => {
     expect(el.style.top).toBe(`${window.innerHeight - 8}px`);
     expect(el.getAttribute("role")).toBe("alert");
   });
+
+  it("keeps a sticky dismissible toast until dismissed", () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `<div id="toast-container"></div>`;
+    const handle = toast("blocked", "warn", undefined, {
+      durationMs: 0,
+      dismissible: true,
+    });
+    expect(handle.el.classList.contains("toast-sticky")).toBe(true);
+    expect(handle.el.querySelector(".toast-close")).toBeTruthy();
+    vi.advanceTimersByTime(10000);
+    expect(document.querySelector(".toast-sticky")).toBe(handle.el);
+    handle.el
+      .querySelector<HTMLButtonElement>(".toast-close")!
+      .click();
+    vi.advanceTimersByTime(500);
+    expect(document.querySelector(".toast-sticky")).toBeNull();
+  });
 });

@@ -5,6 +5,8 @@
 // sequence, one shared in-flight request per key, an interval poll, and a single
 // EventSource. Pure and dependency-free, so each is unit-testable on its own.
 
+import { withLibraryParam } from "./library";
+
 /**
  * Delay *fn* until *ms* of quiet; a call cancels the pending one.
  * The returned callable carries ``cancel`` for callers that must fire at once
@@ -248,7 +250,7 @@ export class SseSubscription {
   /** Open *url*, closing any previous stream, and return the new source. */
   open(url: string): EventSource {
     this.close();
-    this._source = new EventSource(url);
+    this._source = new EventSource(withLibraryParam(url));
     return this._source;
   }
 

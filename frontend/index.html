@@ -8,6 +8,20 @@
 </head>
 <body>
 
+<!-- component: library-rail — outer rail with account + libraries -->
+<aside id="library-rail" aria-label="Libraries">
+  <div id="library-rail-head">
+    <span class="library-rail-title">Libraries</span>
+  </div>
+  <div id="library-account" class="library-account"></div>
+  <div id="library-list" class="library-list" role="list"></div>
+  <input id="upload-folder-input" type="file" webkitdirectory multiple hidden />
+</aside>
+<!-- Popout for the active library's settings (name, visibility, upload). -->
+<div id="library-settings-popout" class="library-settings hidden" role="dialog" aria-label="Library settings"></div>
+<!-- Popout for the logged-in user's profile (logout). -->
+<div id="library-account-popout" class="library-settings library-account-popout hidden" role="dialog" aria-label="Profile"></div>
+
 <!-- component: sidebar -->
 <aside id="sidebar">
   <!-- Left-panel tabs: one view at a time. Search stays non-modal so the map
@@ -113,7 +127,7 @@
          Shown only for the Mood axes lens; clicking an on-canvas pole label
          cycles the corresponding select. -->
     <div id="mood-axes-fold" class="view-option hidden">
-      <div class="view-options-heading" aria-hidden="true">Mood axes</div>
+      <div class="view-options-heading" aria-hidden="true">Character</div>
       <label title="Horizontal axis contrast (left pole ↔ right pole)">
         X
         <select id="mood-x-axis-select"></select>
@@ -456,27 +470,27 @@
       id="analysis-toggle"
       type="button"
       class="status-btn"
-      title="Open analysis panel"
-      aria-label="Open analysis panel"
+      title="Open status panel"
+      aria-label="Open status panel"
       aria-expanded="false"
       aria-controls="analysis-popout"
     >
       <svg class="status-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 12h4l2.5-6 5 12 2.5-6H21" />
       </svg>
-      <span>Analysis</span>
+      <span>Status</span>
     </button>
     <!-- Read-only user port badge (hidden on the writable admin port). -->
     <span
       id="readonly-indicator"
       class="status-btn status-readonly hidden"
-      title="Read-only mode is on — changes are disabled on the user port"
+      title="Shared port — admin edits are disabled; log in to upload to and manage your own library"
     >
       <svg class="status-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="5" y="11" width="14" height="9" rx="2" />
         <path d="M8 11V7a4 4 0 0 1 8 0v4" />
       </svg>
-      <span>Read-only</span>
+      <span>Shared</span>
     </span>
     <!-- Hover preview: a speaker toggle + volume, right-aligned. -->
     <span id="status-preview" data-hotkey-action="toggle-preview" data-hotkey-template="Hover preview streams the track under the pointer. Hold {key} + scroll to adjust the volume.">
@@ -512,12 +526,39 @@
 </aside>
 
 <!-- component: analysis-popout — floating window toggled by the tiny statusbar button -->
-<div id="analysis-popout" class="analysis-popout hidden" role="region" aria-label="Analysis">
+<div id="analysis-popout" class="analysis-popout hidden" role="region" aria-label="Status">
   <div class="analysis-popout-head">
-    <h2>Analysis</h2>
-    <button id="analysis-popout-close" type="button" class="modal-close" title="Close (Esc)" aria-label="Close analysis">×</button>
+    <h2>Status</h2>
+    <button id="analysis-popout-close" type="button" class="modal-close" title="Close (Esc)" aria-label="Close status">×</button>
   </div>
   <div class="analysis-popout-body">
+    <!-- component: progress-overview — unified upload/library/analysis/layout activity -->
+    <section id="progress-section" role="region" aria-label="Progress">
+      <h3 class="ds-subhead">Progress</h3>
+      <div id="progress-overview"></div>
+    </section>
+
+    <!-- component: upload-status — non-blocking upload controls + file list -->
+    <section id="upload-section" class="upload-status-section hidden" role="region" aria-label="Upload">
+      <h3 class="ds-subhead">Current upload</h3>
+      <div id="upload-progress">
+        <p id="upload-progress-summary" class="upload-progress-summary" role="status" aria-live="polite"></p>
+        <div id="upload-overall-track" class="upload-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="upload-progress-summary">
+          <div id="upload-overall-bar" class="upload-progress-bar"></div>
+        </div>
+        <div id="upload-file-list" class="upload-file-list"></div>
+        <p id="upload-result" class="upload-note upload-result hidden" role="status" aria-live="polite"></p>
+        <div class="ds-actions upload-actions">
+          <button id="upload-keep-btn" type="button" class="hidden">Keep uploading</button>
+          <button id="upload-pause-btn" type="button">Pause</button>
+          <button id="upload-retry-btn" type="button" class="btn-primary hidden">Retry failed</button>
+          <button id="upload-login-btn" type="button" class="btn-primary hidden">Log in to continue</button>
+          <button id="upload-cancel-btn" type="button" class="btn-danger">Cancel</button>
+          <button id="upload-close-btn" type="button" class="hidden">Dismiss</button>
+        </div>
+      </div>
+    </section>
+
     <!-- component: analysis-panel (coverage + selection-scoped analysis + problems) -->
     <section id="analysis-section" role="region">
       <div id="analysis-coverage"></div>
@@ -668,6 +709,83 @@
     <div id="root-add-actions" class="ds-actions">
       <button id="root-add-cancel" type="button">Cancel</button>
       <button id="root-add-ok" type="button" class="btn-primary">OK</button>
+    </div>
+  </div>
+</div>
+
+<!-- component: auth-modal — login / register -->
+<div id="auth-modal" class="library-modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" aria-describedby="auth-modal-subtitle">
+  <div id="auth-modal-content" class="library-modal-content auth-modal-content">
+    <div class="modal-head">
+      <div class="auth-heading">
+        <h2 id="auth-modal-title">Log in</h2>
+        <p id="auth-modal-subtitle" class="modal-hint">Access your own library and uploads.</p>
+      </div>
+      <button id="auth-modal-close" class="modal-close" type="button" title="Close (Esc)" aria-label="Close" data-auth-close>×</button>
+    </div>
+    <div class="auth-tabs" role="tablist" aria-label="Account mode">
+      <button type="button" class="auth-tab active" id="auth-tab-login" data-auth-tab="login" role="tab" aria-selected="true" aria-controls="auth-form" tabindex="0">Log in</button>
+      <button type="button" class="auth-tab" id="auth-tab-register" data-auth-tab="register" role="tab" aria-selected="false" aria-controls="auth-form" tabindex="-1">Sign up</button>
+    </div>
+    <form id="auth-form" role="tabpanel" aria-labelledby="auth-tab-login" novalidate>
+      <div class="auth-field">
+        <label class="ds-label" for="auth-username">Username</label>
+        <input id="auth-username" name="username" type="text" autocomplete="username" spellcheck="false" aria-describedby="auth-username-hint auth-error" />
+        <p id="auth-username-hint" class="auth-hint">3–32 characters: letters, digits, . _ -</p>
+      </div>
+      <div class="auth-field">
+        <label class="ds-label" for="auth-password">Password</label>
+        <div class="auth-password-wrap">
+          <input id="auth-password" name="password" type="password" autocomplete="current-password" aria-describedby="auth-password-hint auth-error" />
+          <button type="button" id="auth-password-toggle" class="auth-password-toggle" aria-label="Show password" title="Show password">Show</button>
+        </div>
+        <p id="auth-password-hint" class="auth-hint">At least 6 characters</p>
+      </div>
+      <div id="auth-confirm-row" class="auth-field hidden">
+        <label class="ds-label" for="auth-confirm">Confirm password</label>
+        <div class="auth-password-wrap">
+          <input id="auth-confirm" name="confirm" type="password" autocomplete="new-password" aria-describedby="auth-error" />
+          <button type="button" id="auth-confirm-toggle" class="auth-password-toggle" aria-label="Show password confirmation" title="Show password confirmation">Show</button>
+        </div>
+      </div>
+      <div id="auth-error" class="auth-error hidden" role="alert"></div>
+      <div class="auth-actions ds-actions">
+        <button id="auth-cancel" type="button" data-auth-close>Cancel</button>
+        <button id="auth-submit" type="submit" class="btn-primary">Log in</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- component: upload-panel — non-blocking folder upload chooser -->
+<div id="upload-modal" class="upload-panel hidden" role="dialog" aria-labelledby="upload-modal-title">
+  <div id="upload-modal-content" class="upload-panel-content">
+    <div class="modal-head">
+      <h2 id="upload-modal-title">Upload music</h2>
+      <button id="upload-modal-close" class="modal-close" type="button" title="Close (Esc)" aria-label="Close upload setup" data-upload-close>×</button>
+    </div>
+    <div id="upload-setup" class="upload-drop-target">
+      <div class="upload-destination-row">
+        <div class="upload-destination-text">
+          <p id="upload-target" class="upload-target"></p>
+          <p class="upload-drop-hint">Drop a folder of audio files here, or choose one.</p>
+        </div>
+      </div>
+      <label class="upload-private-toggle" title="Only you can see this library">
+        <input type="checkbox" id="upload-private-checkbox" /> Make private
+      </label>
+      <div class="upload-setup-actions ds-actions">
+        <button id="upload-choose-btn" type="button">Choose folder…</button>
+        <button id="upload-start-btn" type="button" class="btn-primary" disabled>Start upload</button>
+      </div>
+      <p id="upload-staged-summary" class="upload-note"></p>
+      <ul id="upload-staged-preview" class="upload-staged-preview hidden"></ul>
+      <p id="upload-ignored" class="upload-note hidden"></p>
+      <div id="upload-open-sessions" class="upload-open-sessions hidden"></div>
+      <p id="upload-resume-hint" class="upload-note hidden"></p>
+      <div class="ds-actions upload-setup-footer">
+        <button id="upload-setup-cancel" type="button" data-upload-close>Close</button>
+      </div>
     </div>
   </div>
 </div>

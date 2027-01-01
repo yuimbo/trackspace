@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pipelineProgress, stageDetail } from "./pipeline";
+import { activityRows, pipelineProgress, stageDetail } from "./pipeline";
 import type { QueueKindStatus, QueueStatus } from "../model";
 
 function kind(overrides: Partial<QueueKindStatus> = {}): QueueKindStatus {
@@ -203,5 +203,115 @@ describe("pipelineProgress", () => {
 
   it("falls back to finished/total for per-track stages", () => {
     expect(stageDetail("maest", kind({ finished: 7, total: 12 }))).toBe("7 / 12");
+  });
+});
+
+describe("activityRows unified progress", () => {
+  it("prioritises an active upload ahead of the analysis queue", () => {
+    const summary = activityRows({
+      upload: {
+        libraryId: "lib",
+        libraryName: "Jazz",
+        state: "uploading",
+        filesTotal: 4,
+        importedCount: 1,
+        skippedCount: 0,
+        failedCount: 0,
+        rejectedCount: 0,
+        settledCount: 1,
+        bytesUploaded: 40,
+        bytesTotal: 100,
+        fraction: 0.4,
+      },
+      queueStatus: queue({
+        active: true,
+        outstanding: 1,
+        total: 10,
+        finished: 5,
+        order: ["ingest"],
+        kinds: {
+          ingest: kind({ label: "Import / transcode", outstanding: 1, total: 10, finished: 5 }),
+        },
+      }),
+    });
+    expect(summary.primary?.id).toBe("upload");
+    expect(summary.primary?.text).toContain("Uploading to Jazz · 1/4 files · 40%");
+    expect(summary.extraCount).toBe(1);
+    expect(summary.rows.map((r) => r.id)).toEqual(["upload", "queue"]);
+    const queueRow = summary.rows.find((r) => r.id === "queue")!;
+    expect(queueRow.label).toBe("Importing audio");
+  });
+
+  it("marks a failed or paused upload as needing attention and names the state", () => {
+    const failed = activityRows({
+      upload: {
+        libraryId: "lib",
+        state: "failed",
+        filesTotal: 2,
+        importedCount: 1,
+        skippedCount: 0,
+        failedCount: 1,
+        rejectedCount: 0,
+        settledCount: 1,
+        bytesUploaded: 50,
+        bytesTotal: 100,
+        fraction: 0.5,
+        authRequired: true,
+      },
+    });
+    expect(failed.primary?.state).toBe("error");
+    expect(failed.primary?.label).toBe("Upload needs login");
+    expect(failed.primary?.failed).toBe(1);
+
+    const paused = activityRows({
+      upload: {
+        libraryId: "lib",
+        state: "paused",
+        filesTotal: 2,
+        importedCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+        rejectedCount: 0,
+        settledCount: 0,
+        bytesUploaded: 0,
+        bytesTotal: 100,
+        fraction: 0,
+      },
+    });
+    expect(paused.primary?.state).toBe("paused");
+    expect(paused.primary?.text).toContain("Upload paused");
+  });
+
+  it("shows a completed upload only when nothing more important is running", () => {
+    const upload = {
+      libraryId: "lib",
+      state: "completed" as const,
+      filesTotal: 1,
+      importedCount: 1,
+      skippedCount: 0,
+      failedCount: 0,
+      rejectedCount: 0,
+      settledCount: 1,
+      bytesUploaded: 10,
+      bytesTotal: 10,
+      fraction: 1,
+    };
+    const withQueue = activityRows({
+      upload,
+      queueStatus: queue({
+        active: true,
+        outstanding: 1,
+        total: 2,
+        finished: 1,
+        order: ["features"],
+        kinds: { features: kind({ outstanding: 1, total: 2, finished: 1 }) },
+      }),
+    });
+    expect(withQueue.primary?.id).toBe("queue");
+    expect(withQueue.extraCount).toBe(0);
+
+    const alone = activityRows({ upload });
+    expect(alone.primary?.id).toBe("upload");
+    expect(alone.primary?.state).toBe("done");
   });
 });
