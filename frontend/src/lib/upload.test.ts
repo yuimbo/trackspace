@@ -180,18 +180,23 @@ describe("relpath normalisation and selection", () => {
   it("filters to accepted audio extensions and reports ignored files", () => {
     expect(isAudioPath("Album/a.MP3")).toBe(true);
     expect(isAudioPath("Album/a.flac")).toBe(true);
+    expect(isAudioPath("Album/a.wma")).toBe(false);
     expect(isAudioPath("Album/cover.jpg")).toBe(false);
     expect(isAudioPath("Album/noext")).toBe(false);
     const selection = prepareSelection([
       { file: makeFile("a.mp3", 3), relpath: "MyMusic/Album/a.mp3" },
       { file: makeFile("notes.txt", 2), relpath: "MyMusic/notes.txt" },
       { file: makeFile("b.wav", 4), relpath: "MyMusic/b.wav" },
+      { file: makeFile("old.wma", 5), relpath: "MyMusic/old.wma" },
     ]);
     expect(selection.accepted.map((f) => f.relpath)).toEqual([
       "Album/a.mp3",
       "b.wav",
     ]);
-    expect(selection.ignored).toEqual([{ relpath: "notes.txt", size: 2 }]);
+    expect(selection.ignored).toEqual([
+      { relpath: "notes.txt", size: 2 },
+      { relpath: "old.wma", size: 5 },
+    ]);
   });
 });
 

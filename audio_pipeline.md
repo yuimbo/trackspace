@@ -1548,6 +1548,8 @@ spatially separated regions in the t-SNE layout.
 
 The library scanner accepts every extension in `backend/services/audio_formats.py`
 (MP3; lossless FLAC/WAV/AIFF/ALAC/APE/WV/DSF/DFF/TTA; lossy M4A/AAC/OGG/Opus/WMA).
+WMA is only scanned for existing library files; uploads reject it because browsers
+cannot play it in the `<audio>` preview.
 Uploaded lossless files are transcoded to 320 kbps CBR MP3 by the durable `ingest`
 job (ahead of `scan`) and the lossless source is deleted only after ffprobe
 verification; lossy non-MP3 files stay native. Decoding falls back from

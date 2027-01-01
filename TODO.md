@@ -582,9 +582,6 @@ run and listening pass are done.
 - **Legacy admin upload target choice.** The admin library's uploads now land in its
   first configured root (or a registered `users/admin/library` root when none exist);
   with multiple configured admin roots there is no target-picker UI yet.
-- **WMA preview.** The pipeline decodes WMA via ffmpeg, but browsers cannot play it
-  in the `<audio>` preview; either transcode WMA on upload or reject it in
-  `audio_formats` for uploads.
 - **Hide remaining admin-only actions on the user port.** Folder-row actions are
   now hidden/disabled when `model.readOnly`, but the Analysis panel's broken-file
   rows still show *Reveal in Finder* and *Retry* (`analysis-coordinator.ts`

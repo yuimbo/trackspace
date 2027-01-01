@@ -36,6 +36,18 @@ def test_extension_sets_and_classification():
         assert audio_formats.classify(name) == audio_formats.CLASS_IGNORE
 
 
+def test_uploadable_excludes_wma_only():
+    assert audio_formats.is_uploadable("x.mp3")
+    assert audio_formats.is_uploadable("x.flac")
+    assert audio_formats.is_uploadable("x.m4a")
+    assert not audio_formats.is_uploadable("x.wma")
+    assert not audio_formats.is_uploadable("X.WMA")
+    assert not audio_formats.is_uploadable("cover.jpg")
+    # WMA stays scannable for existing library files.
+    assert audio_formats.is_audio("x.wma")
+    assert audio_formats.classify("x.wma") == audio_formats.CLASS_LOSSY
+
+
 def test_replace_with_mp3():
     assert audio_formats.replace_with_mp3("/lib/a/track.flac") == "/lib/a/track.mp3"
     assert audio_formats.replace_with_mp3("/lib/a/track.WAV") == "/lib/a/track.mp3"

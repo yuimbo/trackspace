@@ -79,6 +79,21 @@ def test_start_session_rejects_invalid_paths_extensions_and_oversize(env):
     assert env.manager.session_status(result["upload_id"])["files"] == []
 
 
+def test_start_session_rejects_wma_with_clear_reason(env):
+    files = [
+        {"relpath": "Album/song.wma", "size": 10},
+        {"relpath": "Album/ok.mp3", "size": 10},
+    ]
+    result = env.manager.start_session(env.library_id, env.alice["id"], files)
+    assert [a["relpath"] for a in result["accepted"]] == ["Album/ok.mp3"]
+    assert result["rejected"] == [
+        {
+            "relpath": "Album/song.wma",
+            "reason": "WMA is not supported for upload (browsers cannot preview it); convert to MP3 first",
+        }
+    ]
+
+
 def test_start_session_skips_identical_existing_file(env):
     existing = env.library_dir / "Album" / "song.mp3"
     existing.parent.mkdir(parents=True, exist_ok=True)

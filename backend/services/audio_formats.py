@@ -38,6 +38,10 @@ LOSSY_EXTENSIONS: frozenset[str] = frozenset(
 AUDIO_EXTENSIONS: frozenset[str] = (
     MP3_EXTENSIONS | LOSSLESS_EXTENSIONS | LOSSY_EXTENSIONS
 )
+#: Accepted by the scanner (existing library files) but rejected for uploads:
+#: browsers cannot play WMA in the `<audio>` preview and uploads have no
+#: lossy transcode path.
+UPLOAD_EXCLUDED_EXTENSIONS: frozenset[str] = frozenset({".wma"})
 
 #: Classification tags returned by :func:`classify`.
 CLASS_MP3 = "mp3"
@@ -54,6 +58,11 @@ def extension(name: str) -> str:
 def is_audio(name: str) -> bool:
     """True when *name* has an accepted audio extension."""
     return extension(name) in AUDIO_EXTENSIONS
+
+
+def is_uploadable(name: str) -> bool:
+    """True when *name* can be uploaded (audio and browser-previewable)."""
+    return is_audio(name) and extension(name) not in UPLOAD_EXCLUDED_EXTENSIONS
 
 
 def classify(name: str) -> str:

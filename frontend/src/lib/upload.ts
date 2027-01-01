@@ -26,7 +26,8 @@ export const AUDIO_EXTENSIONS = new Set([
   "ogg",
   "oga",
   "opus",
-  "wma",
+  // WMA stays in the backend scanner for existing files, but is rejected for
+  // uploads: browsers cannot preview it in the <audio> element.
 ]);
 
 export const CHUNK_SIZE = 8 * 1024 * 1024;

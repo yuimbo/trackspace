@@ -298,6 +298,18 @@ class UploadManager:
                     }
                 )
                 continue
+            if not audio_formats.is_uploadable(relpath):
+                ext = audio_formats.extension(relpath).lstrip(".")
+                rejected.append(
+                    {
+                        "relpath": relpath,
+                        "reason": (
+                            f"{ext.upper()} is not supported for upload "
+                            "(browsers cannot preview it); convert to MP3 first"
+                        ),
+                    }
+                )
+                continue
             if size > self.max_file_bytes:
                 rejected.append(
                     {
