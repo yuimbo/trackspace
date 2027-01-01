@@ -188,17 +188,14 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       median track-to-centroid cosine, which self-calibrates per folder).
 ## P2 — UX & interaction gaps
 
-- [ ] **Similarity index freshness after background analysis.** Warm-up now builds
-      the matrix on library load (and the inspector result rows have same-folder /
-      same-cluster jumps and a persisted `k` control), but `SimilarityIndex` keys only on
-      `(clustering revision, weights, library mtime)` with a 120 s TTL
-      (`backend/services/similarity.py`). A background run that adds embeddings for
-      existing files does not change that key (unlike `SearchIndex`, which includes
-      `FeatureCache.write_epoch`), so they stay invisible to similar/centroid until a
-      re-cluster or TTL expiry; and once the TTL lapses the next inspection pays the
-      full rebuild again. Add the write epoch to the key (or invalidate on a drained
-      analysis run) and optionally re-warm after it. Files:
-      `backend/routes/api_similar.py`, `backend/services/similarity.py`.
+- [ ] **Eagerly re-warm the similarity index after a drained analysis run.** The
+      `SimilarityIndex` key now includes `FeatureCache.write_epoch`, so a background
+      analysis batch invalidates the matrix lazily on the next `/api/tracks/similar`
+      request; that first request pays the full gather/weight build. Expose a
+      server-side warm callable from the blueprint and invoke it from the analysis
+      drain handler in `backend/app.py` (behind the same read-only checks as `/warm`,
+      off the request thread). Files: `backend/routes/api_similar.py`,
+      `backend/factory.py`, `backend/app.py`.
 - [ ] **Map-native nearest-search hotkey.** Explore a modifier + scroll over a track that
       runs the nearest/anti-track search immediately, shows the proximity slider next to the
       cursor, and anchors a small widget on the track (keeping the existing view-modifier

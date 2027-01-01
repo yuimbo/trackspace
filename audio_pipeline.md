@@ -517,7 +517,10 @@ path — so clustering, similarity ranking and folder anchors share the map's we
 block geometry. Missing optional source rows stay zero (never centred into a nonzero
 vector), sources below the reference minimum use plain per-row L2, and the clustering
 revision includes the transform tokens. `CLUSTERING_VERSION` bumped to 3 for the recipe
-change.
+change. The inspection similarity index (`services/similarity.py`) caches this same
+matrix keyed on `(clustering revision, source weights, library mtime signature,
+FeatureCache.write_epoch())` with no TTL, so a background analysis batch that fills in
+embeddings for existing files invalidates the cached matrix on the next lookup.
 
 **Semantic weighting with composite vectors:** folder centroid decomposition uses the
 **full** composite matrix. AllMusicCaps text directions (tags, folder fallbacks) go in

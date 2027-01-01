@@ -329,7 +329,8 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   bounded by `MAX_CACHED_ELEMENTS`, with an optional validated `folder` prefix
   narrowing candidates before pagination; scoring details and numbers are in `audio_pipeline.md`
   → *Text search*. `/api/tracks/similar` rebuilds the weighted matrix cached by
-  `(clustering revision, weights, library mtime)` with a TTL (`services/similarity.py`);
+  `(clustering revision, weights, library mtime, FeatureCache write epoch)`
+  (`services/similarity.py`, no TTL — background analysis writes invalidate it);
   `GET /api/tracks/similar/warm` builds the same cache without a query track (the
   frontend calls it once after the library loads, skipped in read-only eval mode).
   Folder colour anchors (`services/folder_anchors.py`) are the same shape of read:

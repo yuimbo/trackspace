@@ -38,6 +38,10 @@ class _FakeCache:
     def __init__(self, rows):
         self.rows = rows
         self.calls = 0
+        self.epoch = 0
+
+    def write_epoch(self):
+        return self.epoch
 
     def get_all(self, source, fps, version=None):
         self.calls += 1
@@ -147,6 +151,17 @@ def test_similar_reuses_the_cached_index():
     client.get("/api/tracks/similar?path=t0.mp3")
     client.get("/api/tracks/similar?path=t1.mp3&mode=far")
     assert len(build_calls) == 1
+
+
+def test_similar_rebuilds_when_background_analysis_writes_embeddings():
+    build_calls: list[int] = []
+    client, cache = _app(build_calls=build_calls)
+    client.get("/api/tracks/similar?path=t0.mp3")
+    client.get("/api/tracks/similar?path=t1.mp3")
+    assert len(build_calls) == 1
+    cache.epoch += 1
+    client.get("/api/tracks/similar?path=t0.mp3")
+    assert len(build_calls) == 2
 
 
 def test_similar_unknown_track_is_404():

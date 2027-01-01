@@ -3,7 +3,8 @@
 Read-only over ``FeatureCache`` through the same weighted composite matrix that
 clustering and the layout use, so a track's nearest/furthest neighbours mean what
 the map means. The matrix is built lazily by :class:`SimilarityIndex` (cached by
-clustering revision + weights + library mtime), shared by inspection and automatic selection preview.
+clustering revision + weights + library mtime + FeatureCache write epoch), shared by
+inspection and automatic selection preview.
 
 Only ``path`` and ``score`` are returned — the frontend already holds every track's
 artist/title/folder, so the response stays O(k).
@@ -47,6 +48,15 @@ def create_api_similar_blueprint(
 ) -> Blueprint:
     bp = Blueprint("api_similar", __name__)
 
+    def _write_epoch() -> int:
+        fn = getattr(getattr(analysis_deps, "feature_cache", None), "write_epoch", None)
+        if callable(fn):
+            try:
+                return int(fn())
+            except Exception:
+                return 0
+        return 0
+
     def _index():
         result = clusters.get()
         # The weights actually used by the current clusters are the weights the map
@@ -61,6 +71,7 @@ def create_api_similar_blueprint(
             result.revision if result is not None else None,
             tuple(sorted((weights or {}).items())),
             lib_sig,
+            _write_epoch(),
         )
 
         hit = index.lookup(key)
