@@ -91,6 +91,10 @@ class JobWorker:
         self._wake = threading.Event()
         self._active = 0
         self._lock = threading.Lock()
+        #: Library ids seen on jobs since the last drained event. The drain
+        #: handler uses them to enqueue per-library follow-up work (clustering,
+        #: layouts) instead of assuming the single legacy library.
+        self._touched_libraries: set[str] = set()
 
     @property
     def kind(self) -> str:
@@ -144,6 +148,17 @@ class JobWorker:
                 log.exception("JobWorker[%s]: unexpected loop error", self._kind)
                 time.sleep(self._idle_sleep)
 
+    def _emit_drained(self, stats: Any) -> None:
+        libraries = sorted(self._touched_libraries)
+        self._touched_libraries.clear()
+        self._emit(
+            {
+                "type": "drained",
+                "libraries": libraries,
+                **stats.as_dict(),
+            }
+        )
+
     def _fail_gated(self, error: str) -> None:
         jobs = self._q.claim(self._kind, limit=self._batch_size)
         if not jobs:
@@ -165,7 +180,7 @@ class JobWorker:
         stats = self._q.stats(self._kind)
         self._emit({"type": "stats", **stats.as_dict()})
         if stats.outstanding == 0:
-            self._emit({"type": "drained", **stats.as_dict()})
+            self._emit_drained(stats)
 
     def _tick(self) -> None:
         if self._gate is not None and not self._gate():
@@ -224,6 +239,11 @@ class JobWorker:
             stop_heartbeat.set()
             heartbeat.join(timeout=1.0)
 
+        for job in jobs:
+            lib = job.payload.get("library") if isinstance(job.payload, dict) else None
+            if isinstance(lib, str) and lib:
+                self._touched_libraries.add(lib)
+
         succeeded: list[tuple[Job, dict[str, Any] | None, str | None]] = []
         progress_events: list[dict[str, Any]] = []
         for job in jobs:
@@ -266,7 +286,7 @@ class JobWorker:
         stats = self._q.stats(self._kind)
         self._emit({"type": "stats", **stats.as_dict()})
         if stats.outstanding == 0:
-            self._emit({"type": "drained", **stats.as_dict()})
+            self._emit_drained(stats)
 
 
 #: Upper bound on the lease-heartbeat interval. The actual interval is

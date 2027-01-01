@@ -16,7 +16,8 @@ from backend.embeddings.feature_cache import (
     FeatureCache,
 )
 from backend.jobs import JobQueue, WorkerPool
-from backend.services.analysis_pipeline import ClusterStore
+from backend.services.analysis_pipeline import LibraryClusterStores
+from backend.services.library_registry import project_users_dir
 from backend.services.embedding_broadcaster import EmbeddingBroadcaster
 from backend.services.embedding_status_cache import EmbeddingStatusCache
 from backend.services.similarity import SimilarityIndex
@@ -42,13 +43,16 @@ class TrackspaceState:
     job_queue: JobQueue
     #: Background workers, one per job kind.
     workers: WorkerPool
-    #: Latest multi-resolution clustering of the library.
-    clusters: ClusterStore
+    #: Per-library latest multi-resolution clustering (legacy facade when accessed
+    #: without an explicit library; see ``LibraryClusterStores``).
+    clusters: LibraryClusterStores
     #: Lazily-built cosine index over the composite vectors (inspect card).
     similarity: SimilarityIndex
     observer: Observer | None = None
     root_watches: dict[str, object] = field(default_factory=dict)
     music_root: str = ""
+    #: Root of per-user library storage (``<project>/users`` by default).
+    users_dir: str = ""
     #: Root ids registered only to imprint an external folder (scan/analyse/fan-out)
     #: and removed when the imprint finishes — they are not part of the library.
     temp_roots: set[str] = field(default_factory=set)
@@ -68,10 +72,14 @@ class TrackspaceState:
         )
         os.makedirs(data_dir, exist_ok=True)
         dist_dir = os.path.join(PROJECT_DIR, "frontend", "dist")
+        # Sibling of data_dir: in production <project>/users, while scratch
+        # states (tests) get <tmp>/users instead of the real directory.
+        users_dir = project_users_dir(data_dir)
         job_queue = JobQueue(os.path.join(data_dir, "jobs.db"))
         return cls(
             data_dir=data_dir,
             dist_dir=dist_dir,
+            users_dir=users_dir,
             thread_pool=ThreadPoolExecutor(
                 max_workers=min(32, (os.cpu_count() or 4) * 4),
             ),
@@ -94,6 +102,6 @@ class TrackspaceState:
             roots_state_path=os.path.join(data_dir, "roots.json"),
             job_queue=job_queue,
             workers=WorkerPool(job_queue),
-            clusters=ClusterStore(),
+            clusters=LibraryClusterStores(),
             similarity=SimilarityIndex(),
         )

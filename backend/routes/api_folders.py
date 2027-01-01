@@ -56,6 +56,7 @@ def create_api_folders_blueprint(
     dir_color_fn: Callable[[str], str],
     dir_anchors_fn: Callable[[], dict[str, str]],
     on_library_changed: Callable[[], None] | None = None,
+    scoped_root_ids: Callable[[], set[str]] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_folders", __name__)
 
@@ -63,11 +64,20 @@ def create_api_folders_blueprint(
         if on_library_changed is not None:
             on_library_changed()
 
+    def _selected_roots() -> list[tuple[str, str]]:
+        """Roots of the selected library (all roots when no scope is wired)."""
+        allowed = scoped_root_ids() if scoped_root_ids is not None else None
+        return [
+            (rid, root_abs)
+            for rid, root_abs in roots.items()
+            if allowed is None or rid in allowed
+        ]
+
     def _roots_payload() -> list[dict[str, Any]]:
         """One tree per root, each tagged with its role for the sidebar sections."""
         include_abs = not is_read_only_request()
         out: list[dict[str, Any]] = []
-        for rid, root_abs in roots.items():
+        for rid, root_abs in _selected_roots():
             entry: dict[str, Any] = {
                 **folder_tree(root_abs, rid),
                 "role": root_role(rid, root_roles),
@@ -105,6 +115,9 @@ def create_api_folders_blueprint(
         root_abs = resolve_virtual_path(rel)
         parts = rel.split("/", 1)
         root_id = parts[0]
+        allowed = scoped_root_ids() if scoped_root_ids is not None else None
+        if allowed is not None and root_id not in allowed:
+            return jsonify({"ok": False, "error": "Library not found"}), 404
         rel_inside = parts[1] if len(parts) > 1 else ""
         return jsonify(folder_tree(root_abs, root_id, rel_inside))
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import logging
+import os
 import threading
 from collections.abc import Callable, MutableMapping
 from concurrent.futures import Executor
@@ -15,6 +16,7 @@ from werkzeug.exceptions import HTTPException
 
 from backend.decode_stderr import librosa_get_duration
 from backend.embeddings.clap_describe import CaptionEmbeddingCache
+from backend.routes.api_auth import create_api_auth_blueprint
 from backend.routes.api_describe import create_api_describe_blueprint
 from backend.routes.api_embeddings import create_api_embeddings_blueprint
 from backend.routes.api_folders import create_api_folders_blueprint
@@ -22,12 +24,20 @@ from backend.routes.api_imprint import create_api_imprint_blueprint
 from backend.routes.api_jobs import create_api_jobs_blueprint
 from backend.routes.api_library import create_api_library_blueprint
 from backend.routes.api_layout_evaluation import create_api_layout_evaluation_blueprint
+from backend.routes.api_libraries import create_api_libraries_blueprint
 from backend.routes.api_supervised import create_api_supervised_blueprint
 from backend.routes.api_search import create_api_search_blueprint
 from backend.routes.api_settings import create_api_settings_blueprint
 from backend.routes.api_similar import create_api_similar_blueprint
 from backend.routes.api_structure import create_api_structure_blueprint
 from backend.routes.static_audio import create_static_audio_blueprint
+from backend.services.access import (
+    can_view_library,
+    default_library_id,
+    principal,
+    requested_library_id,
+)
+from backend.services.library_context import set_current_library_id
 from backend.services.read_only import register_read_only_guard
 from backend.services.request_validation import ApiValidationError
 
@@ -190,15 +200,72 @@ class TrackspaceBlueprintDeps:
     on_library_changed: Callable[[], None] | None = None
     #: Warm the other projection views in the background when a view is loaded.
     on_view_projected: Callable[[dict[str, Any]], None] | None = None
+    #: Root ids visible to the current viewer (jobs SSE/failure scoping).
+    visible_root_ids: Callable[[], list[str]] | None = None
+    # Accounts / libraries
+    users: Any = None
+    library_registry: Any = None
+    uploads: Any = None
+    #: Optional scope filter: root ids belonging to the selected library.
+    scoped_root_ids: Callable[[], set[str]] | None = None
 
 
 def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
     app = Flask(__name__, static_folder=None, template_folder=template_folder)
     app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
+    if deps.users is not None:
+        app.secret_key = deps.users.secret_key
+        app.config.update(
+            SESSION_COOKIE_HTTPONLY=True,
+            SESSION_COOKIE_SAMESITE="Lax",
+            SESSION_COOKIE_SECURE=(
+                os.environ.get("TRACKSPACE_COOKIE_SECURE", "").strip().lower()
+                in ("1", "true", "yes")
+            ),
+        )
     _register_error_handlers(app)
     _register_compression(app)
     register_read_only_guard(app)
+    if deps.users is not None and deps.library_registry is not None:
+        users = deps.users
+        registry = deps.library_registry
+
+        @app.before_request
+        def _bind_request_library():
+            who = principal(users)
+            explicit = requested_library_id()
+            if explicit is not None:
+                if not can_view_library(registry, users, explicit, who=who):
+                    return (
+                        jsonify({"ok": False, "error": "Library not found"}),
+                        404,
+                    )
+                chosen = explicit
+            else:
+                chosen = default_library_id(registry, users, who=who)
+            set_current_library_id(chosen)
+            return None
+
     app.register_blueprint(create_api_settings_blueprint())
+    if deps.users is not None and deps.library_registry is not None:
+        app.register_blueprint(
+            create_api_auth_blueprint(users=deps.users, registry=deps.library_registry)
+        )
+        app.register_blueprint(
+            create_api_libraries_blueprint(
+                users=deps.users, registry=deps.library_registry
+            )
+        )
+        if deps.uploads is not None:
+            from backend.routes.api_uploads import create_api_uploads_blueprint
+
+            app.register_blueprint(
+                create_api_uploads_blueprint(
+                    uploads=deps.uploads,
+                    users=deps.users,
+                    registry=deps.library_registry,
+                )
+            )
     caption_cache = CaptionEmbeddingCache()
     app.register_blueprint(
         create_api_embeddings_blueprint(
@@ -234,6 +301,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             on_view_projected=deps.on_view_projected,
             executor=deps.executor,
             caption_cache=caption_cache,
+            visible_root_ids=deps.visible_root_ids,
         )
     )
     app.register_blueprint(
@@ -312,6 +380,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             dir_color_fn=deps.dir_color_fn,
             dir_anchors_fn=deps.dir_anchors_fn,
             on_library_changed=deps.on_library_changed,
+            scoped_root_ids=deps.scoped_root_ids,
         )
     )
     app.register_blueprint(
@@ -331,6 +400,8 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             maest_mod=deps.maest_mod,
             genre_full_enabled=deps.genre_full_enabled,
             embeddings_mod=deps.embeddings_mod,
+            library_root_ids=deps.library_root_ids,
+            visible_root_ids=deps.visible_root_ids,
         )
     )
     app.register_blueprint(

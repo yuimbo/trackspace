@@ -67,8 +67,34 @@ def create_api_jobs_blueprint(
     maest_mod: Any,
     genre_full_enabled: bool = False,
     embeddings_mod: Any = None,
+    library_root_ids: Callable[[], list[str]] | None = None,
+    visible_root_ids: Callable[[], list[str]] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_jobs", __name__)
+
+    def _allowed_root_ids() -> set[str] | None:
+        """Root ids of the selected library, or ``None`` when unscoped.
+
+        ``None`` means the blueprint was wired without a scoping resolver (unit
+        tests / minimal apps); callers then keep the pre-multi-library behaviour
+        instead of filtering everything out.
+        """
+        fn = visible_root_ids or library_root_ids
+        if fn is None:
+            return None
+        try:
+            return set(fn())
+        except Exception:
+            return None
+
+    def _path_in_scope(path: Any, allowed: set[str] | None) -> bool:
+        if allowed is None:
+            return True
+        if not isinstance(path, str) or not path:
+            return True
+        if "/" not in path:
+            return True  # singleton key ("library", lens ids, ...)
+        return path.split("/", 1)[0] in allowed
 
     def _queue_payload() -> dict[str, Any]:
         by_kind = job_queue.stats_by_kind()
@@ -134,6 +160,16 @@ def create_api_jobs_blueprint(
         limit = opt_int(request.args, "limit", 50, lo=1, hi=200)
         failures = job_queue.failures(kind, limit=limit)
         if is_read_only_request():
+            # Shared port: scope failure rows to the selected library so one
+            # user cannot see another library's filenames (the queue is global).
+            allowed = _allowed_root_ids()
+            failures = [
+                f
+                for f in failures
+                if not isinstance(f, dict)
+                or not f.get("key")
+                or _path_in_scope(f.get("key"), allowed)
+            ]
             failures = [
                 (
                     {**f, "error": redact_error(f.get("error"))}
@@ -196,10 +232,14 @@ def create_api_jobs_blueprint(
         for the next job to finish.
         """
         q = broadcaster.subscribe(maxsize=4000)
+        # The streaming generator runs after Flask pops the request context, so
+        # capture request-scoped state (port flag, library scope, snapshot) now.
+        read_only = is_read_only_request()
+        allowed_roots = _allowed_root_ids()
+        snapshot = _json.dumps({"type": "snapshot", **_status_payload()})
 
         def generate():
             try:
-                snapshot = _json.dumps({"type": "snapshot", **_status_payload()})
                 yield f"event: snapshot\ndata: {snapshot}\n\n"
                 while True:
                     try:
@@ -208,6 +248,10 @@ def create_api_jobs_blueprint(
                         yield ": keepalive\n\n"
                         continue
                     etype = event.get("type", "progress")
+                    if read_only and isinstance(event, dict):
+                        # Shared port: never relay another library's track paths.
+                        if not _path_in_scope(event.get("path"), allowed_roots):
+                            continue
                     yield f"event: {etype}\ndata: {_json.dumps(event)}\n\n"
             finally:
                 broadcaster.unsubscribe(q)

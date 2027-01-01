@@ -1,4 +1,4 @@
-"""Filesystem watchdog handler — cache remaps on move + background CLAP ingest for new MP3s."""
+"""Filesystem watchdog handler — cache remaps on move + background ingest for new audio files."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ class FilesystemWatchDeps:
     track_cache: Any
     cached_read_all: Callable[[str], dict[str, Any]]
     virtual_from_abs: Callable[[str], str]
+    #: Kept by name for app.py wiring; true for any accepted audio file.
     is_mp3_path: Callable[[str], bool]
     #: Queue analysis for one newly-seen virtual path (durable; see backend.jobs).
     #: Model handles, cache versions, and the old embed_status flag are gone —
@@ -34,7 +35,7 @@ class FilesystemWatchDeps:
 
 
 class TrackspaceFilesystemHandler(FileSystemEventHandler):
-    """Remap track cache on moves; ingest new MP3s (tags + optional CLAP embedding)."""
+    """Remap track cache on moves; ingest new audio files (tags + optional CLAP embedding)."""
 
     _SETTLE_SECS = 3.0
     _SETTLE_POLLS = 3

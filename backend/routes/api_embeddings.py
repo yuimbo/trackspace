@@ -127,9 +127,27 @@ def create_api_embeddings_blueprint(
     on_view_projected: Callable[[dict[str, Any]], None] | None = None,
     executor: Executor | None = None,
     caption_cache: CaptionEmbeddingCache | None = None,
+    visible_root_ids: Callable[[], list[str]] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_embeddings", __name__)
     caption_cache = caption_cache or CaptionEmbeddingCache()
+
+    def _event_allowed(event: dict[str, Any], allowed: set[str] | None) -> bool:
+        if allowed is None:
+            return True
+        p = event.get("path") if isinstance(event, dict) else None
+        if not isinstance(p, str) or not p or "/" not in p:
+            return True
+        return p.split("/", 1)[0] in allowed
+
+    def _allowed_roots() -> set[str] | None:
+        fn = visible_root_ids or library_root_ids
+        if fn is None:
+            return None
+        try:
+            return set(fn())
+        except Exception:
+            return None
 
     def _cached_infos(
         folder: str, recursive: bool, *, include_external: bool = True
@@ -234,6 +252,10 @@ def create_api_embeddings_blueprint(
     @bp.route("/api/embeddings/stream")
     def api_embeddings_stream():
         q = broadcaster.subscribe(maxsize=2000)
+        # Streaming generators run after Flask pops the request context; capture
+        # the shared-port flag and library scope before yielding.
+        read_only = is_read_only_request()
+        allowed_roots = _allowed_roots()
 
         def generate():
             try:
@@ -262,6 +284,10 @@ def create_api_embeddings_blueprint(
                         _running, progress = _analysis_progress()
                         if progress:
                             event = {**event, **progress}
+                    if read_only and isinstance(event, dict):
+                        # Shared port: do not leak another library's track paths.
+                        if not _event_allowed(event, allowed_roots):
+                            continue
                     yield f"event: {etype}\ndata: {_json.dumps(event)}\n\n"
             finally:
                 broadcaster.unsubscribe(q)

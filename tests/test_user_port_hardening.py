@@ -130,6 +130,66 @@ def test_user_port_rate_limit_returns_429_json(monkeypatch):
     _read_body(iterable)
 
 
+def test_upload_chunks_use_separate_rate_bucket(monkeypatch):
+    monkeypatch.setattr(read_only, "RATE_LIMIT_MAX", 1)
+    monkeypatch.setattr(read_only, "UPLOAD_RATE_LIMIT_MAX", 5)
+    mw = ReadOnlyMiddleware(_ok_app)
+    headers = {"CF-Connecting-IP": "1.1.1.1"}
+
+    iterable, captured = _call_wsgi(mw, "/api/settings/read-only", headers=headers)
+    assert captured["status"].startswith("200")
+    _read_body(iterable)
+    # Ordinary traffic is now throttled ...
+    iterable, captured = _call_wsgi(mw, "/api/settings/read-only", headers=headers)
+    assert captured["status"].startswith("429")
+    _read_body(iterable)
+
+    # ... while upload requests still have their own, larger budget.
+    for i in range(5):
+        iterable, captured = _call_wsgi(mw, "/api/library/upload/u1/file", headers=headers)
+        assert captured["status"].startswith("200"), i
+        _read_body(iterable)
+    iterable, captured = _call_wsgi(mw, "/api/library/upload/u1/file", headers=headers)
+    assert captured["status"].startswith("429")
+    _read_body(iterable)
+
+
+def test_page_load_burst_is_not_throttled():
+    """A normal page load fires these together; none may hit the caps."""
+    mw = ReadOnlyMiddleware(_ok_app)
+    load_paths = [
+        "/api/library/stream",
+        "/api/embeddings/status",
+        "/api/embeddings/status",
+        "/api/analysis/problems",
+        "/api/clusters",
+        "/api/tracks/similar/warm",
+        "/api/embeddings/projection",
+        "/api/tracks",
+        "/api/jobs/stream",
+    ]
+    for _ in range(2):  # two users / reloads at once
+        for path in load_paths:
+            iterable, captured = _call_wsgi(
+                mw, path, headers={"CF-Connecting-IP": "1.1.1.1"}
+            )
+            assert captured["status"].startswith("200"), path
+            _read_body(iterable)
+
+
+def test_long_lived_streams_use_sse_cap_not_heavy_cap(monkeypatch):
+    monkeypatch.setattr(read_only, "HEAVY_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(read_only, "SSE_CONCURRENCY_LIMIT", 2)
+    mw = ReadOnlyMiddleware(_ok_app)
+    stream, cap = _call_wsgi(mw, "/api/library/stream", headers={"CF-Connecting-IP": "1.1.1.1"})
+    assert cap["status"].startswith("200")
+    # The heavy slot is still free.
+    heavy, cap_heavy = _call_wsgi(mw, "/api/tracks", headers={"CF-Connecting-IP": "1.1.1.1"})
+    assert cap_heavy["status"].startswith("200")
+    _read_body(heavy)
+    _read_body(stream)
+
+
 def test_concurrency_limiter_holds_slot_until_close(monkeypatch):
     monkeypatch.setattr(read_only, "HEAVY_CONCURRENCY_LIMIT", 1)
     opened: list[_FakeResponseIterable] = []

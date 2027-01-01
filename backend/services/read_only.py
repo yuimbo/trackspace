@@ -1,20 +1,27 @@
-"""Read-only mode for the shared user port: WSGI marker, abuse guard and policy.
+"""Shared user-port marker, abuse guard and write policy.
 
-The app serves two HTTP ports: the local admin port (writable) and the user port
-(forced read-only). The user server wraps the Flask app in
-:class:`ReadOnlyMiddleware`, which tags every request in the WSGI environ and
-applies a small abuse guard (per-client rate limit + concurrency caps on heavy
-and streaming endpoints); the ``before_request`` guard then rejects every
-non-safe method with a JSON 403 except a small allowlist of POST routes that
-only read data, and blocks endpoints that write/download server-side artifacts.
+The app serves two HTTP ports: the local admin port (writable, superuser) and
+the shared user port. The user server wraps the Flask app in
+:class:`ReadOnlyMiddleware`, which tags every request in the WSGI environ
+(``is_read_only_request()`` stays true for everything that must keep treating
+the port as untrusted/public: path redaction, cached-only reads, admin-only
+route gates) and applies a small abuse guard (per-client rate limit +
+concurrency caps on heavy and streaming endpoints).
 
-There is deliberately no toggle: the user port is always read-only and the
-admin port is always writable.
+The ``before_request`` guard rejects every non-safe method with a JSON 403
+except:
+  * a small allowlist of POST routes that only read data;
+  * account endpoints (``/api/auth/*``);
+  * owner-scoped library endpoints that enforce their own authentication and
+    ownership checks: library visibility toggling and the resumable upload API.
+
+Everything else that mutates server state or files stays admin-port only.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -39,6 +46,31 @@ READ_ONLY_POST_ALLOWLIST = frozenset(
 #: Safe-method endpoints that still write temp files / download server artifacts.
 READ_ONLY_GET_BLOCKLIST = frozenset({"/api/supervised/export"})
 
+#: User-port write routes that perform their own auth/ownership checks.
+_OWNER_WRITE_PATTERNS = (
+    # register / login / logout
+    re.compile(r"^/api/auth/(register|login|logout)$"),
+    # visibility toggle / rename for one library (owner/admin enforced by route)
+    re.compile(r"^/api/libraries/[^/]+/visibility$"),
+    re.compile(r"^/api/libraries/[^/]+/rename$"),
+    # resumable upload API (owner enforced by the routes)
+    re.compile(r"^/api/library/upload(/.*)?$"),
+    re.compile(r"^/api/library/uploads$"),
+)
+
+
+def is_owner_scoped_write(path: str) -> bool:
+    """True when *path* is an owner-scoped write allowed on the user port."""
+    if path in READ_ONLY_POST_ALLOWLIST:
+        return True
+    if path.startswith("/api/auth/"):
+        return path in {
+            "/api/auth/register",
+            "/api/auth/login",
+            "/api/auth/logout",
+        }
+    return any(rx.match(path) for rx in _OWNER_WRITE_PATTERNS)
+
 READ_ONLY_ERROR = "Read-only mode is on — changes are disabled."
 
 #: WSGI environ key set by :class:`ReadOnlyMiddleware`.
@@ -46,18 +78,25 @@ READ_ONLY_ENVIRON_KEY = "trackspace.read_only"
 
 #: Per-client sliding-window rate limit for the user port.
 RATE_LIMIT_MAX = 300
+#: Upload chunks are one request per 8 MiB, so a fast upload legitimately
+#: outruns the general request budget. The upload API gets its own, much larger
+#: per-client bucket (separate from ordinary traffic so it cannot starve it).
+UPLOAD_RATE_LIMIT_MAX = 3000
 RATE_LIMIT_WINDOW = 60.0
 #: Upper bound on tracked client keys so spoofed headers cannot grow memory.
 MAX_TRACKED_CLIENTS = 4096
 
 #: Concurrent request caps for the user port.
-HEAVY_CONCURRENCY_LIMIT = 4
-SSE_CONCURRENCY_LIMIT = 12
+HEAVY_CONCURRENCY_LIMIT = 8
+SSE_CONCURRENCY_LIMIT = 24
 
 #: Endpoints whose work is expensive enough to need a concurrency slot.
+#: Cached status/polling reads (``/api/embeddings/status``,
+#: ``/api/analysis/problems``, ``/api/clusters``) are deliberately absent: a
+#: single page load fires them alongside the real work, and capping them
+#: returned 429 on ordinary loads.
 HEAVY_PATHS = frozenset(
     {
-        "/api/library/stream",
         "/api/tracks",
         "/api/embeddings/projection",
         "/api/embeddings/umap",
@@ -67,9 +106,6 @@ HEAVY_PATHS = frozenset(
         "/api/tracks/similar",
         "/api/tracks/similar/warm",
         "/api/tracks/structure",
-        "/api/embeddings/status",
-        "/api/analysis/problems",
-        "/api/clusters",
         "/api/supervised/predictions",
         "/api/supervised/imprint/status",
     }
@@ -80,6 +116,7 @@ SSE_PATHS = frozenset(
     {
         "/api/jobs/stream",
         "/api/embeddings/stream",
+        "/api/library/stream",
     }
 )
 
@@ -193,7 +230,7 @@ class ReadOnlyMiddleware:
         self._hits: dict[str, deque[float]] = {}
         self._active = {"heavy": 0, "sse": 0}
 
-    def _allow_request(self, client: str) -> bool:
+    def _allow_request(self, client: str, limit: int) -> bool:
         now = time.monotonic()
         cutoff = now - RATE_LIMIT_WINDOW
         with self._lock:
@@ -203,7 +240,7 @@ class ReadOnlyMiddleware:
                 self._hits[client] = hits
             while hits and hits[0] <= cutoff:
                 hits.popleft()
-            if len(hits) >= RATE_LIMIT_MAX:
+            if len(hits) >= limit:
                 return False
             hits.append(now)
             if len(self._hits) > MAX_TRACKED_CLIENTS:
@@ -243,7 +280,13 @@ class ReadOnlyMiddleware:
     ) -> Iterable[bytes]:
         environ[READ_ONLY_ENVIRON_KEY] = "1"
 
-        if not self._allow_request(_client_key(environ)):
+        path = _normalise_path(environ)
+        is_upload = path.startswith("/api/library/upload")
+        client = _client_key(environ)
+        if not self._allow_request(
+            f"upload\0{client}" if is_upload else client,
+            UPLOAD_RATE_LIMIT_MAX if is_upload else RATE_LIMIT_MAX,
+        ):
             return _json_response(
                 start_response,
                 "429 Too Many Requests",
@@ -251,7 +294,7 @@ class ReadOnlyMiddleware:
                 extra_headers=[("Retry-After", str(max(1, int(RATE_LIMIT_WINDOW))))],
             )
 
-        kind = _path_class(_normalise_path(environ))
+        kind = _path_class(path)
         release: Callable[[], None] | None = None
         if kind is not None:
             release = self._acquire_slot(kind)
@@ -288,6 +331,6 @@ def register_read_only_guard(app: Flask) -> None:
             return jsonify({"ok": False, "error": READ_ONLY_ERROR}), 403
         if request.method in SAFE_METHODS:
             return None
-        if request.path in READ_ONLY_POST_ALLOWLIST:
+        if is_owner_scoped_write(request.path):
             return None
         return jsonify({"ok": False, "error": READ_ONLY_ERROR}), 403

@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from flask import Flask
+from flask import Flask, has_request_context
 
 from backend.process_limits import raise_nofile_limit
 
@@ -52,6 +52,7 @@ from backend.jobs import (
     KIND_CLAP,
     KIND_CLUSTER,
     KIND_FEATURES,
+    KIND_INGEST,
     KIND_LAYOUT,
     KIND_MAEST,
     KIND_MERT,
@@ -84,6 +85,8 @@ from backend.services.analysis_pipeline import (
     make_structure_handler,
     make_supervised_handler,
 )
+from backend.services.ingest import make_ingest_handler
+from backend.services.uploads import UploadManager
 from backend.services.dir_colors import dir_color
 from backend.services.folder_anchors import FolderAnchors
 from backend.services.layout_revision_for_status import layout_revision_for_projection
@@ -94,7 +97,6 @@ from backend.services.library_scan import (
 )
 from backend.services.roots_registry import (
     add_root as roots_add,
-    library_root_ids as roots_library_ids,
     load_roots_state as roots_load,
     remove_root as roots_remove,
     save_roots_state as roots_save,
@@ -112,8 +114,20 @@ from backend.services.track_payload import (
     build_track_list as build_track_list_service,
     track_dict_from_read as track_dict_from_read_service,
 )
+from backend.services.audio_formats import is_audio as is_audio_service
+from backend.services.users import UserStore
+from backend.services.library_registry import LibraryRegistry
+from backend.services.library_context import (
+    LEGACY_LIBRARY_ID,
+    current_library_id,
+    library_context,
+)
+from backend.services.access import (
+    can_view_external_roots,
+    can_view_root,
+    principal,
+)
 from backend.services.virtual_paths import (
-    is_mp3 as is_mp3_service,
     list_mp3s as list_mp3s_service,
     resolve_virtual_path as resolve_virtual_path_service,
     root_and_rel_from_virtual as root_and_rel_from_virtual_service,
@@ -303,6 +317,7 @@ def _kinds_for_purged_sources(purged: dict[str, int]) -> tuple[str, ...]:
 #: have outstanding jobs. Singleton stages (supervise/cluster) are not included:
 #: a layout pass enqueued by a cluster drain must remain runnable.
 _LAYOUT_PREFETCH_BLOCKING_KINDS = (
+    KIND_INGEST,
     KIND_FEATURES,
     KIND_MAEST,
     KIND_MERT,
@@ -350,6 +365,19 @@ def build_app(
     is accepted by the app for this personal project), so it must never run from a
     bare ``build_app`` without that consent.
     """
+    # Accounts + library ownership. ``users.db`` holds accounts/library records;
+    # the registry maps every root to its library and owns users/<name>/layout.
+    users = UserStore(state.data_dir)
+    registry = LibraryRegistry(
+        state.roots,
+        state.root_roles,
+        users,
+        state.users_dir
+        or os.path.join(os.path.dirname(os.path.abspath(state.data_dir)), "users"),
+    )
+    registry.register_user_libraries()
+    uploads = UploadManager(state.data_dir, registry, users)
+
     _lib_sig_lock = threading.Lock()
     _lib_sig_state: dict = {"epoch": 0, "cache": {}}
     _LIB_SIG_TTL = 2.0
@@ -369,7 +397,13 @@ def build_app(
         a folder route reports a library change.
         """
         now = time.monotonic()
-        cache_key = (folder_vpath, recursive, _lib_sig_state["epoch"])
+        cache_key = (
+            folder_vpath,
+            recursive,
+            _lib_sig_state["epoch"],
+            current_library_id(),
+            _external_roots_visible(),
+        )
         with _lib_sig_lock:
             hit = _lib_sig_state["cache"].get(cache_key)
             if hit is not None and now - hit[0] < _LIB_SIG_TTL:
@@ -434,6 +468,10 @@ def build_app(
 
 
     def _remove_root(root_id: str) -> bool:
+        # User library roots are owned by users.db; the roots API only manages
+        # the legacy admin library's roots.
+        if registry.root_library.get(root_id) is not None:
+            return False
         state.root_roles.pop(root_id, None)
         return roots_remove(root_id, state.roots)
 
@@ -443,12 +481,52 @@ def build_app(
 
 
     def _library_root_ids() -> list[str]:
-        """Virtual ids of roots that are part of "my library" (not external).
+        """Virtual ids of the selected library's roots (external excluded).
 
         The supervised head learns from these by default, so download/reference
         roots do not pollute the folder labels; they still get predictions.
         """
-        return roots_library_ids(state.roots, state.root_roles)
+        return registry.root_ids_for(
+            current_library_id(), include_external=False
+        )
+
+
+    def _external_roots_visible() -> bool:
+        """Whether the current principal may see the library's external roots."""
+        return can_view_external_roots(
+            registry, users, current_library_id()
+        )
+
+
+    def _visible_root_ids() -> list[str]:
+        """Root ids of the selected library visible to the current principal.
+
+        Internal work (background jobs, no request) and the admin port see every
+        root; other viewers of a shared library see only its library roots.
+        """
+        return registry.root_ids_for(
+            current_library_id(),
+            include_external=_external_roots_visible(),
+        )
+
+
+    def _scoped_root_ids() -> set[str]:
+        return set(_visible_root_ids())
+
+
+    def _library_data_dir(library_id: str | None = None) -> str:
+        """Per-library data dir for the supervised head (legacy: state.data_dir)."""
+        lib = library_id or current_library_id()
+        if registry.is_legacy(lib):
+            return state.data_dir
+        home = registry.home_for_library(lib)
+        if not home:
+            return state.data_dir
+        try:
+            os.makedirs(home, exist_ok=True)
+        except OSError:
+            return state.data_dir
+        return home
 
 
     def _schedule_root_watch(root_id: str) -> None:
@@ -459,8 +537,16 @@ def build_app(
         if not root_abs or root_id in state.root_watches:
             return
         try:
+            # Bind watcher events to the root's owning library so a change in a
+            # user library re-clusters (and invalidates signatures for) that
+            # library only.
+            lib_id = registry.library_for_root(root_id)
+            watch_deps = replace(
+                FILESYSTEM_WATCH_DEPS,
+                on_library_changed=lambda lib_id=lib_id: _notify_library_changed(lib_id),
+            )
             state.root_watches[root_id] = state.observer.schedule(
-                TrackspaceFilesystemHandler(FILESYSTEM_WATCH_DEPS),
+                TrackspaceFilesystemHandler(watch_deps),
                 root_abs,
                 recursive=True,
             )
@@ -480,15 +566,27 @@ def build_app(
 
 
     def _save_roots_state() -> None:
+        # roots.json is the legacy admin library's persistent root list; user
+        # library roots live in users.db + users/<name>/library and must not
+        # leak into roots.json (they are re-registered on load).
+        legacy_ids = registry.legacy_root_ids()
+        legacy_roots = {
+            rid: state.roots[rid] for rid in legacy_ids if rid in state.roots
+        }
+        legacy_roles = {
+            rid: state.root_roles[rid] for rid in legacy_ids if rid in state.root_roles
+        }
         roots_save(
-            state.roots,
+            legacy_roots,
             state.roots_state_path,
-            temp_roots=state.temp_roots,
-            root_roles=state.root_roles,
+            temp_roots=[rid for rid in state.temp_roots if rid in legacy_roots],
+            root_roles=legacy_roles,
         )
 
 
     def _load_roots_state(default_root: str | None) -> None:
+        # roots_load replaces state.roots with the persisted legacy roots;
+        # registry.rebuild_after_roots_load then re-adds every user library root.
         roots_load(
             state.roots,
             state.roots_state_path,
@@ -496,6 +594,7 @@ def build_app(
             temp_roots=state.temp_roots,
             root_roles=state.root_roles,
         )
+        registry.rebuild_after_roots_load()
 
 
     def _root_and_rel_from_virtual(vpath: str) -> tuple[str, str]:
@@ -511,11 +610,21 @@ def build_app(
     # ---------------------------------------------------------------------------
 
     def _resolve(rel: str) -> str:
-        return resolve_virtual_path_service(rel, state.roots)
+        abs_path = resolve_virtual_path_service(rel, state.roots)
+        if has_request_context():
+            root_id = (rel or "").strip().lstrip("/").split("/", 1)[0]
+            who = principal(users)
+            if not can_view_root(registry, users, root_id, who=who):
+                from werkzeug.exceptions import NotFound
+
+                raise NotFound()
+        return abs_path
 
 
     def _is_mp3(name: str) -> bool:
-        return is_mp3_service(name)
+        # Name kept for the watcher's callback parameter; the scanner now
+        # accepts every supported audio format (mp3, flac, wav, m4a, ogg, ...).
+        return is_audio_service(name)
 
 
     def _list_mp3s_under_abs(folder: str, recursive: bool = False) -> list[str]:
@@ -537,6 +646,19 @@ def build_app(
     def _list_mp3s(
         folder_vpath: str, recursive: bool = False, *, root_ids=None, on_progress=None
     ) -> list[str]:
+        if folder_vpath in ("", "."):
+            if root_ids is None:
+                # All-roots walks stay inside the roots visible to the viewer.
+                root_ids = _visible_root_ids()
+        elif has_request_context():
+            # Explicit folder paths bypass ``_resolve`` inside list_mp3s_service,
+            # so enforce library visibility here too.
+            root_id = (folder_vpath or "").strip().lstrip("/").split("/", 1)[0]
+            who = principal(users)
+            if not can_view_root(registry, users, root_id, who=who):
+                from werkzeug.exceptions import NotFound
+
+                raise NotFound()
         return list_mp3s_service(
             folder_vpath,
             state.roots,
@@ -615,7 +737,14 @@ def build_app(
 
         cached = state.track_cache.get(path, mtime)
         current = cached is not None and cached.get("metadata_version") == METADATA_VERSION
-        if cached and cached.get("fingerprint"):
+        # ``fingerprint_empty`` negative-caches a failed fpcalc attempt for this
+        # (path, mtime). Without it, files fpcalc cannot decode (e.g. some wav/
+        # aiff) respawned a subprocess on every single library scan, making
+        # loads slow and contend with analysis workers.
+        if cached and (
+            cached.get("fingerprint")
+            or (current and cached.get("fingerprint_empty"))
+        ):
             # A migration alone should not hydrate an online-only file. Keep
             # the previous metadata until the file becomes local again.
             if current or (stat.st_size and getattr(stat, "st_blocks", None) == 0):
@@ -646,9 +775,14 @@ def build_app(
                         if not updated.get(field) and cached.get(field):
                             updated[field] = cached[field]
                 data.update(updated)
-            if not data.get("fingerprint"):
-                data["fingerprint"] = compute_fingerprint(path)
-            if data.get("fingerprint") or not current:
+            if not data.get("fingerprint") and not data.get("fingerprint_empty"):
+                fp = compute_fingerprint(path)
+                if fp:
+                    data["fingerprint"] = fp
+                    data.pop("fingerprint_empty", None)
+                else:
+                    data["fingerprint_empty"] = True
+            if data.get("fingerprint") or data.get("fingerprint_empty") or not current:
                 state.track_cache.put(path, mtime, data)
             inflight.set_result(data)
             return data
@@ -699,16 +833,17 @@ def build_app(
                 _watch_timer[0] = timer
 
 
-    def _notify_library_changed() -> None:
+    def _notify_library_changed(library_id: str | None = None) -> None:
         """Queue a path-keyed re-cluster after a move/rename/root change.
 
         Clusters are keyed by virtual path and folder labels; a move whose audio
         is already cached triggers no per-track drain, so nothing else would
-        refresh them. The ``"library"`` dedupe key collapses bursts.
+        refresh them. The per-library dedupe key collapses bursts.
         """
         with _lib_sig_lock:
             _lib_sig_state["epoch"] += 1
-        enqueue_clustering(state.job_queue, reason="library-changed")
+        lib = library_id or current_library_id()
+        enqueue_clustering(state.job_queue, reason="library-changed", library=lib)
         state.workers.wake(KIND_CLUSTER)
 
     FILESYSTEM_WATCH_DEPS = FilesystemWatchDeps(
@@ -793,7 +928,7 @@ def build_app(
 
     def _prefetch_infos(include_external: bool = False) -> list[dict]:
         sig, paths = _library_scan("", True)
-        key = (sig, bool(include_external))
+        key = (sig, bool(include_external), current_library_id())
         cached = _prefetch_infos_cache.get(key)
         if cached is not None:
             return cached
@@ -975,6 +1110,7 @@ def build_app(
         structure_version=STRUCTURE_VERSION,
         clap_enabled=clap_enabled,
         data_dir=state.data_dir,
+        data_dir_for=_library_data_dir,
         emit_decode_warning=lambda rel, msg: _broadcast_embed_event(
             {"type": "decode_warning", "path": rel, "message": msg}
         ),
@@ -1002,6 +1138,16 @@ def build_app(
         return dir_color(folder_vpath, FOLDER_ANCHORS.get())
 
 
+    def _visible_dir_anchors() -> dict[str, str]:
+        """Folder anchors scoped to the roots visible to the current viewer."""
+        allowed = _scoped_root_ids()
+        return {
+            folder: anchor
+            for folder, anchor in FOLDER_ANCHORS.get().items()
+            if folder.split("/", 1)[0] in allowed
+        }
+
+
     def _on_job_event(event: dict) -> None:
         """Relay worker events to SSE subscribers."""
         state.embed_broadcaster.publish(event)
@@ -1024,12 +1170,15 @@ def build_app(
         if event.get("type") != "drained":
             return
         kind = event.get("kind")
+        # Worker drain events list the libraries whose jobs completed; jobs from
+        # before multi-library (or synthetic test events) carry none → legacy.
+        raw_libraries = event.get("libraries")
+        libraries = [
+            str(x) for x in raw_libraries if isinstance(x, str) and x
+        ] if isinstance(raw_libraries, list) else []
+        if not libraries:
+            libraries = [LEGACY_LIBRARY_ID]
         if kind == KIND_CLUSTER:
-            prog = state.job_queue.progress(KIND_CLUSTER) or {}
-            detail = prog.get("detail") or {}
-            n_tracks = detail.get("n_tracks")
-            if isinstance(n_tracks, int) and n_tracks < 2:
-                return
             # Warm the default lens first so a Genre user does not wait behind
             # four other full t-SNE fits.
             lens_ids = (
@@ -1037,25 +1186,44 @@ def build_app(
                 if genre_full_enabled
                 else PROJECTION_LENS_IDS
             )
-            enqueue_layouts(
-                state.job_queue, lens_ids, reason="cluster-drained"
-            )
+            for lib in libraries:
+                with library_context(lib):
+                    prog = state.job_queue.progress(KIND_CLUSTER) or {}
+                    detail = prog.get("detail") or {}
+                    n_tracks = detail.get("n_tracks")
+                    if isinstance(n_tracks, int) and n_tracks < 2:
+                        continue
+                    enqueue_layouts(
+                        state.job_queue,
+                        lens_ids,
+                        reason="cluster-drained",
+                        library=lib,
+                    )
             state.workers.wake(KIND_LAYOUT)
             return
         stats = state.job_queue.stats_by_kind()
+        # Training the folder head stays wired to the legacy admin library for
+        # now (its tools live in the admin Analysis panel).
+        legacy_touched = LEGACY_LIBRARY_ID in libraries
         supervised_due = (
-            supervised_mod.current_run_id(state.data_dir) == 0
+            legacy_touched
+            and supervised_mod.current_run_id(state.data_dir) == 0
             and should_enqueue_supervised(kind, stats)
         )
         if supervised_due:
-            enqueue_supervised(state.job_queue, reason="first-maest-drain")
+            enqueue_supervised(
+                state.job_queue, reason="first-maest-drain", library=LEGACY_LIBRARY_ID
+            )
             state.workers.wake(KIND_SUPERVISED)
         # First-drain ordering: let the supervised head train before the first
         # cluster pass. Clustering now would miss the supervised rows and force
         # a second cluster + full lens refit as soon as the supervise drain
         # lands; that drain enqueues clustering itself.
         if not supervised_due and should_enqueue_cluster(kind, stats):
-            enqueue_clustering(state.job_queue, reason=f"{kind}-drained")
+            for lib in libraries:
+                enqueue_clustering(
+                    state.job_queue, reason=f"{kind}-drained", library=lib
+                )
             state.workers.wake(KIND_CLUSTER)
 
 
@@ -1120,6 +1288,49 @@ def build_app(
         state.workers.wake()
         return queued
 
+
+    def _on_ingested(library_id: str, dest_vpath: str) -> None:
+        """Queue analysis for a freshly imported (or already native) audio file."""
+        try:
+            with library_context(library_id):
+                abs_path = _resolve(dest_vpath)
+                infos = _track_infos_from_paths([abs_path])
+                if infos:
+                    _enqueue_analysis(infos=infos)
+                enqueue_clustering(
+                    state.job_queue, reason="ingest", library=library_id
+                )
+                state.workers.wake(KIND_CLUSTER)
+        except Exception:
+            log.exception("ingest: could not enqueue analysis for %s", dest_vpath)
+
+    def _on_upload_committed(library_id: str, relpath: str, abs_path: str) -> None:
+        """Enqueue the durable ingest job for one uploaded file.
+
+        Every committed audio file goes through ``ingest``: lossless files are
+        transcoded to 320k CBR MP3 (then analysis is enqueued via
+        ``_on_ingested``), while MP3/lossy files pass through and trigger
+        analysis from the same callback.
+        """
+        try:
+            with library_context(library_id):
+                vpath = _virtual_from_abs(abs_path)
+                payload: dict[str, Any] = {"path": vpath}
+                if library_id and library_id != LEGACY_LIBRARY_ID:
+                    payload["library"] = library_id
+                state.job_queue.enqueue_many(
+                    KIND_INGEST,
+                    [(vpath, payload)],
+                    priority=40,
+                    requeue_terminal=True,
+                    requeue_failed=True,
+                )
+                state.workers.wake(KIND_INGEST)
+        except Exception:
+            log.exception("uploads: could not enqueue ingest for %s", relpath)
+
+    uploads.on_committed = _on_upload_committed
+    registry.save_roots_callback = _save_roots_state
 
     def _backfill_purged_analysis(purged: dict[str, int]) -> dict[str, int]:
         """Re-queue the per-track work a startup version purge just blanked.
@@ -1207,6 +1418,15 @@ def build_app(
 
     def _register_workers() -> None:
         """Create one worker per pipeline stage (threads start in ``main()``)."""
+        state.workers.add(
+            JobWorker(
+                state.job_queue,
+                KIND_INGEST,
+                make_ingest_handler(ANALYSIS_DEPS, on_ingested=_on_ingested),
+                batch_size=2,
+                on_event=_job_event_sink,
+            )
+        )
         state.workers.add(
             JobWorker(
                 state.job_queue,
@@ -1361,6 +1581,7 @@ def build_app(
             parse_projection_params_fn=_parse_projection_params,
             build_track_infos_fn=_build_track_infos,
             library_root_ids=_library_root_ids,
+            visible_root_ids=_visible_root_ids,
             broadcast_embed_event=_broadcast_embed_event,
             emit_decode_warning_once=_emit_decode_warning_once,
             broadcaster=state.embed_broadcaster,
@@ -1384,7 +1605,7 @@ def build_app(
             save_roots_state=_save_roots_state,
             track_cache=state.track_cache,
             dir_color_fn=_dir_color,
-            dir_anchors_fn=FOLDER_ANCHORS.get,
+            dir_anchors_fn=_visible_dir_anchors,
             resolve_virtual_path=_resolve,
             virtual_from_abs=_virtual_from_abs,
             dist_dir=state.dist_dir,
@@ -1399,6 +1620,10 @@ def build_app(
             enqueue_analysis=_enqueue_analysis,
             on_library_changed=_notify_library_changed,
             on_view_projected=_prefetch_views,
+            users=users,
+            library_registry=registry,
+            scoped_root_ids=_scoped_root_ids,
+            uploads=uploads,
             analysis_deps=ANALYSIS_DEPS,
             maest_mod=maest_mod,
             mert_mod=mert_mod,
@@ -1409,6 +1634,9 @@ def build_app(
         ),
     )
     app.extensions["trackspace_state"] = state
+    app.extensions["trackspace_users"] = users
+    app.extensions["trackspace_libraries"] = registry
+    app.extensions["trackspace_uploads"] = uploads
     # Lifecycle hooks ``main()`` runs after CLI parsing. They close over the
     # state and watch deps, so expose them rather than leaking a module global.
     app.extensions["trackspace_lifecycle"] = {
@@ -1479,7 +1707,7 @@ def main():
         "--user-port",
         type=int,
         default=5112,
-        help="Shared user port (forced read-only), e.g. the cloudflared target",
+        help="Shared user port (accounts/uploads; admin ops blocked), e.g. the cloudflared target",
     )
     parser.add_argument(
         "--host",
@@ -1658,6 +1886,17 @@ def main():
     if not purged_kinds and have_maest_rows:
         enqueue_clustering(state.job_queue, reason="startup")
         state.workers.wake(KIND_CLUSTER)
+        # User libraries are in-memory-clustered too; self-heal them on start
+        # (each has its own dedupe key and store).
+        registry = app.extensions.get("trackspace_libraries")
+        if registry is not None:
+            for info in registry.libraries():
+                if info.is_legacy or not info.root_ids:
+                    continue
+                enqueue_clustering(
+                    state.job_queue, reason="startup", library=info.id
+                )
+            state.workers.wake(KIND_CLUSTER)
 
     def _bg_backfill_analysis():
         """Self-heal a source-version bump: re-queue what the purge just blanked."""
@@ -1757,7 +1996,7 @@ def main():
         threaded=True,
     )
     print(f"Trackspace admin (writable): http://127.0.0.1:{args.port}")
-    print(f"Trackspace user (read-only): http://{args.host}:{args.user_port}")
+    print(f"Trackspace user (shared): http://{args.host}:{args.user_port}")
     threading.Thread(
         target=admin_server.serve_forever,
         daemon=True,

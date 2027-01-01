@@ -6,3 +6,6 @@ frontend/dist/
 data/
 .env
 .DS_Store
+
+# Per-user uploaded music libraries
+/users/

@@ -57,6 +57,11 @@ from backend.jobs import (
     KIND_SUPERVISED,
 )
 from backend.services import features_worker
+from backend.services.library_context import (
+    LEGACY_LIBRARY_ID,
+    current_library_id,
+    library_context,
+)
 from backend.services.search_index import track_set_token
 
 log = logging.getLogger(__name__)
@@ -123,6 +128,10 @@ class AnalysisDeps:
     clap_enabled: bool = True
     #: Root of the runtime ``data/`` dir — where the supervised head lives.
     data_dir: str = ""
+    #: Optional per-library data-dir resolver (library id → dir). When wired,
+    #: the supervised head of each library lives in its own directory instead
+    #: of the single legacy ``data_dir``.
+    data_dir_for: Callable[[str], str] | None = None
     emit_decode_warning: Callable[[str, str], None] | None = None
     #: Version of the ``maest_layer7`` cache column. It is produced by the same
     #: MAEST forward and purged with the MAEST family on a checkpoint change, but
@@ -143,6 +152,17 @@ class AnalysisDeps:
     mert_enabled: bool = False
     #: Last predicted-folder payload and the key that produced it.
     predictions_cache: Any = field(default_factory=_SupervisedPredictionsCache)
+
+
+def _deps_data_dir(deps: AnalysisDeps) -> str:
+    """Data dir for the current library (legacy dir for the admin library)."""
+    resolver = getattr(deps, "data_dir_for", None)
+    if callable(resolver):
+        try:
+            return resolver(current_library_id()) or getattr(deps, "data_dir", "")
+        except Exception:
+            return getattr(deps, "data_dir", "")
+    return getattr(deps, "data_dir", "")
 
 
 class ClusterStore:
@@ -214,6 +234,58 @@ class ClusterStore:
             "requested_weights": requested,
             **res.as_dict(),
         }
+
+
+class LibraryClusterStores:
+    """Map of library id → :class:`ClusterStore`.
+
+    The HTTP routes and helpers were written against a single store and call
+    ``get/set/revision/weights/summary`` without a library argument; this facade
+    keeps those signatures and resolves the store from the current
+    :mod:`library_context` (legacy library outside any request/job). Background
+    handlers pin the library via :func:`library_context` too, so every access
+    for one request/job hits the same store.
+    """
+
+    def __init__(self) -> None:
+        self._stores: dict[str, ClusterStore] = {}
+        self._lock = threading.RLock()
+
+    def for_library(self, library_id: str | None) -> ClusterStore:
+        lib = library_id or LEGACY_LIBRARY_ID
+        with self._lock:
+            store = self._stores.get(lib)
+            if store is None:
+                store = ClusterStore()
+                self._stores[lib] = store
+            return store
+
+    def _current(self) -> ClusterStore:
+        return self.for_library(current_library_id())
+
+    def set(self, result: Any) -> None:
+        self._current().set(result)
+
+    def get(self) -> Any:
+        return self._current().get()
+
+    def revision(self) -> str | None:
+        return self._current().revision()
+
+    def computed_at(self) -> float:
+        return self._current().computed_at()
+
+    def set_weights(self, weights: dict[str, float] | None) -> None:
+        self._current().set_weights(weights)
+
+    def weights(self) -> dict[str, float] | None:
+        return self._current().weights()
+
+    def assignments_for(self, resolution: float) -> dict[str, int]:
+        return self._current().assignments_for(resolution)
+
+    def summary(self) -> dict[str, Any]:
+        return self._current().summary()
 
 
 # ──────────────────────────────────────────────────────────────
@@ -1037,7 +1109,7 @@ def _relay_warnings(deps: AnalysisDeps, warns: dict[str, str]) -> None:
 
 def make_cluster_handler(
     deps: AnalysisDeps,
-    store: ClusterStore,
+    store: Any,
     *,
     build_track_infos: Callable[[str, bool], list[dict[str, Any]]],
     weights: dict[str, float] | None = None,
@@ -1062,33 +1134,37 @@ def make_cluster_handler(
         if not jobs:
             return out
 
-        effective_weights = store.weights() or weights
-        try:
-            result = run_clustering(
-                deps,
-                build_track_infos=build_track_infos,
-                weights=effective_weights,
-                on_progress=emit,
-                previous_result=store.get(),
-            )
-        except Exception as e:
-            log.exception("Clustering failed")
-            for job in jobs:
-                out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
-            return out
-
-        store.set(result)
-        detail: dict[str, Any] = (
-            {
-                "n_tracks": result.n_tracks,
-                "levels": len(result.levels),
-                "revision": result.revision[:12],
-            }
-            if result
-            else {"n_tracks": 0, "levels": 0}
-        )
         for job in jobs:
-            out[job.id] = JobResult.success(**detail)
+            lib = str(job.payload.get("library") or LEGACY_LIBRARY_ID)
+            lib_store = (
+                store.for_library(lib) if hasattr(store, "for_library") else store
+            )
+            with library_context(lib):
+                effective_weights = lib_store.weights() or weights
+                try:
+                    result = run_clustering(
+                        deps,
+                        build_track_infos=build_track_infos,
+                        weights=effective_weights,
+                        on_progress=emit,
+                        previous_result=lib_store.get(),
+                    )
+                except Exception as e:
+                    log.exception("Clustering failed for library %s", lib)
+                    out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
+                    continue
+
+                lib_store.set(result)
+                detail: dict[str, Any] = (
+                    {
+                        "n_tracks": result.n_tracks,
+                        "levels": len(result.levels),
+                        "revision": result.revision[:12],
+                    }
+                    if result
+                    else {"n_tracks": 0, "levels": 0}
+                )
+                out[job.id] = JobResult.success(**detail)
         return out
 
     return handle
@@ -1123,8 +1199,10 @@ def make_layout_handler(
             # as 100 % while the next lens was still running.
             if emit is not None:
                 emit(f"layout {lens_id}", 0, 0)
+            lib = str(job.payload.get("library") or LEGACY_LIBRARY_ID)
             try:
-                n = int(prefetch(lens_id, view))
+                with library_context(lib):
+                    n = int(prefetch(lens_id, view))
             except Exception as e:
                 log.exception("Layout prefetch failed for lens %s", lens_id)
                 out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
@@ -1283,6 +1361,8 @@ def gather_source_blocks(
     """
     fps = [t["fingerprint"] for t in infos if t.get("fingerprint")]
     if not fps:
+        if with_source_prep:
+            return [], {}, None, SourcePrep({}, {})
         return [], {}, None
 
     fc = deps.feature_cache
@@ -1548,7 +1628,7 @@ def _supervised_input_sources(deps: AnalysisDeps) -> tuple[str, ...]:
     """
     meta = None
     if getattr(deps, "data_dir", ""):
-        meta = supervised_mod.read_meta(deps.data_dir)
+        meta = supervised_mod.read_meta(_deps_data_dir(deps))
     recorded = tuple(
         str(s) for s in ((meta or {}).get("input_sources") or ())
     )
@@ -1744,7 +1824,7 @@ def train_supervised(
         projected, labels, centroids, len(class_names)
     )
 
-    run_id = supervised_mod.new_run_id(deps.data_dir)
+    run_id = supervised_mod.new_run_id(_deps_data_dir(deps))
     meta = supervised_mod.build_meta(
         run_id=run_id,
         in_dim=result["in_dim"],
@@ -1760,7 +1840,7 @@ def train_supervised(
         stats=result["stats"],
     )
     supervised_mod.save_head(
-        deps.data_dir, result["state_dict"], meta, centroids=centroids
+        _deps_data_dir(deps), result["state_dict"], meta, centroids=centroids
     )
     deps.feature_cache.set_meta(supervised_mod.RUN_ID_META_KEY, run_id)
 
@@ -1813,7 +1893,7 @@ def _supervised_projection_context(
     partially-analysed track is left out rather than projecting zero-filled
     blocks into a wrong position.
     """
-    head = supervised_mod.load_head(deps.data_dir)
+    head = supervised_mod.load_head(_deps_data_dir(deps))
     if head is None:
         return None
     meta = head["meta"]
@@ -1947,34 +2027,33 @@ def make_supervised_handler(
         out: dict[int, JobResult] = {}
         if not jobs:
             return out
-        # The folder selection rides on the singleton job's payload. A coalesced
-        # re-request keeps the pending row (and its selection), so the UI disables
-        # the Train button while a run is outstanding rather than relying on a
-        # second click to change it.
-        folders: list[str] | None = None
         for job in jobs:
+            lib = str(job.payload.get("library") or LEGACY_LIBRARY_ID)
+            # The folder selection rides on the singleton job's payload. A coalesced
+            # re-request keeps the pending row (and its selection), so the UI disables
+            # the Train button while a run is outstanding rather than relying on a
+            # second click to change it.
+            folders: list[str] | None = None
             raw = job.payload.get("folders")
             if isinstance(raw, list) and raw:
                 folders = [str(x) for x in raw]
-                break
-        if folders is None and default_folders is not None:
-            folders = [str(f) for f in default_folders()] or None
-        try:
-            stats = train_supervised(
-                deps,
-                build_track_infos=build_track_infos,
-                folders=folders,
-                on_progress=emit,
-            )
-        except Exception as e:
-            log.exception("Supervised training failed")
-            for job in jobs:
-                out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
-            return out
-        # A skip is a *successful* no-op, not a failure: the auto-trigger fires
-        # on every MAEST drain while no head exists, so it must stay re-runnable
-        # until the library has enough labelled folders.
-        for job in jobs:
+            with library_context(lib):
+                if folders is None and default_folders is not None:
+                    folders = [str(f) for f in default_folders()] or None
+                try:
+                    stats = train_supervised(
+                        deps,
+                        build_track_infos=build_track_infos,
+                        folders=folders,
+                        on_progress=emit,
+                    )
+                except Exception as e:
+                    log.exception("Supervised training failed")
+                    out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
+                    continue
+            # A skip is a *successful* no-op, not a failure: the auto-trigger fires
+            # on every MAEST drain while no head exists, so it must stay re-runnable
+            # until the library has enough labelled folders.
             out[job.id] = JobResult.success(**stats)
         return out
 
@@ -1988,7 +2067,7 @@ def make_supervised_handler(
 
 def supervised_head_info(deps: AnalysisDeps) -> dict[str, Any]:
     """Metadata for the installed head, for the UI's head controls."""
-    head = supervised_mod.load_head(deps.data_dir)
+    head = supervised_mod.load_head(_deps_data_dir(deps))
     if head is None:
         return {"available": False}
     meta = head["meta"]
@@ -2016,7 +2095,7 @@ def supervised_head_info(deps: AnalysisDeps) -> dict[str, Any]:
 
 def export_supervised_head(deps: AnalysisDeps) -> dict | None:
     """Portable bundle of the installed head, or ``None`` when there is none."""
-    return supervised_mod.head_bundle(deps.data_dir)
+    return supervised_mod.head_bundle(_deps_data_dir(deps))
 
 
 def import_supervised_head(
@@ -2037,7 +2116,7 @@ def import_supervised_head(
     )
     if mismatches and not allow_mismatch:
         raise supervised_mod.HeadVersionMismatch(mismatches)
-    meta = supervised_mod.install_head_bundle(deps.data_dir, bundle)
+    meta = supervised_mod.install_head_bundle(_deps_data_dir(deps), bundle)
     deps.feature_cache.set_meta(
         supervised_mod.RUN_ID_META_KEY, int(meta["run_id"])
     )
@@ -2067,7 +2146,7 @@ def _load_head_parts(
     external, or imported from another library, can still carry one, and external
     roots are projection targets, never prediction or fan-out destinations.
     """
-    head = supervised_mod.load_head(deps.data_dir)
+    head = supervised_mod.load_head(_deps_data_dir(deps))
     if head is None:
         return _HeadParts(None, {}, [], None, None, None)
     mismatches = supervised_mod.bundle_version_mismatches(
@@ -2097,7 +2176,7 @@ def _load_head_parts(
         if isinstance(raw_quantiles, (list, tuple)) and raw_quantiles
         else None
     )
-    centroids = supervised_mod.head_centroids(deps.data_dir, head)
+    centroids = supervised_mod.head_centroids(_deps_data_dir(deps), head)
     if library_root_ids is not None and class_names:
         keep = supervised_mod.library_class_mask(class_names, library_root_ids)
         if len(keep) != len(class_names):
@@ -2148,7 +2227,7 @@ def supervised_predictions(
     token = track_set_token(infos)
     write_epoch = _write_epoch(deps.feature_cache)
     cache = getattr(deps, "predictions_cache", None)
-    key = (supervised_mod.current_run_id(deps.data_dir), roots, write_epoch, token)
+    key = (supervised_mod.current_run_id(_deps_data_dir(deps)), roots, write_epoch, token)
     if cache is not None:
         hit = cache.get(key)
         if hit is not None:
@@ -2667,6 +2746,27 @@ def should_enqueue_supervised(
     return _all_idle(stats_by_kind, SUPERVISED_INPUT_KINDS)
 
 
+def _track_job_payload(path: str, library: str | None = None) -> dict[str, Any]:
+    """Per-track job payload; non-legacy libraries tag their jobs with the id.
+
+    The tag lets the worker's drained event name the libraries that completed
+    work so follow-up clustering/layout jobs target the right library. Legacy
+    jobs omit the key to keep pre-existing payloads/rows unchanged.
+    """
+    lib = library or current_library_id()
+    if lib and lib != LEGACY_LIBRARY_ID:
+        return {"path": path, "library": lib}
+    return {"path": path}
+
+
+def _library_dedupe_key(base: str, library: str | None = None) -> tuple[str, str]:
+    """(library id, dedupe key): legacy keeps its historic bare key."""
+    lib = library or current_library_id()
+    if lib and lib != LEGACY_LIBRARY_ID:
+        return lib, f"{base}:{lib}"
+    return LEGACY_LIBRARY_ID, base
+
+
 def enqueue_library_work(
     queue: JobQueue,
     infos: list[dict[str, Any]],
@@ -2747,14 +2847,14 @@ def enqueue_library_work(
     have_structure = presence.get("structure", set())
 
     if KIND_SCAN in kinds:
-        items = [(t["path"], {"path": t["path"]}) for t in infos]
+        items = [(t["path"], _track_job_payload(t["path"])) for t in infos]
         queued[KIND_SCAN] = queue.enqueue_many(
             KIND_SCAN, items, priority=50, requeue_terminal=force
         )
 
     if KIND_FEATURES in kinds:
         items = [
-            (t["path"], {"path": t["path"]})
+            (t["path"], _track_job_payload(t["path"]))
             for t in infos
             if t.get("fingerprint")
             and (
@@ -2773,7 +2873,7 @@ def enqueue_library_work(
 
     if KIND_MAEST in kinds:
         items = [
-            (t["path"], {"path": t["path"]})
+            (t["path"], _track_job_payload(t["path"]))
             for t in infos
             if t.get("fingerprint")
             and (
@@ -2803,7 +2903,7 @@ def enqueue_library_work(
     # model readiness, so enqueueing would leave jobs pending forever.
     if KIND_MERT in kinds and deps.mert_enabled:
         items = [
-            (t["path"], {"path": t["path"]})
+            (t["path"], _track_job_payload(t["path"]))
             for t in infos
             if t.get("fingerprint")
             and (force or t["fingerprint"] not in have_mert)
@@ -2818,7 +2918,7 @@ def enqueue_library_work(
 
     if KIND_STRUCTURE in kinds:
         items = [
-            (t["path"], {"path": t["path"]})
+            (t["path"], _track_job_payload(t["path"]))
             for t in infos
             if t.get("fingerprint")
             and (force or t["fingerprint"] not in have_structure)
@@ -2835,7 +2935,7 @@ def enqueue_library_work(
     # gates on model readiness, so enqueueing would leave jobs pending forever.
     if KIND_CLAP in kinds and deps.clap_enabled:
         items = [
-            (t["path"], {"path": t["path"]})
+            (t["path"], _track_job_payload(t["path"]))
             for t in infos
             if t.get("fingerprint")
             and (
@@ -2868,15 +2968,25 @@ def enqueue_library_work(
     return queued
 
 
-def enqueue_clustering(queue: JobQueue, *, reason: str = "library-change") -> int:
+def enqueue_clustering(
+    queue: JobQueue,
+    *,
+    reason: str = "library-change",
+    library: str | None = None,
+) -> int:
     """Request one library-wide re-cluster.
 
-    All pending requests collapse onto the single dedupe key ``"library"``, so
-    a burst of filesystem events cannot queue a burst of expensive re-clusters.
+    All pending requests for one library collapse onto one dedupe key (``"library"``
+    for the legacy admin library, ``"library:<id>"`` for user libraries), so a
+    burst of filesystem events cannot queue a burst of expensive re-clusters.
     """
+    lib, key = _library_dedupe_key("library", library)
+    payload: dict[str, Any] = {"reason": reason}
+    if lib != LEGACY_LIBRARY_ID:
+        payload["library"] = lib
     return queue.enqueue_many(
         KIND_CLUSTER,
-        [("library", {"reason": reason})],
+        [(key, payload)],
         priority=200,
         requeue_terminal=True,
     )
@@ -2931,6 +3041,7 @@ def enqueue_layouts(
     reason: str = "cluster-drained",
     view: dict[str, Any] | None = None,
     requeue_terminal: bool = True,
+    library: str | None = None,
 ) -> int:
     """Request one layout-prefetch job per lens (optionally per view variant).
 
@@ -2941,12 +3052,17 @@ def enqueue_layouts(
     its own job instead of aliasing the default 2-D lens job.
     """
     view_payload = dict(view) if view is not None else None
+    lib = library or current_library_id()
     items = []
     for lens_id in lens_ids:
         payload: dict[str, Any] = {"lens": lens_id, "reason": reason}
         if view_payload is not None:
             payload["view"] = view_payload
-        items.append((_layout_view_key(lens_id, view_payload), payload))
+        key = _layout_view_key(lens_id, view_payload)
+        if lib and lib != LEGACY_LIBRARY_ID:
+            payload["library"] = lib
+            key = f"{lib}:{key}"
+        items.append((key, payload))
     return queue.enqueue_many(
         KIND_LAYOUT,
         items,
@@ -2960,6 +3076,7 @@ def enqueue_supervised(
     *,
     reason: str = "manual",
     folders: Sequence[str] | None = None,
+    library: str | None = None,
 ) -> int:
     """Request one supervised-head training run.
 
@@ -2968,12 +3085,15 @@ def enqueue_supervised(
     restricts the training labels to those virtual folders; the payload carries the
     selection so the handler knows what to train on.
     """
+    lib, key = _library_dedupe_key("library", library)
     payload: dict[str, Any] = {"reason": reason}
     if folders:
         payload["folders"] = [str(f) for f in folders]
+    if lib != LEGACY_LIBRARY_ID:
+        payload["library"] = lib
     return queue.enqueue_many(
         KIND_SUPERVISED,
-        [("library", payload)],
+        [(key, payload)],
         priority=150,
         requeue_terminal=True,
     )

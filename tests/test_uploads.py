@@ -1,0 +1,371 @@
+"""Tests for resumable uploads, quota and upload HTTP routes."""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+from flask import Flask
+
+from backend.factory import _register_error_handlers
+from backend.routes.api_uploads import create_api_uploads_blueprint
+from backend.services.library_registry import LibraryRegistry
+from backend.services.read_only import ReadOnlyMiddleware
+from backend.services.uploads import (
+    UploadManager,
+    UploadOffsetError,
+    UploadQuotaError,
+    UploadValidationError,
+)
+from backend.services.users import UserStore
+
+
+class Env:
+    def __init__(self, tmp_path: Path, *, quota_gb: float = 200.0) -> None:
+        self.tmp_path = tmp_path
+        self.data_dir = tmp_path / "data"
+        self.users_dir = tmp_path / "users"
+        self.users = UserStore(str(self.data_dir))
+        self.registry = LibraryRegistry(
+            {}, {}, self.users, str(self.users_dir)
+        )
+        self.alice = self.users.create_user("alice", "secret123")
+        self.registry.ensure_user_dirs(self.alice["username"])
+        self.registry.register_user_libraries()
+        self.library_id = self.alice["library_id"]
+        self.library_dir = (
+            self.users_dir / self.alice["username"] / "library"
+        )
+        self.staging_root = (
+            self.users_dir / self.alice["username"] / "staging"
+        )
+        self.manager = UploadManager(
+            str(self.data_dir), self.registry, self.users, quota_gb=quota_gb
+        )
+
+
+@pytest.fixture
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+def _start_env(tmp_path, *, quota_gb):
+    return Env(tmp_path, quota_gb=quota_gb)
+
+
+def test_start_session_rejects_invalid_paths_extensions_and_oversize(env):
+    deep = "/".join(["d"] * 17) + "/song.mp3"
+    long_part = ("a" * 201) + ".mp3"
+    files = [
+        {"relpath": "../evil.mp3", "size": 10},
+        {"relpath": "/abs.mp3", "size": 10},
+        {"relpath": "a\\b.mp3", "size": 10},
+        {"relpath": "a//b.mp3", "size": 10},
+        {"relpath": "a/./b.mp3", "size": 10},
+        {"relpath": "C:/drive.mp3", "size": 10},
+        {"relpath": deep, "size": 10},
+        {"relpath": long_part, "size": 10},
+        {"relpath": "notes.txt", "size": 10},
+        {"relpath": "ok.mp3", "size": env.manager.max_file_bytes + 1},
+        {"relpath": "neg.mp3", "size": -1},
+    ]
+    result = env.manager.start_session(env.library_id, env.alice["id"], files)
+    assert result["accepted"] == []
+    assert len(result["rejected"]) == len(files)
+    assert all(item["reason"] for item in result["rejected"])
+    assert env.manager.session_status(result["upload_id"])["files"] == []
+
+
+def test_start_session_skips_identical_existing_file(env):
+    existing = env.library_dir / "Album" / "song.mp3"
+    existing.parent.mkdir(parents=True, exist_ok=True)
+    existing.write_bytes(b"x" * 10)
+
+    result = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [
+            {"relpath": "Album/song.mp3", "size": 10},
+            {"relpath": "Album/other.mp3", "size": 20},
+        ],
+    )
+    assert [a["relpath"] for a in result["accepted"]] == ["Album/other.mp3"]
+    assert [s["relpath"] for s in result["skipped"]] == ["Album/song.mp3"]
+    assert result["rejected"] == []
+
+
+def test_start_session_quota_exceeded(tmp_path):
+    # ~10 KB quota; a 20 KB file must be refused before any session exists.
+    env = _start_env(tmp_path, quota_gb=10 * 1024 / (1024**3))
+    with pytest.raises(UploadQuotaError):
+        env.manager.start_session(
+            env.library_id,
+            env.alice["id"],
+            [{"relpath": "big.mp3", "size": 20 * 1024}],
+        )
+
+
+def test_chunked_upload_offsets_resume_commit_and_callback(env):
+    content = bytes(range(256)) * 4  # 1024 bytes
+    result = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "Album/track.mp3", "size": len(content)}],
+    )
+    upload_id = result["upload_id"]
+    relpath = "Album/track.mp3"
+    committed: list[tuple[str, str, str]] = []
+    env.manager.on_committed = lambda lib, rel, abs_p: committed.append(
+        (lib, rel, abs_p)
+    )
+
+    first = env.manager.receive_chunk(upload_id, relpath, 0, content[:400])
+    assert first["received"] == 400
+    assert first["complete"] is False
+    assert first["status"] == "uploading"
+
+    with pytest.raises(UploadOffsetError) as exc_info:
+        env.manager.receive_chunk(upload_id, relpath, 100, content[400:600])
+    assert exc_info.value.received == 400
+
+    status = env.manager.file_status(upload_id, relpath)
+    assert status["received"] == 400
+    assert status["complete"] is False
+
+    second = env.manager.receive_chunk(upload_id, relpath, 400, content[400:])
+    assert second["received"] == len(content)
+    assert second["complete"] is True
+    assert second["status"] == "committed"
+    assert second["sha256"] == hashlib.sha256(content).hexdigest()
+
+    dest = env.library_dir / "Album" / "track.mp3"
+    assert dest.read_bytes() == content
+    assert direct_part_files(env.staging_root / upload_id) == []
+    assert len(committed) == 1
+    lib_id, rel, abs_path = committed[0]
+    assert lib_id == env.library_id
+    assert rel == relpath
+    assert Path(abs_path) == dest
+
+    assert env.manager.session_status(upload_id)["files"][0]["status"] == "committed"
+    finished = env.manager.finish_session(upload_id)
+    assert finished["status"] == "closed"
+
+
+def direct_part_files(root: Path) -> list[Path]:
+    if not root.exists():
+        return []
+    return list(root.rglob("*.part"))
+
+
+def test_slow_chunk_body_does_not_block_other_files(env):
+    result = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [
+            {"relpath": "a.mp3", "size": 4},
+            {"relpath": "b.mp3", "size": 4},
+        ],
+    )
+    upload_id = result["upload_id"]
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowStream:
+        def read(self, _n: int) -> bytes:
+            started.set()
+            release.wait(5)
+            return b""
+
+    first_done = threading.Event()
+    second_done = threading.Event()
+
+    def read_first():
+        env.manager.receive_chunk(upload_id, "a.mp3", 0, SlowStream())
+        first_done.set()
+
+    def read_second():
+        env.manager.receive_chunk(upload_id, "b.mp3", 0, b"abcd")
+        second_done.set()
+
+    t1 = threading.Thread(target=read_first)
+    t2 = threading.Thread(target=read_second)
+    t1.start()
+    assert started.wait(2)
+    t2.start()
+    assert second_done.wait(1), "another file's chunk was blocked by a slow body"
+    release.set()
+    t1.join(2)
+    t2.join(2)
+    assert first_done.is_set()
+    assert env.manager.file_status(upload_id, "b.mp3")["complete"] is True
+
+
+def test_abort_deletes_staging_and_finish_requires_complete(env):
+    result = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "a.mp3", "size": 10}],
+    )
+    upload_id = result["upload_id"]
+    env.manager.receive_chunk(upload_id, "a.mp3", 0, b"12345")
+    staging = env.staging_root / upload_id
+    assert staging.is_dir()
+
+    with pytest.raises(UploadValidationError):
+        env.manager.finish_session(upload_id)
+
+    aborted = env.manager.abort_session(upload_id)
+    assert aborted["status"] == "aborted"
+    assert not staging.exists()
+
+
+def test_list_open_sessions_and_gc_stale(env):
+    first = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "one.mp3", "size": 10}],
+    )["upload_id"]
+    second = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "two.mp3", "size": 10}],
+    )["upload_id"]
+    env.manager.abort_session(second)
+
+    open_ids = [s["upload_id"] for s in env.manager.list_open_sessions(env.library_id)]
+    assert open_ids == [first]
+    assert env.manager.list_open_sessions("other-lib") == []
+
+    with env.manager._conn() as conn:
+        conn.execute(
+            "UPDATE upload_sessions SET last_activity = ? WHERE id = ?",
+            (0.0, first),
+        )
+    staging = env.staging_root / first
+    assert staging.is_dir()
+    assert env.manager.gc_stale_sessions(max_age_days=7) == 1
+    assert not staging.exists()
+    assert env.manager.get_session(first) is None
+
+
+# ── routes ────────────────────────────────────────────────────────────────
+
+
+def _make_app(env: Env, *, user_port: bool = False):
+    app = Flask(__name__)
+    app.secret_key = env.users.secret_key
+    _register_error_handlers(app)
+    app.register_blueprint(
+        create_api_uploads_blueprint(
+            uploads=env.manager, users=env.users, registry=env.registry
+        )
+    )
+    if user_port:
+        app.wsgi_app = ReadOnlyMiddleware(app.wsgi_app)
+    return app, app.test_client()
+
+
+def test_route_admin_upload_flow(env):
+    app, client = _make_app(env)
+    data = b"abcdefghij" * 10
+    res = client.post(
+        "/api/library/upload/start",
+        json={
+            "library": env.library_id,
+            "files": [{"relpath": "A/song.mp3", "size": len(data)}],
+        },
+    )
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["ok"] is True
+    assert body["library_id"] == env.library_id
+    upload_id = body["upload_id"]
+    assert len(upload_id) == 16
+
+    url = f"/api/library/upload/{upload_id}/file?relpath=A/song.mp3"
+    res = client.put(url, data=data[:40], headers={"X-Upload-Offset": "0"})
+    assert res.status_code == 200
+    assert res.get_json()["received"] == 40
+
+    res = client.put(url, data=data[40:], headers={"X-Upload-Offset": "40"})
+    assert res.status_code == 200
+    assert res.get_json()["complete"] is True
+
+    res = client.get(url)
+    assert res.status_code == 200
+    assert res.get_json()["status"] == "committed"
+
+    res = client.get(f"/api/library/upload/{upload_id}")
+    assert res.status_code == 200
+    assert res.get_json()["status"] == "open"
+
+    res = client.get(f"/api/library/uploads?library={env.library_id}")
+    assert res.status_code == 200
+    assert [s["upload_id"] for s in res.get_json()["sessions"]] == [upload_id]
+
+    res = client.post(f"/api/library/upload/{upload_id}/finish")
+    assert res.status_code == 200
+    assert res.get_json()["status"] == "closed"
+    assert (env.library_dir / "A" / "song.mp3").read_bytes() == data
+
+
+def test_route_offset_conflict_and_body_too_big(env):
+    app, client = _make_app(env)
+    res = client.post(
+        "/api/library/upload/start",
+        json={
+            "library": env.library_id,
+            "files": [{"relpath": "x.mp3", "size": 10}],
+        },
+    )
+    upload_id = res.get_json()["upload_id"]
+    url = f"/api/library/upload/{upload_id}/file?relpath=x.mp3"
+
+    res = client.put(url, data=b"abc", headers={"X-Upload-Offset": "5"})
+    assert res.status_code == 409
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["received"] == 0
+
+    res = client.put(url, data=b"x" * 20, headers={"X-Upload-Offset": "0"})
+    assert res.status_code == 400
+    assert res.get_json()["ok"] is False
+
+    # Nothing was written by the rejected chunks.
+    assert env.manager.file_status(upload_id, "x.mp3")["received"] == 0
+
+
+def test_route_unknown_session_404(env):
+    app, client = _make_app(env)
+    res = client.get("/api/library/upload/deadbeefdeadbeef")
+    assert res.status_code == 404
+    assert res.get_json() == {"ok": False, "error": "Upload session not found"}
+
+
+def test_route_anonymous_401_and_ownership_403_on_user_port(env):
+    bob = env.users.create_user("bob", "secret123")
+    app, client = _make_app(env, user_port=True)
+    payload = {
+        "library": env.library_id,
+        "files": [{"relpath": "x.mp3", "size": 5}],
+    }
+
+    res = client.post("/api/library/upload/start", json=payload)
+    assert res.status_code == 401
+    assert res.get_json() == {"ok": False, "error": "Login required"}
+
+    with client.session_transaction() as sess:
+        sess["user_id"] = bob["id"]
+    res = client.post("/api/library/upload/start", json=payload)
+    assert res.status_code == 403
+    assert res.get_json()["ok"] is False
+
+    with client.session_transaction() as sess:
+        sess["user_id"] = env.alice["id"]
+    res = client.post("/api/library/upload/start", json=payload)
+    assert res.status_code == 200
+    assert res.get_json()["ok"] is True

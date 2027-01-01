@@ -1,0 +1,689 @@
+"""Resumable library uploads: staging, chunking, quota and commit.
+
+Uploads live entirely under ``<user_home>/staging/<upload_id>/`` until a file
+is complete; the final chunk streams a SHA-256 of the part file, atomically
+moves it into ``<user_home>/library/<relpath>`` and fires ``on_committed`` so
+the app can enqueue analysis/ingest. State is durable in ``data/uploads.db``
+so a browser reload can list and resume open sessions.
+"""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import logging
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from backend.services import audio_formats
+from backend.services.library_registry import LibraryRegistry
+from backend.services.library_context import LEGACY_LIBRARY_ID
+from backend.services.users import UserStore
+from backend.sqlite_conn import ClosingConnection
+
+log = logging.getLogger(__name__)
+
+UPLOADS_DB_FILENAME = "uploads.db"
+
+ENV_QUOTA_GB = "TRACKSPACE_USER_QUOTA_GB"
+DEFAULT_QUOTA_GB = 200.0
+
+ENV_MAX_UPLOAD_FILE_MB = "TRACKSPACE_MAX_UPLOAD_FILE_MB"
+DEFAULT_MAX_UPLOAD_FILE_MB = 4096
+MAX_UPLOAD_FILE_BYTES = DEFAULT_MAX_UPLOAD_FILE_MB * 1024 * 1024
+
+#: Largest chunk a single PUT may carry.
+MAX_CHUNK_BYTES = 16 * 1024 * 1024
+
+MAX_COMPONENT_LEN = 200
+MAX_DEPTH = 16
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+_READ_BLOCK = 1024 * 1024
+
+
+class UploadValidationError(ValueError):
+    """Client-safe upload validation failure (mapped to a JSON 400)."""
+
+
+class UploadQuotaError(UploadValidationError):
+    """Upload would exceed the library quota."""
+
+
+class UploadStateError(UploadValidationError):
+    """Operation is not valid for the session/file's current state."""
+
+
+class UploadOffsetError(UploadValidationError):
+    """Chunk offset did not match the server's received byte count."""
+
+    def __init__(self, received: int) -> None:
+        self.received = int(received)
+        super().__init__(f"Offset mismatch: server has {self.received} bytes")
+
+
+class UploadTooLargeError(UploadValidationError):
+    """Chunk exceeded the remaining file size or the chunk cap."""
+
+
+class UploadNotFoundError(LookupError):
+    """Unknown upload session or file in the manifest."""
+
+    def __init__(self, message: str = "Upload session not found") -> None:
+        super().__init__(message)
+
+
+def validate_relpath(raw: Any) -> str:
+    """Validate and normalise an upload relpath (POSIX, no traversal)."""
+    if not isinstance(raw, str) or not raw:
+        raise UploadValidationError("File path must be a non-empty string")
+    if "\x00" in raw:
+        raise UploadValidationError("File path contains a NUL byte")
+    if "\\" in raw:
+        raise UploadValidationError("File path must use forward slashes")
+    if raw.startswith("/"):
+        raise UploadValidationError("File path must be relative")
+    if _DRIVE_RE.match(raw):
+        raise UploadValidationError("File path must be relative")
+    parts = raw.split("/")
+    if len(parts) > MAX_DEPTH:
+        raise UploadValidationError("File path is too deeply nested")
+    for part in parts:
+        if part in ("", ".", ".."):
+            raise UploadValidationError("File path contains an invalid component")
+        if len(part) > MAX_COMPONENT_LEN:
+            raise UploadValidationError("File path component is too long")
+    return "/".join(parts)
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+class UploadManager:
+    """SQLite-backed resumable upload manager."""
+
+    def __init__(
+        self,
+        data_dir: str,
+        registry: LibraryRegistry,
+        users: UserStore,
+        *,
+        quota_gb: float | None = None,
+    ) -> None:
+        self.data_dir = os.path.abspath(data_dir)
+        self.registry = registry
+        self.users = users
+        self.db_path = os.path.join(self.data_dir, UPLOADS_DB_FILENAME)
+        if quota_gb is None:
+            quota_gb = _env_float(ENV_QUOTA_GB, DEFAULT_QUOTA_GB)
+        self.quota_bytes = int(float(quota_gb) * 1024**3)
+        max_mb = _env_float(ENV_MAX_UPLOAD_FILE_MB, float(DEFAULT_MAX_UPLOAD_FILE_MB))
+        self.max_file_bytes = int(max_mb * 1024 * 1024)
+        self.max_chunk_bytes = MAX_CHUNK_BYTES
+        #: Called as ``on_committed(library_id, relpath, abs_path)``.
+        self.on_committed: Callable[[str, str, str], None] | None = None
+        self._lock = threading.RLock()
+        self._init_db()
+
+    # ── sqlite plumbing ──────────────────────────────────────────────────
+
+    def _conn(self) -> ClosingConnection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
+        return ClosingConnection(conn)
+
+    def _init_db(self) -> None:
+        os.makedirs(self.data_dir, exist_ok=True)
+        with self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS upload_sessions (
+                    id            TEXT PRIMARY KEY,
+                    library_id    TEXT NOT NULL,
+                    owner_id      INTEGER,
+                    created_at    REAL NOT NULL,
+                    last_activity REAL NOT NULL,
+                    status        TEXT NOT NULL
+                                  CHECK (status IN ('open','closed','aborted'))
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS upload_files (
+                    session_id TEXT NOT NULL,
+                    relpath    TEXT NOT NULL,
+                    size       INTEGER NOT NULL,
+                    received   INTEGER NOT NULL DEFAULT 0,
+                    sha256     TEXT,
+                    status     TEXT NOT NULL
+                               CHECK (status IN ('uploading','committed','failed')),
+                    error      TEXT,
+                    PRIMARY KEY (session_id, relpath)
+                )
+                """
+            )
+
+    # ── library layout helpers ───────────────────────────────────────────
+
+    def _home_dir(self, library_id: str) -> str:
+        home = self.registry.home_for_library(library_id)
+        if home:
+            return home
+        return os.path.join(self.data_dir, "legacy")
+
+    def _library_dir(self, library_id: str) -> str:
+        if self.registry.is_legacy(library_id):
+            # Legacy admin library: existing configured roots win; with none,
+            # register a real admin library root so uploaded tracks are listed
+            # and analysed like any other library's.
+            return self.registry.ensure_legacy_root()
+        home = self.registry.home_for_library(library_id)
+        if home:
+            return os.path.join(home, "library")
+        roots = [
+            self.registry.roots[rid]
+            for rid in self.registry.root_ids_for(library_id)
+            if rid in self.registry.roots
+        ]
+        if roots:
+            return roots[0]
+        return os.path.join(self.data_dir, "legacy", "library")
+
+    def staging_dir(self, upload_id: str, library_id: str) -> str:
+        return os.path.join(self._home_dir(library_id), "staging", upload_id)
+
+    def library_used_bytes(self, library_id: str) -> int:
+        """Total bytes of files under the library's roots."""
+        total = 0
+        seen: set[str] = set()
+        dirs: list[str] = []
+        for rid in self.registry.root_ids_for(library_id):
+            root = self.registry.roots.get(rid)
+            if root:
+                dirs.append(os.path.abspath(root))
+        if not self.registry.is_legacy(library_id):
+            dirs.append(os.path.abspath(self._library_dir(library_id)))
+        for directory in dirs:
+            if directory in seen or not os.path.isdir(directory):
+                continue
+            seen.add(directory)
+            for dirpath, _dirnames, filenames in os.walk(directory):
+                for name in filenames:
+                    try:
+                        total += os.path.getsize(os.path.join(dirpath, name))
+                    except OSError:
+                        pass
+        return total
+
+    # ── session helpers ──────────────────────────────────────────────────
+
+    def get_session(self, upload_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM upload_sessions WHERE id = ?", (str(upload_id),)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def _require_session(self, upload_id: str) -> dict[str, Any]:
+        session = self.get_session(upload_id)
+        if session is None:
+            raise UploadNotFoundError("Upload session not found")
+        return session
+
+    def _touch(self, conn: sqlite3.Connection, upload_id: str) -> None:
+        conn.execute(
+            "UPDATE upload_sessions SET last_activity = ? WHERE id = ?",
+            (time.time(), upload_id),
+        )
+
+    # ── start ────────────────────────────────────────────────────────────
+
+    def start_session(
+        self, library_id: str, owner_id: int | None, files: list[dict]
+    ) -> dict[str, Any]:
+        lib_dir = self._library_dir(library_id)
+        if self.users.get_library(library_id) is None:
+            raise UploadValidationError("Unknown library")
+
+        accepted: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = []
+        accepted_paths: set[str] = set()
+        accepted_bytes = 0
+
+        for item in files:
+            if not isinstance(item, dict):
+                rejected.append({"relpath": "", "reason": "Invalid file entry"})
+                continue
+            raw_rel = item.get("relpath")
+            try:
+                relpath = validate_relpath(raw_rel)
+            except UploadValidationError as exc:
+                rejected.append(
+                    {
+                        "relpath": raw_rel if isinstance(raw_rel, str) else "",
+                        "reason": str(exc),
+                    }
+                )
+                continue
+
+            size = item.get("size")
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                rejected.append({"relpath": relpath, "reason": "Invalid file size"})
+                continue
+            if not audio_formats.is_audio(relpath):
+                ext = audio_formats.extension(relpath) or "(none)"
+                rejected.append(
+                    {
+                        "relpath": relpath,
+                        "reason": f"Unsupported file type: {ext}",
+                    }
+                )
+                continue
+            if size > self.max_file_bytes:
+                rejected.append(
+                    {
+                        "relpath": relpath,
+                        "reason": "File exceeds the maximum upload size",
+                    }
+                )
+                continue
+            if relpath in accepted_paths:
+                rejected.append(
+                    {"relpath": relpath, "reason": "Duplicate path in request"}
+                )
+                continue
+
+            dest = os.path.join(lib_dir, *relpath.split("/"))
+            try:
+                if os.path.isfile(dest) and os.path.getsize(dest) == size:
+                    skipped.append(
+                        {
+                            "relpath": relpath,
+                            "size": size,
+                            "reason": "Identical file already exists",
+                        }
+                    )
+                    continue
+            except OSError:
+                pass
+
+            accepted_paths.add(relpath)
+            accepted.append({"relpath": relpath, "size": size})
+            accepted_bytes += size
+
+        if accepted:
+            used = self.library_used_bytes(library_id)
+            if used + accepted_bytes > self.quota_bytes:
+                raise UploadQuotaError(
+                    "Upload exceeds the library storage quota"
+                )
+            staging_parent = os.path.join(self._home_dir(library_id), "staging")
+            os.makedirs(staging_parent, exist_ok=True)
+            probe_dir = staging_parent
+            while not os.path.isdir(probe_dir):
+                parent = os.path.dirname(probe_dir)
+                if parent == probe_dir:
+                    break
+                probe_dir = parent
+            try:
+                free = shutil.disk_usage(probe_dir).free
+            except OSError:
+                free = None
+            if free is not None and free < accepted_bytes:
+                raise UploadValidationError("Not enough free disk space")
+
+        upload_id = secrets.token_hex(8)
+        now = time.time()
+        staging = self.staging_dir(upload_id, library_id)
+        os.makedirs(staging, exist_ok=True)
+        os.makedirs(lib_dir, exist_ok=True)
+
+        with self._lock, self._conn() as conn:
+            conn.execute(
+                "INSERT INTO upload_sessions "
+                "(id, library_id, owner_id, created_at, last_activity, status) "
+                "VALUES (?, ?, ?, ?, ?, 'open')",
+                (upload_id, library_id, owner_id, now, now),
+            )
+            for entry in accepted:
+                conn.execute(
+                    "INSERT INTO upload_files "
+                    "(session_id, relpath, size, received, sha256, status, error) "
+                    "VALUES (?, ?, ?, 0, NULL, 'uploading', NULL)",
+                    (upload_id, entry["relpath"], entry["size"]),
+                )
+
+        return {
+            "upload_id": upload_id,
+            "library_id": library_id,
+            "accepted": accepted,
+            "skipped": skipped,
+            "rejected": rejected,
+        }
+
+    # ── chunk receive ────────────────────────────────────────────────────
+
+    def _read_chunk(self, stream_or_bytes: Any, max_bytes: int) -> bytes:
+        if isinstance(stream_or_bytes, (bytes, bytearray, memoryview)):
+            data = bytes(stream_or_bytes)
+            if len(data) > max_bytes:
+                raise UploadTooLargeError("Chunk exceeds expected remaining bytes")
+            return data
+        reader = getattr(stream_or_bytes, "read", None)
+        if not callable(reader):
+            raise UploadValidationError("Invalid upload chunk body")
+        buf = bytearray()
+        limit = max_bytes + 1
+        while len(buf) < limit:
+            piece = reader(min(_READ_BLOCK, limit - len(buf)))
+            if not piece:
+                break
+            buf.extend(piece)
+        if len(buf) > max_bytes:
+            raise UploadTooLargeError("Chunk exceeds expected remaining bytes")
+        return bytes(buf)
+
+    def _chunk_target(
+        self, upload_id: str, relpath: str, offset: int
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+        """Validate session/file/offset state and return ``(session, file, done)``.
+
+        Caller holds ``self._lock``. *done* is set when the file was already
+        committed and the chunk request is an idempotent replay.
+        """
+        session = self._require_session(upload_id)
+        if session["status"] != "open":
+            raise UploadStateError(
+                f"Upload session is {session['status']}"
+            )
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM upload_files WHERE session_id = ? AND relpath = ?",
+                (upload_id, relpath),
+            ).fetchone()
+        if row is None:
+            raise UploadNotFoundError("File not in upload manifest")
+        file = dict(row)
+        if file["status"] == "committed":
+            return session, file, {
+                "received": file["size"],
+                "complete": True,
+                "status": "committed",
+            }
+        if file["status"] == "failed":
+            raise UploadStateError("File upload previously failed")
+        received = int(file["received"])
+        if offset != received:
+            raise UploadOffsetError(received)
+        return session, file, None
+
+    def receive_chunk(
+        self,
+        upload_id: str,
+        relpath: str,
+        offset: int,
+        stream_or_bytes: Any,
+    ) -> dict[str, Any]:
+        relpath = validate_relpath(relpath)
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise UploadValidationError("Invalid upload offset")
+
+        # Read the request body with no lock held. Concurrent uploads must drain
+        # their bodies in parallel: holding the global lock across this read
+        # serialised all clients and deadlocked tunnelled (HTTP/2 flow-controlled)
+        # uploads when queued bodies filled the shared connection window.
+        with self._lock:
+            _session, file, done = self._chunk_target(upload_id, relpath, offset)
+            if done is not None:
+                return done
+            received = int(file["received"])
+            size = int(file["size"])
+            max_allowed = min(size - received, self.max_chunk_bytes)
+        data = self._read_chunk(stream_or_bytes, max_allowed)
+        if len(data) > self.max_chunk_bytes:
+            raise UploadTooLargeError("Chunk exceeds the maximum chunk size")
+
+        with self._lock:
+            session, file, done = self._chunk_target(upload_id, relpath, offset)
+            if done is not None:
+                return done
+            received = int(file["received"])
+            size = int(file["size"])
+            if len(data) > size - received:
+                raise UploadTooLargeError(
+                    "Chunk exceeds expected remaining bytes"
+                )
+
+            staging = self.staging_dir(upload_id, session["library_id"])
+            part_path = os.path.join(staging, *relpath.split("/")) + ".part"
+            os.makedirs(os.path.dirname(part_path), exist_ok=True)
+            try:
+                mode = "r+b" if os.path.exists(part_path) else "wb"
+                with open(part_path, mode) as fh:
+                    fh.seek(received)
+                    fh.write(data)
+                    fh.truncate()
+            except OSError:
+                with self._conn() as conn:
+                    conn.execute(
+                        "UPDATE upload_files SET status = 'failed', error = ? "
+                        "WHERE session_id = ? AND relpath = ?",
+                        ("Could not write upload data", upload_id, relpath),
+                    )
+                    self._touch(conn, upload_id)
+                raise UploadValidationError(
+                    "Could not write upload data"
+                ) from None
+
+            new_received = received + len(data)
+            if new_received < size:
+                with self._conn() as conn:
+                    conn.execute(
+                        "UPDATE upload_files SET received = ? "
+                        "WHERE session_id = ? AND relpath = ?",
+                        (new_received, upload_id, relpath),
+                    )
+                    self._touch(conn, upload_id)
+                return {
+                    "received": new_received,
+                    "complete": False,
+                    "status": "uploading",
+                }
+
+            digest = self._sha256_file(part_path)
+            lib_dir = self._library_dir(session["library_id"])
+            dest = os.path.join(lib_dir, *relpath.split("/"))
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            try:
+                try:
+                    os.replace(part_path, dest)
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+                    tmp_dest = dest + ".upload-tmp"
+                    shutil.copyfile(part_path, tmp_dest)
+                    os.replace(tmp_dest, dest)
+                    try:
+                        os.remove(part_path)
+                    except OSError:
+                        pass
+            except OSError:
+                with self._conn() as conn:
+                    conn.execute(
+                        "UPDATE upload_files SET status = 'failed', error = ? "
+                        "WHERE session_id = ? AND relpath = ?",
+                        ("Could not move file into library", upload_id, relpath),
+                    )
+                    self._touch(conn, upload_id)
+                raise UploadValidationError(
+                    "Could not move file into library"
+                ) from None
+
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE upload_files SET received = ?, sha256 = ?, "
+                    "status = 'committed', error = NULL "
+                    "WHERE session_id = ? AND relpath = ?",
+                    (size, digest, upload_id, relpath),
+                )
+                self._touch(conn, upload_id)
+
+            callback = self.on_committed
+            if callback is not None:
+                try:
+                    callback(session["library_id"], relpath, dest)
+                except Exception:
+                    log.exception("uploads: on_committed callback failed")
+
+            return {
+                "received": size,
+                "complete": True,
+                "status": "committed",
+                "sha256": digest,
+            }
+
+    @staticmethod
+    def _sha256_file(path: str) -> str:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            while True:
+                block = fh.read(_READ_BLOCK)
+                if not block:
+                    break
+                h.update(block)
+        return h.hexdigest()
+
+    # ── status / lifecycle ───────────────────────────────────────────────
+
+    def _file_dict(self, row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        d = dict(row)
+        return {
+            "relpath": d["relpath"],
+            "size": int(d["size"]),
+            "received": int(d["received"]),
+            "status": d["status"],
+            "sha256": d.get("sha256"),
+            "error": d.get("error"),
+        }
+
+    def file_status(self, upload_id: str, relpath: str) -> dict[str, Any]:
+        relpath = validate_relpath(relpath)
+        self._require_session(upload_id)
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM upload_files WHERE session_id = ? AND relpath = ?",
+                (upload_id, relpath),
+            ).fetchone()
+        if row is None:
+            raise UploadNotFoundError("File not in upload manifest")
+        out = self._file_dict(row)
+        out["complete"] = out["status"] == "committed"
+        return out
+
+    def session_status(self, upload_id: str) -> dict[str, Any]:
+        session = self._require_session(upload_id)
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM upload_files WHERE session_id = ? ORDER BY relpath",
+                (upload_id,),
+            ).fetchall()
+        return {
+            "upload_id": session["id"],
+            "library_id": session["library_id"],
+            "owner_id": session["owner_id"],
+            "created_at": session["created_at"],
+            "last_activity": session["last_activity"],
+            "status": session["status"],
+            "files": [self._file_dict(r) for r in rows],
+        }
+
+    def list_open_sessions(self, library_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id FROM upload_sessions "
+                "WHERE library_id = ? AND status = 'open' "
+                "ORDER BY last_activity DESC",
+                (str(library_id),),
+            ).fetchall()
+        return [self.session_status(r["id"]) for r in rows]
+
+    def finish_session(self, upload_id: str) -> dict[str, Any]:
+        with self._lock:
+            session = self._require_session(upload_id)
+            with self._conn() as conn:
+                pending = conn.execute(
+                    "SELECT COUNT(*) AS n FROM upload_files "
+                    "WHERE session_id = ? AND status = 'uploading'",
+                    (upload_id,),
+                ).fetchone()["n"]
+            if pending:
+                raise UploadStateError("Upload has incomplete files")
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE upload_sessions SET status = 'closed', last_activity = ? "
+                    "WHERE id = ?",
+                    (time.time(), upload_id),
+                )
+            self._remove_staging(upload_id, session["library_id"])
+        return self.session_status(upload_id)
+
+    def abort_session(self, upload_id: str) -> dict[str, Any]:
+        with self._lock:
+            session = self._require_session(upload_id)
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE upload_sessions SET status = 'aborted', last_activity = ? "
+                    "WHERE id = ?",
+                    (time.time(), upload_id),
+                )
+            self._remove_staging(upload_id, session["library_id"])
+        return self.session_status(upload_id)
+
+    def _remove_staging(self, upload_id: str, library_id: str) -> None:
+        staging = self.staging_dir(upload_id, library_id)
+        try:
+            shutil.rmtree(staging, ignore_errors=True)
+        except OSError:
+            pass
+
+    def gc_stale_sessions(self, max_age_days: float = 7) -> int:
+        cutoff = time.time() - float(max_age_days) * 86400.0
+        with self._lock:
+            with self._conn() as conn:
+                rows = conn.execute(
+                    "SELECT id, library_id FROM upload_sessions "
+                    "WHERE status = 'open' AND last_activity < ?",
+                    (cutoff,),
+                ).fetchall()
+            count = 0
+            for row in rows:
+                upload_id = row["id"]
+                self._remove_staging(upload_id, row["library_id"])
+                with self._conn() as conn:
+                    conn.execute(
+                        "DELETE FROM upload_files WHERE session_id = ?", (upload_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM upload_sessions WHERE id = ?", (upload_id,)
+                    )
+                count += 1
+            return count
