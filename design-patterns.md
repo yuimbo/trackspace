@@ -107,6 +107,23 @@ DOM-heavy component classes — see `architecture.md` → *Frontend orchestratio
 
 ---
 
+## Pattern: keyboard-reachable menus and dialogs
+
+Interactive rows stay focusable (`role="button"`, `tabindex="0"`). A row's action menu
+opens from the keyboard with **Shift+F10** or **ContextMenu** as well as right-click; its
+`role="menu"` items use ArrowUp/ArrowDown/Home/End, and **Esc**/**Tab** close it and
+return focus to the invoking row. This is the rule for every folder-style row popout:
+keyboard-opened menus are pinned open (hover-leave does not close them) and carry a
+`:focus-visible` ring.
+
+Dialogs go through `Modal` (`lib/dom.ts`). A dialog marked `role="dialog"`
+`aria-modal="true"` (plus a labelled heading and `.modal-close`) gets an automatic Tab
+focus trap and restores focus to the element that opened it when closed; `Modal.bind`
+owns the backdrop/Esc dismissal so Esc never leaks to the canvas. On open the coordinator
+moves focus to the dialog's primary input when it has one.
+
+---
+
 ## Pattern: perceptual input controls
 
 A raw `0–1` value bound linearly to an output reads as broken at both ends: most of

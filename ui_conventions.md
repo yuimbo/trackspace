@@ -290,7 +290,11 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
   *Project folder structure onto here*, which prefills the projection target with that folder's
   absolute path (the root's `data-root-abs` plus the row's relative path) through the
   controller's `onImprintRoot` dep, which opens the head modal. Folder labels are keyboard
-  focusable (`role="button"`, Enter/Space activates; Esc closes the popout). Alt-click toggles
+  focusable (`role="button"`, `aria-haspopup="menu"`): Enter/Space activates, while
+  **Shift+F10** or the **ContextMenu** key opens the same row action menu (`role="menu"`)
+  and focuses its first enabled item. ArrowUp/ArrowDown move between enabled items
+  (wrapping), Home/End jump to the ends, and **Esc** or **Tab** closes the menu and returns
+  focus to the folder label; menu buttons carry a `:focus-visible` ring. Alt-click toggles
   the folder exclusion on/off. Dragging a root row out of the sidebar shows the **drop zone**
   (below) and removes the root after a `confirm`.
 - **Adding a root is always an explicit role choice.** *+ Root* opens the modal (path from the
@@ -454,14 +458,16 @@ re-measures its top-tabber reserve when the inspector toggles:
 
 `HeadCoordinator.openModal` opens `#head-modal` — the **Sort a folder** dialog for
 **projecting the folder head onto a folder of unsorted tracks**. It is reached from the
-Analysis panel's **Folder head → Sort folder…** button, or by right-clicking any folder
-row and choosing the projection action in the shared row action popout
-(`FolderTreeCoordinator._bindFolderContextMenu` routes every row's right-click to
+Analysis panel's **Folder head → Sort folder…** button, or from the shared folder-row
+action menu — right-click any folder row, or focus its label and press Shift+F10 /
+ContextMenu (`FolderTreeCoordinator._bindFolderContextMenu` routes every row's click to
 `_showFolderActions`; folders inside an External root get *Project folder structure onto
 here*). Training and the archive tools live in the **Analysis panel's Folder head
 section** (see below), not in this dialog, so the modal stays focused on the fan-out.
 The main actions are *Analyze* (`.btn-primary`) → *Review plan* → *Apply moves*
-(`.btn-danger`, confirms, disabled until analysis).
+(`.btn-danger`, confirms, disabled until analysis). Opening focuses the *Project onto*
+path input; `Modal` traps Tab inside the `aria-modal` dialog and restores focus to the
+opener (button or folder label) on close via Esc, `×`, or backdrop click.
 
 - **Project folder structure onto here** fills `#head-imprint-path` with the folder's absolute
   path and shows it in `#head-modal-target`, then opens the modal.

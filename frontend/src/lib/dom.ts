@@ -134,8 +134,12 @@ export function placeAt(
  * A centered overlay dialog. ``bind`` wires the backdrop click-self and a
  * document-capture Esc that stops propagation, so a modal always closes on Esc
  * and never leaks the key to the global handler (which would clear selection).
+ * Dialogs marked ``aria-modal="true"`` also trap Tab inside and restore focus
+ * to the element that opened them when closed.
  */
 export class Modal {
+  private _opener: HTMLElement | null = null;
+
   constructor(private readonly _id: string) {}
 
   get el(): HTMLElement | null {
@@ -147,12 +151,34 @@ export class Modal {
     return !!node && !node.classList.contains("hidden");
   }
 
+  private _focusable(node: HTMLElement): HTMLElement[] {
+    return Array.from(
+      node.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => !el.hidden && el.getAttribute("aria-hidden") !== "true");
+  }
+
   open(): void {
-    this.el?.classList.remove("hidden");
+    const node = this.el;
+    if (!node || !node.classList.contains("hidden")) return;
+    const active = document.activeElement;
+    this._opener =
+      active instanceof HTMLElement && active !== document.body ? active : null;
+    node.classList.remove("hidden");
+    if (node.getAttribute("aria-modal") === "true") {
+      const first = this._focusable(node)[0];
+      (first ?? node).focus();
+    }
   }
 
   close(): void {
-    this.el?.classList.add("hidden");
+    const node = this.el;
+    if (!node || node.classList.contains("hidden")) return;
+    node.classList.add("hidden");
+    const opener = this._opener;
+    this._opener = null;
+    if (opener?.isConnected) opener.focus();
   }
 
   /** Wire backdrop + Esc once; *onClose* runs for either. */
@@ -165,9 +191,33 @@ export class Modal {
     document.addEventListener(
       "keydown",
       (e) => {
-        if (e.key === "Escape" && !node.classList.contains("hidden")) {
+        if (node.classList.contains("hidden")) return;
+        if (e.key === "Escape") {
           e.stopImmediatePropagation();
           onClose();
+          return;
+        }
+        if (e.key !== "Tab" || node.getAttribute("aria-modal") !== "true") return;
+        const items = this._focusable(node);
+        if (!items.length) {
+          e.preventDefault();
+          node.focus();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        if (!node.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
         }
       },
       true,

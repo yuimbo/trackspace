@@ -234,18 +234,10 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       gives no key for what a hue or a bright/dark shade means. Add a small legend
       when the colour mode is tempo or key (hue = angle, brightness = radius), or
       fade the mode back to folder when the matching guide is off screen.
-- [ ] **Folder action popout is mouse-only.** `#folder-actions` opens on row hover and
-      closes on leave; it has no keyboard path (focus the row, open with a key, arrow
-      between buttons) and no focus-visible styling. Also the 6 px gap between row and
-      popout briefly clears `canvas.hoverTarget` when the pointer crosses it (restored on
-      popout `mouseenter`). Files: `frontend/src/coordinators/folder-tree-coordinator.ts`,
-      `frontend/src/trackspace.css`.
-- [ ] **The head modal is mouse-only.** `#head-modal` opens by right-clicking a folder
-      inside an External root (or the row popout's *Imprint structure…*); there is no
-      keyboard path to open it, and the folder context menu has no arrow-key navigation
-      or focus-visible styling. Files:
-      `frontend/src/coordinators/folder-tree-coordinator.ts`,
-      `frontend/src/coordinators/head-coordinator.ts`.
+- [ ] **Folder action popout hover gap.** The 6 px gap between a folder row and the
+      keyboard/hover action popout briefly clears `canvas.hoverTarget` when the pointer
+      crosses it (restored on popout `mouseenter`). Files:
+      `frontend/src/coordinators/folder-tree-coordinator.ts`.
 - [ ] **Bloom scroll on cluster colouring.** Scrolling should bloom the selection at a
   finer/coarser clustering level from the current one. Not implemented. Files:
   `frontend/src/lib/bloom.ts`,

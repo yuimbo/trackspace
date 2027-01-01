@@ -516,6 +516,13 @@ input[type="range"] {
   cursor: pointer;
 }
 .folder-action-btn:hover { background: var(--surface-hover); color: var(--accent-text); }
+.folder-action-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--surface-hover);
+  color: var(--accent-text);
+}
+.folder-action-btn:focus-visible .folder-action-glyph { color: var(--accent-hi); }
 .folder-action-btn:disabled {
   opacity: 0.4;
   cursor: default;

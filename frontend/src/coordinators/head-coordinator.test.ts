@@ -25,7 +25,7 @@ const PANEL_HTML = `
   <div id="head-train-folders"></div>
   <details id="head-train-folders-details"></details>
   <button id="btn-head-folders-all"></button>
-  <div id="head-modal" class="hidden">
+  <div id="head-modal" class="hidden" role="dialog" aria-modal="true" tabindex="-1">
     <button id="head-modal-close"></button>
     <p id="head-modal-target"></p>
     <input id="head-imprint-path" />
@@ -95,6 +95,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Close any modal left open so its document-capture Esc listener stays inert
+  // for later tests (listeners outlive the reset #head-modal node).
+  document.getElementById("head-modal")?.classList.add("hidden");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -547,6 +550,49 @@ describe("HeadCoordinator imprint", () => {
       .getElementById("head-modal-close")!
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect($modal.classList.contains("hidden")).toBe(true);
+  });
+
+  it("traps Tab inside the head modal", () => {
+    const { coord } = makeHarness();
+    coord.bindPanel();
+    coord.prefillImprint("/tmp/Downloads");
+    const $close = document.getElementById("head-modal-close") as HTMLButtonElement;
+    const $range = document.getElementById(
+      "imprint-match-percentile",
+    ) as HTMLInputElement;
+    expect(document.activeElement).toBe(
+      document.getElementById("head-imprint-path"),
+    );
+    $range.focus();
+    $range.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe($close);
+    $close.focus();
+    $close.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(document.activeElement).toBe($range);
+  });
+
+  it("returns focus to the opener after closing the head modal with Esc", () => {
+    const { coord } = makeHarness();
+    coord.bindPanel();
+    const $opener = document.getElementById("btn-sort-folder") as HTMLButtonElement;
+    $opener.focus();
+    $opener.click();
+    const $modal = document.getElementById("head-modal")!;
+    expect($modal.classList.contains("hidden")).toBe(false);
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect($modal.classList.contains("hidden")).toBe(true);
+    expect(document.activeElement).toBe($opener);
   });
 
   it("undoes the last fan-out from the Undo button", async () => {

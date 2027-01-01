@@ -319,7 +319,7 @@ export class HeadCoordinator {
     }
     this._modal.open();
     this._refreshUndo();
-    if (absPath) $path?.focus();
+    $path?.focus();
   }
 
   closeModal(): void {

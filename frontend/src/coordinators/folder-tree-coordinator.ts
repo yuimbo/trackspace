@@ -175,6 +175,8 @@ export class FolderTreeCoordinator {
   private _actionsKey = "";
   private _actionsEl!: HTMLElement;
   private _actionsHide = clearOnNewTimer();
+  /** True when the popout was opened from the keyboard and must not hover-close. */
+  private _actionsKeyboard = false;
 
   /** Active tab of the selected-tracks overlay; falls back to folders when empty. */
   private _overlayTab: OverlayTab = "folders";
@@ -272,11 +274,12 @@ export class FolderTreeCoordinator {
       el = document.createElement("div");
       el.id = "folder-actions";
       el.className = "folder-actions hidden";
-      el.setAttribute("role", "toolbar");
+      el.setAttribute("role", "menu");
       el.setAttribute("aria-label", "Folder actions");
       document.body.appendChild(el);
     }
     this._actionsEl = el;
+    el.setAttribute("role", "menu");
     el.addEventListener("mouseenter", () => {
       this._cancelHideActions();
       // Moving off the row onto the toolbar must keep its canvas hover alive.
@@ -284,12 +287,16 @@ export class FolderTreeCoordinator {
     });
     el.addEventListener("mouseleave", () => this._scheduleHideActions());
     el.addEventListener("click", (e) => this._onFolderActionClick(e));
+    el.addEventListener("keydown", (e) => this._onFolderActionsKeydown(e));
     // Escape closes the popout without leaking to canvas/filter shortcuts.
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || !this._actionsRow) return;
       e.preventDefault();
       e.stopPropagation();
+      const row = this._actionsRow;
+      const restore = this._actionsKeyboard || this._actionsEl.contains(document.activeElement);
       this._hideActions();
+      if (restore) this._focusFolderLabel(row);
     });
     // The toolbar is pinned to a row's viewport position; scrolling that row's
     // tree (or the page) would strand it, so hide then. Unrelated scrollers
@@ -312,14 +319,86 @@ export class FolderTreeCoordinator {
     window.addEventListener("resize", () => this._hideActions());
   }
 
-  private _showFolderActions(row: HTMLElement): void {
+  private _showFolderActions(
+    row: HTMLElement,
+    opts: { focus?: boolean } = {},
+  ): void {
     if (row.classList.contains("folder-row-create")) return;
     if (row.dataset.folderPath == null) return;
     this._cancelHideActions();
+    if (this._actionsRow && this._actionsRow !== row) {
+      this._setRowMenuExpanded(this._actionsRow, false);
+    }
     this._actionsRow = row;
+    this._actionsKeyboard = !!opts.focus;
     this._renderFolderActions(row);
     this._actionsEl.classList.remove("hidden");
+    this._setRowMenuExpanded(row, true);
     this._positionFolderActions(row);
+    if (opts.focus) this._focusFolderAction(0);
+  }
+
+  private _folderActionButtons(): HTMLButtonElement[] {
+    return Array.from(
+      this._actionsEl.querySelectorAll<HTMLButtonElement>(
+        ".folder-action-btn:not(:disabled)",
+      ),
+    );
+  }
+
+  private _focusFolderAction(index: number): void {
+    const btns = this._folderActionButtons();
+    if (!btns.length) return;
+    const n = btns.length;
+    btns[((index % n) + n) % n].focus();
+  }
+
+  private _focusFolderLabel(row: HTMLElement | null): void {
+    row?.querySelector<HTMLElement>(".folder-label[data-path]")?.focus();
+  }
+
+  private _setRowMenuExpanded(row: HTMLElement, expanded: boolean): void {
+    row
+      .querySelector<HTMLElement>(".folder-label")
+      ?.setAttribute("aria-expanded", String(expanded));
+  }
+
+  private _onFolderActionsKeydown(e: KeyboardEvent): void {
+    if (!this._actionsRow) return;
+    const btns = this._folderActionButtons();
+    const active = document.activeElement as HTMLButtonElement | null;
+    const index = active ? btns.indexOf(active) : -1;
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusFolderAction(index < 0 ? 0 : index + 1);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusFolderAction(index < 0 ? -1 : index - 1);
+        break;
+      case "Home":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusFolderAction(0);
+        break;
+      case "End":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusFolderAction(-1);
+        break;
+      case "Escape":
+      case "Tab": {
+        e.preventDefault();
+        e.stopPropagation();
+        const row = this._actionsRow;
+        this._hideActions();
+        this._focusFolderLabel(row);
+        break;
+      }
+    }
   }
 
   private _renderFolderActions(row: HTMLElement): void {
@@ -354,6 +433,7 @@ export class FolderTreeCoordinator {
         ? "folder-action-btn danger"
         : "folder-action-btn";
       btn.dataset.folderAction = def.action;
+      btn.setAttribute("role", "menuitem");
       btn.disabled = !!def.disabled;
       if (def.path) btn.dataset.folderActionPath = def.path;
       btn.setAttribute("aria-label", def.label);
@@ -440,6 +520,12 @@ export class FolderTreeCoordinator {
     if (!btn || !this._actionsRow) return;
     e.stopPropagation();
     const row = this._actionsRow;
+    const fromKeyboard =
+      this._actionsKeyboard || this._actionsEl.contains(document.activeElement);
+    this._hideActions();
+    // Return focus to the invoking row before a modal opens, so closing the
+    // modal lands back on the folder label (the menu item is now hidden).
+    if (fromKeyboard) this._focusFolderLabel(row);
     const path = row.dataset.folderPath ?? ".";
     switch (btn.dataset.folderAction) {
       case "focus-folder":
@@ -479,10 +565,10 @@ export class FolderTreeCoordinator {
         this._confirmRemoveRoot(row);
         break;
     }
-    this._hideActions();
   }
 
   private _scheduleHideActions(): void {
+    if (this._actionsKeyboard) return;
     this._actionsHide.set(() => this._hideActions(), 150);
   }
 
@@ -492,7 +578,9 @@ export class FolderTreeCoordinator {
 
   private _hideActions(): void {
     this._cancelHideActions();
+    if (this._actionsRow) this._setRowMenuExpanded(this._actionsRow, false);
     this._actionsRow = null;
+    this._actionsKeyboard = false;
     this._actionsEl?.classList.add("hidden");
   }
 
@@ -538,6 +626,17 @@ export class FolderTreeCoordinator {
       this._onFolderTreeClick(e),
     );
     this.$folderTree.addEventListener("keydown", (e) => {
+      if (this._isContextMenuKey(e)) {
+        const label = (e.target as HTMLElement).closest<HTMLElement>(
+          ".folder-label[data-path]",
+        );
+        const row = label?.closest<HTMLElement>(".folder-row");
+        if (!row) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._showFolderActions(row, { focus: true });
+        return;
+      }
       if (e.key !== "Enter" && e.key !== " ") return;
       const label = (e.target as HTMLElement).closest<HTMLElement>(
         ".folder-label[data-path]",
@@ -552,6 +651,11 @@ export class FolderTreeCoordinator {
       this.deps.canvas.hoverTarget = null;
       this._scheduleHoverDraw();
     });
+  }
+
+  /** Shift+F10 and the dedicated ContextMenu key open the row action menu. */
+  private _isContextMenuKey(e: KeyboardEvent): boolean {
+    return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
   }
 
   /** The selected-tracks overlay shares label activation and hover semantics. */
@@ -584,6 +688,17 @@ export class FolderTreeCoordinator {
       this._onFolderLabelActivate(label, e);
     });
     $overlay?.addEventListener("keydown", (e) => {
+      if (this._isContextMenuKey(e)) {
+        const label = (e.target as HTMLElement).closest<HTMLElement>(
+          ".folder-label[data-path]",
+        );
+        const row = label?.closest<HTMLElement>(".folder-row");
+        if (!row) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._showFolderActions(row, { focus: true });
+        return;
+      }
       if (e.key !== "Enter" && e.key !== " ") return;
       const label = (e.target as HTMLElement).closest<HTMLElement>(
         ".folder-label[data-path]",
@@ -2078,6 +2193,8 @@ export class FolderTreeCoordinator {
       if (this.deps.model.folder === norm) label.classList.add("active");
       label.dataset.path = item.folderPath ?? ".";
       label.setAttribute("role", "button");
+      label.setAttribute("aria-haspopup", "menu");
+      label.setAttribute("aria-controls", "folder-actions");
       label.tabIndex = 0;
     }
     if (tab === "clusters") renderClusterName(label, item.text);

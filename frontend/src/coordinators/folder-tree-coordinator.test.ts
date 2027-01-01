@@ -1083,6 +1083,170 @@ describe("FolderTreeCoordinator action popout", () => {
     );
     expect(actions.classList.contains("hidden")).toBe(true);
   });
+
+  it("opens from a focused folder row with Shift+F10 or the ContextMenu key", async () => {
+    const { coord } = makeHarness();
+    await coord.refresh();
+    const houseLabel = label("House");
+    houseLabel.focus();
+    houseLabel.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "F10",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const actions = document.getElementById("folder-actions")!;
+    expect(actions.classList.contains("hidden")).toBe(false);
+    expect(actions.getAttribute("role")).toBe("menu");
+    expect(document.activeElement).toBe(
+      actions.querySelector("[data-folder-action='focus-folder']"),
+    );
+    expect(houseLabel.getAttribute("aria-expanded")).toBe("true");
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(actions.classList.contains("hidden")).toBe(true);
+    expect(document.activeElement).toBe(houseLabel);
+
+    const technoLabel = label("Techno");
+    technoLabel.focus();
+    technoLabel.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "ContextMenu",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(actions.classList.contains("hidden")).toBe(false);
+    expect(document.activeElement).toBe(
+      actions.querySelector("[data-folder-action='focus-folder']"),
+    );
+  });
+
+  it("navigates the menu with arrow keys, Home/End, and skips disabled items", async () => {
+    const { model, coord } = makeHarness();
+    $tree().innerHTML = `
+      <div class="folder-section-external">
+        <div class="folder-row folder-row-external" data-folder-path="ext"
+             data-root-id="ext" data-root-abs="/music/ext" data-root-role="external">
+          <span class="folder-label" data-path="ext" tabindex="0">ext</span>
+        </div>
+      </div>`;
+    await coord.refresh();
+    const extLabel = label("ext");
+    extLabel.focus();
+    extLabel.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "F10",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const actions = document.getElementById("folder-actions")!;
+    const enabled = Array.from(
+      actions.querySelectorAll<HTMLButtonElement>(".folder-action-btn:not(:disabled)"),
+    );
+    // Externals are hidden: only "Show external tracks" is enabled.
+    expect(enabled.map((b) => b.dataset.folderAction)).toEqual(["show-external"]);
+    expect(document.activeElement).toBe(enabled[0]);
+    enabled[0].dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    expect(document.activeElement).toBe(enabled[0]);
+
+    // Restore externals to get a fully enabled menu (root row actions).
+    model.showExternal = true;
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    extLabel.focus();
+    extLabel.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "ContextMenu",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const btns = Array.from(
+      actions.querySelectorAll<HTMLButtonElement>(".folder-action-btn:not(:disabled)"),
+    );
+    expect(document.activeElement).toBe(btns[0]);
+    const key = (k: string) =>
+      (document.activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }),
+      );
+    key("ArrowDown");
+    expect(document.activeElement).toBe(btns[1]);
+    key("ArrowUp");
+    expect(document.activeElement).toBe(btns[0]);
+    key("ArrowUp");
+    expect(document.activeElement).toBe(btns[btns.length - 1]);
+    key("Home");
+    expect(document.activeElement).toBe(btns[0]);
+    key("End");
+    expect(document.activeElement).toBe(btns[btns.length - 1]);
+  });
+
+  it("closes the menu with Tab and returns focus to the folder label", async () => {
+    const { coord } = makeHarness();
+    await coord.refresh();
+    const houseLabel = label("House");
+    houseLabel.focus();
+    houseLabel.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "F10",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const actions = document.getElementById("folder-actions")!;
+    const focused = document.activeElement as HTMLElement;
+    focused.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+    );
+    expect(actions.classList.contains("hidden")).toBe(true);
+    expect(document.activeElement).toBe(houseLabel);
+  });
+
+  it("reaches Imprint structure from the keyboard and returns focus to the menu row", async () => {
+    const { model, onImprintRoot, coord } = makeHarness();
+    model.showExternal = true;
+    $tree().innerHTML = `
+      <div class="folder-section-external">
+        <div class="folder-row folder-row-external" data-folder-path="ext"
+             data-root-id="ext" data-root-abs="/music/ext" data-root-role="external">
+          <span class="folder-label" data-path="ext" tabindex="0">ext</span>
+        </div>
+      </div>`;
+    await coord.refresh();
+    const extLabel = label("ext");
+    let openerAtOpen: Element | null = null;
+    onImprintRoot.mockImplementation(() => {
+      openerAtOpen = document.activeElement;
+    });
+    extLabel.focus();
+    extLabel.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "F10",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const actions = document.getElementById("folder-actions")!;
+    const imprint = actions.querySelector<HTMLButtonElement>(
+      "[data-folder-action='imprint']",
+    )!;
+    imprint.click();
+    expect(onImprintRoot).toHaveBeenCalledWith("/music/ext");
+    expect(actions.classList.contains("hidden")).toBe(true);
+    expect(openerAtOpen).toBe(extLabel);
+  });
 });
 
 // ─── Roots ─────────────────────────────────────────────
