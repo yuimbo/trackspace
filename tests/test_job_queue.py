@@ -464,17 +464,16 @@ def test_handler_exception_fails_whole_batch_without_losing_jobs() -> None:
         assert queue.failures("maest")[0]["error"].startswith("RuntimeError")
 
 
-def test_worker_pool_reclaims_centrally_and_stops_workers(tmp_path) -> None:
-    import threading
+def test_worker_pool_skips_reclaim_when_idle(tmp_path) -> None:
     import time as _time
 
     from backend.jobs import WorkerPool
 
-    called = threading.Event()
+    calls: list[int] = []
 
     class FakeQueue:
         def reclaim_expired(self) -> int:
-            called.set()
+            calls.append(1)
             return 0
 
     pool = WorkerPool(FakeQueue(), reclaim_interval=0.01)
@@ -487,14 +486,64 @@ def test_worker_pool_reclaims_centrally_and_stops_workers(tmp_path) -> None:
     pool.add(worker)
     pool.start_all()
     try:
+        _time.sleep(0.1)
+        assert not worker.is_busy()
+    finally:
+        pool.stop_all()
+    assert calls == []
+
+
+def test_worker_pool_reclaims_centrally_while_busy_and_stops_workers(tmp_path) -> None:
+    import threading
+
+    from backend.jobs import WorkerPool
+
+    called = threading.Event()
+    release = threading.Event()
+
+    class FakeQueue:
+        def reclaim_expired(self) -> int:
+            called.set()
+            return 0
+
+    pool = WorkerPool(FakeQueue(), reclaim_interval=0.01)
+    queue = JobQueue(os.path.join(str(tmp_path), "jobs.db"))
+    _enqueue(queue, "scan", 1)
+
+    def handler(jobs):
+        release.wait(2.0)
+        return {j.id: JobResult.success() for j in jobs}
+
+    worker = JobWorker(queue, "scan", handler, idle_sleep=0.01)
+    pool.add(worker)
+    pool.start_all()
+    try:
         assert called.wait(1.0)
+        assert worker.is_busy()
         assert worker._thread is not None and worker._thread.is_alive()
     finally:
+        release.set()
         pool.stop_all()
     assert worker._thread is not None and not worker._thread.is_alive()
     assert pool._reclaim_thread is None
     # Stop is idempotent.
     pool.stop_all()
+
+
+def test_worker_stays_busy_for_reclaimer_after_unsettled_batch(q: JobQueue) -> None:
+    _enqueue(q, "scan", 1)
+    worker = JobWorker(q, "scan", lambda jobs: {}, idle_sleep=0.01)
+
+    def boom(jobs):
+        raise RuntimeError("settlement failed")
+
+    worker._run_batch = boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        worker._tick()
+    # No handler is active, but a claimed row may still be running in the
+    # queue, so is_busy() keeps the pool reclaimer sweeping.
+    assert worker._active == 0
+    assert worker.is_busy()
 
 
 def test_worker_does_not_reclaim_leases_on_every_tick(q: JobQueue) -> None:

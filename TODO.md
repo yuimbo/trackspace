@@ -259,11 +259,6 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       waiting and stop sharing workers with scans. Files:
       `backend/routes/api_embeddings.py`, `backend/trackspace_state.py`,
       `backend/services/projection_priority.py`.
-- [ ] **Skip the reclaimer tick when no local worker is busy.** Startup already calls
-      `reclaim_all_running()` and one server owns `jobs.db`, so the periodic reclaimer
-      exists for wedged local tasks; when `WorkerPool.any_busy()` is false even the
-      read-only query is unnecessary. Verify cross-process assumptions before coupling
-      the reclaimer to pool busy state. Files: `backend/jobs/worker.py`.
 - [ ] **Single-flight the track-info cache build.** `_track_infos_cached` is a
       read-through LRU without an in-flight map, so two routes arriving together
       after a library change can both walk the tree and read metadata. Share one

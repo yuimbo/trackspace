@@ -247,7 +247,8 @@ helpers, workers, and blueprints around it.
   cache hook fails.
 - **Idle queue polling does not take SQLite's write lock.** `JobQueue.claim` runs a
   read-only `SELECT 1 … LIMIT 1` pre-check for pending work,
-  `JobQueue.reclaim_expired` does the same for an expired running lease, and the
+  `JobQueue.reclaim_expired` does the same for an expired running lease (and the
+  worker pool's reclaimer skips the call entirely while no local worker is busy), and the
   maintenance calls (`retry_failed`, `purge_done`, `drop_kind`) skip `BEGIN IMMEDIATE`
   when their WHERE matches nothing (the UPDATE/DELETE still re-checks under the lock),
   and the worker's fallback idle sleep is 5 s (`wake()` still starts enqueued work

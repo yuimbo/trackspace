@@ -92,6 +92,10 @@ class JobWorker:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._active = 0
+        #: Sticky flag set when a batch raised while settling, so claimed rows
+        #: may still be ``running`` in the queue even though the handler is no
+        #: longer active. Keeps the pool reclaimer enabled for this process.
+        self._may_have_orphans = False
         self._lock = threading.Lock()
         #: Library ids seen on jobs since the last drained event. The drain
         #: handler uses them to enqueue per-library follow-up work (clustering,
@@ -104,7 +108,7 @@ class JobWorker:
 
     def is_busy(self) -> bool:
         with self._lock:
-            return self._active > 0
+            return self._active > 0 or self._may_have_orphans
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -205,6 +209,10 @@ class JobWorker:
             self._active = len(jobs)
         try:
             self._run_batch(jobs)
+        except BaseException:
+            with self._lock:
+                self._may_have_orphans = True
+            raise
         finally:
             with self._lock:
                 self._active = 0
@@ -322,10 +330,13 @@ class WorkerPool:
 
     def _reclaim_loop(self) -> None:
         # One shared reclaimer instead of every worker racing its own timer.
-        # reclaim_expired() pre-checks for an expired lease with a read, so an
-        # idle tick does not take SQLite's write lock.
+        # Only tick while a local worker is busy (or failed to settle a batch):
+        # one server owns jobs.db (use_reloader=False, child process pools never
+        # touch the queue), startup already ran reclaim_all_running(), so an
+        # idle pool owns no running rows and even the read-only pre-check in
+        # reclaim_expired() is unnecessary.
         while not self._reclaim_stop.is_set():
-            if self._queue is not None:
+            if self._queue is not None and self.any_busy():
                 try:
                     self._queue.reclaim_expired()
                 except Exception:
