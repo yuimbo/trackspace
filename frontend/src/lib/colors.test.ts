@@ -6,7 +6,7 @@ import {
   dirColor,
   dirTagColors,
   keyColor,
-  liftOklchLightness,
+  shiftOklchLightness,
   oklchToHex,
   parseColor,
   setClusterTree,
@@ -71,19 +71,25 @@ describe("parseColor", () => {
   });
 });
 
-describe("liftOklchLightness", () => {
-  it("lifts OKLCH lightness while preserving hue", () => {
+describe("shiftOklchLightness", () => {
+  it("shifts OKLCH lightness while preserving hue", () => {
     const base = oklchToHex(0.5, 0.12, 40);
     const before = toOklch(base);
-    const after = toOklch(liftOklchLightness(base, 0.12));
+    const after = toOklch(shiftOklchLightness(base, 0.12));
     expect(after.l).toBeGreaterThan(before.l + 0.1);
     expect(hueDistance(after.h, before.h)).toBeLessThan(2);
     expect(after.c).toBeGreaterThan(0.05);
   });
 
+  it("darkens as well as lifts", () => {
+    const base = oklchToHex(0.6, 0.12, 40);
+    const after = toOklch(shiftOklchLightness(base, -0.2));
+    expect(after.l).toBeLessThan(0.42);
+  });
+
   it("stops lifting below pure white", () => {
     const base = oklchToHex(0.9, 0.05, 100);
-    const lifted = liftOklchLightness(base, 0.3);
+    const lifted = shiftOklchLightness(base, 0.3);
     expect(toOklch(lifted).l).toBeLessThanOrEqual(0.93);
   });
 });

@@ -57,6 +57,7 @@ import {
   sanitizeMotionMaxPx,
 } from "./lib/screen-motion";
 import { displayFolderPath } from "./lib/path-presenter";
+import type { ChipIcon } from "./lib/chip";
 import type { EvalDims } from "./lib/layout-eval";
 import { clamp01 } from "./lib/util";
 import clusterWeights from "./lib/cluster-weights.json";
@@ -451,7 +452,7 @@ const EMPTY_CLUSTER_MAP: Map<string, number> = new Map();
  */
 export interface RuleChip {
   value: string;
-  icon?: "folder" | "tag";
+  icon?: ChipIcon;
   colors?: string[];
   title?: string;
   /** Render a slash-separated cluster term in a weaker font weight. */
@@ -1911,6 +1912,7 @@ export class Model extends EventBus {
         const af = t && trackKey(t).geometry;
         return {
           value: `Key ${target.value}`,
+          icon: { kind: "key", key: target.value },
           colors: af ? [keyColor(af.key, af.mode)] : [],
         };
       }
@@ -1921,6 +1923,7 @@ export class Model extends EventBus {
         const tnorm = t ? trackTempoNorm(t) : null;
         return {
           value: `${Math.round(target.value)} BPM ±${BPM_MATCH_TOLERANCE}`,
+          icon: "tempo",
           colors: tnorm != null ? [tempoColor(tnorm)] : [],
         };
       }
@@ -1993,6 +1996,7 @@ export class Model extends EventBus {
             bpm == null || !Number.isFinite(bpm)
               ? "Tempo"
               : `${Math.round(bpm)} BPM${pct ? ` ±${pct}%` : ""}`,
+          icon: "tempo",
           colors: tnorm != null ? [tempoColor(tnorm)] : [],
         };
       }
@@ -2003,6 +2007,7 @@ export class Model extends EventBus {
           value: `Key ${name ?? "?"}${
             steps ? ` ±${steps} step${steps === 1 ? "" : "s"}` : ""
           }`,
+          icon: { kind: "key", key: name ?? "" },
           colors: af ? [keyColor(af.key, af.mode)] : [],
         };
       }

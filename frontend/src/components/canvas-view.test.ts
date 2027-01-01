@@ -9,7 +9,7 @@ import {
   clusterColor,
   dirColor,
   keyColor,
-  liftOklchLightness,
+  shiftOklchLightness,
   parseColor,
   tempoColor,
 } from "../lib/colors";
@@ -1112,7 +1112,7 @@ describe("CanvasView glow dot", () => {
     )._dot(sx, sy, track, 0, scale);
     const ctx = cv.ctx as unknown as { fillStyle: string };
     expect(ctx.fillStyle).toBe(
-      liftOklchLightness(cv.trackColor(track), 0.12),
+      shiftOklchLightness(cv.trackColor(track), 0.12),
     );
 
     // Row/target hover (playlist, search, Properties) gets the same ring.

@@ -31,7 +31,7 @@ import {
   clusterColor,
   dirColor,
   keyColor,
-  liftOklchLightness,
+  shiftOklchLightness,
   parseColor,
   tempoColor,
 } from "../lib/colors";
@@ -3052,7 +3052,7 @@ export class CanvasView {
 
   /** A selected dot's fill: the track's colour with a slight OKLCH lift. */
   private _selectionFill(track: Track): string {
-    return liftOklchLightness(this.trackColor(track), SELECTION_FILL_LIFT);
+    return shiftOklchLightness(this.trackColor(track), SELECTION_FILL_LIFT);
   }
 
   /** A glowing dot's ring: its own colour mixed 50 % toward black. */

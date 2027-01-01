@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Model, type Track } from "../model";
-import { keyColor, tempoColor } from "./colors";
+import { keyColor, shiftOklchLightness, tempoColor } from "./colors";
+import { CHIP_BADGE_LIGHTNESS, CHIP_ICON_LIGHTNESS } from "./chip";
 import {
   buildHoverPreview,
   buildTooltip,
@@ -552,10 +553,15 @@ describe("renderTooltip", () => {
       JSON.stringify({ kind: "bpm", value: 128.4 }),
       JSON.stringify({ kind: "key", value: "Am" }),
     ]);
+    // Feature chips use the same glyphs as the inspector header.
+    expect(host.querySelector(".chip-icon-tempo")).not.toBeNull();
+    expect(host.querySelector(".chip-icon-key-signature")).not.toBeNull();
+    expect(host.querySelector(".tt-stat-chips")?.textContent).not.toContain("Tempo");
+    expect(host.querySelector(".tt-stat-chips")?.textContent).not.toContain("Key");
     expect(host.querySelectorAll(".tt-stat-bar i").length).toBe(0);
   });
 
-  it("fills the key and BPM chips with the feature-lens colours", () => {
+  it("puts the feature-lens colour only on the key and BPM icon badges", () => {
     const host = document.createElement("div");
     renderTooltip(
       host,
@@ -577,14 +583,32 @@ describe("renderTooltip", () => {
     const chips = [
       ...host.querySelectorAll<HTMLElement>(".tt-stat-chips .chip"),
     ];
-    const tempo = chips.find((c) => c.textContent?.startsWith("Tempo"))!;
-    const key = chips.find((c) => c.textContent?.startsWith("Key"))!;
-    expect(tempo.classList.contains("chip-filled")).toBe(true);
-    expect(key.classList.contains("chip-filled")).toBe(true);
+    const tempo = chips.find((c) => c.querySelector(".chip-icon-tempo"))!;
+    const key = chips.find((c) => c.querySelector(".chip-icon-key-signature"))!;
+    expect(tempo.classList.contains("chip-filled")).toBe(false);
+    expect(key.classList.contains("chip-filled")).toBe(false);
+    expect(tempo.style.background).toBe("");
+    expect(key.style.background).toBe("");
+    // The badge fill is the lens colour shifted darker in OKLCH for white glyphs.
     // happy-dom normalises the `hsl()` spacing, so compare space-insensitively.
     const norm = (c: string) => c.replace(/\s/g, "");
-    expect(norm(tempo.style.background)).toBe(norm(tempoColor(0.5)));
-    expect(norm(key.style.background)).toBe(norm(keyColor(0.3, 1)));
+    const tempoBadge = tempo.querySelector<HTMLElement>(".chip-icon-badge")!;
+    const keyBadge = key.querySelector<HTMLElement>(".chip-icon-badge")!;
+    expect(norm(tempoBadge.style.background)).toBe(
+      norm(shiftOklchLightness(tempoColor(0.5), CHIP_BADGE_LIGHTNESS)),
+    );
+    expect(norm(keyBadge.style.background)).toBe(
+      norm(shiftOklchLightness(keyColor(0.3, 1), CHIP_BADGE_LIGHTNESS)),
+    );
+    // The glyph is a very bright tint of the badge colour, not white.
+    expect(tempoBadge.style.color).not.toBe("rgb(255, 255, 255)");
+    expect(tempoBadge.style.color).not.toBe("#fff");
+    expect(norm(tempoBadge.style.color)).toBe(
+      norm(shiftOklchLightness(tempoColor(0.5), CHIP_ICON_LIGHTNESS)),
+    );
+    expect(norm(keyBadge.style.color)).toBe(
+      norm(shiftOklchLightness(keyColor(0.3, 1), CHIP_ICON_LIGHTNESS)),
+    );
   });
 
   it("renders a play/pause transport button in the inspector seekbar", () => {
@@ -699,7 +723,7 @@ describe("renderTooltip", () => {
     const chips = [
       ...host.querySelectorAll<HTMLElement>(".tt-stat-chips .chip"),
     ];
-    const tempo = chips.find((c) => c.textContent?.startsWith("Tempo"));
+    const tempo = chips.find((c) => c.querySelector(".chip-icon-tempo"));
     expect(tempo?.dataset.hoverTarget).toBe(
       JSON.stringify({ kind: "bpm", value: 128.4 }),
     );
@@ -724,12 +748,14 @@ describe("renderTooltip", () => {
     // The glyph shape, not the colour, tells a folder from a cluster.
     expect(folder.querySelector(".chip-icon-folder")).not.toBeNull();
     expect(cluster.querySelector(".chip-icon-tag")).not.toBeNull();
-    // A nested folder fills its chip with a parent→own gradient.
-    expect(folder.classList.contains("chip-filled")).toBe(true);
-    expect(folder.style.background).toContain("linear-gradient");
-    // The cluster fills its chip with its solid colour.
-    expect(cluster.classList.contains("chip-filled")).toBe(true);
-    expect(cluster.style.background).not.toContain("linear-gradient");
+    // Only the icon badge is filled: a nested folder gets a parent→own gradient.
+    const folderBadge = folder.querySelector<HTMLElement>(".chip-icon-badge")!;
+    const clusterBadge = cluster.querySelector<HTMLElement>(".chip-icon-badge")!;
+    expect(folder.classList.contains("chip-filled")).toBe(false);
+    expect(folderBadge.style.background).toContain("linear-gradient");
+    // The cluster badge takes its solid colour.
+    expect(cluster.classList.contains("chip-filled")).toBe(false);
+    expect(clusterBadge.style.background).not.toContain("linear-gradient");
     expect(host.querySelector(".tt-artist")?.textContent).toBe("A");
   });
 
@@ -1219,8 +1245,15 @@ describe("heading meta (pinned card)", () => {
       kind: "cluster",
       id: 3,
     });
-    expect(chips.some((c) => c.textContent?.startsWith("Tempo"))).toBe(true);
-    expect(chips.some((c) => c.textContent?.startsWith("Key"))).toBe(true);
+    // Key and tempo use icons, not the words "Key"/"Tempo".
+    const tempoChip = chips.find((c) => c.querySelector(".chip-icon-tempo"));
+    const keyChip = chips.find((c) => c.querySelector(".chip-icon-key-signature"));
+    expect(tempoChip?.textContent).toBe("128 BPM");
+    expect(keyChip?.textContent).toBe("Am");
+    expect(tempoChip?.querySelector(".chip-label")).toBeNull();
+    expect(keyChip?.querySelector(".chip-label")).toBeNull();
+    expect(host.querySelector(".tt-head-meta")?.textContent).not.toContain("Tempo");
+    expect(host.querySelector(".tt-head-meta")?.textContent).not.toContain("Key");
     // Nested folder paths emphasise the leaf and mute the parent prefix.
     renderTooltip(
       host,
@@ -1231,9 +1264,11 @@ describe("heading meta (pinned card)", () => {
       ),
     );
     const folderChip = host.querySelector<HTMLElement>(".tt-head-meta .chip")!;
-    expect(folderChip.querySelector(".folder-path-prefix")?.textContent).toBe(
-      "Root/Sub/",
-    );
+    expect(
+      [...folderChip.querySelectorAll(".folder-path-segment")].map(
+        (s) => s.textContent,
+      ),
+    ).toEqual(["Root/", "Sub/"]);
     expect(folderChip.querySelector(".folder-path-leaf")?.textContent).toBe(
       "Leaf",
     );
@@ -1260,6 +1295,37 @@ describe("heading meta (pinned card)", () => {
       ),
     );
     expect(host.querySelector("[title]")).toBeNull();
+  });
+
+  it("draws the key chip as the key's staff signature", () => {
+    const render = (key: string) => {
+      const host = document.createElement("div");
+      renderTooltip(
+        host,
+        buildTooltip(makeTrack({ musical_key: key }), new Model(), pinned()),
+      );
+      const glyph = host.querySelector(".chip-icon-key-signature")!;
+      return {
+        glyph,
+        sharps: [...glyph.querySelectorAll('[data-accidental="sharp"]')].length,
+        flats: [...glyph.querySelectorAll('[data-accidental="flat"]')].length,
+        staffLines: (glyph.querySelector("path")?.getAttribute("d") ?? "").split("M")
+          .length - 1,
+      };
+    };
+    expect(render("Am")).toMatchObject({ sharps: 0, flats: 0, staffLines: 5 });
+    expect(render("C#m")).toMatchObject({ sharps: 4, flats: 0 });
+    expect(render("F#")).toMatchObject({ sharps: 6, flats: 0 });
+    expect(render("Bb")).toMatchObject({ sharps: 0, flats: 2 });
+    expect(render("Db")).toMatchObject({ sharps: 0, flats: 5 });
+    // Every signature lives in the same fixed glyph box, with no inline sizing.
+    for (const key of ["Am", "C#m", "F#", "Bb", "Db"]) {
+      const glyph = render(key).glyph;
+      expect(glyph.getAttribute("viewBox")).toBe(
+        render("Am").glyph.getAttribute("viewBox"),
+      );
+      expect(glyph.getAttribute("style")).toBeNull();
+    }
   });
 
   it("omits the cluster tag for an unclustered track", () => {
@@ -1292,6 +1358,13 @@ describe("hover preview", () => {
       folder: "House",
       bpm: 128,
       musical_key: "Am",
+      audio_features: {
+        tempo: 0.5,
+        key: 0.3,
+        mode: 1,
+        energy: 0.5,
+        danceability: 0.5,
+      },
     });
     const card = buildHoverPreview(track, m);
     expect(card.title).toBe("Song");
@@ -1314,10 +1387,50 @@ describe("hover preview", () => {
       (v) => v.textContent,
     );
     expect(chips).toEqual(["House", "Techno", "128 BPM", "Am"]);
+    // Same chip styling as the inspector: icon badges instead of caption words.
+    expect(host.querySelector(".tt-cats .chip-icon-folder")).not.toBeNull();
+    expect(host.querySelector(".tt-cats .chip-icon-tag")).not.toBeNull();
+    expect(host.querySelector(".tt-cats .chip-icon-tempo")).not.toBeNull();
+    expect(host.querySelector(".tt-cats .chip-icon-key-signature")).not.toBeNull();
+    expect(host.querySelectorAll(".tt-cats .chip-icon-badge")).toHaveLength(4);
+    expect(host.querySelector(".tt-cats .chip-label")).toBeNull();
     // Rich inspector data is deliberately absent.
     expect(host.querySelector(".tt-genres")).toBeNull();
     expect(host.querySelector(".tt-stat")).toBeNull();
     expect(host.querySelector(".tt-loc")).toBeNull();
+  });
+
+  it("styles the hover folder path like the inspector, keeping the leaf", () => {
+    const m = new Model();
+    const track = makeTrack({ folder: "Root/Sub/Leaf" });
+    const host = document.createElement("div");
+    renderHoverPreview(host, buildHoverPreview(track, m));
+    const folder = host.querySelector<HTMLElement>(".tt-cats .chip")!;
+    const value = folder.querySelector(".chip-value")!;
+    expect(value.classList.contains("folder-path")).toBe(true);
+    // Whole parent folders are separate segments so truncation can drop them one
+    // by one without cutting a folder name in half.
+    expect(
+      [...value.querySelectorAll(".folder-path-segment")].map(
+        (s) => s.textContent,
+      ),
+    ).toEqual(["Root/", "Sub/"]);
+    expect(value.querySelector(".folder-path-leaf")?.textContent).toBe("Leaf");
+    // A bloom-climbed path keeps the leaf folder as the emphasised leaf and puts
+    // the trailing ellipsis in its own muted, fixed-width span.
+    m.setBloomRange(0.25, "folder");
+    renderHoverPreview(host, buildHoverPreview(track, m));
+    const bloomValue = host.querySelector(".tt-cats .chip-value")!;
+    expect(bloomValue.textContent).toBe("Root/Sub/…");
+    expect(
+      [...bloomValue.querySelectorAll(".folder-path-segment")].map(
+        (s) => s.textContent,
+      ),
+    ).toEqual(["Root/"]);
+    expect(bloomValue.querySelector(".folder-path-leaf")?.textContent).toBe("Sub");
+    expect(bloomValue.querySelector(".folder-path-bloom")?.textContent).toBe(
+      "/…",
+    );
   });
 
   it("shows each category at its own bloom range", () => {
@@ -1336,8 +1449,8 @@ describe("hover preview", () => {
     const texts = [...host.querySelectorAll(".tt-cats .chip")].map(
       (c) => c.textContent,
     );
-    expect(texts[0]).toContain("GENRES/Ambient");
-    expect(texts[0]).toContain("parent director");
+    expect(texts[0]).toContain("GENRES/Ambient/…");
+    expect(texts[0]).not.toContain("parent director");
     expect(texts[2]).toContain("±15% BPM");
     expect(texts[3]).toContain("±3 steps");
   });

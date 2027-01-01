@@ -127,11 +127,11 @@ export function parseColor(css: string): [number, number, number] {
 }
 
 /**
- * Lift a CSS colour's OKLCH lightness by *deltaL*, preserving hue and chroma
+ * Shift a CSS colour's OKLCH lightness by *deltaL*, preserving hue and chroma
  * (gamut clipping happens along the constant-L/H line). Used by selected dots
- * so their fill brightens without replacing the track's own colour.
+ * to brighten and by chip icon badges to darken for white-glyph contrast.
  */
-export function liftOklchLightness(css: string, deltaL: number): string {
+export function shiftOklchLightness(css: string, deltaL: number): string {
   if (!Number.isFinite(deltaL) || deltaL === 0) return css;
   const key = `${css}\u0000${deltaL}`;
   const cached = liftColorCache.get(key);

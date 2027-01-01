@@ -20,7 +20,12 @@ import {
   LIBROSA_FEATURE_AXIS_IDS,
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
-import { chip as buildChip, chipIcon, tagFill, type ChipParts } from "./chip";
+import {
+  chip as buildChip,
+  chipIcon,
+  type ChipIcon,
+  type ChipParts,
+} from "./chip";
 import {
   COLOR_MODES,
   COLOR_MODE_LABELS,
@@ -295,6 +300,16 @@ export interface HoverCategory {
   range: string | null;
 }
 
+/**
+ * Folder bloom value: a climbed ancestor keeps a trailing ellipsis instead of a
+ * separate "+N parent directories" range label, so the swallowed subfolders read
+ * as part of the path.
+ */
+function folderBloomValue(prefix: string, levels: number): string {
+  const shown = displayFolderPath(prefix);
+  return levels > 0 ? `${shown}/…` : shown;
+}
+
 /** Every colour-mode category for *track*, each at its own bloom range. */
 function hoverCategories(track: Track, m: Model): HoverCategory[] {
   return COLOR_MODES.map((mode) => {
@@ -307,9 +322,9 @@ function hoverCategories(track: Track, m: Model): HoverCategory[] {
         return {
           mode,
           label,
-          value: displayFolderPath(prefix),
+          value: folderBloomValue(prefix, levels),
           colors: dirTagColors(prefix),
-          range: levels > 0 ? bloomRangeLabel(mode, range) : null,
+          range: null,
         };
       }
       case "head": {
@@ -322,9 +337,9 @@ function hoverCategories(track: Track, m: Model): HoverCategory[] {
         return {
           mode,
           label,
-          value: displayFolderPath(prefix),
+          value: folderBloomValue(prefix, levels),
           colors: dirTagColors(prefix),
-          range: levels > 0 ? bloomRangeLabel(mode, range) : null,
+          range: null,
         };
       }
       case "cluster": {
@@ -729,20 +744,115 @@ function chip(parts: TooltipChipParts): HTMLElement {
   return node;
 }
 
-/** Split a folder path into a muted prefix and an emphasised leaf name. */
+/**
+ * Split a folder path into whole parent folder segments and an emphasised leaf
+ * name. A direct block's trailing "/…" bloom suffix is kept outside the leaf, so
+ * the leaf folder name stays the primary, always-visible part of the path.
+ */
 function renderFolderValue(node: HTMLElement, label: string): void {
   const value = node.querySelector<HTMLElement>(".chip-value");
   if (!value) return;
-  const slash = label.lastIndexOf("/");
+  const bloom = label.endsWith("/…");
+  const path = bloom ? label.slice(0, -2) : label;
+  const parts = path.split("/");
+  const leaf = parts.pop() ?? "";
+  value.classList.add("folder-path");
   value.replaceChildren();
-  if (slash >= 0) {
-    value.appendChild(
-      el("span", "folder-path-prefix", label.slice(0, slash + 1)),
-    );
+  if (parts.length) {
+    const prefix = el("span", "folder-path-prefix");
+    const ellipsis = el("span", "folder-path-ellipsis");
+    ellipsis.hidden = true;
+    prefix.appendChild(ellipsis);
+    for (const part of parts) {
+      prefix.appendChild(el("span", "folder-path-segment", `${part}/`));
+    }
+    value.appendChild(prefix);
   }
-  value.appendChild(
-    el("span", "folder-path-leaf", slash >= 0 ? label.slice(slash + 1) : label),
+  value.appendChild(el("span", "folder-path-leaf", leaf));
+  if (bloom) value.appendChild(el("span", "folder-path-bloom", "/…"));
+}
+
+const folderPathObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
+/**
+ * Shed whole leading parent folders (never part of a folder name) until the
+ * path fits its field, prepending one ellipsis when anything was hidden.
+ */
+function fitFolderPath(value: HTMLElement): void {
+  const segments = [
+    ...value.querySelectorAll<HTMLElement>(".folder-path-segment"),
+  ];
+  const ellipsis = value.querySelector<HTMLElement>(".folder-path-ellipsis");
+  const container = value.closest<HTMLElement>(
+    ".tt-cats, .tt-head-meta, .tt-stat-chips",
   );
+  if (!segments.length || !ellipsis || !container) return;
+  const reset = (): void => {
+    for (const seg of segments) seg.hidden = false;
+    ellipsis.hidden = true;
+    ellipsis.textContent = "";
+  };
+  const available = container.clientWidth;
+  if (available <= 0) {
+    reset();
+    return;
+  }
+  const chip = value.closest<HTMLElement>(".chip");
+  const badge = chip?.querySelector<HTMLElement>(".chip-icon-badge");
+  let overhead = 0;
+  if (chip && badge) {
+    const style = getComputedStyle(chip);
+    const gap = parseFloat(style.columnGap || style.gap || "0") || 0;
+    overhead = badge.getBoundingClientRect().width + gap;
+  }
+  const maxWidth = Math.max(1, available - overhead - 1);
+  reset();
+  value.classList.remove("folder-path-overflow");
+  if (value.getBoundingClientRect().width <= maxWidth) return;
+  ellipsis.hidden = false;
+  ellipsis.textContent = "…/";
+  for (const seg of segments) {
+    seg.hidden = true;
+    if (value.getBoundingClientRect().width <= maxWidth) break;
+  }
+  // Even the leaf alone is wider than the field: let it wrap so the full leaf
+  // folder name stays readable instead of being clipped at the edge.
+  if (value.getBoundingClientRect().width > maxWidth) {
+    value.classList.add("folder-path-overflow");
+  }
+}
+
+/** Refit folder paths in *root* after a layout/visibility/font change. */
+export function refitFolderPaths(root: HTMLElement): void {
+  const values = root.querySelectorAll<HTMLElement>(".chip-value.folder-path");
+  for (const value of values) fitFolderPath(value);
+}
+
+/** Fit rendered folder paths once mounted and whenever their field resizes. */
+function observeFolderPaths(root: HTMLElement): void {
+  refitFolderPaths(root);
+  const values = root.querySelectorAll<HTMLElement>(".chip-value.folder-path");
+  for (const value of values) {
+    const fit = (): void => fitFolderPath(value);
+    const container = value.closest<HTMLElement>(
+      ".tt-cats, .tt-head-meta, .tt-stat-chips",
+    );
+    if (!container || typeof ResizeObserver === "undefined") continue;
+    folderPathObservers.get(container)?.disconnect();
+    const observer = new ResizeObserver(() => {
+      if (!value.isConnected) {
+        observer.disconnect();
+        return;
+      }
+      fit();
+    });
+    observer.observe(container);
+    folderPathObservers.set(container, observer);
+    // Web-font swaps change text widths without resizing the container.
+    document.fonts?.ready?.then(() => {
+      if (value.isConnected) fit();
+    });
+  }
 }
 
 /** Folder location chip: a folder glyph plus its path, leaf name emphasised. */
@@ -768,10 +878,16 @@ function clusterTag(genre: TooltipGenre): HTMLElement {
   });
 }
 
-/** A categorical stat chip, with its competing estimates in a hover tip. */
+/**
+ * A categorical stat chip, with its competing estimates in a hover tip. Its
+ * icon names the stat, so the visible caption is dropped for the glyph.
+ */
 function statChip(r: TooltipBar): HTMLElement {
+  const icon = featureIcon(r);
   const node = chip({
-    label: r.label,
+    icon,
+    label: icon ? undefined : r.label,
+    ariaLabel: `${r.label}: ${r.readout}`,
     value: r.readout,
     colors: r.color ? [r.color] : [],
     target: r.target,
@@ -817,6 +933,28 @@ function statSection(
   return section;
 }
 
+/** Icon for a feature chip: a key signature for a key, a metronome for BPM. */
+function featureIcon(r: TooltipBar): ChipIcon | undefined {
+  if (r.target?.kind === "key") return { kind: "key", key: String(r.target.value) };
+  if (r.target?.kind === "bpm") return "tempo";
+  return undefined;
+}
+
+/** Icon for a hover-preview category, matching the inspector's chip glyphs. */
+function categoryIcon(cat: HoverCategory): ChipIcon {
+  switch (cat.mode) {
+    case "folder":
+    case "head":
+      return "folder";
+    case "cluster":
+      return "tag";
+    case "tempo":
+      return "tempo";
+    case "key":
+      return { kind: "key", key: cat.value === "—" ? "" : cat.value };
+  }
+}
+
 /** Inspector header meta: folder + cluster tags and the canonical Key/BPM chips. */
 function headerMeta(card: TooltipCard): HTMLElement {
   const box = el("div", "tt-stat-chips tt-head-meta");
@@ -857,6 +995,7 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
     if (coords) root.appendChild(coords);
     root.appendChild(inspectorBody(card, card.inspect));
     host.replaceChildren(root);
+    observeFolderPaths(root);
     return;
   }
 
@@ -871,6 +1010,7 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
   if (card.features.length)
     root.appendChild(statSection("Features", card.features, "tt-features"));
   host.replaceChildren(root);
+  observeFolderPaths(root);
 }
 
 /** Inspector body: related-tracks work and steering. */
@@ -1221,16 +1361,15 @@ export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): v
   if (card.categories.length) {
     const cats = el("div", "tt-cats");
     for (const cat of card.categories) {
-      const node = buildChip({
-        label: cat.label,
+      const node = chip({
+        icon: categoryIcon(cat),
+        ariaLabel: `${cat.label}: ${cat.value}`,
         value: cat.value,
         splitValue: cat.splitValue,
+        colors: cat.colors,
       });
-      const fill = tagFill(cat.colors);
-      if (fill) {
-        const dot = el("span", "tt-cat-dot");
-        dot.style.background = fill;
-        node.insertBefore(dot, node.firstChild);
+      if (cat.mode === "folder" || cat.mode === "head") {
+        renderFolderValue(node, cat.value);
       }
       if (cat.range) node.appendChild(el("span", "chip-range", cat.range));
       cats.appendChild(node);
@@ -1239,6 +1378,7 @@ export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): v
   }
   root.appendChild(seekbar(card.seek, card.activeSection));
   host.replaceChildren(root);
+  observeFolderPaths(root);
   seekNodesCache.delete(host);
 }
 
