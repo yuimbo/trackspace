@@ -2062,7 +2062,8 @@ export class EmbeddingCoordinator {
       })
       .catch(() => {
         this._spreadCache.delete(lens.id);
-        return new Map();
+        // A failed map read still gets the deterministic per-class orbit.
+        return embeddingSpreadOffsets(anchors, new Map(), radius, interpolation);
       });
     this._spreadCache.set(lens.id, entry);
     return entry.promise;

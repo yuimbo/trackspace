@@ -607,6 +607,111 @@ describe("embedding radial spread", () => {
     expect(Math.hypot(pb.x - base.x, pb.y - base.y)).toBeLessThan(stepDist);
     expect(Math.round(bpm)).toBeGreaterThan(0);
   });
+
+  it("spreads a shared class deterministically when the source map is empty", () => {
+    const anchors = [
+      { path: "b", cls: "C", angle: 0 },
+      { path: "a", cls: "C", angle: 0 },
+    ];
+    const empty = new Map<string, { x: number; y: number }>();
+    const spread = embeddingSpreadOffsets(anchors, empty, 0.05);
+    // Sorted path order gives the two endpoints of the radial range.
+    expect(spread.get("a")!.dx).toBeCloseTo(-0.05, 12);
+    expect(spread.get("b")!.dx).toBeCloseTo(0.05, 12);
+    expect(spread.get("a")!.dy).toBe(0);
+    expect(spread.get("b")!.dy).toBe(0);
+    const reversed = embeddingSpreadOffsets([...anchors].reverse(), empty, 0.05);
+    expect(reversed.get("a")).toEqual(spread.get("a"));
+    expect(reversed.get("b")).toEqual(spread.get("b"));
+  });
+
+  it("keeps the key angle and tempo spiral on the empty-map fallback", () => {
+    const ka = track({ path: "a.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const kb = track({ path: "b.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const keySpread = embeddingSpreadOffsets(
+      [ka, kb].map((t) => ({ path: t.path, ...camelotSpreadAnchor(t)! })),
+      new Map(),
+      CAMELOT_SPREAD_RADIUS,
+    );
+    const keyBase = camelotXY(keyTurn("C"), 1);
+    const pa = camelotPosition(ka, keySpread)!;
+    const pb = camelotPosition(kb, keySpread)!;
+    expect(polar(pa).angle).toBeCloseTo(polar(keyBase).angle, 6);
+    expect(polar(pb).angle).toBeCloseTo(polar(keyBase).angle, 6);
+    expect(Math.hypot(pa.x - keyBase.x, pa.y - keyBase.y)).toBeCloseTo(
+      CAMELOT_SPREAD_RADIUS,
+      6,
+    );
+    expect(pa).not.toEqual(pb);
+
+    const ta = track({ path: "ta.mp3", audio_features: feats(0, 1, 0.5) });
+    const tb = track({ path: "tb.mp3", audio_features: feats(0, 1, 0.5) });
+    const tempoSpread = embeddingSpreadOffsets(
+      [ta, tb].map((t) => ({ path: t.path, ...tempoSpreadAnchor(t)! })),
+      new Map(),
+      TEMPO_SPREAD_RADIUS,
+    );
+    const tempoBase = bpmSpiralXY(0.5);
+    const pta = tempoSpiralPosition(ta, tempoSpread)!;
+    const ptb = tempoSpiralPosition(tb, tempoSpread)!;
+    expect(polar(pta).angle).toBeCloseTo(polar(tempoBase).angle, 6);
+    expect(polar(ptb).angle).toBeCloseTo(polar(tempoBase).angle, 6);
+    expect(Math.hypot(pta.x - tempoBase.x, pta.y - tempoBase.y)).toBeCloseTo(
+      TEMPO_SPREAD_RADIUS,
+      6,
+    );
+    expect(pta).not.toEqual(ptb);
+  });
+
+  it("uses an orbit and neighbours without map positions", () => {
+    const prev = track({ path: "f.mp3", audio_features: feats(keyTurn("F"), 1, 0.5) });
+    const a = track({ path: "ca.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const b = track({ path: "cb.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const c = track({ path: "cc.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const next = track({ path: "g.mp3", audio_features: feats(keyTurn("G"), 1, 0.5) });
+    const anchors = [prev, a, b, c, next].map((t) => ({
+      path: t.path,
+      ...camelotSpreadAnchor(t)!,
+    }));
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map(),
+      CAMELOT_SPREAD_RADIUS,
+      NEIGHBOR_SPREAD_INTERPOLATION,
+    );
+    const offsets = [a, b, c].map((t) => spread.get(t.path)!);
+    for (const o of offsets) {
+      expect(Math.hypot(o.dx, o.dy)).toBeGreaterThan(0);
+    }
+    expect(offsets[0]).not.toEqual(offsets[1]);
+    expect(offsets[1]).not.toEqual(offsets[2]);
+    expect(spread.get(prev.path)).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it("interpolates neighbours on the empty-map lateral fallback", () => {
+    const prev = track({ path: "f.mp3", audio_features: feats(keyTurn("F"), 1, 0.5) });
+    const a = track({ path: "ca.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const b = track({ path: "cb.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const next = track({ path: "g.mp3", audio_features: feats(keyTurn("G"), 1, 0.5) });
+    const anchors = [prev, a, b, next].map((t) => ({
+      path: t.path,
+      ...camelotSpreadAnchor(t)!,
+    }));
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map(),
+      0,
+      NEIGHBOR_SPREAD_INTERPOLATION,
+    );
+    const base = camelotXY(keyTurn("C"), 1);
+    const baseAngle = polar(base).angle;
+    const pa = camelotPosition(a, spread)!;
+    const pb = camelotPosition(b, spread)!;
+    expect(polar(pa).angle).toBeLessThan(baseAngle);
+    expect(polar(pb).angle).toBeGreaterThan(baseAngle);
+    expect(polar(pa).angle - baseAngle).toBeGreaterThan(-(2 * Math.PI) / 12);
+    expect(polar(pb).angle - baseAngle).toBeLessThan((2 * Math.PI) / 12);
+  });
 });
 
 describe("deterministic positions", () => {

@@ -791,7 +791,9 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   with the same empirical mid-rank helper as Mood axes spread, filling the local cell
   in 2D rather than a thin tendril. The lateral rank fills the Voronoi half-gap
   (up to 50 % toward each neighbour marker); the orthogonal rank spans ±`0.05` /
-  `0.04` map-space radial variation, every class at full range. They draw their
+  `0.04` map-space radial variation, every class at full range. Classes missing
+  map positions fall back to a deterministic per-class orbit over the same local
+  axes and neighbour steps. They draw their
   guide under the dots: the Camelot rings + key labels, or the tempo spiral.
 - Canvas positions come from the selected lens; tracks without embedding data are
   **hidden**.

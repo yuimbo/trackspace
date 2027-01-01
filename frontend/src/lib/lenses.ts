@@ -288,6 +288,64 @@ function _signedRanks(ranks: readonly number[]): number[] {
   return ranks.map((r) => (Math.abs(r - 0.5) < 1e-12 ? 0 : (r - 0.5) / span));
 }
 
+/** Nearest neighbours of each ordered class along a linear or cyclic axis. */
+function _axisNeighbors<T extends { axis: number }>(
+  family: readonly T[],
+  cyclic: number | null,
+): Array<{
+  item: T;
+  prev: T | null;
+  next: T | null;
+  prevSteps: number;
+  nextSteps: number;
+}> {
+  const out: Array<{
+    item: T;
+    prev: T | null;
+    next: T | null;
+    prevSteps: number;
+    nextSteps: number;
+  }> = [];
+  for (let i = 0; i < family.length; i++) {
+    const current = family[i];
+    let prev: T | null = null;
+    let next: T | null = null;
+    let prevSteps = 0;
+    let nextSteps = 0;
+    if (cyclic) {
+      let minPrev = Infinity;
+      let minNext = Infinity;
+      for (let j = 0; j < family.length; j++) {
+        if (j === i) continue;
+        const other = family[j];
+        const dNext = (((other.axis - current.axis) % cyclic) + cyclic) % cyclic;
+        const dPrev = (((current.axis - other.axis) % cyclic) + cyclic) % cyclic;
+        if (dNext > 0 && dNext < minNext) {
+          minNext = dNext;
+          next = other;
+        }
+        if (dPrev > 0 && dPrev < minPrev) {
+          minPrev = dPrev;
+          prev = other;
+        }
+      }
+      nextSteps = minNext;
+      prevSteps = minPrev;
+    } else {
+      if (i > 0) {
+        prev = family[i - 1];
+        prevSteps = current.axis - prev.axis;
+      }
+      if (i + 1 < family.length) {
+        next = family[i + 1];
+        nextSteps = next.axis - current.axis;
+      }
+    }
+    out.push({ item: current, prev, next, prevSteps, nextSteps });
+  }
+  return out;
+}
+
 /**
  * Embedding-derived spread for same-class deterministic points.
  *
@@ -304,7 +362,9 @@ function _signedRanks(ranks: readonly number[]): number[] {
  *
  * When a class has no populated neighbours, its local tangent/radial frame is
  * used, and lateral spread still fills one class step if the anchor can place
- * it. Singleton classes and missing map positions keep the fixed marker.
+ * it. Tracks whose map position is missing (or a class whose whole map is
+ * empty, e.g. MERT disabled) use a deterministic per-class orbit over the same
+ * local axes; singleton classes keep the fixed marker.
  */
 export function embeddingSpreadOffsets(
   anchors: readonly ({ path: string } & SpreadAnchor)[],
@@ -316,9 +376,19 @@ export function embeddingSpreadOffsets(
   if (!(maxOffset > 0) && !(neighborGain > 0)) return out;
 
   const groups = new Map<string, SpreadSample[]>();
+  const missing = new Map<string, ({ path: string } & SpreadAnchor)[]>();
   for (const anchor of anchors) {
+    out.set(anchor.path, { dx: 0, dy: 0 });
     const p = embedding.get(anchor.path);
-    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+      let group = missing.get(anchor.cls);
+      if (!group) {
+        group = [];
+        missing.set(anchor.cls, group);
+      }
+      group.push(anchor);
+      continue;
+    }
     let group = groups.get(anchor.cls);
     if (!group) {
       group = [];
@@ -334,7 +404,6 @@ export function embeddingSpreadOffsets(
       axisPeriod: anchor.axisPeriod,
       polarAtStep: anchor.polarAtStep,
     });
-    out.set(anchor.path, { dx: 0, dy: 0 });
   }
 
   const plans = new Map<SpreadSample[], SpreadPlan>();
@@ -384,44 +453,8 @@ export function embeddingSpreadOffsets(
     family.sort((a, b) => a.axis - b.axis);
     const period = family[0].axisPeriod;
     const cyclic = period && period > 0 ? period : null;
-    for (let i = 0; i < family.length; i++) {
-      const current = family[i];
+    for (const { item: current, prev, next, prevSteps, nextSteps } of _axisNeighbors(family, cyclic)) {
       const samples = current.samples;
-      let prev: SpreadClass | null = null;
-      let next: SpreadClass | null = null;
-      let prevSteps = 0;
-      let nextSteps = 0;
-      if (cyclic) {
-        let minPrev = Infinity;
-        let minNext = Infinity;
-        for (let j = 0; j < family.length; j++) {
-          if (j === i) continue;
-          const other = family[j];
-          const dNext =
-            (((other.axis - current.axis) % cyclic) + cyclic) % cyclic;
-          const dPrev =
-            (((current.axis - other.axis) % cyclic) + cyclic) % cyclic;
-          if (dNext > 0 && dNext < minNext) {
-            minNext = dNext;
-            next = other;
-          }
-          if (dPrev > 0 && dPrev < minPrev) {
-            minPrev = dPrev;
-            prev = other;
-          }
-        }
-        nextSteps = minNext;
-        prevSteps = minPrev;
-      } else {
-        if (i > 0) {
-          prev = family[i - 1];
-          prevSteps = current.axis - prev.axis;
-        }
-        if (i + 1 < family.length) {
-          next = family[i + 1];
-          nextSteps = next.axis - current.axis;
-        }
-      }
       const hasPrev = prev !== null && prevSteps > 0;
       const hasNext =
         next !== null && nextSteps > 0 && (next !== prev || !hasPrev);
@@ -495,6 +528,119 @@ export function embeddingSpreadOffsets(
         dx: prevOffset.dx + dx,
         dy: prevOffset.dy + dy,
       });
+    }
+  }
+
+  // Classes without map positions (e.g. Harmony/Rhythm unavailable with MERT
+  // disabled) spread on a deterministic per-class orbit instead of stacking on
+  // the marker. Track order is the path sort, so adding/reordering tracks never
+  // shuffles unrelated points and no randomness is involved.
+  if (missing.size > 0) {
+    const classAnchor = new Map<string, SpreadAnchor>();
+    for (const anchor of anchors) {
+      if (!classAnchor.has(anchor.cls)) classAnchor.set(anchor.cls, anchor);
+    }
+    const fallbackFamilies = new Map<
+      string,
+      { axis: number; cls: string; axisPeriod?: number }[]
+    >();
+    for (const [cls, anchor] of classAnchor) {
+      if (
+        anchor.axis == null ||
+        !Number.isFinite(anchor.axis) ||
+        !anchor.polar ||
+        !anchor.polarAtStep
+      ) {
+        continue;
+      }
+      const period = anchor.axisPeriod;
+      const familyKey =
+        period && period > 0
+          ? `${period}:${Math.floor(anchor.axis / period)}`
+          : "linear";
+      let family = fallbackFamilies.get(familyKey);
+      if (!family) {
+        family = [];
+        fallbackFamilies.set(familyKey, family);
+      }
+      family.push({ axis: anchor.axis, cls, axisPeriod: period });
+    }
+    const fallbackNeighbors = new Map<
+      string,
+      { hasPrev: boolean; hasNext: boolean; prevSteps: number; nextSteps: number }
+    >();
+    for (const family of fallbackFamilies.values()) {
+      family.sort((a, b) => a.axis - b.axis);
+      const period = family[0].axisPeriod;
+      const cyclic = period && period > 0 ? period : null;
+      for (const { item, prev, next, prevSteps, nextSteps } of _axisNeighbors(family, cyclic)) {
+        const hasPrev = prev !== null && prevSteps > 0;
+        const hasNext =
+          next !== null && nextSteps > 0 && (next !== prev || !hasPrev);
+        fallbackNeighbors.set(item.cls, {
+          hasPrev,
+          hasNext,
+          prevSteps: hasPrev ? prevSteps : 0,
+          nextSteps: hasNext ? nextSteps : 0,
+        });
+      }
+    }
+
+    for (const group of missing.values()) {
+      if (group.length < 2) continue;
+      group.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      const n = group.length;
+      const first = group[0];
+      const orbit =
+        maxOffset > 0 &&
+        neighborGain > 0 &&
+        first.polar !== undefined &&
+        first.polarAtStep !== undefined;
+      const neighbor = fallbackNeighbors.get(first.cls);
+      for (let i = 0; i < n; i++) {
+        const anchor = group[i];
+        let uRad: number;
+        let uLat: number;
+        if (orbit) {
+          const theta = (2 * Math.PI * i) / n + Math.PI / 4;
+          uRad = Math.cos(theta);
+          uLat = Math.sin(theta);
+        } else {
+          // Only one axis is usable: rank evenly across its full range.
+          const u = (i / (n - 1)) * 2 - 1;
+          uRad = u;
+          uLat = u;
+        }
+        let dx = 0;
+        let dy = 0;
+        if (maxOffset > 0 && Math.abs(uRad) > 1e-9) {
+          dx += uRad * maxOffset * Math.cos(anchor.angle);
+          dy += uRad * maxOffset * Math.sin(anchor.angle);
+        }
+        if (
+          neighborGain > 0 &&
+          anchor.polar &&
+          anchor.polarAtStep &&
+          Math.abs(uLat) > 1e-9
+        ) {
+          let step: number;
+          if (neighbor?.hasPrev && neighbor?.hasNext) {
+            step = uLat >= 0 ? neighbor.nextSteps : -neighbor.prevSteps;
+          } else if (neighbor?.hasNext) {
+            step = uLat >= 0 ? neighbor.nextSteps : -neighbor.nextSteps;
+          } else if (neighbor?.hasPrev) {
+            step = uLat >= 0 ? -neighbor.prevSteps : neighbor.prevSteps;
+          } else {
+            step = uLat >= 0 ? 1 : -1;
+          }
+          const base = _polarXY(anchor.polar);
+          const target = _polarXY(anchor.polarAtStep(step));
+          const w = Math.abs(uLat) * neighborGain;
+          dx += w * (target.x - base.x);
+          dy += w * (target.y - base.y);
+        }
+        out.set(anchor.path, { dx, dy });
+      }
     }
   }
   return out;

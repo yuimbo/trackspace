@@ -12,7 +12,7 @@ import {
   SCOPE_OPEN_SCALE,
 } from "./embedding-coordinator";
 import { keyColor, tempoColor } from "../lib/colors";
-import { bpmSpiralXY } from "../lib/lenses";
+import { bpmSpiralXY, camelotXY } from "../lib/lenses";
 import { SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 
@@ -2489,6 +2489,34 @@ describe("EmbeddingCoordinator lens switching", () => {
     expect(b.y).toBeCloseTo(0.5, 9);
     expect(a.x).toBeCloseTo(0.91 - 0.05, 6);
     expect(b.x).toBeCloseTo(0.91 + 0.05, 6);
+  });
+
+  it("falls back to a deterministic spread when the Harmony map is empty", async () => {
+    const { model, coord } = makeHarness((url) => {
+      if (url.includes("lens=harmony")) {
+        return { positions: [], revision: "harmony-empty" };
+      }
+      return {};
+    });
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    const feats = {
+      tempo: 0.5,
+      key: 0.5,
+      mode: 1,
+      energy: 0.5,
+      danceability: 0.5,
+    };
+    model.setAllTracks([
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "", audio_features: feats },
+      { path: "b.mp3", filename: "b.mp3", folder: "", artist: "", title: "", audio_features: feats },
+    ]);
+    await coord.switchToLens("camelot");
+    const base = camelotXY(0.5, 1);
+    const a = model.embeddingPositions.get("a.mp3")!;
+    const b = model.embeddingPositions.get("b.mp3")!;
+    expect(a).not.toEqual(base);
+    expect(b).not.toEqual(base);
+    expect(a).not.toEqual(b);
   });
 
   it("re-lays out a streaming deterministic lens with spread once tracks finish loading", async () => {

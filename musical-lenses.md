@@ -45,8 +45,10 @@ up to 50 % of the distance to the neighbour marker on each side (the full Vorono
 half-gap between adjacent key/BPM markers, so neighbouring classes meet without
 overlapping); the orthogonal rank maps onto the radial subjective spread of
 ±`0.05` Camelot / ±`0.04` tempo in map space. Every populated class uses the full
-range, so an outlier class cannot flatten the rest. Singleton classes and missing
-map positions keep the fixed marker. **Character** uses the AllMusicCaps-v6-calibrated fixed contrast
+range, so an outlier class cannot flatten the rest. When a track's map position is
+missing (or Harmony/Rhythm is unavailable, e.g. MERT disabled), its class uses a
+deterministic per-class orbit over the same local axes and neighbour steps;
+singleton classes keep the fixed marker. **Character** uses the AllMusicCaps-v6-calibrated fixed contrast
 view (legacy cache key `clap`). The guide's all-layer Emotion and Chords MLPs
 remain separate research options.
 

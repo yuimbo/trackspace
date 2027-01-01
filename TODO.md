@@ -98,15 +98,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
 - [ ] **Distinguish syncopated Garage grooves.** The three-band fusion in
   `backend/benchmark_rhythm.py` raised Garage same-family neighbours from 23.1%
   to 23.3%. Test bar-relative kick and snare placement with blind listening.
-- [ ] **Handle missing Harmony/Rhythm maps in deterministic spread.** Camelot and
-  Tempo now spread same-class tracks radially from the Harmony/Rhythm map
-  positions (`frontend/src/lib/lenses.ts`, `_spreadOffsets` in
-  `frontend/src/coordinators/embedding-coordinator.ts`). On a server with MERT
-  disabled those maps are empty, so same-key/BPM tracks stack on the exact class
-  marker. Decide on a lightweight non-random fallback (e.g. per-track spread from
-  another cached embedding or a small deterministic orbit) and validate the
-  per-class radial magnitudes and neighbour-interpolation gains against real
-  libraries.
 - [ ] **Score musician-reviewed keys.** Collect blind reviews using
   `backend/validate_keys.py` and compare against tags, DSP and the CNN by
   mode. Prioritise major disagreements and check related mixes together.
