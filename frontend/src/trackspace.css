@@ -4434,6 +4434,38 @@ kbd {
   transform: translate(-50%, -100%);
 }
 
+/* ── Library load failure ─────────────────────────────────── */
+#library-load-error {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: var(--z-loading);
+}
+#library-load-error.hidden { display: none; }
+.library-load-error-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 18px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+  text-align: center;
+}
+#library-load-error-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger-text-strong);
+}
+
 /* ── Loading overlay ──────────────────────────────────────── */
 #loading-overlay {
   position: fixed;

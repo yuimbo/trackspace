@@ -19,6 +19,7 @@ from backend.services.library_scan import prefetch_track_cache
 from backend.services.read_only import is_read_only_request
 from backend.services.request_validation import ApiValidationError, opt_float, parse_json_body, require_str
 from backend.services.tempo_corrections import TempoCorrectionStore
+from backend.sse import SSEClientDisconnected, next_sse_event
 from backend.tuning import BPM_HI, BPM_LO
 
 
@@ -150,12 +151,15 @@ def create_api_library_blueprint(
         # cache only while the admin port still computes missing metadata.
         ctx = contextvars.copy_context()
         threading.Thread(target=ctx.run, args=(_scan,), daemon=True).start()
+        environ = request.environ
 
         def generate():
             while True:
                 try:
-                    event = q.get(timeout=10)
-                except queue.Empty:
+                    event = next_sse_event(q, environ)
+                except SSEClientDisconnected:
+                    break
+                if event is None:
                     yield ": keepalive\n\n"
                     continue
                 etype = event.get("type", "progress")

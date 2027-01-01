@@ -232,6 +232,10 @@ export class Controller {
     this.searchView = searchView;
     this.viewModifiers = viewModifierView;
 
+    document
+      .getElementById("library-load-retry")
+      ?.addEventListener("click", () => void this._reloadLibraryAndTree());
+
     setColorContrast(model.colorContrast);
 
     this.viewMods = new ViewModifierCoordinator({
@@ -1211,6 +1215,19 @@ export class Controller {
   private _libStream: EventSource | null = null;
   private _libCancel: (() => void) | null = null;
 
+  /** Show/clear the library load failure panel (with its Retry button). */
+  private _setLibraryLoadError(message: string | null): void {
+    const box = document.getElementById("library-load-error");
+    if (!box) return;
+    if (message) {
+      const text = document.getElementById("library-load-error-text");
+      if (text) text.textContent = message;
+      box.classList.remove("hidden");
+    } else {
+      box.classList.add("hidden");
+    }
+  }
+
   private _loadLibrary(): Promise<void> {
     const $progress = document.getElementById("loading-progress");
     const m = this.model;
@@ -1222,6 +1239,7 @@ export class Controller {
     this._libStream = null;
     clearInterval(this._libFlushTimer);
     this._libFlushTimer = 0;
+    this._setLibraryLoadError(null);
     const gen = ++this._libLoadGen;
     const isCurrent = () => gen === this._libLoadGen;
     m.setAllTracks([]);
@@ -1230,6 +1248,8 @@ export class Controller {
       let firstFlushDone = false;
       let streamDone = false;
       let settled = false;
+      let hadProgress = false;
+      let hadDone = false;
       let timer = 0;
       let es: EventSource | null = null;
       const pending: Track[] = [];
@@ -1293,6 +1313,7 @@ export class Controller {
 
       es.addEventListener("progress", ((e: MessageEvent) => {
         if (!isCurrent()) return;
+        hadProgress = true;
         const { done: doneCount, total, tracks: batch } = parseLibraryProgressEvent(e.data);
         for (const t of batch) pending.push(t);
         const tr = batch.length ? batch[batch.length - 1] : undefined;
@@ -1333,6 +1354,7 @@ export class Controller {
       };
 
       es.addEventListener("done", (() => {
+        hadDone = true;
         finish();
         if (!isCurrent()) return;
         // The colour anchors are computed off the request thread; refetch the
@@ -1341,9 +1363,18 @@ export class Controller {
       }) as EventListener);
 
       es.onerror = () => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || streamDone) return;
         if ($progress) $progress.textContent = "";
+        // An error before the stream ever produced an event (e.g. the server
+        // returned 429 because all SSE slots are busy) is a failed load, not an
+        // empty library: surface it instead of an empty "No tracks loaded" map.
+        const failedBeforeAnyEvent = !hadDone && !hadProgress;
         finish();
+        if (failedBeforeAnyEvent) {
+          this._setLibraryLoadError(
+            "Could not load the library. The server may be busy or unavailable — try again in a moment.",
+          );
+        }
       };
     });
   }

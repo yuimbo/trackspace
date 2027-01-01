@@ -89,9 +89,10 @@ MAX_TRACKED_CLIENTS = 4096
 
 #: Concurrent request caps for the user port.
 HEAVY_CONCURRENCY_LIMIT = 8
-#: Every open tab holds a jobs stream plus transient library/embeddings streams,
-#: and a closed tab's stream only frees its slot on the next keepalive write.
-#: Size the cap for several concurrent viewers plus that disconnect lag.
+#: Every open tab holds a jobs stream plus transient library/embeddings streams.
+#: Idle streams poll for a closed client socket, so disconnect detection lag is
+#: sub-second; still size the cap for several concurrent viewers (and a burst of
+#: rapid reloads reconnecting at once).
 SSE_CONCURRENCY_LIMIT = 64
 
 #: Endpoints whose work is expensive enough to need a concurrency slot.

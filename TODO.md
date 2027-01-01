@@ -562,9 +562,3 @@ run and listening pass are done.
 - **Per-user upload concurrency/abuse limits.** User-port rate limiting exists
   globally; a single authenticated user uploading hundreds of large files can still
   saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits.
-- **SSE disconnect detection and load-failure UI.** `ReadOnlyMiddleware` now releases
-  an abandoned response slot on GC, but a closed client still holds its slot until the
-  next keepalive write (25–60 s in `api_jobs.py`, `api_embeddings.py`, `api_library.py`);
-  rapid reloads can still transiently exhaust `SSE_CONCURRENCY_LIMIT`. Poll the client
-  socket for disconnect or shorten keepalives, and make the frontend show a load error
-  instead of an empty "No tracks loaded" canvas when `/api/library/stream` returns 429.

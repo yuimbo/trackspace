@@ -63,6 +63,7 @@ from backend.services.status_payload import (
     embeddings_models_payload,
     models_status,
 )
+from backend.sse import SSEClientDisconnected, next_sse_event
 
 log = logging.getLogger(__name__)
 
@@ -260,6 +261,7 @@ def create_api_embeddings_blueprint(
         # the shared-port flag and library scope before yielding.
         read_only = is_read_only_request()
         allowed_roots = _allowed_roots()
+        environ = request.environ
 
         def generate():
             try:
@@ -269,8 +271,10 @@ def create_api_embeddings_blueprint(
                     return
                 while True:
                     try:
-                        event = q.get(timeout=10)
-                    except queue.Empty:
+                        event = next_sse_event(q, environ)
+                    except SSEClientDisconnected:
+                        break
+                    if event is None:
                         yield ": keepalive\n\n"
                         continue
                     etype = event.get("type", "progress")

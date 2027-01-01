@@ -47,6 +47,14 @@ const SHELL_HTML = `
     <button id="root-add-cancel"></button>
   </div>
   <button id="btn-add-root"></button>
+  <div id="library-load-error" class="hidden">
+    <p id="library-load-error-text"></p>
+    <button id="library-load-retry" type="button"></button>
+  </div>
+  <div id="loading-overlay" class="hidden">
+    <p id="loading-progress"></p>
+    <div id="loading-bar" class="hidden"><div id="loading-bar-fill"></div></div>
+  </div>
 `;
 
 /**
@@ -1630,6 +1638,112 @@ describe("Controller F select hotkey", () => {
       new KeyboardEvent("keydown", { key: "f", shiftKey: true, bubbles: true }),
     );
     expect(model.selected).toEqual(new Set(["a.mp3", "b.mp3", "c.mp3"]));
+  });
+
+  it("shows a load error with retry when the library stream fails before any event", async () => {
+    class FakeLibraryEventSource {
+      static instances: FakeLibraryEventSource[] = [];
+      readyState = 0;
+      closed = false;
+      onerror: (() => void) | null = null;
+      private listeners: Record<string, ((e: MessageEvent) => void)[]> = {};
+      constructor(readonly url: string) {
+        FakeLibraryEventSource.instances.push(this);
+      }
+      addEventListener(type: string, fn: EventListener): void {
+        (this.listeners[type] ??= []).push(fn as (e: MessageEvent) => void);
+      }
+      emit(type: string, payload?: unknown): void {
+        const ev = { data: JSON.stringify(payload) } as MessageEvent;
+        for (const fn of this.listeners[type] ?? []) fn(ev);
+      }
+      close(): void {
+        this.closed = true;
+        this.readyState = 2;
+      }
+      fail(): void {
+        this.readyState = 2; // EventSource.CLOSED (e.g. HTTP 429 response)
+        this.onerror?.();
+      }
+    }
+    vi.stubGlobal("EventSource", FakeLibraryEventSource);
+
+    const h = makeHarness();
+    vi.spyOn(
+      (h.ctrl as unknown as { inspect: { warmUp(): void } }).inspect,
+      "warmUp",
+    ).mockImplementation(() => {});
+    const internals = h.ctrl as unknown as { _loadLibrary(): Promise<void> };
+
+    const loading = internals._loadLibrary();
+    const es = FakeLibraryEventSource.instances.at(-1)!;
+    expect(es.url).toContain("/api/library/stream");
+    es.fail();
+    await loading;
+
+    const box = document.getElementById("library-load-error")!;
+    expect(box.classList.contains("hidden")).toBe(false);
+    expect(
+      document.getElementById("library-load-error-text")!.textContent,
+    ).toContain("Could not load the library");
+
+    const reload = vi
+      .spyOn(
+        h.ctrl as unknown as { _reloadLibraryAndTree(): Promise<void> },
+        "_reloadLibraryAndTree",
+      )
+      .mockResolvedValue();
+    document.getElementById("library-load-retry")!.click();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("clears the load error on a new load and keeps partial tracks on mid-stream errors", async () => {
+    class FakeLibraryEventSource {
+      static instances: FakeLibraryEventSource[] = [];
+      onerror: (() => void) | null = null;
+      private listeners: Record<string, ((e: MessageEvent) => void)[]> = {};
+      constructor(readonly url: string) {
+        FakeLibraryEventSource.instances.push(this);
+      }
+      addEventListener(type: string, fn: EventListener): void {
+        (this.listeners[type] ??= []).push(fn as (e: MessageEvent) => void);
+      }
+      emit(type: string, payload?: unknown): void {
+        const ev = { data: JSON.stringify(payload) } as MessageEvent;
+        for (const fn of this.listeners[type] ?? []) fn(ev);
+      }
+      close(): void {}
+      fail(): void {
+        this.onerror?.();
+      }
+    }
+    vi.stubGlobal("EventSource", FakeLibraryEventSource);
+
+    const h = makeHarness();
+    vi.spyOn(
+      (h.ctrl as unknown as { inspect: { warmUp(): void } }).inspect,
+      "warmUp",
+    ).mockImplementation(() => {});
+    const internals = h.ctrl as unknown as { _loadLibrary(): Promise<void> };
+    const box = document.getElementById("library-load-error")!;
+
+    const first = internals._loadLibrary();
+    FakeLibraryEventSource.instances.at(-1)!.fail();
+    await first;
+    expect(box.classList.contains("hidden")).toBe(false);
+
+    const second = internals._loadLibrary();
+    expect(box.classList.contains("hidden")).toBe(true);
+    const es = FakeLibraryEventSource.instances.at(-1)!;
+    es.emit("progress", {
+      done: 1,
+      total: 2,
+      tracks: [makeTrack({ path: "a.mp3" })],
+    });
+    es.fail();
+    await second;
+    expect(h.model.allTracks.map((t) => t.path)).toEqual(["a.mp3"]);
+    expect(box.classList.contains("hidden")).toBe(true);
   });
 
   it("parses a batched progress event from the library stream", () => {

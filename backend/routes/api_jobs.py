@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json as _json
 import logging
-import queue as _queue
 from collections.abc import Callable
 from typing import Any
 
@@ -52,6 +51,7 @@ from backend.services.request_validation import (
 )
 from backend.services.status_payload import jobs_models_payload, models_status
 from backend.services.track_infos import resolve_track_infos
+from backend.sse import SSEClientDisconnected, next_sse_event
 
 log = logging.getLogger(__name__)
 
@@ -243,14 +243,17 @@ def create_api_jobs_blueprint(
         read_only = is_read_only_request()
         allowed_roots = _allowed_root_ids()
         snapshot = _json.dumps({"type": "snapshot", **_status_payload()})
+        environ = request.environ
 
         def generate():
             try:
                 yield f"event: snapshot\ndata: {snapshot}\n\n"
                 while True:
                     try:
-                        event = q.get(timeout=10)
-                    except _queue.Empty:
+                        event = next_sse_event(q, environ)
+                    except SSEClientDisconnected:
+                        break
+                    if event is None:
                         yield ": keepalive\n\n"
                         continue
                     etype = event.get("type", "progress")
