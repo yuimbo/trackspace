@@ -1239,7 +1239,15 @@ export class Controller {
   /** **D + scroll**: widen/narrow the cursor variable's bloom range and redraw. */
   private _adjustBloomRange(factor: number): void {
     const m = this.model;
-    // A variable with no range (cluster) has nothing to widen.
+    // Cluster blooms step through the available clustering levels rather than a
+    // continuous range: scroll up is finer (right on the HUD meter), down coarser.
+    if (m.selectionBloom === "cluster") {
+      if (factor === 1) return;
+      m.stepClusterBloom(factor > 1 ? 1 : -1);
+      this.canvas.scheduleHoverDraw();
+      return;
+    }
+    // A variable with no range has nothing to widen.
     if (bloomRangeLabel(m.selectionBloom, m.bloomRange()) === null) return;
     // Additive, not multiplicative: range 0 (exact class) is a real state a
     // scroll must be able to leave, unlike the volume's scaled taper.

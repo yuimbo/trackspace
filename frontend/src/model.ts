@@ -20,12 +20,14 @@ import {
 import {
   BLOOM_RANGE_KEYS,
   DEFAULT_BLOOM_RANGE,
+  bloomClusterResolution,
   bloomFolderLevels,
   bloomKeySteps,
   bloomRangeKey,
   bloomRangeLabel,
   bloomTempoPct,
   camelotSteps,
+  clampClusterBloomOffset,
   folderAncestor,
   type BloomRangeKey,
 } from "./lib/bloom";
@@ -1158,6 +1160,34 @@ export class Model extends EventBus {
   setBloomRange(value: number, mode: ColorMode = this.selectionBloom): void {
     this.bloomRanges[bloomRangeKey(mode)] = clamp01(value);
   }
+
+  /**
+   * Discrete cluster-bloom level offset from the active ``clusterResolution``:
+   * 0 matches the active clusters, +n is *n* levels finer, −n coarser. Clamped to
+   * the available resolution list by the helpers below. Persisted.
+   */
+  clusterBloomOffset = 0;
+
+  /** Resolution the cluster selection bloom matches at (clamped). */
+  clusterBloomResolution(): number {
+    return bloomClusterResolution(
+      this.clusterResolutions,
+      this.clusterResolution,
+      this.clusterBloomOffset,
+    );
+  }
+
+  /** Step the cluster bloom level finer (+1) / coarser (−1); true if it moved. */
+  stepClusterBloom(dir: 1 | -1): boolean {
+    const next = clampClusterBloomOffset(
+      this.clusterResolutions,
+      this.clusterResolution,
+      this.clusterBloomOffset + dir,
+    );
+    if (next === this.clusterBloomOffset) return false;
+    this.clusterBloomOffset = next;
+    return true;
+  }
   /**
    * Per-source weights for clustering and the layout; persisted. One vector drives
    * both pipelines so the map and cluster assignments describe the same space.
@@ -1780,8 +1810,11 @@ export class Model extends EventBus {
           folderAncestor(b, bloomFolderLevels(this.bloomRange()));
       }
       case "cluster": {
-        const a = this.clusterAssignments.get(track.path);
-        const b = this.clusterAssignments.get(hovered.path);
+        const assignments = this.clusterAssignmentsAt(
+          this.clusterBloomResolution(),
+        );
+        const a = assignments.get(track.path);
+        const b = assignments.get(hovered.path);
         return a !== undefined && a === b;
       }
       case "tempo": {
@@ -1934,13 +1967,14 @@ export class Model extends EventBus {
         };
       }
       case "cluster": {
-        const id = this.clusterAssignments.get(hovered.path);
+        const res = this.clusterBloomResolution();
+        const id = this.clusterAssignmentsAt(res).get(hovered.path);
         if (id === undefined) return { value: "Unclustered", icon: "tag" };
-        const name = this.clusterNames.get(id);
+        const name = this.clusterNameAt(res, id);
         return {
           value: name ?? `Cluster ${id}`,
           icon: "tag",
-          colors: [clusterColor(id, this.clusterResolution)],
+          colors: [clusterColor(id, res)],
           title: name ? `Cluster ${id}` : undefined,
           splitValue: true,
         };
@@ -2289,6 +2323,7 @@ export class Model extends EventBus {
         colorMode: this.colorMode,
         selectionBloom: this.selectionBloom,
         bloomRanges: this.bloomRanges,
+        clusterBloomOffset: this.clusterBloomOffset,
         headColorConfident: this.headColorConfident,
         clusterWeights: this.clusterWeights,
         genreWeights: this.genreWeights,
@@ -2377,6 +2412,10 @@ export class Model extends EventBus {
           (d as { bloomRange?: unknown }).bloomRange ??
             (d as { bloomAmount?: unknown }).bloomAmount,
         );
+        const cb = Number(
+          (d as { clusterBloomOffset?: unknown }).clusterBloomOffset,
+        );
+        this.clusterBloomOffset = Number.isInteger(cb) ? cb : 0;
         this.headColorConfident =
           (d as { headColorConfident?: unknown }).headColorConfident !== false;
         this.clusterWeights = _migrateClusterWeights(

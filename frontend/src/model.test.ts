@@ -515,6 +515,22 @@ describe("Model selection bloom", () => {
     expect(m.trackBloomsWith(a, b)).toBe(true);
     expect(m.trackBloomsWith(a, c)).toBe(false);
 
+    // A finer level merges a and c into one microcluster; the bloom follows it.
+    m.clusterResolutions = [0.4, 1.5, 3.0];
+    m.clusterResolution = 1.5;
+    m.clusterLevelAssignments = new Map([
+      [0.4, m.clusterAssignments],
+      [1.5, m.clusterAssignments],
+      [3.0, new Map([["a.mp3", 11], ["b.mp3", 11], ["c.mp3", 11]])],
+    ]);
+    expect(m.trackBloomsWith(a, c)).toBe(false);
+    expect(m.stepClusterBloom(1)).toBe(true);
+    expect(m.clusterBloomResolution()).toBe(3.0);
+    expect(m.trackBloomsWith(a, c)).toBe(true);
+    // Stepping past the finest level clamps and reports no move.
+    expect(m.stepClusterBloom(1)).toBe(false);
+    expect(m.clusterBloomOffset).toBe(1);
+
     m.selectionBloom = "key";
     expect(m.trackBloomsWith(a, b)).toBe(true);
     expect(m.trackBloomsWith(a, c)).toBe(false);

@@ -1289,6 +1289,34 @@ describe("Controller modal hotkey guard", () => {
   });
 });
 
+describe("Controller D+scroll bloom", () => {
+  it("steps the cluster bloom level finer/coarser and clamps at the edges", () => {
+    const h = makeHarness();
+    const { model, canvas } = h;
+    model.selectionBloom = "cluster";
+    model.clusterResolutions = [0.4, 1.5, 3.0];
+    model.clusterResolution = 1.5;
+    const adjust = (factor: number) =>
+      (h.ctrl as unknown as { _adjustBloomRange(f: number): void })._adjustBloomRange(
+        factor,
+      );
+
+    adjust(2);
+    expect(model.clusterBloomResolution()).toBe(3.0);
+    expect(canvas.scheduleHoverDraw).toHaveBeenCalled();
+    // Already at the finest level: offset stays clamped, no banked steps.
+    adjust(2);
+    expect(model.clusterBloomOffset).toBe(1);
+    // Down steps coarser through the active level to the coarsest bound.
+    adjust(0.5);
+    expect(model.clusterBloomResolution()).toBe(1.5);
+    adjust(0.5);
+    expect(model.clusterBloomResolution()).toBe(0.4);
+    adjust(0.5);
+    expect(model.clusterBloomOffset).toBe(-1);
+  });
+});
+
 describe("Controller F select hotkey", () => {
   it("selects the hovered dot's bloom class on F and appends on Shift+F", () => {
     const h = makeHarness();

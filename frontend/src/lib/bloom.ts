@@ -9,14 +9,15 @@
 //   ancestor (and the predicted folder is affected the same way).
 // - **tempo** — a ± percentage of the hovered BPM.
 // - **key** — ± Camelot-wheel steps.
-// - **cluster** — no range: an exact cluster-id match.
+// - **cluster** — discrete cluster levels: the bloom matches at a resolution
+//   some levels finer or coarser than the active cluster colouring level.
 //
 // One module owns the mapping, so the matcher (`Model.trackBloomsWith`) and the
 // HUD (`CanvasView.showBloomHud`) cannot disagree about what the range means.
 
 import type { Track } from "../model";
 import { trackBpm, trackKey, type ColorMode } from "./lenses";
-import { clamp01 } from "./util";
+import { clamp, clamp01 } from "./util";
 
 /**
  * Default bloom range: exact. The bloom starts as the hovered dot's own class and
@@ -66,9 +67,77 @@ export function bloomKeySteps(range: number): number {
   return Math.round(clamp01(range) * BLOOM_KEY_MAX_STEPS);
 }
 
+/** Index of the available resolution nearest to *resolution* (coarse → fine). */
+export function bloomClusterLevelIndex(
+  resolutions: readonly number[],
+  resolution: number,
+): number {
+  let best = 0;
+  for (let i = 1; i < resolutions.length; i++) {
+    if (
+      Math.abs(resolutions[i] - resolution) <
+      Math.abs(resolutions[best] - resolution)
+    ) {
+      best = i;
+    }
+  }
+  return best;
+}
+
+/** Clamp a bloom-level offset to the available resolution list's bounds. */
+export function clampClusterBloomOffset(
+  resolutions: readonly number[],
+  currentResolution: number,
+  offset: number,
+): number {
+  if (!resolutions.length) return 0;
+  const current = bloomClusterLevelIndex(resolutions, currentResolution);
+  const idx = clamp(current + Math.round(offset), 0, resolutions.length - 1);
+  return idx - current;
+}
+
+/** Resolution the cluster bloom matches at, *offset* levels from *current*. */
+export function bloomClusterResolution(
+  resolutions: readonly number[],
+  currentResolution: number,
+  offset: number,
+): number {
+  if (!resolutions.length) return currentResolution;
+  const current = bloomClusterLevelIndex(resolutions, currentResolution);
+  const eff = clampClusterBloomOffset(resolutions, currentResolution, offset);
+  return resolutions[current + eff];
+}
+
+/** Position of the cluster bloom level in the coarse→fine list, [0,1], or null. */
+export function bloomClusterPosition(
+  resolutions: readonly number[],
+  currentResolution: number,
+  offset: number,
+): number | null {
+  if (resolutions.length < 2) return null;
+  const current = bloomClusterLevelIndex(resolutions, currentResolution);
+  const eff = clampClusterBloomOffset(resolutions, currentResolution, offset);
+  return (current + eff) / (resolutions.length - 1);
+}
+
+/** HUD readout for the cluster bloom level, e.g. `1 level finer (3)`. */
+export function bloomClusterLabel(
+  resolutions: readonly number[],
+  currentResolution: number,
+  offset: number,
+): string {
+  const eff = clampClusterBloomOffset(resolutions, currentResolution, offset);
+  const res = bloomClusterResolution(resolutions, currentResolution, eff);
+  const resText = String(Number(res.toFixed(2)));
+  if (eff === 0) return `current level (${resText})`;
+  const n = Math.abs(eff);
+  return `${n} level${n === 1 ? "" : "s"} ${eff > 0 ? "finer" : "coarser"} (${resText})`;
+}
+
 /**
- * Semantic readout of the bloom range under *mode*, e.g. `+2 parent directories`
- * or `±13% BPM`; ``null`` for a variable with no range (cluster).
+ * Semantic readout of the continuous bloom range under *mode*, e.g.
+ * `+2 parent directories` or `±13% BPM`; ``null`` for cluster, whose levels use
+ * `bloomClusterLabel` instead.
  */
 export function bloomRangeLabel(mode: ColorMode, range: number): string | null {
   switch (mode) {

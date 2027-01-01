@@ -1503,6 +1503,9 @@ export class AnalysisCoordinator {
       return;
     }
     m.colorMode = mode;
+    // Leaving cluster colouring drops any bloom-level overhang back to the
+    // active granularity.
+    if (mode !== "cluster") m.clusterBloomOffset = 0;
     m.saveLS();
     // Predicted folders are only needed for their colour mode, so they are
     // fetched on first use rather than walking the library at every startup.
@@ -1527,6 +1530,9 @@ export class AnalysisCoordinator {
   applySelectionBloom(mode: ColorMode): void {
     const m = this.deps.model;
     m.selectionBloom = mode;
+    // Moving the bloom cursor off cluster clears any finer/coarser overhang so
+    // returning to cluster starts at the active granularity again.
+    if (mode !== "cluster") m.clusterBloomOffset = 0;
     m.saveLS();
     if (mode === "cluster" && !m.clustersAvailable) {
       toast(this._clusterUnavailableReason(), "warn");

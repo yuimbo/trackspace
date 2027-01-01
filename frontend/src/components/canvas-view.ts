@@ -20,6 +20,8 @@ import {
 } from "../lib/camera3d";
 import { scopeContains, scopeHalfExtents } from "../model";
 import {
+  bloomClusterLabel,
+  bloomClusterPosition,
   bloomFolderLevels,
   bloomRangeLabel,
   folderAncestor,
@@ -2618,6 +2620,7 @@ export class CanvasView {
       this.model.colorMode,
       this.model.selectionBloom,
       this.model.bloomRange(),
+      this.model.clusterBloomResolution(),
       this.model.folderPredictionsLoaded ? 1 : 0,
       this.model.headColorConfident ? 1 : 0,
       this.model.clusterAssignments.size,
@@ -2753,6 +2756,8 @@ export class CanvasView {
     }
     const mode = m.selectionBloom;
     const levels = bloomFolderLevels(m.bloomRange());
+    const clusterRes = m.clusterBloomResolution();
+    const clusterAssignments = m.clusterAssignmentsAt(clusterRes);
     const groupOf = (t: Track): string | number | undefined => {
       switch (mode) {
         case "folder": return folderAncestor(t.folder ?? "", levels);
@@ -2760,7 +2765,7 @@ export class CanvasView {
           const folder = m.folderPredictions.get(t.path);
           return folder === undefined ? undefined : folderAncestor(folder, levels);
         }
-        case "cluster": return m.clusterAssignments.get(t.path);
+        case "cluster": return clusterAssignments.get(t.path);
         case "tempo": {
           const bpm = trackBpm(t);
           return bpm == null ? undefined : Math.round(bpm);
@@ -2774,15 +2779,22 @@ export class CanvasView {
       this._frameBloomPaths = new Set([hovered.path]);
       return;
     }
-    const key = mode + "|" + (mode === "folder" || mode === "head" ? levels : 0);
+    const key =
+      mode +
+      "|" +
+      (mode === "folder" || mode === "head"
+        ? levels
+        : mode === "cluster"
+          ? `cluster:${clusterRes}`
+          : 0);
     const tracks = m.tracks;
     if (this._bloomIndexKey !== key || this._bloomTracksRef !== tracks ||
         this._bloomPredictionsRef !== m.folderPredictions ||
-        this._bloomClustersRef !== m.clusterAssignments) {
+        this._bloomClustersRef !== clusterAssignments) {
       this._bloomIndexKey = key;
       this._bloomTracksRef = tracks;
       this._bloomPredictionsRef = m.folderPredictions;
-      this._bloomClustersRef = m.clusterAssignments;
+      this._bloomClustersRef = clusterAssignments;
       this._bloomGroup = undefined;
       this._bloomGroups.clear();
       for (const t of tracks) {
@@ -2826,6 +2838,11 @@ export class CanvasView {
     // A navigation-target hover uses the active dot colour; the selection bloom
     // glows in its own variable's colour, so the family reads even when the map
     // is coloured by something else.
+    if (!t && this.model.selectionBloom === "cluster") {
+      const res = this.model.clusterBloomResolution();
+      const id = this.model.clusterAssignmentsAt(res).get(track.path);
+      if (id !== undefined) return clusterColor(id, res);
+    }
     return this.trackColor(track, t ? this.model.colorMode : this.model.selectionBloom);
   }
 
@@ -3982,9 +3999,30 @@ export class CanvasView {
   /** **D + scroll** readout: the selection-bloom range, named per variable. */
   showBloomHud(clientX: number, clientY: number): void {
     const m = this.model;
+    if (m.selectionBloom === "cluster") {
+      const label = bloomClusterLabel(
+        m.clusterResolutions,
+        m.clusterResolution,
+        m.clusterBloomOffset,
+      );
+      const pos = bloomClusterPosition(
+        m.clusterResolutions,
+        m.clusterResolution,
+        m.clusterBloomOffset,
+      );
+      this._showMeterHud(
+        "bloom",
+        "bloom-hud",
+        `Bloom · ${label}`,
+        pos === null ? null : Math.round(pos * 100),
+        clientX,
+        clientY,
+      );
+      return;
+    }
     const label = bloomRangeLabel(m.selectionBloom, m.bloomRange()) ?? "no range";
-    // A variable with no range (cluster) has nothing to slide, so the panel shows
-    // the label without a slider rather than a bar that cannot move.
+    // A variable with no range has nothing to slide, so the panel shows the label
+    // without a slider rather than a bar that cannot move.
     const pct = bloomRangeLabel(m.selectionBloom, m.bloomRange())
       ? Math.round(m.bloomRange() * 100)
       : null;

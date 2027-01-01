@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  bloomClusterLabel,
+  bloomClusterPosition,
+  bloomClusterResolution,
   bloomFolderLevels,
   bloomKeySteps,
   bloomRangeLabel,
   bloomTempoPct,
   camelotSteps,
+  clampClusterBloomOffset,
   clusterTracksByKey,
   clusterTracksByTempo,
   folderAncestor,
@@ -40,6 +44,25 @@ describe("bloom range", () => {
     expect(bloomRangeLabel("key", 0)).toBe("exact key");
     expect(bloomRangeLabel("key", 1)).toBe("±6 steps");
     expect(bloomRangeLabel("cluster", 0.5)).toBeNull();
+  });
+
+  it("steps cluster bloom levels relative to the active resolution and clamps", () => {
+    const levels = [0.4, 1.5, 3.0];
+    // 1.5 is index 1: one level finer → 3.0, one coarser → 0.4.
+    expect(bloomClusterResolution(levels, 1.5, 1)).toBe(3.0);
+    expect(bloomClusterResolution(levels, 1.5, -1)).toBe(0.4);
+    expect(bloomClusterResolution(levels, 1.5, 5)).toBe(3.0);
+    expect(bloomClusterResolution(levels, 1.5, -5)).toBe(0.4);
+    // Offsets clamp to the list bounds so scrolling past an edge does not bank steps.
+    expect(clampClusterBloomOffset(levels, 1.5, 5)).toBe(1);
+    expect(clampClusterBloomOffset(levels, 0.4, -2)).toBe(0);
+    expect(clampClusterBloomOffset([], 1.5, 2)).toBe(0);
+    expect(bloomClusterLabel(levels, 1.5, 0)).toBe("current level (1.5)");
+    expect(bloomClusterLabel(levels, 1.5, 1)).toBe("1 level finer (3)");
+    expect(bloomClusterLabel(levels, 1.5, -1)).toBe("1 level coarser (0.4)");
+    expect(bloomClusterPosition(levels, 1.5, 0)).toBe(0.5);
+    expect(bloomClusterPosition(levels, 1.5, 1)).toBe(1);
+    expect(bloomClusterPosition([3.0], 3.0, 0)).toBeNull();
   });
 
   it("climbs parent directory ancestors", () => {

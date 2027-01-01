@@ -340,6 +340,29 @@ describe("CanvasView cluster hover glow", () => {
     expect(pts[0].color).toEqual(parseColor(clusterColor(2)));
   });
 
+  it("blooms the hovered dot's cluster at a finer bloom level", () => {
+    const cv = makeCanvas();
+    const m = cv.model;
+    m.clusterAssignments = new Map([["a.mp3", 2], ["b.mp3", 3]]);
+    m.clusterLevelAssignments = new Map([
+      [1.5, m.clusterAssignments],
+      [3.0, new Map([["a.mp3", 9], ["b.mp3", 9]])],
+    ]);
+    m.clusterResolutions = [1.5, 3.0];
+    m.clusterResolution = 1.5;
+    m.selectionBloom = "cluster";
+    cv.hoveredBloomTrack = m.tracks[0];
+    // At the active level a and b are in different clusters.
+    cv.draw();
+    expect(cv.collectHoverGlowPoints(m.tracks)).toHaveLength(1);
+    // One level finer they share cluster 9, and the bloom follows.
+    m.clusterBloomOffset = 1;
+    cv.draw();
+    const pts = cv.collectHoverGlowPoints(m.tracks);
+    expect(pts).toHaveLength(2);
+    expect(pts[0].color).toEqual(parseColor(clusterColor(9, 3.0)));
+  });
+
   it("blooms folder ancestors as the range widens", () => {
     const cv = makeCanvas();
     cv.model.selectionBloom = "folder";
@@ -3690,7 +3713,25 @@ describe("CanvasView volume HUD", () => {
     ).toBe("60%");
   });
 
-  it("omits the slider when the bloom variable has no range", () => {
+  it("shows the cluster bloom level and a position meter", () => {
+    const m = new Model();
+    const cv = new CanvasView(m);
+    m.selectionBloom = "cluster";
+    m.clusterResolutions = [0.4, 1.5, 3.0];
+    m.clusterResolution = 1.5;
+    m.clusterBloomOffset = 1;
+    cv.showBloomHud(100, 100);
+    const hud = document.getElementById("bloom-hud")!;
+    expect(hud.classList.contains("hidden")).toBe(false);
+    expect(hud.querySelector(".bloom-hud-label")?.textContent).toBe(
+      "Bloom · 1 level finer (3)",
+    );
+    expect(
+      (hud.querySelector(".bloom-hud-track > i") as HTMLElement).style.width,
+    ).toBe("100%");
+  });
+
+  it("omits the slider when there is only one cluster level", () => {
     const m = new Model();
     const cv = new CanvasView(m);
     m.selectionBloom = "cluster";
@@ -3698,7 +3739,7 @@ describe("CanvasView volume HUD", () => {
     const hud = document.getElementById("bloom-hud")!;
     expect(hud.classList.contains("hidden")).toBe(false);
     expect(hud.querySelector(".bloom-hud-label")?.textContent).toBe(
-      "Bloom · no range",
+      "Bloom · current level (1.5)",
     );
     expect(hud.querySelector(".bloom-hud-track")).toBeNull();
   });

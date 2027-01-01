@@ -1616,6 +1616,24 @@ describe("AnalysisCoordinator panel bindings", () => {
     expect(model.selectionBloom).toBe("folder");
   });
 
+  it("clears the cluster bloom level when leaving cluster colouring or bloom", () => {
+    const { model, coord } = makeHarness();
+    coord.bindPanel();
+    model.clustersAvailable = true;
+    model.clusterResolutions = [0.4, 1.5, 3.0];
+    model.clusterResolution = 1.5;
+    model.selectionBloom = "cluster";
+
+    model.clusterBloomOffset = 1;
+    coord.applyColorMode("folder", false);
+    expect(model.clusterBloomOffset).toBe(0);
+
+    model.colorMode = "cluster";
+    model.clusterBloomOffset = -1;
+    coord.applySelectionBloom("tempo");
+    expect(model.clusterBloomOffset).toBe(0);
+  });
+
   it("warns when the bloom cursor points at an unavailable variable", async () => {
     const { model, coord } = makeHarness(() => ({ available: false }));
     coord.bindPanel();

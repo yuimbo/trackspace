@@ -608,12 +608,16 @@ variable too. The cursor and range persist in `localStorage`.
 **The range is the bloom's tolerance, and it means something different per variable** (`lib/bloom.ts`, one
 module so the matcher and the HUD cannot disagree): folder and predicted folder climb *N parent directories*
 (a wider range includes sibling subtrees under a shared ancestor), tempo allows *± N % BPM*, key allows *± N Camelot
-steps*; cluster has no range — an exact id match. **Each variable keeps its own range** (`model.bloomRanges`,
+steps*; cluster steps through the available **clustering levels** — the bloom matches at a resolution some levels
+finer or coarser than the active cluster colouring granularity (`model.clusterBloomOffset`, clamped to the
+coarsest/finest ends). **Each variable keeps its own range** (`model.bloomRanges`,
 keyed by `BloomRangeKey`; folder and predicted folder share one slot, since they are the same directory climb), so
 widening the tempo bloom does not also widen the folder bloom. The scroll is **additive**, not the volume's
 multiplicative taper, because range 0 (exact class) is a real state a scroll must be able to leave. The HUD names the
-meaning (`+2 parent directories`, `±16% BPM`, `exact key`) instead of a bare percentage, and for a variable with no range
-(cluster) it renders **no slider** — there is nothing to slide.
+meaning (`+2 parent directories`, `±16% BPM`, `exact key`, `1 level finer (3)`) instead of a bare percentage; for
+cluster the meter marks the bloom level's position across the coarse→fine list (no slider when there is only one
+level). Switching away from cluster colouring or the cluster bloom cursor resets the cluster bloom offset to the
+active granularity.
 
 **Colour mode** (action `"toggle-clusters"`, **C**; backward with **Shift+C**) cycles `model.colorMode` through
 folder → predicted folder → cluster → tempo → key. The active mode is always visible in the **top colour tabber** (below the lens

@@ -215,11 +215,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       a small JSON export/import in the saved-views menu would let a tuned view move
       between machines. Files: `frontend/src/coordinators/embedding-coordinator.ts`
       (`openLensPresetMenu`), `frontend/src/model.ts` (`lensPresets`).
-- [ ] **Bloom scroll on cluster colouring.** Scrolling should bloom the selection at a
-  finer/coarser clustering level from the current one. Not implemented. Files:
-  `frontend/src/lib/bloom.ts`,
-  `frontend/src/coordinators/analysis-coordinator.ts` (`applySelectionBloom`),
-  `frontend/src/components/canvas-view.ts` (`showBloomHud`).
 - [ ] **Box scope resize is uniform.** X + scroll scales a box scope's half-width and
   half-height by the same factor, so a wide box can only be grown proportionally.
   Edge/corner drag handles on the box outline would resize each axis independently.
