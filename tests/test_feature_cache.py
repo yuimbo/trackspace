@@ -778,8 +778,10 @@ def test_tsne_fit_roundtrip_is_compressed_and_capped(tmp_path):
     fc = _mk(tmp_path)
     payload = b"some pickled fit " * 4096
     assert fc.get_tsne_fit("missing") is None
+    assert fc.tsne_fit_keys() == []
     fc.put_tsne_fit("cfg", payload)
     assert fc.get_tsne_fit("cfg") == payload
+    assert fc.tsne_fit_keys() == ["cfg"]
     with fc._conn() as conn:
         (stored,) = conn.execute(
             "SELECT blob FROM tsne_fit_cache WHERE config_key='cfg'"

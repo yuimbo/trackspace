@@ -620,7 +620,11 @@ neighbourhood-recall cost). Key facts:
 - CPU-only, so it does **not** take `inference_lock` (unlike mlx-vis).
 - Persisted fit (`tsne_fit_cache`, same key, capped `_TSNE_FIT_KEEP = 6` rows) stores
   magic-prefixed deflated blobs (`TSF2` = zlib level 1; legacy raw `TSF1` read),
-  unpickled defensively (bad/older blob = miss and refit). DB is not auto-VACUUMed; run
+  unpickled defensively (bad/older blob = miss and refit). At startup a background
+  thread (`preload_tsne_fits`, exposed through `trackspace_lifecycle`) warms the
+  in-memory cache from fits matching the current recipe, so the first projection
+  after a restart transforms instead of refitting; it no-ops when openTSNE is
+  unavailable, the cache is empty, or a blob is corrupt. DB is not auto-VACUUMed; run
   `sqlite3 data/audio_features.db 'VACUUM;'` while stopped to reclaim pages.
 - In-memory fit cache holds `_OPENTSNE_FIT_CACHE_MAX = 8` entries (one per lens), so a
   full prefetch cycle never evicts a fit it will reuse.

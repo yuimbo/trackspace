@@ -687,6 +687,18 @@ class FeatureCache:
     # mask / blend / weights), not the track set, so it is keyed by that config
     # and a growing library can transform only its new tracks.
 
+    def tsne_fit_keys(self) -> list[str]:
+        """Persisted fitted t-SNE config keys, newest first."""
+        try:
+            with self._conn() as conn:
+                rows = conn.execute(
+                    "SELECT config_key FROM tsne_fit_cache "
+                    "ORDER BY created_at DESC"
+                ).fetchall()
+        except Exception:
+            return []
+        return [str(row[0]) for row in rows if row and row[0]]
+
     def get_tsne_fit(self, config_key: str) -> bytes | None:
         """Persisted fitted t-SNE blob for *config_key*, or ``None``."""
         if not config_key:

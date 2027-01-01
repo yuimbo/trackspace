@@ -210,6 +210,11 @@ helpers, workers, and blueprints around it.
   A standing schema backlog that is not a version purge is deliberately not swept into an
   unrelated restart; it is retriggered from the coverage panel, whose per-stage re-run
   icons revive terminal jobs too.
+- **Startup openTSNE fit preload.** `main()` starts a daemon thread calling the
+  `preload_tsne_fits` lifecycle hook, which warms the in-memory fit cache from
+  persisted `tsne_fit_cache` blobs matching the current recipe. It is best-effort and
+  non-blocking: missing openTSNE, an empty cache, or a corrupt blob leaves the lazy
+  load path untouched.
 - Flask runs with `use_reloader=False`: the reloader would fork a second set of worker
   threads competing for the same queue.
 - **Every cache connection goes through `sqlite_conn.ClosingConnection`.** Each cache's

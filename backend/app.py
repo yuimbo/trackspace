@@ -1124,6 +1124,13 @@ def build_app(
         except Exception:
             log.exception("layout prefetch: could not enqueue view prefetch")
 
+    def _preload_tsne_fits() -> int:
+        """Warm persisted openTSNE fits (lazy import keeps app import cheap)."""
+        from backend.embeddings import projection_backends
+
+        return projection_backends.preload_tsne_fits(state.feature_cache)
+
+
     def _register_workers() -> None:
         """Create one worker per pipeline stage (threads start in ``main()``)."""
         state.workers.add(
@@ -1336,6 +1343,7 @@ def build_app(
         "backfill_purged_analysis": _backfill_purged_analysis,
         "backfill_mert_analysis": _backfill_mert_analysis,
         "backfill_clap_analysis": _backfill_clap_analysis,
+        "preload_tsne_fits": _preload_tsne_fits,
     }
     return app
 
@@ -1533,6 +1541,16 @@ def main():
         print(f"Queue: resuming {q_stats.outstanding} outstanding job(s)")
 
     state.workers.start_all()
+
+    def _bg_preload_tsne_fits():
+        """Warm the openTSNE fit cache so the first projection transforms."""
+        try:
+            lifecycle["preload_tsne_fits"]()
+        except Exception:
+            log.exception("startup openTSNE fit preload failed")
+    threading.Thread(
+        target=_bg_preload_tsne_fits, daemon=True, name="trackspace-tsne-preload"
+    ).start()
 
     # The cluster store is in-memory, so a restart with an already-analysed library
     # has no drain event to trigger a re-cluster and `/api/clusters` would report

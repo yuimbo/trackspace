@@ -181,6 +181,9 @@ class _FakeFitStore:
     def __init__(self) -> None:
         self.blobs: dict[str, bytes] = {}
 
+    def tsne_fit_keys(self) -> list[str]:
+        return list(self.blobs)
+
     def get_tsne_fit(self, key: str) -> bytes | None:
         return self.blobs.get(key)
 
@@ -254,6 +257,87 @@ def test_cached_fit_has_full_affinities_and_reuses_after_warm():
     again = pb._project_tsne(mat, paths=_paths(120), config_key="cfg")
     assert np.array_equal(again, full)
     assert pb.tsne_fit_stats() == {"fit": 1, "transform": 0, "reuse": 1, "evict": 0}
+
+
+def test_preload_warms_fit_cache_so_first_request_reuses():
+    store = _FakeFitStore()
+    mat = _matrix(60)
+    pb._project_tsne(mat, paths=_paths(60), config_key="cfg", feature_cache=store)
+    pb.reset_tsne_fit_cache()
+
+    assert pb.preload_tsne_fits(store) == 1
+    out = pb._project_tsne(
+        mat, paths=_paths(60), config_key="cfg", feature_cache=store
+    )
+    assert out.shape == (60, 2)
+    stats = pb.tsne_fit_stats()
+    assert stats["fit"] == 0
+    assert stats["reuse"] == 1
+
+
+def test_preload_empty_cache_or_missing_store_is_noop():
+    assert pb.preload_tsne_fits(None) == 0
+    assert pb.preload_tsne_fits(object()) == 0
+    assert pb.preload_tsne_fits(_FakeFitStore()) == 0
+    assert len(pb._tsne_fit_cache) == 0
+
+
+def test_preload_ignores_stale_recipe_fits():
+    store = _FakeFitStore()
+    stale_key = f"cfg|opentsne_recipe={pb.PROJECTION_RECIPE_VERSION - 1}"
+    store.blobs[stale_key] = b"stale"
+    assert pb.preload_tsne_fits(store) == 0
+    assert len(pb._tsne_fit_cache) == 0
+    assert store.blobs[stale_key] == b"stale"
+
+
+def test_preload_skips_corrupt_blob_without_raising():
+    store = _FakeFitStore()
+    key = f"cfg|opentsne_recipe={pb.PROJECTION_RECIPE_VERSION}"
+    store.blobs[key] = b"not a fit"
+    assert pb.preload_tsne_fits(store) == 0
+    assert len(pb._tsne_fit_cache) == 0
+
+    mat = _matrix(60)
+    out = pb._project_tsne(
+        mat, paths=_paths(60), config_key="cfg", feature_cache=store
+    )
+    assert out.shape == (60, 2)
+    assert pb.tsne_fit_stats()["fit"] == 1
+
+
+def test_preload_is_noop_when_opentsne_unavailable(monkeypatch):
+    store = _FakeFitStore()
+    mat = _matrix(60)
+    pb._project_tsne(mat, paths=_paths(60), config_key="cfg", feature_cache=store)
+    pb.reset_tsne_fit_cache()
+
+    real_find_spec = pb.importlib.util.find_spec
+    monkeypatch.setattr(
+        pb.importlib.util,
+        "find_spec",
+        lambda name: None if name == "openTSNE" else real_find_spec(name),
+    )
+    pb.reset_projection_backend_cache()
+    assert pb.preload_tsne_fits(store) == 0
+    assert len(pb._tsne_fit_cache) == 0
+
+
+def test_preload_reads_from_real_feature_cache(tmp_path):
+    from backend.embeddings.feature_cache import FeatureCache
+
+    fc = FeatureCache(str(tmp_path / "features.db"))
+    mat = _matrix(60)
+    pb._project_tsne(mat, paths=_paths(60), config_key="cfg", feature_cache=fc)
+    pb.reset_tsne_fit_cache()
+    assert fc.tsne_fit_keys() == [
+        f"cfg|opentsne_recipe={pb.PROJECTION_RECIPE_VERSION}"
+    ]
+    assert pb.preload_tsne_fits(fc) == 1
+    out = pb._project_tsne(mat, paths=_paths(60), config_key="cfg", feature_cache=fc)
+    assert out.shape == (60, 2)
+    assert pb.tsne_fit_stats()["fit"] == 0
+    assert pb.tsne_fit_stats()["reuse"] == 1
 
 
 def test_stale_persisted_fit_ignored_after_recipe_change():

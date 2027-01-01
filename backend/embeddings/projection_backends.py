@@ -481,6 +481,52 @@ def _store_persisted_fit(feature_cache: object, key: str, fit: "_TsneFit") -> No
         log.debug("openTSNE fit: could not persist", exc_info=True)
 
 
+def preload_tsne_fits(feature_cache: object) -> int:
+    """Warm the in-memory fit cache from persisted fits for the current recipe.
+
+    Called at startup so the first projection after a restart transforms instead
+    of paying a cold refit. Only keys matching the current
+    ``PROJECTION_RECIPE_VERSION`` are loaded, so stale blobs left by an older
+    recipe are ignored without touching them. A missing openTSNE, an empty cache,
+    or an unreadable blob is a no-op/miss, never an exception. Returns the number
+    of fits loaded.
+    """
+    if feature_cache is None or not _use_opentsne():
+        return 0
+    lister = getattr(feature_cache, "tsne_fit_keys", None)
+    if lister is None:
+        return 0
+    try:
+        keys = lister()
+    except Exception:
+        log.warning("openTSNE fit preload: could not list persisted fits", exc_info=True)
+        return 0
+    recipe_token = f"opentsne_recipe={PROJECTION_RECIPE_VERSION}"
+    loaded = 0
+    t0 = time.perf_counter()
+    for key in keys:
+        if recipe_token not in str(key).split("|"):
+            continue
+        if _fit_cache_get(key) is not None:
+            continue
+        try:
+            fit = _load_persisted_fit(feature_cache, key)
+        except Exception:
+            log.warning("openTSNE fit preload: could not load %s", key, exc_info=True)
+            fit = None
+        if fit is None:
+            continue
+        _fit_cache_put(key, fit)
+        loaded += 1
+    if loaded:
+        log.info(
+            "openTSNE fit preload: %d fit(s) in %.2fs",
+            loaded,
+            time.perf_counter() - t0,
+        )
+    return loaded
+
+
 def _env_flag(name: str, default: str = "0") -> bool:
     return os.environ.get(name, default).strip().lower() not in ("0", "false", "no")
 

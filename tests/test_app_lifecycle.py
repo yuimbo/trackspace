@@ -51,6 +51,7 @@ def test_build_app_accepts_injected_state(tmp_path):
             "backfill_purged_analysis",
             "backfill_mert_analysis",
             "backfill_clap_analysis",
+            "preload_tsne_fits",
         }
         # The search blueprint is registered with the existing deps (no new wiring).
         assert "/api/search" in {r.rule for r in app.url_map.iter_rules()}
@@ -84,6 +85,19 @@ def test_build_app_default_genre_on_but_mert_explicit_off(tmp_path):
         # MERT is off: no MERT worker was registered by the bare build_app.
         worker_kinds = set(state.workers._workers)
         assert KIND_MERT not in worker_kinds
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_preload_tsne_fits_hook_is_noop_on_empty_cache(tmp_path):
+    from backend.app import build_app
+    from backend.trackspace_state import TrackspaceState
+
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    try:
+        app = build_app(state)
+        hook = app.extensions["trackspace_lifecycle"]["preload_tsne_fits"]
+        assert hook() == 0
     finally:
         state.thread_pool.shutdown(wait=False)
 
