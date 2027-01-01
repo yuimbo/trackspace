@@ -3920,17 +3920,12 @@ describe("CanvasView proximity widget", () => {
     return cv;
   }
 
-  it("shows a cursor slider and anchors a pill on the track", () => {
+  it("shows a cursor meter and anchors a pill on the track", () => {
     const cv = makeCanvas();
-    const onPercent = vi.fn();
-    const onMode = vi.fn();
-    cv.onProximityWidgetPercent = onPercent;
-    cv.onProximityWidgetMode = onMode;
     cv.showProximityWidget({
       path: "a.mp3",
       label: "a.mp3",
-      percent: 60,
-      mode: "near",
+      level: 60,
       cursor: { x: 30, y: 40 },
     });
     const hud = document.getElementById("proximity-hud")!;
@@ -3938,22 +3933,18 @@ describe("CanvasView proximity widget", () => {
     expect(hud.classList.contains("hidden")).toBe(false);
     expect(hud.style.left).toBe("44px");
     expect(hud.style.top).toBe("54px");
-    expect(hud.querySelector(".proximity-hud-mode")?.textContent).toBe("Nearest");
-    expect(hud.querySelector(".proximity-hud-value")?.textContent).toBe("60%");
-    const range = hud.querySelector<HTMLInputElement>(".proximity-hud-range")!;
-    expect(range.value).toBe("60");
+    expect(hud.querySelector(".proximity-hud-label")?.textContent).toBe(
+      "Nearest 40%",
+    );
+    const track = hud.querySelector<HTMLElement>(".proximity-hud-track")!;
+    expect(track.classList.contains("bipolar-near")).toBe(true);
+    const bar = track.querySelector<HTMLElement>("i")!;
+    expect(bar.style.right).toBe("50%");
+    expect(bar.style.width).toBe("30%");
     expect(anchor.classList.contains("hidden")).toBe(false);
-    expect(anchor.textContent).toBe("a.mp3 · Nearest 60%");
+    expect(anchor.textContent).toBe("a.mp3 · Nearest 40%");
     expect(anchor.style.left).toBe("120px");
     expect(anchor.style.top).toBe("240px");
-
-    // Slider and mode button report intent without mutating anything directly.
-    range.value = "25";
-    range.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(onPercent).toHaveBeenCalledWith(25);
-    expect(hud.querySelector(".proximity-hud-value")?.textContent).toBe("25%");
-    hud.querySelector<HTMLButtonElement>(".proximity-hud-mode")!.click();
-    expect(onMode).toHaveBeenCalledWith("far");
 
     // A redraw re-anchors the pill to the track's new screen position.
     cv.positions = [{ idx: 0, sx: 200, sy: 310, depth: 1 }];
@@ -3966,22 +3957,25 @@ describe("CanvasView proximity widget", () => {
     expect(anchor.classList.contains("hidden")).toBe(true);
   });
 
-  it("switches the mode button label and percent readout for anti-track", () => {
+  it("fills the bipolar meter right in anti-track mode", () => {
     const cv = makeCanvas();
     cv.showProximityWidget({
       path: "a.mp3",
       label: "a.mp3",
-      percent: 35,
-      mode: "far",
+      level: -35,
       cursor: { x: 10, y: 10 },
     });
     const hud = document.getElementById("proximity-hud")!;
-    expect(hud.querySelector(".proximity-hud-mode")?.textContent).toBe(
-      "Anti-track",
+    expect(hud.querySelector(".proximity-hud-label")?.textContent).toBe(
+      "Anti-track 65%",
     );
-    expect(hud.querySelector(".proximity-hud-value")?.textContent).toBe("35%");
+    const track = hud.querySelector<HTMLElement>(".proximity-hud-track")!;
+    expect(track.classList.contains("bipolar-far")).toBe(true);
+    const bar = track.querySelector<HTMLElement>("i")!;
+    expect(bar.style.left).toBe("50%");
+    expect(bar.style.width).toBe("17.5%");
     expect(document.getElementById("proximity-anchor")?.textContent).toBe(
-      "a.mp3 · Anti-track 35%",
+      "a.mp3 · Anti-track 65%",
     );
   });
 });

@@ -6,7 +6,7 @@ import type {
   PreviewSection,
   Track,
 } from "../model";
-import { clamp01 } from "../lib/util";
+import { clamp, clamp01 } from "../lib/util";
 import { visibleCanvasRect } from "../lib/canvas-bounds";
 import {
   blendCamera,
@@ -92,9 +92,9 @@ export interface DotPosition {
 export interface ProximityWidgetState {
   path: string;
   label: string;
-  percent: number;
-  mode: "near" | "far";
-  /** Last pointer position for the cursor-adjacent slider. */
+  /** Bipolar level: >0 shrinks to the nearest (100 − level)%, <0 to the furthest (100 + level)%. */
+  level: number;
+  /** Last pointer position for the cursor-adjacent meter. */
   cursor?: { x: number; y: number };
 }
 
@@ -537,10 +537,6 @@ export class CanvasView {
   previewClock: (() => number) | null = null;
   /** Fires when the map's hover highlight state changes (connected row lists). */
   onHoverHighlightChange: (() => void) | null = null;
-  /** Map-native proximity widget: slider moved (live percent 0–100). */
-  onProximityWidgetPercent: ((percent: number) => void) | null = null;
-  /** Map-native proximity widget: nearest / anti-track mode toggled. */
-  onProximityWidgetMode: ((mode: "near" | "far") => void) | null = null;
   /** Last hover state broadcast to connected lists, to dedupe draw frames. */
   private _hoverHighlightKey = "";
   private _lastHoverTarget: HoverTarget | null = null;
@@ -565,7 +561,6 @@ export class CanvasView {
   private _frameAnchor: { path: string; sx: number; sy: number } | null = null;
   /** Map-native proximity widget state (A+scroll); null while hidden. */
   private _proximityWidget: ProximityWidgetState | null = null;
-  private _proximityHud: HTMLElement | null = null;
   private _proximityAnchor: HTMLElement | null = null;
   /** Memoized tempo/key dot colours (OKLCH conversion is expensive per frame). */
   private _tempoColorCache = new Map<string, { tnorm: number; color: string }>();
@@ -4104,6 +4099,7 @@ export class CanvasView {
     pct: number | null,
     clientX: number,
     clientY: number,
+    bipolar = false,
   ): void {
     let hud = this._meterHuds.get(key);
     if (!hud) {
@@ -4128,7 +4124,24 @@ export class CanvasView {
         track.appendChild(document.createElement("i"));
         hud.appendChild(track);
       }
-      (track.querySelector("i") as HTMLElement).style.width = `${pct}%`;
+      const bar = track.querySelector("i") as HTMLElement;
+      if (bipolar) {
+        // Bipolar fill grows out from the centre: left for nearest (scroll
+        // down), right for anti-track (scroll up), matching the scroll
+        // direction; the neutral centre reads as "everything shown".
+        const level = clamp(pct, -100, 100);
+        track.classList.add("bipolar");
+        track.classList.toggle("bipolar-near", level > 0);
+        track.classList.toggle("bipolar-far", level < 0);
+        bar.style.left = level < 0 ? "50%" : "";
+        bar.style.right = level > 0 ? "50%" : "";
+        bar.style.width = `${Math.abs(level) / 2}%`;
+      } else {
+        track.classList.remove("bipolar", "bipolar-near", "bipolar-far");
+        bar.style.left = "";
+        bar.style.right = "";
+        bar.style.width = `${pct}%`;
+      }
     }
     hud.classList.remove("hidden");
     hud.style.left = `${clientX + 14}px`;
@@ -4143,79 +4156,30 @@ export class CanvasView {
   /* ── Map-native proximity widget (A+scroll) ─────────────── */
 
   /**
-   * Show/update the map-native proximity search: an interactive slider beside
-   * the cursor and a small pill anchored to the reference track's dot. The
-   * view stays dumb: it renders *state* and reports intent through
-   * `onProximityWidgetPercent` / `onProximityWidgetMode`.
+   * Show/update the map-native proximity search: a bipolar meter beside the
+   * cursor (same look as the volume/bloom HUDs) and a small pill anchored to
+   * the reference track's dot.
    */
   showProximityWidget(state: ProximityWidgetState): void {
     this._proximityWidget = state;
-    const { hud, anchor, range, value, mode } = this._ensureProximityWidget();
-    const pct = Math.round(clamp01(state.percent / 100) * 100);
-    const modeLabel = state.mode === "far" ? "Anti-track" : "Nearest";
-    mode.textContent = modeLabel;
-    mode.title =
-      state.mode === "far"
-        ? "Showing the furthest tracks — click for nearest"
-        : "Showing the nearest tracks — click for anti-track";
-    value.textContent = `${pct}%`;
-    range.value = String(pct);
-    anchor.textContent = `${state.label} · ${modeLabel} ${pct}%`;
-    hud.classList.remove("hidden");
+    const level = clamp(state.level, -100, 100);
+    const near = level >= 0;
+    // Both poles start from everything at the centre and shrink to nothing at
+    // the extremes: nearest keeps (100 − level)%, anti-track (100 + level)%.
+    const keepPct = Math.round(
+      level === 0 ? 100 : near ? 100 - level : 100 + level,
+    );
+    const modeLabel = near ? "Nearest" : "Anti-track";
     if (state.cursor) {
-      hud.style.left = `${state.cursor.x + 14}px`;
-      hud.style.top = `${state.cursor.y + 14}px`;
-    }
-    anchor.classList.remove("hidden");
-    this._positionProximityAnchor();
-  }
-
-  /** Hide the map-native proximity widget (filter cleared / library switched). */
-  hideProximityWidget(): void {
-    this._proximityWidget = null;
-    this._proximityHud?.classList.add("hidden");
-    this._proximityAnchor?.classList.add("hidden");
-  }
-
-  private _ensureProximityWidget(): {
-    hud: HTMLElement;
-    anchor: HTMLElement;
-    range: HTMLInputElement;
-    value: HTMLElement;
-    mode: HTMLButtonElement;
-  } {
-    if (!this._proximityHud) {
-      const hud = document.createElement("div");
-      hud.id = "proximity-hud";
-      hud.className = "proximity-hud hidden";
-      const head = document.createElement("div");
-      head.className = "proximity-hud-head";
-      const mode = document.createElement("button");
-      mode.type = "button";
-      mode.className = "proximity-hud-mode";
-      mode.addEventListener("click", () => {
-        const next = this._proximityWidget?.mode === "far" ? "near" : "far";
-        this.onProximityWidgetMode?.(next);
-      });
-      const value = document.createElement("span");
-      value.className = "proximity-hud-value";
-      head.append(mode, value);
-      const range = document.createElement("input");
-      range.type = "range";
-      range.min = "0";
-      range.max = "100";
-      range.step = "1";
-      range.className = "proximity-hud-range";
-      range.setAttribute("aria-label", "Neighbourhood size");
-      range.title = "Neighbourhood size: keep the closest (or furthest) tracks";
-      range.addEventListener("input", () => {
-        const pct = Number(range.value);
-        value.textContent = `${pct}%`;
-        this.onProximityWidgetPercent?.(pct);
-      });
-      hud.append(head, range);
-      document.body.appendChild(hud);
-      this._proximityHud = hud;
+      this._showMeterHud(
+        "proximity",
+        "proximity-hud",
+        `${modeLabel} ${keepPct}%`,
+        level,
+        state.cursor.x,
+        state.cursor.y,
+        true,
+      );
     }
     if (!this._proximityAnchor) {
       const anchor = document.createElement("div");
@@ -4224,19 +4188,18 @@ export class CanvasView {
       document.body.appendChild(anchor);
       this._proximityAnchor = anchor;
     }
-    return {
-      hud: this._proximityHud,
-      anchor: this._proximityAnchor,
-      range: this._proximityHud.querySelector<HTMLInputElement>(
-        ".proximity-hud-range",
-      )!,
-      value: this._proximityHud.querySelector<HTMLElement>(
-        ".proximity-hud-value",
-      )!,
-      mode: this._proximityHud.querySelector<HTMLButtonElement>(
-        ".proximity-hud-mode",
-      )!,
-    };
+    const anchor = this._proximityAnchor;
+    anchor.textContent = `${state.label} · ${modeLabel} ${keepPct}%`;
+    anchor.classList.remove("hidden");
+    this._positionProximityAnchor();
+  }
+
+  /** Hide the map-native proximity widget (filter cleared / library switched). */
+  hideProximityWidget(): void {
+    this._proximityWidget = null;
+    clearTimeout(this._meterTimers.get("proximity"));
+    this._meterHuds.get("proximity")?.classList.add("hidden");
+    this._proximityAnchor?.classList.add("hidden");
   }
 
   /** Keep the anchored pill above its track dot as the map pans/zooms/animates. */

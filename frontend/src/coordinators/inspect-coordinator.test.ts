@@ -884,13 +884,12 @@ describe("InspectCoordinator", () => {
   it("A+scroll opens the map proximity widget at the hovered track and cursor", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
     setTracks(h);
-    // factor 0.6 → 100 + (0.6 - 1) * 25 = 90 %
+    // factor 0.6 → scroll down: bipolar level +10 (keep the nearest 90 %).
     expect(h.coord.adjustProximity(0.6, "a.mp3", { x: 12, y: 34 })).toBe(true);
     expect(h.mapView.showProximityWidget).toHaveBeenCalledWith({
       path: "a.mp3",
       label: "a.mp3",
-      percent: 90,
-      mode: "near",
+      level: 10,
       cursor: { x: 12, y: 34 },
     });
     await flush();
@@ -900,49 +899,54 @@ describe("InspectCoordinator", () => {
       kind: "proximity",
       label: "a.mp3",
       value: 90,
+      detail: "nearest 90%",
     });
   });
 
-  it("the map proximity slider and near/anti toggle update the filter", async () => {
+  it("A+scroll down shrinks to the nearest tracks", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
     setTracks(h);
-    h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
-    await flush();
-    await h.coord.setProximityPercent(40);
-    expect(h.mapView.showProximityWidget).toHaveBeenLastCalledWith({
-      path: "a.mp3",
-      label: "a.mp3",
-      percent: 40,
-      mode: "near",
-      cursor: { x: 5, y: 6 },
-    });
-    // Nearest 40 % of 3 ranked → b, c; d is hidden.
-    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(true);
+    // Four down steps → level +40 → keep the nearest 60 % (b, c); d hidden.
+    for (let i = 0; i < 4; i++) {
+      h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(h.mapView.showProximityWidget).toHaveBeenLastCalledWith(
+      expect.objectContaining({ level: 40 }),
+    );
+    expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(false);
     expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(false);
+    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(true);
+    expect(h.viewMods.stack[0]).toMatchObject({ detail: "nearest 60%" });
+  });
 
-    await h.coord.setProximityMode("far");
-    expect(h.mapView.showProximityWidget).toHaveBeenLastCalledWith({
-      path: "a.mp3",
-      label: "a.mp3",
-      percent: 40,
-      mode: "far",
-      cursor: { x: 5, y: 6 },
-    });
-    // Anti-track 40 % keeps the furthest two: c, d; b is hidden.
+  it("A+scroll up shrinks to the anti-track (furthest) tracks", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
+    setTracks(h);
+    // One up step → level −50 → keep the furthest 50 % (c, d); b hidden.
+    h.coord.adjustProximity(3, "a.mp3", { x: 5, y: 6 });
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(h.mapView.showProximityWidget).toHaveBeenLastCalledWith(
+      expect.objectContaining({ level: -50 }),
+    );
     expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(true);
     expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(false);
     expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(false);
-    expect(h.viewMods.stack[0]).toMatchObject({ detail: "anti-track 40%" });
+    expect(h.viewMods.stack[0]).toMatchObject({ detail: "anti-track 50%" });
   });
 
-  it("hides the map proximity widget when the chip is dismissed or reaches 100 %", async () => {
+  it("hides the map proximity widget when the chip is dismissed or reaches neutral", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
     setTracks(h);
-    h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
-    await flush();
+    for (let i = 0; i < 4; i++) {
+      h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 130));
     h.mapView.hideProximityWidget.mockClear();
 
-    await h.coord.setProximityPercent(100);
+    // Scrolling back to the neutral centre (level 0) reveals everything.
+    h.coord.adjustProximity(2.6, "a.mp3", { x: 5, y: 6 });
+    await new Promise((resolve) => setTimeout(resolve, 130));
     expect(h.mapView.hideProximityWidget).toHaveBeenCalledTimes(1);
     expect(h.viewMods.stack).toEqual([]);
 

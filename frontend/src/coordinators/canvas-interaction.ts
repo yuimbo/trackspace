@@ -179,9 +179,9 @@ export interface CanvasInteractionDeps {
   adjustBloomRange(factor: number): void;
   /** Persist the bloom range after a D + scroll gesture ends. */
   commitBloomRange(): void;
-  /** Scale the nearest/farthest proximity filter by *factor* (**A + scroll**),
-   * anchored to *hoveredPath* when a track is hovered; *cursor* positions the
-   * map-native proximity slider. */
+  /** Scale the bipolar nearest/anti-track distance filter by *factor*
+   * (**A + scroll**), anchored to *hoveredPath* when a track is hovered;
+   * *cursor* positions the map-native proximity meter. */
   adjustProximity(
     factor: number,
     hoveredPath?: string | null,
@@ -1120,9 +1120,9 @@ export class CanvasInteractionController {
       return;
     }
 
-    // A + scroll runs the nearest/farthest proximity search immediately,
-    // anchored to the hovered track when one is under the pointer (or docked in
-    // the hover card), with the slider following the cursor.
+    // A + scroll runs the bipolar distance filter immediately (down = nearest,
+    // up = anti-track), anchored to the hovered track when one is under the
+    // pointer (or docked in the hover card), with the meter following the cursor.
     if (this._proximityArmed) {
       this._proximityGestureUsed = true;
       const factor = Math.exp(clamp(-dy / 600, -0.4, 0.4));
@@ -1808,7 +1808,7 @@ export class CanvasInteractionController {
   }
 
 
-  /** **A + scroll** adjusts the nearest/farthest proximity filter percent. */
+  /** **A + scroll** adjusts the bipolar nearest/anti-track distance filter. */
   private _bindProximityKeys(): void {
     document.addEventListener("keydown", (e: KeyboardEvent) => {
       if (e.code !== PROXIMITY_KEY || e.repeat) return;

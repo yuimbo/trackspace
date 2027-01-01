@@ -574,14 +574,6 @@ export class Controller {
     inspectorView.onSearchTerm = (term) => {
       this.searchView.setQuery(term);
     };
-    // Map-native proximity widget: its slider/toggle drive the same proximity
-    // filter as the chip and inspector, keeping one source of truth.
-    this.canvas.onProximityWidgetPercent = (percent) => {
-      void this.inspect.setProximityPercent(percent);
-    };
-    this.canvas.onProximityWidgetMode = (mode) => {
-      void this.inspect.setProximityMode(mode);
-    };
     // Clicking or dragging the inspector seekbar seeks the audition and resumes it.
     inspectorView.onSeek = (path, fraction) => this._seekPreview(path, fraction);
     inspectorView.onSteer = (path, toward, away, alpha) => {

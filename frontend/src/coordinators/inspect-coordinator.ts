@@ -78,12 +78,12 @@ export interface InspectViewLike {
   clearInspect(): void;
 }
 
-/** State of the map-native proximity search widget (anchored pill + cursor slider). */
+/** State of the map-native proximity search widget (anchored pill + cursor meter). */
 export interface ProximityMapWidgetState {
   path: string;
   label: string;
-  percent: number;
-  mode: "near" | "far";
+  /** Bipolar level: >0 keeps the nearest level%, <0 filters that much away. */
+  level: number;
   cursor?: { x: number; y: number };
 }
 
@@ -144,6 +144,24 @@ function proximityKey(query: ProximityQuery): string {
   return `sel:${[...query.paths].sort().join("\u0000")}`;
 }
 
+/**
+ * Convert a keep-percent in a direction into the bipolar proximity level.
+ * Both poles start at 100 % kept (level 0) and end at 0 % kept (|level| 100):
+ * near shrinks inward to the closest tracks (level 0 → 100), anti-track shrinks
+ * inward to the furthest tracks (level 0 → −100).
+ */
+function levelForKeep(percent: number, mode: "near" | "far"): number {
+  const p = clamp(percent, 0, 100);
+  if (p >= 100) return 0;
+  return mode === "far" ? p - 100 : 100 - p;
+}
+
+/** Keep-percent for a bipolar level. */
+function keepPercentForLevel(level: number): number {
+  if (level === 0) return 100;
+  return level > 0 ? 100 - level : 100 + level;
+}
+
 export class InspectCoordinator {
   /** Paths the proximity slider hid on its last step (revealed on the next). */
   private _proximityHidden = new Set<string>();
@@ -154,8 +172,8 @@ export class InspectCoordinator {
   private _rankingFlight = keyedInFlight<string, string[] | null>();
   /** Leading+trailing throttle for the distance-filter slider. */
   private _proximity = throttle(
-    (query: ProximityQuery, percent: number) =>
-      this._runProximity(query, percent),
+    (query: ProximityQuery, level: number) =>
+      this._runProximity(query, level),
     PROXIMITY_THROTTLE_MS,
   );
   /** Monotonic step id: a stale async apply must not overwrite a newer one. */
@@ -176,8 +194,8 @@ export class InspectCoordinator {
   private _proximityPath: string | null = null;
   /** Selected paths when the proximity ranking is a selection centroid. */
   private _proximityPaths: string[] | null = null;
-  /** Last applied proximity percent, so a direction flip can refresh the chip. */
-  private _proximityPercent = 100;
+  /** Bipolar proximity level (0 = no filter); drives the chip and A+scroll meter. */
+  private _proximityLevel = 0;
   /** Query shown by the map-native proximity widget, or null when hidden. */
   private _widgetQuery: ProximityQuery | null = null;
   /** Last pointer position the cursor-adjacent proximity slider followed. */
@@ -245,7 +263,7 @@ export class InspectCoordinator {
       this.deps.view.startInspect(path);
       this.deps.view.setInspect({
         mode,
-        proximity: this._proximityPercent,
+        proximity: this._proximityKeepPercent(),
       });
       void this.ensureDescribe(path);
       void this.rankedFor(this._queryForSelection(path));
@@ -268,7 +286,11 @@ export class InspectCoordinator {
             ? "far"
             : "near";
       if (next === this._rankMode && action !== "toggle-rank-mode") return;
+      const keep = this._proximityKeepPercent();
       this._rankMode = next;
+      if (this._proximityLevel !== 0) {
+        this._proximityLevel = levelForKeep(keep, next);
+      }
       await this.rank(path, this._rankMode);
       const query = this._activeQuery();
       if (this._proximityModifierId && query) {
@@ -316,7 +338,7 @@ export class InspectCoordinator {
     if (action === "proximity") {
       await this._scheduleProximity(
         this._queryForSelection(path),
-        value ?? 100,
+        levelForKeep(value ?? 100, this._rankMode),
       );
     }
   }
@@ -551,14 +573,14 @@ export class InspectCoordinator {
    */
   private _scheduleProximity(
     query: ProximityQuery,
-    percent: number,
+    level: number,
   ): Promise<void> {
-    return this._proximity.call(query, percent);
+    return this._proximity.call(query, level);
   }
 
   /** Apply the pending slider step with a fresh sequence token. */
-  private _runProximity(query: ProximityQuery, percent: number): Promise<void> {
-    return this.setProximity(query, percent, this._proximitySeq.next()).catch(
+  private _runProximity(query: ProximityQuery, level: number): Promise<void> {
+    return this.setProximity(query, level, this._proximitySeq.next()).catch(
       () => {},
     );
   }
@@ -569,24 +591,24 @@ export class InspectCoordinator {
   }
 
   /**
-   * Distance-filter slider: keep the closest *percent* of the ranked library
-   * (nearest) or the furthest *percent* (anti-track), and hide the rest. 100 %
-   * reveals everything (no isolation). The filter deliberately does *not* re-home the
+   * Distance-filter slider: *level* is bipolar. Positive shrinks to the nearest
+   * (100 − level)%; negative shrinks to the furthest (100 + level)%; 0 in the
+   * centre reveals everything. The filter deliberately does *not* re-home the
    * view: the camera stays put while the visible set changes, so adjusting the
-   * filter never yanks the map. *seq* guards the async ranking fetch: a superseded
-   * step must not apply its stale result.
+   * filter never yanks the map. *seq* guards the async ranking fetch: a
+   * superseded step must not apply its stale result.
    */
   private async setProximity(
     query: ProximityQuery,
-    percent: number,
+    level: number,
     seq: number,
   ): Promise<void> {
     const m = this.deps.model;
-    const p = clamp(percent, 0, 100);
-    if (p >= 100) {
+    const l = clamp(level, -100, 100);
+    if (l === 0) {
       const all = new Set(m.allTracks.map((t) => t.path));
       this._proximityHidden = m.setProximityKeep(all, this._proximityHidden);
-      this._syncProximityModifier(query, p);
+      this._syncProximityModifier(query, l);
       return;
     }
     const ranked = await this.rankedFor(query);
@@ -601,7 +623,12 @@ export class InspectCoordinator {
       return;
     }
     if (!this._proximitySeq.isCurrent(seq)) return;
-    this._applyProximityKeep(query, p, ranked);
+    this._applyProximityKeep(query, l, ranked);
+  }
+
+  /** Keep-percent shown in the inspector/chip for the active level. */
+  private _proximityKeepPercent(): number {
+    return keepPercentForLevel(this._proximityLevel);
   }
 
   /**
@@ -654,25 +681,26 @@ export class InspectCoordinator {
    * ranking, the stale old-anchor filter is cleared instead of kept.
    */
   private async _reapplyProximity(query: ProximityQuery): Promise<void> {
-    const p = this._proximityPercent;
-    if (p >= 100) return;
+    const l = this._proximityLevel;
+    if (l === 0) return;
     const seq = this._proximitySeq.next();
     const ranked = await this.rankedFor(query);
     if (!this._proximitySeq.isCurrent(seq)) return;
     if (ranked === null) return;
-    this._applyProximityKeep(query, p, ranked);
+    this._applyProximityKeep(query, l, ranked);
   }
 
   private _applyProximityKeep(
     query: ProximityQuery,
-    percent: number,
+    level: number,
     ranked: string[],
   ): void {
-    const keepCount = Math.ceil((percent / 100) * ranked.length);
-    const slice =
-      this._rankMode === "far"
-        ? ranked.slice(Math.max(0, ranked.length - keepCount))
-        : ranked.slice(0, keepCount);
+    const near = level > 0;
+    const pct = keepPercentForLevel(level);
+    const keepCount = Math.ceil((pct / 100) * ranked.length);
+    const slice = near
+      ? ranked.slice(0, keepCount)
+      : ranked.slice(Math.max(0, ranked.length - keepCount));
     // The selection (or the single reference track) is always kept alongside
     // the centroid's nearest slice, mirroring the single-track anchor.
     const keep = new Set<string>([
@@ -684,7 +712,7 @@ export class InspectCoordinator {
       keep,
       this._proximityHidden,
     );
-    this._syncProximityModifier(query, percent);
+    this._syncProximityModifier(query, level);
   }
 
   /**
@@ -719,17 +747,21 @@ export class InspectCoordinator {
     factor: number,
     cursor?: { x: number; y: number } | null,
   ): boolean {
+    const prev = this._proximityLevel;
+    // Bipolar scroll: down shrinks to the nearest tracks, up shrinks to the
+    // furthest (anti-track); both start from everything at the centre.
     const next = clamp(
-      this._proximityPercent + (factor - 1) * PROXIMITY_SCROLL_STEP,
-      0,
+      prev - (factor - 1) * PROXIMITY_SCROLL_STEP,
+      -100,
       100,
     );
-    const changed = Math.abs(next - this._proximityPercent) >= 0.01;
+    const changed = Math.abs(next - prev) >= 0.01;
     if (!changed && !this._proximityModifierId && !this._widgetQuery) {
       return true;
     }
-    this._proximityPercent = next;
-    if (next < 100 || this._proximityModifierId) {
+    this._proximityLevel = next;
+    if (next !== 0) {
+      this._rankMode = next < 0 ? "far" : "near";
       this._showWidget(query, next, cursor);
     }
     void this._scheduleProximity(query, next);
@@ -743,36 +775,16 @@ export class InspectCoordinator {
   async setProximityFromChip(percent: number): Promise<void> {
     const query = this._activeQuery();
     if (!query) return;
-    await this._scheduleProximity(query, percent);
-  }
-
-  /** The map-native proximity slider moved: apply around its anchored query. */
-  async setProximityPercent(percent: number): Promise<void> {
-    const query = this._widgetQuery ?? this._activeQuery();
-    if (!query) return;
-    const p = clamp(percent, 0, 100);
-    this._proximityPercent = p;
-    if (p < 100) this._showWidget(query, p);
-    await this._scheduleProximity(query, p);
-  }
-
-  /** Flip the map-native proximity widget between nearest and anti-track. */
-  async setProximityMode(mode: "near" | "far"): Promise<void> {
-    if (mode === this._rankMode) return;
-    this._rankMode = mode;
-    const query = this._widgetQuery ?? this._activeQuery();
-    if (!query) return;
-    const p = this._proximityPercent;
-    this.deps.view.setInspect({ mode });
-    if (p < 100) this._showWidget(query, p);
-    if (p >= 100) return;
-    await this._reapplyProximity(query);
+    await this._scheduleProximity(
+      query,
+      levelForKeep(percent, this._rankMode),
+    );
   }
 
   /** Paint/update the map-native proximity widget around *query*. */
   private _showWidget(
     query: ProximityQuery,
-    percent: number,
+    level: number,
     cursor?: { x: number; y: number } | null,
   ): void {
     this._widgetQuery = query;
@@ -783,8 +795,7 @@ export class InspectCoordinator {
     this.deps.mapView.showProximityWidget({
       path: query.path,
       label,
-      percent: clamp(percent, 0, 100),
-      mode: this._rankMode,
+      level: clamp(level, -100, 100),
       cursor: this._widgetCursor ?? undefined,
     });
   }
@@ -801,15 +812,18 @@ export class InspectCoordinator {
    * refreshed in place on each step, removed at 100 %. The chip's clear reveals
    * every track the slider hid.
    */
-  private _syncProximityModifier(query: ProximityQuery, percent: number): void {
-    const p = clamp(percent, 0, 100);
-    this._proximityPercent = p;
-    if (p >= 100) {
+  private _syncProximityModifier(query: ProximityQuery, level: number): void {
+    const l = clamp(level, -100, 100);
+    this._proximityLevel = l;
+    if (l === 0) {
       this._removeProximityModifier();
       return;
     }
+    const near = l > 0;
+    this._rankMode = near ? "near" : "far";
+    const p = keepPercentForLevel(l);
     const label = this.deps.model.trackByPath(query.path)?.filename ?? query.path;
-    const detail = `${this._rankMode === "far" ? "anti-track" : "nearest"} ${Math.round(p)}%`;
+    const detail = `${near ? "nearest" : "anti-track"} ${Math.round(p)}%`;
     this._proximityPath = query.path;
     this._proximityPaths = query.paths;
     if (this._proximityModifierId) {
@@ -832,7 +846,7 @@ export class InspectCoordinator {
       );
     }
     // Keep an already-open map widget in sync with the applied filter.
-    if (this._widgetQuery) this._showWidget(query, p);
+    if (this._widgetQuery) this._showWidget(query, l);
   }
 
   /** Drop the proximity chip without re-applying the filter. */
@@ -841,7 +855,7 @@ export class InspectCoordinator {
     this._proximityModifierId = null;
     this._proximityPath = null;
     this._proximityPaths = null;
-    this._proximityPercent = 100;
+    this._proximityLevel = 0;
     if (id) this.deps.viewMods.remove(id);
     this._hideWidget();
   }
@@ -865,7 +879,7 @@ export class InspectCoordinator {
     this._proximitySeq.next();
     this._similarSeq.next();
     this._removeProximityModifier();
-    this._proximityPercent = 100;
+    this._proximityLevel = 0;
     this._proximityHidden = new Set();
     this._rankingKey = null;
     this._ranking = [];
