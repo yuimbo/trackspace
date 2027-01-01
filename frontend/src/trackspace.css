@@ -2715,9 +2715,73 @@ kbd {
   flex: 0 0 auto;
   margin-left: 12px;
 }
-#status-preview input[type="range"] {
+/* Tapered classic volume slider: a thin-to-thick wedge behind a transparent
+   range input, filled up to the current level. */
+.preview-volume-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
   width: 90px;
+  height: 16px;
+}
+.preview-volume-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  clip-path: polygon(0 35%, 100% 0, 100% 100%, 0 65%);
+  background: linear-gradient(
+    to right,
+    var(--accent-hi) 0 var(--vol, 80%),
+    var(--surface-soft) var(--vol, 80%) 100%
+  );
+  pointer-events: none;
+}
+.preview-volume-wrap input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 16px;
   margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.preview-volume-wrap input[type="range"]::-webkit-slider-runnable-track {
+  height: 16px;
+  background: transparent;
+}
+.preview-volume-wrap input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 8px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--text-bright);
+  border: 1px solid var(--line);
+}
+.preview-volume-wrap input[type="range"]:active::-webkit-slider-thumb {
+  background: var(--accent-hi);
+}
+.preview-volume-wrap input[type="range"]::-moz-range-track {
+  height: 16px;
+  background: transparent;
+}
+.preview-volume-wrap input[type="range"]::-moz-range-thumb {
+  width: 8px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--text-bright);
+  border: 1px solid var(--line);
+}
+/* Muted (speaker toggle off): grey the volume slider and its readout so the
+   muted state is visible at a glance. */
+#status-preview:has(#hover-preview-toggle:not(:checked)) .preview-volume-wrap {
+  filter: grayscale(1);
+  opacity: 0.4;
+}
+#status-preview:has(#hover-preview-toggle:not(:checked)) #hover-preview-volume-value {
+  opacity: 0.4;
 }
 .status-speaker {
   position: relative;
@@ -2881,6 +2945,12 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.folder-path-prefix {
+  font-size: 9px;
+  font-weight: 500;
+  opacity: 0.65;
+}
+.folder-path-leaf { font-weight: 700; }
 
 /* Contrastive half of a "Primary / Secondary" cluster label. */
 .cluster-name-secondary { opacity: 0.65; }
@@ -2899,7 +2969,8 @@ kbd {
 .tt-transport-btn {
   position: absolute;
   left: 0;
-  top: 4px;
+  /* Vertically centered on the 30px seek track below the 18px label padding. */
+  top: 21px;
   width: 24px;
   height: 24px;
   display: flex;
@@ -2951,16 +3022,25 @@ kbd {
 /* The waveform itself is the seekbar: no progress fill behind it. */
 .tt-seek-fill { display: none; }
 
-/* No waveform cached yet: fall back to the thin classic timeline instead of a
-   tall empty capsule. */
-.tt-seek.tt-seek-no-wave { padding-top: 13px; }
-.tt-seek.tt-seek-no-wave .tt-seek-track {
+/* No waveform cached yet: keep the full seekbar height so the card doesn't jump
+   when the waveform arrives, and draw the thin classic track centered inside it. */
+.tt-seek.tt-seek-no-wave .tt-seek-track::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
   height: 5px;
+  margin-top: -2.5px;
   border-radius: 999px;
   background: var(--surface-soft);
 }
 .tt-seek.tt-seek-no-wave .tt-seek-fill {
   display: block;
+  position: absolute;
+  top: 50%;
+  height: 5px;
+  margin-top: -2.5px;
   border-radius: 999px;
   background: var(--accent-hi);
   opacity: 0.75;
@@ -3075,37 +3155,6 @@ kbd {
 }
 @media (prefers-reduced-motion: reduce) {
   .tt-seek.tt-seek-buffering .tt-seek-wave { animation: none; opacity: 0.75; }
-}
-
-/* Genres, expanded inline in the inspector: a labelled list of the track's
-   Folder, the head's Projected folder, and its Cluster — all styled the same.
-   The value wraps rather than clipping a long folder or cluster name. */
-.tt-genres {
-  margin-bottom: 6px;
-}
-
-.tt-genre-row {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-.tt-genre-row + .tt-genre-row { margin-top: 9px; }
-
-.tt-genre-label {
-  color: var(--text-secondary);
-  font-size: 10px;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-}
-
-.tt-genres .chip {
-  align-self: stretch;
-}
-
-.tt-genres .chip-value {
-  white-space: normal;
-  word-break: break-word;
 }
 
 /* Cursor-adjacent meter panels while a held key + scroll adjusts one: M preview
@@ -3325,7 +3374,8 @@ kbd {
 #inspector-section .tt-transport-btn {
   width: 28px;
   height: 28px;
-  top: 2px;
+  /* Centered on the 34px seek track below the 20px label padding. */
+  top: 23px;
   font-size: 10px;
 }
 #inspector-section .tt-seek-time {
@@ -3333,8 +3383,6 @@ kbd {
   color: var(--text-secondary);
 }
 #inspector-section .tt-seek-track { height: 34px; }
-#inspector-section .tt-seek.tt-seek-no-wave { padding-top: 13px; }
-#inspector-section .tt-seek.tt-seek-no-wave .tt-seek-track { height: 6px; }
 #inspector-section.hidden { display: none; }
 #inspector-section .tt-inspector-grid {
   border-top: 1px solid var(--line-soft);
@@ -3384,16 +3432,15 @@ kbd {
 }
 .tt-close:hover { color: var(--fg); background: var(--surface-hover); }
 
-/* Flat two-column inspector grid. */
+/* Flat inspector stack: each block spans the panel width. */
 .tt-inspector-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
 }
-.tt-inspector-grid > .tt-coordinates {
-  grid-column: 1 / -1;
-  margin-top: 10px;
-  padding: 10px 8px 0;
+#inspector-section > .tt-card > .tt-coordinates {
+  margin: 0 8px 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--line-soft);
 }
 .tt-inspector-grid > .tt-steer {
@@ -3402,10 +3449,6 @@ kbd {
   border-top: 1px solid var(--line-soft);
 }
 .tt-col { min-width: 0; padding: 10px 8px 0; }
-.tt-col + .tt-col {
-  border-left: 1px solid var(--line-soft);
-  padding-left: 8px;
-}
 .tt-block { min-width: 0; }
 .tt-block + .tt-block {
   margin-top: 10px;
@@ -3445,7 +3488,6 @@ kbd {
   font-size: 10px;
 }
 .tt-inspector .tt-stat-label { text-transform: capitalize; }
-.tt-inspector .tt-genre-label,
 .tt-inspector .tt-proximity-label { color: var(--text-secondary); font-size: 10px; }
 
 /* Zero-shot AllMusicCaps descriptions: flat clickable search-term rows. */
@@ -3542,7 +3584,8 @@ kbd {
 .tt-coord { position: relative; }
 .tt-coord:hover { z-index: 2; }
 .tt-coord-track[data-tip]::after,
-.tt-describe-item[data-tip]::after {
+.tt-describe-item[data-tip]::after,
+.tt-proximity-head[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
   top: calc(100% + 5px);
@@ -3556,7 +3599,9 @@ kbd {
   color: var(--text-secondary);
   font-size: 10px;
   line-height: 1.35;
-  white-space: nowrap;
+  white-space: pre-line;
+  width: max-content;
+  max-width: 200px;
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
@@ -3566,7 +3611,8 @@ kbd {
   transform: translateX(-50%);
 }
 .tt-coord-track[data-tip]:hover::after,
-.tt-describe-item[data-tip]:hover::after {
+.tt-describe-item[data-tip]:hover::after,
+.tt-proximity-head[data-tip]:hover::after {
   opacity: 1;
   visibility: visible;
 }
@@ -3716,6 +3762,7 @@ kbd {
 .tt-results-title { color: var(--text-secondary); }
 .tt-results-col { color: var(--text-muted); }
 .tt-proximity-head {
+  position: relative;
   display: flex;
   justify-content: space-between;
   align-items: baseline;

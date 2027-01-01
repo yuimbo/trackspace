@@ -25,6 +25,7 @@ interface FakeCanvas {
   $canvas: HTMLCanvasElement;
   $tip: HTMLElement;
   hoveredIdx: number;
+  hoveredPath: string | null;
   hoveredBloomTrack: Track | null;
   hoverTarget: HoverTarget | null;
   inspect: unknown;
@@ -74,6 +75,7 @@ function makeCanvas(): FakeCanvas {
     $canvas: document.createElement("canvas"),
     $tip: document.createElement("div"),
     hoveredIdx: -1,
+    hoveredPath: null,
     hoveredBloomTrack: null,
     hoverTarget: null,
     inspect: null,
@@ -152,6 +154,7 @@ function makeHarness(): Harness {
     commitPreviewVolume: vi.fn(),
     adjustBloomRange: vi.fn(),
     commitBloomRange: vi.fn(),
+    adjustProximity: vi.fn(),
   } as CanvasInteractionDeps;
   const coord = new CanvasInteractionController(deps);
   coord.bind();
@@ -993,12 +996,57 @@ describe("CanvasInteractionController gesture state", () => {
     expect(deps.commitBloomRange).toHaveBeenCalledTimes(1);
   });
 
+  it("adjusts the nearest filter on A + scroll anchored to the hovered track", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" },
+    ]);
+    canvas.$canvas.dispatchEvent(mouseEvent("mouseenter"));
+    canvas.hoveredPath = "a.mp3";
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyA", bubbles: true }),
+    );
+    canvas.$canvas.dispatchEvent(wheelEvent({ x: 20, y: 20, deltaY: -100 }));
+    expect(deps.adjustProximity).toHaveBeenCalledTimes(1);
+    expect(
+      (deps.adjustProximity as ReturnType<typeof vi.fn>).mock.calls[0][0],
+    ).toBeGreaterThan(1);
+    expect(
+      (deps.adjustProximity as ReturnType<typeof vi.fn>).mock.calls[0][1],
+    ).toBe("a.mp3");
+    document.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "KeyA", bubbles: true }),
+    );
+  });
+
   it("sets the selection-bloom cursor from a colour-tab click", () => {
     const { canvas, deps } = makeHarness();
     canvas.topColorTabAt.mockReturnValue("cluster");
     down(canvas, 500, 40);
     expect(deps.setColorMode).toHaveBeenCalledWith("cluster");
     expect(deps.setSelectionBloom).toHaveBeenCalledWith("cluster");
+  });
+
+  it("remaps the hovered canvas track by path across a visibility list rebuild", () => {
+    const { model, canvas, coord } = makeHarness();
+    const tracks = ["a.mp3", "b.mp3", "c.mp3"].map((path) => ({
+      path,
+      filename: path,
+      folder: "",
+      artist: "",
+      title: "",
+    }));
+    model.setAllTracks(tracks);
+    canvas.hoveredIdx = 1;
+    canvas.hoveredBloomTrack = tracks[1];
+    const next = [tracks[1], tracks[0]];
+    coord.remapHoveredTrack(tracks, next);
+    expect(canvas.hoveredIdx).toBe(0);
+    expect(canvas.hoveredBloomTrack?.path).toBe("b.mp3");
+    // A hidden hovered track clears the index instead of pointing at another row.
+    coord.remapHoveredTrack(next, [tracks[0]]);
+    expect(canvas.hoveredIdx).toBe(-1);
+    expect(canvas.hoveredBloomTrack).toBeNull();
   });
 
   it("disarms the scope gesture on X keyup", () => {

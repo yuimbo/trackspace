@@ -115,3 +115,36 @@ export function structureMarkers(
   if (brk != null) place("break", brk, `break ${formatTimestamp(brk)}`);
   return markers;
 }
+
+/**
+ * Name of the structure bookmark (intro / drop / break) nearest to *fraction*
+ * along the track, or ``null`` when the structure or duration is unavailable.
+ */
+export function nearestStructureSection(
+  structure: TrackStructure | undefined,
+  duration: number | null | undefined,
+  fraction: number | null | undefined,
+): StructureSection | null {
+  if (
+    !structure ||
+    duration == null ||
+    !(duration > 0) ||
+    typeof fraction !== "number" ||
+    !Number.isFinite(fraction)
+  ) {
+    return null;
+  }
+  const markers = structureMarkers(structure, duration);
+  if (!markers.length) return null;
+  const target = clamp01(fraction);
+  let best = markers[0];
+  let bestDistance = Math.abs(best.fraction - target);
+  for (const marker of markers.slice(1)) {
+    const distance = Math.abs(marker.fraction - target);
+    if (distance < bestDistance) {
+      best = marker;
+      bestDistance = distance;
+    }
+  }
+  return best.section;
+}

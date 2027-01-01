@@ -36,6 +36,8 @@ export const DESCRIBE_LIMIT = 5;
  * neighbourhood live without the drag fighting the main thread.
  */
 export const PROXIMITY_THROTTLE_MS = 100;
+/** Percentage points added per unit of A+scroll factor (scroll up widens). */
+export const PROXIMITY_SCROLL_STEP = 25;
 
 /** Shape of ``GET /api/tracks/similar``. */
 export interface SimilarResponse {
@@ -653,6 +655,39 @@ export class InspectCoordinator {
       this._proximityHidden,
     );
     this._syncProximityModifier(query, percent);
+  }
+
+  /**
+   * **A + scroll** changes the nearest/farthest filter percent. Anchors to the
+   * hovered track when one is supplied, otherwise to the active filter or the
+   * current selection; starts a filter from 100 % when none exists yet.
+   */
+  adjustProximity(factor: number, hoveredPath?: string | null): boolean {
+    const m = this.deps.model;
+    let query: ProximityQuery | null = null;
+    if (hoveredPath && m.trackByPath(hoveredPath)) {
+      query = { path: hoveredPath, paths: null };
+    } else {
+      query = this._activeQuery();
+    }
+    if (!query) {
+      const anchor = mostCentralSelectedTrack(m)?.path ?? null;
+      if (!anchor) return false;
+      query = this._queryForSelection(anchor);
+    }
+    return this._nudgeProximity(query, factor);
+  }
+
+  private _nudgeProximity(query: ProximityQuery, factor: number): boolean {
+    const next = clamp(
+      this._proximityPercent + (factor - 1) * PROXIMITY_SCROLL_STEP,
+      0,
+      100,
+    );
+    if (Math.abs(next - this._proximityPercent) < 0.01) return true;
+    this._proximityPercent = next;
+    void this._scheduleProximity(query, next);
+    return true;
   }
 
   /**

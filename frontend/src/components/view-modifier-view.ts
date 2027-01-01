@@ -168,7 +168,10 @@ export class ViewModifierView {
       range.step = "1";
       range.className = "vm-range";
       range.dataset.modifierRange = "";
-      range.title = "Neighbourhood size: keep the closest (or furthest) tracks";
+      const proxKey = hotkeyLabel("adjust-proximity");
+      range.title = proxKey
+        ? `Neighbourhood size: keep the closest (or furthest) tracks (${proxKey})`
+        : "Neighbourhood size: keep the closest (or furthest) tracks";
       range.setAttribute("aria-label", "Neighbourhood size");
       chip.appendChild(range);
     }

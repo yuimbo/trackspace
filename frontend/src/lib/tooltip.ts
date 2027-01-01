@@ -16,6 +16,7 @@ import {
   type PreviewSection,
   type Track,
   type TrackAudioFeatures,
+  type TrackStructure,
   LIBROSA_FEATURE_AXIS_IDS,
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
@@ -41,6 +42,7 @@ import { el } from "./dom";
 import { hotkeyLabel } from "../hotkeys";
 import {
   formatTimestamp,
+  nearestStructureSection,
   structureMarkers,
   type StructureMarker,
 } from "./structure";
@@ -248,6 +250,8 @@ export interface TooltipCard {
   artist: string | null;
   /** The preview seekbar: always rendered, active only while auditioning. */
   seek: TooltipSeek;
+  /** Cached structure bookmarks, used to name description segment locations. */
+  structure: TrackStructure | null;
   /** True while the selected track's preview is actually playing. */
   previewPlaying: boolean;
   genre: TooltipGenre | null;
@@ -580,12 +584,24 @@ export function buildTooltip(
     ? effectiveInspect.steer.results.map((r) => resolveResult(r, m))
     : [];
 
+  const structureKey = structure
+    ? [
+        structure.intro_start ?? "",
+        structure.intro_end ?? "",
+        structure.peak_start ?? "",
+        structure.peak_end ?? "",
+        structure.break_start ?? "",
+        structure.break_end ?? "",
+        structure.duration ?? "",
+      ].join(",")
+    : "";
   const key = [
     track.path,
     track.filename,
     track.artist,
     track.title,
     track.folder ?? "",
+    structureKey,
     features
       .map((f) => `${f.label}:${f.readout}:${f.value}:${f.info ?? ""}`)
       .join("|"),
@@ -614,6 +630,7 @@ export function buildTooltip(
     title,
     artist,
     seek,
+    structure: structure ?? null,
     genre,
     features,
     activeSection,
@@ -699,8 +716,8 @@ interface TooltipChipParts extends ChipParts {
 
 /**
  * The one chip in the card, built on the shared `chip`. Every pill — the
- * folder/cluster location tags, the genre rows, the tempo/key stats, and the
- * structure sections — shares its geometry, fill, and contrast rule.
+ * folder/cluster location tags, the tempo/key stats, and the structure sections —
+ * shares its geometry, fill, and contrast rule.
  */
 function chip(parts: TooltipChipParts): HTMLElement {
   const node = buildChip(parts);
@@ -708,14 +725,32 @@ function chip(parts: TooltipChipParts): HTMLElement {
   return node;
 }
 
-/** Folder location chip on the plain card: a folder glyph plus its name. */
+/** Split a folder path into a muted prefix and an emphasised leaf name. */
+function renderFolderValue(node: HTMLElement, label: string): void {
+  const value = node.querySelector<HTMLElement>(".chip-value");
+  if (!value) return;
+  const slash = label.lastIndexOf("/");
+  value.replaceChildren();
+  if (slash >= 0) {
+    value.appendChild(
+      el("span", "folder-path-prefix", label.slice(0, slash + 1)),
+    );
+  }
+  value.appendChild(
+    el("span", "folder-path-leaf", slash >= 0 ? label.slice(slash + 1) : label),
+  );
+}
+
+/** Folder location chip: a folder glyph plus its path, leaf name emphasised. */
 function locationTag(
   kind: "folder" | "tag",
   label: string,
   colors: string[],
   target: HoverTarget,
 ): HTMLElement {
-  return chip({ icon: kind, value: label, colors, target });
+  const node = chip({ icon: kind, value: label, colors, target });
+  if (kind === "folder") renderFolderValue(node, label);
+  return node;
 }
 
 /** Cluster chip on the plain card: a tag glyph, its colour, and its name. */
@@ -727,51 +762,6 @@ function clusterTag(genre: TooltipGenre): HTMLElement {
     target: genre.target,
     splitValue: true,
   });
-}
-
-/** One genre row: a caption above a value chip (a nav target). */
-function genreRow(
-  label: string,
-  value: string,
-  colors: string[],
-  target: HoverTarget | null,
-  icon?: "folder" | "tag",
-  splitValue?: boolean,
-): HTMLElement {
-  const row = el("div", "tt-genre-row");
-  row.appendChild(el("div", "tt-genre-label", label));
-  row.appendChild(chip({ icon, value, colors, target, splitValue }));
-  return row;
-}
-
-/**
- * The genres list, expanded inline in the inspector: the track's Folder and its
- * Cluster — styled the same, each a caption above a chip. Both chips are navigation
- * targets, so the S / H / F hotkeys act on them like a sidebar row.
- */
-function genreList(card: TooltipCard): HTMLElement {
-  const genre = card.genre;
-  const list = el("div", "tt-genres");
-  list.appendChild(
-    genreRow(
-      "Current folder",
-      card.folder,
-      card.folderColors,
-      card.folderTarget,
-      "folder",
-    ),
-  );
-  list.appendChild(
-    genreRow(
-      "Cluster",
-      genre?.name ?? "—",
-      genre?.color ? [genre.color] : [],
-      genre?.target ?? null,
-      "tag",
-      true,
-    ),
-  );
-  return list;
 }
 
 /** A categorical stat chip, with its competing estimates in a hover tip. */
@@ -823,12 +813,16 @@ function statSection(
   return section;
 }
 
-/** Header meta chips (BPM / Key) kept out of the feature-bar block. */
-function featureChips(rows: TooltipBar[]): HTMLElement | null {
-  const chips = rows.filter((r) => r.chip);
-  if (!chips.length) return null;
+/** Inspector header meta: folder + cluster tags and the canonical Key/BPM chips. */
+function headerMeta(card: TooltipCard): HTMLElement {
   const box = el("div", "tt-stat-chips tt-head-meta");
-  for (const r of chips) box.appendChild(statChip(r));
+  box.appendChild(
+    locationTag("folder", card.folder, card.folderColors, card.folderTarget),
+  );
+  if (card.genre) box.appendChild(clusterTag(card.genre));
+  for (const r of card.features) {
+    if (r.chip) box.appendChild(statChip(r));
+  }
   return box;
 }
 
@@ -839,10 +833,7 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
   const headText = el("div", "tt-head-text");
   headText.appendChild(el("div", "tt-title", card.title));
   if (card.artist) headText.appendChild(el("div", "tt-artist", card.artist));
-  if (card.inspect) {
-    const meta = featureChips(card.features);
-    if (meta) headText.appendChild(meta);
-  }
+  if (card.inspect) headText.appendChild(headerMeta(card));
   head.appendChild(headText);
 
   if (card.inspect) {
@@ -854,7 +845,12 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
     root.appendChild(
       seekbar(card.seek, card.activeSection, { playing: card.previewPlaying }),
     );
-    root.appendChild(describeBlock(card.inspect.describe));
+    root.appendChild(
+      describeBlock(card.inspect.describe, card.structure, card.seek.duration),
+    );
+    const featureBars = card.features.filter((f) => !f.chip);
+    const coords = coordinatesBlock(card.inspect.describe, featureBars);
+    if (coords) root.appendChild(coords);
     root.appendChild(inspectorBody(card, card.inspect));
     host.replaceChildren(root);
     return;
@@ -873,26 +869,12 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
   host.replaceChildren(root);
 }
 
-/** Two-column inspector: track facts left, related-tracks work right. */
+/** Inspector body: related-tracks work and steering. */
 function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
   const grid = el("div", "tt-inspector-grid");
-  const details = el("div", "tt-col tt-col-details");
   const explore = el("div", "tt-col tt-col-explore");
-
-  const placement = el("div", "tt-block tt-placement");
-  placement.appendChild(el("div", "tt-section-title", "Placement"));
-  placement.appendChild(genreList(card));
-  details.appendChild(placement);
-
-  explore.appendChild(
-    similarTracksBlock(inspect, card.results),
-  );
-
-  grid.appendChild(details);
+  explore.appendChild(similarTracksBlock(inspect, card.results));
   grid.appendChild(explore);
-  const featureBars = card.features.filter((f) => !f.chip);
-  const coords = coordinatesBlock(inspect.describe, featureBars);
-  if (coords) grid.appendChild(coords);
   if (inspect.steer) grid.appendChild(steeringBlock(inspect.steer, card.steerResults));
   return grid;
 }
@@ -932,6 +914,8 @@ function similarTracksBlock(
   // Distance filter: 100 % = whole library, narrower = closer/farther.
   const proximity = el("div", "tt-proximity");
   const proxHead = el("div", "tt-proximity-head");
+  const proxKey = hotkeyLabel("adjust-proximity");
+  if (proxKey) proxHead.dataset.tip = `${proxKey} to adjust`;
   proxHead.appendChild(
     el(
       "span",
@@ -1048,7 +1032,11 @@ export function describeKeyword(text: string): string {
 }
 
 /** Describe block: clickable AllMusicCaps keywords. */
-function describeBlock(describe: DescribeState): HTMLElement {
+function describeBlock(
+  describe: DescribeState,
+  structure: TrackStructure | null,
+  duration: number,
+): HTMLElement {
   const block = el("div", "tt-block tt-describe");
   const head = el("div", "tt-block-head");
   head.appendChild(el("div", "tt-section-title", "Describe"));
@@ -1069,13 +1057,17 @@ function describeBlock(describe: DescribeState): HTMLElement {
       const item = el("span", "tt-describe-item");
       const row = el("div", "tt-describe-row", keyword);
       row.dataset.searchTerm = r.text;
-      const section = sectionLabel(r.section);
+      const bookmark = nearestStructureSection(
+        structure ?? undefined,
+        duration,
+        r.section,
+      );
       const tipParts = [`strength ${r.score.toFixed(2)}`];
-      if (section) tipParts.push(`at ${section}`);
+      if (bookmark) tipParts.push(`best segment near ${bookmark}`);
       if (typeof r.contrast === "number" && r.contrast > 0) {
         tipParts.push("more specific than neighbours");
       }
-      item.dataset.tip = tipParts.join(" · ");
+      item.dataset.tip = tipParts.join("\n");
       item.appendChild(row);
       terms.appendChild(item);
     }
@@ -1529,14 +1521,23 @@ function sectionLabel(section: number | null | undefined): string | null {
 
 /** One coordinate row: poles over a bipolar track with a marker. */
 function coordinateRow(c: CoordinateResult): HTMLElement {
-  const pct = `${Math.round(clamp01(c.percentile) * 100)}%`;
-  const section = sectionLabel(c.section);
+  const pct = Math.round(clamp01(c.percentile) * 100);
+  const ordinal =
+    pct % 100 >= 11 && pct % 100 <= 13
+      ? "th"
+      : pct % 10 === 1
+        ? "st"
+        : pct % 10 === 2
+          ? "nd"
+          : pct % 10 === 3
+            ? "rd"
+            : "th";
   return axisRow(
     c.pos,
     c.neg,
     c.percentile,
     c.pole === c.pos,
-    section ? `${pct} · at ${section}` : pct,
+    `${pct}${ordinal} percentile`,
   );
 }
 

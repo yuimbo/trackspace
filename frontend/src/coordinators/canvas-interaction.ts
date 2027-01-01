@@ -34,6 +34,7 @@ export interface SoloOutcome {
 const SCOPE_KEY = hotkeyCode("scope-gesture");
 const PREVIEW_KEY = hotkeyCode("toggle-preview");
 const BLOOM_KEY = hotkeyCode("cycle-selection-bloom");
+const PROXIMITY_KEY = hotkeyCode("adjust-proximity");
 
 const DRAG_THRESH = 4;
 const ZOOM_FACTOR = 1.12;
@@ -155,6 +156,9 @@ export interface CanvasInteractionDeps {
   adjustBloomRange(factor: number): void;
   /** Persist the bloom range after a D + scroll gesture ends. */
   commitBloomRange(): void;
+  /** Scale the nearest/farthest proximity filter by *factor* (**A + scroll**),
+   * anchored to *hoveredPath* when a track is hovered. */
+  adjustProximity(factor: number, hoveredPath?: string | null): void;
 }
 
 export class CanvasInteractionController {
@@ -175,6 +179,10 @@ export class CanvasInteractionController {
   private _bloomArmed = false;
   /** Whether the current D hold produced a scroll (vs a bare tap to move). */
   private _bloomGestureUsed = false;
+  /** True while **A** is held: a scroll adjusts the nearest-filter percent. */
+  private _proximityArmed = false;
+  /** Whether the current A hold produced a scroll. */
+  private _proximityGestureUsed = false;
 
   constructor(private deps: CanvasInteractionDeps) {
     this.mouse = {
@@ -198,6 +206,7 @@ export class CanvasInteractionController {
     this._bindScopeKeys();
     this._bindPreviewKeys();
     this._bindBloomKeys();
+    this._bindProximityKeys();
   }
 
   /** True while a drag gesture is in progress (hover clearing is suppressed). */
@@ -469,6 +478,23 @@ export class CanvasInteractionController {
     cv.dragGhosts = ghosts;
     document.addEventListener("mousemove", this._onDocDragMove);
     document.addEventListener("mouseup", this._onDocDragUp);
+  }
+
+  /**
+   * Preserve the hovered canvas track across a visibility/filter list rebuild:
+   * ``hoveredIdx`` indexes ``model.tracks``, so remap it by path before the next
+   * draw / pointer resync.
+   */
+  remapHoveredTrack(prevTracks: readonly Track[], nextTracks: readonly Track[]): void {
+    const cv = this.deps.canvas;
+    if (cv.hoveredPath) return;
+    if (cv.hoveredIdx < 0) return;
+    const prev = prevTracks[cv.hoveredIdx];
+    const nextIdx = prev
+      ? nextTracks.findIndex((t) => t.path === prev.path)
+      : -1;
+    cv.hoveredIdx = nextIdx;
+    cv.hoveredBloomTrack = nextIdx >= 0 ? nextTracks[nextIdx] : null;
   }
 
   /**
@@ -986,6 +1012,18 @@ export class CanvasInteractionController {
       const factor = Math.exp(clamp(-dy / 600, -0.4, 0.4));
       this.deps.adjustBloomRange(factor);
       cv.showBloomHud(e.clientX, e.clientY);
+      return;
+    }
+
+    // A + scroll adjusts the nearest/farthest proximity filter, anchored to the
+    // hovered track when one is under the pointer (or docked in the hover card).
+    if (this._proximityArmed) {
+      this._proximityGestureUsed = true;
+      const factor = Math.exp(clamp(-dy / 600, -0.4, 0.4));
+      const hovered =
+        cv.hoveredPath ??
+        (cv.hoveredIdx >= 0 ? m.tracks[cv.hoveredIdx]?.path ?? null : null);
+      this.deps.adjustProximity(factor, hovered);
       return;
     }
 
@@ -1653,5 +1691,25 @@ export class CanvasInteractionController {
     });
   }
 
+
+  /** **A + scroll** adjusts the nearest/farthest proximity filter percent. */
+  private _bindProximityKeys(): void {
+    document.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (e.code !== PROXIMITY_KEY || e.repeat) return;
+      if (!this._keysAllowed(e.target)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      this._proximityArmed = true;
+      this._proximityGestureUsed = false;
+    });
+    document.addEventListener("keyup", (e: KeyboardEvent) => {
+      if (e.code !== PROXIMITY_KEY || !this._proximityArmed) return;
+      this._proximityArmed = false;
+      this._proximityGestureUsed = false;
+    });
+    window.addEventListener("blur", () => {
+      this._proximityArmed = false;
+      this._proximityGestureUsed = false;
+    });
+  }
 
 }

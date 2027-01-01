@@ -775,6 +775,9 @@ describe("renderTooltip", () => {
     expect(
       host.querySelector("[data-inspect-proximity-value]")?.textContent,
     ).toBe("100%");
+    expect(
+      host.querySelector<HTMLElement>(".tt-proximity-head")?.dataset.tip,
+    ).toBe("A+scroll to adjust");
     // The anti-track ranking is shown directly, with no expand button.
     expect(
       host.querySelector<HTMLElement>("[data-inspect-action='anti-more']"),
@@ -931,6 +934,12 @@ describe("renderTooltip", () => {
     expect(rows[1].querySelector<HTMLElement>(".tt-coord-marker")?.style.left).toBe(
       "60%",
     );
+    expect(rows[0].querySelector<HTMLElement>(".tt-coord-track")?.dataset.tip).toBe(
+      "0.75",
+    );
+    expect(rows[2].querySelector<HTMLElement>(".tt-coord-track")?.dataset.tip).toBe(
+      "90th percentile",
+    );
     expect(rows[2].querySelector<HTMLElement>(".tt-coord-marker")?.style.left).toBe(
       "10%",
     );
@@ -1015,8 +1024,14 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-describe-row")?.textContent).toBe("techno");
     expect(host.querySelector("[data-describe-phrase-input]")).toBeNull();
     expect(host.querySelector(".tt-coord")).not.toBeNull();
-    expect(host.querySelector(".tt-inspector-grid .tt-col-details")).not.toBeNull();
+    expect(host.querySelector(".tt-inspector-grid .tt-col-details")).toBeNull();
     expect(host.querySelector(".tt-inspector-grid .tt-col-explore")).not.toBeNull();
+    // Coordinates sit directly after Describe, before the similar-tracks grid.
+    const describe = host.querySelector(".tt-describe")!;
+    const coords = host.querySelector(".tt-coordinates")!;
+    const grid = host.querySelector(".tt-inspector-grid")!;
+    expect(describe.nextElementSibling).toBe(coords);
+    expect(coords.nextElementSibling).toBe(grid);
   });
 
   it("normalizes caption wrappers to the interesting keyword", () => {
@@ -1057,14 +1072,53 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-coord-section")).toBeNull();
     const items = [...host.querySelectorAll<HTMLElement>(".tt-describe-item")];
     expect(items.map((i) => i.dataset.tip)).toEqual([
-      "strength 0.31 · at 20%",
+      "strength 0.31",
       "strength 0.30",
     ]);
     expect(items[0].querySelector(".tt-describe-row")?.textContent).toBe("techno");
     expect(
       host.querySelector<HTMLElement>(".tt-coord-track")?.dataset.tip,
-    ).toBe("98% · at 80%");
+    ).toBe("98th percentile");
     expect(host.querySelector("[title]")).toBeNull();
+
+    // With structure bookmarks, the segment location is named rather than a %.
+    const m = new Model();
+    m.trackStructure = new Map([
+      [
+        "a.mp3",
+        structure({
+          intro_end: 30,
+          peak_start: 64,
+          peak_end: 128,
+          break_start: 192,
+          break_end: 224,
+          duration: 256,
+        }),
+      ],
+    ]);
+    renderTooltip(
+      host,
+      buildTooltip(makeTrack(), m, {
+        path: "a.mp3",
+        busy: false,
+        message: null,
+        mode: null,
+        results: [],
+        proximity: 100,
+        describe: {
+          path: "a.mp3",
+          busy: false,
+          message: null,
+          results: [
+            { text: "a techno track", facet: "Genre", score: 0.31, section: 0.02 },
+          ],
+          coordinates: [],
+        },
+      }),
+    );
+    expect(
+      host.querySelector<HTMLElement>(".tt-describe-item")?.dataset.tip,
+    ).toBe("strength 0.31\nbest segment near intro");
   });
 });
 
@@ -1130,37 +1184,58 @@ describe("steering block", () => {
   });
 });
 
-describe("genres list (pinned card)", () => {
-  it("expands Current folder and Cluster inline with the same styling", () => {
+describe("heading meta (pinned card)", () => {
+  it("puts folder and cluster tags in the heading next to key and tempo", () => {
     const m = new Model();
     m.clusterAssignments = new Map([["a.mp3", 3]]);
     m.clusterNames = new Map([[3, "Very Long Genre Name That Would Truncate"]]);
-    m.folderPredictions = new Map([["a.mp3", "Root/House"]]);
-    m.folderPredictionMatches = new Set(["a.mp3"]);
     const host = document.createElement("div");
     renderTooltip(
       host,
-      buildTooltip(makeTrack({ folder: "Techno" }), m, pinned()),
+      buildTooltip(
+        makeTrack({ folder: "Techno", bpm: 128, musical_key: "Am" }),
+        m,
+        pinned(),
+      ),
     );
 
-    const rows = [...host.querySelectorAll<HTMLElement>(".tt-genre-row")];
-    expect(rows.map((r) => r.querySelector(".tt-genre-label")?.textContent)).toEqual(
-      ["Current folder", "Cluster"],
-    );
-    // The label sits above the chip, so the chip gets the full row width.
-    for (const r of rows) {
-      expect(r.firstElementChild?.classList.contains("tt-genre-label")).toBe(
-        true,
-      );
-    }
-    const chips = [...host.querySelectorAll<HTMLElement>(".tt-genres .chip")];
-    expect(chips).toHaveLength(2);
+    expect(host.querySelector(".tt-placement")).toBeNull();
+    expect(host.querySelector(".tt-genres")).toBeNull();
+    expect(host.querySelector(".tt-loc")).toBeNull();
+    const chips = [...host.querySelectorAll<HTMLElement>(".tt-head-meta .chip")];
+    expect(chips).toHaveLength(4);
     expect(chips[0].textContent).toContain("Techno");
+    expect(chips[0].querySelector(".chip-icon-folder")).not.toBeNull();
     expect(chips[1].textContent).toContain(
       "Very Long Genre Name That Would Truncate",
     );
-    // The compact location stack is replaced by the inline genres list when pinned.
-    expect(host.querySelector(".tt-loc")).toBeNull();
+    expect(chips[1].querySelector(".chip-icon-tag")).not.toBeNull();
+    expect(JSON.parse(chips[0].dataset.hoverTarget!)).toEqual({
+      kind: "folder",
+      prefix: "Techno",
+    });
+    expect(JSON.parse(chips[1].dataset.hoverTarget!)).toEqual({
+      kind: "cluster",
+      id: 3,
+    });
+    expect(chips.some((c) => c.textContent?.startsWith("Tempo"))).toBe(true);
+    expect(chips.some((c) => c.textContent?.startsWith("Key"))).toBe(true);
+    // Nested folder paths emphasise the leaf and mute the parent prefix.
+    renderTooltip(
+      host,
+      buildTooltip(
+        makeTrack({ folder: "Root/Sub/Leaf" }),
+        new Model(),
+        pinned(),
+      ),
+    );
+    const folderChip = host.querySelector<HTMLElement>(".tt-head-meta .chip")!;
+    expect(folderChip.querySelector(".folder-path-prefix")?.textContent).toBe(
+      "Root/Sub/",
+    );
+    expect(folderChip.querySelector(".folder-path-leaf")?.textContent).toBe(
+      "Leaf",
+    );
     // The folder-head prediction stays out of the inspector.
     expect(host.textContent).not.toContain("Predicted folder");
     expect(host.querySelector("[data-inspect-action='move-projected']")).toBeNull();
@@ -1186,15 +1261,18 @@ describe("genres list (pinned card)", () => {
     expect(host.querySelector("[title]")).toBeNull();
   });
 
-  it("reads an em dash for an unclustered track", () => {
+  it("omits the cluster tag for an unclustered track", () => {
     const host = document.createElement("div");
-    renderTooltip(host, buildTooltip(makeTrack(), new Model(), pinned()));
-    const chips = [...host.querySelectorAll<HTMLElement>(".tt-genres .chip")];
-    expect(chips).toHaveLength(2);
-    expect(chips[1].textContent).toContain("—");
+    renderTooltip(
+      host,
+      buildTooltip(makeTrack({ folder: "Techno" }), new Model(), pinned()),
+    );
+    const chips = [...host.querySelectorAll<HTMLElement>(".tt-head-meta .chip")];
+    expect(chips).toHaveLength(1);
+    expect(chips[0].textContent).toContain("Techno");
+    expect(chips[0].querySelector(".chip-icon-tag")).toBeNull();
   });
 });
-
 
 describe("hover preview", () => {
   it("keeps identity, all colour-mode categories and the audition seekbar", () => {

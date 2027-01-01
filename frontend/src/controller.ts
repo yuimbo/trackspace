@@ -389,6 +389,8 @@ export class Controller {
       setSelectionBloom: (mode) => this.analysis.applySelectionBloom(mode),
       adjustBloomRange: (factor) => this._adjustBloomRange(factor),
       commitBloomRange: () => this.model.saveLS(),
+      adjustProximity: (factor, hoveredPath) =>
+        void this.inspect.adjustProximity(factor, hoveredPath),
       // Viewport moves (focus/homing) tween on the shared canvas frame.
       tweenViewport: (target) => this.embedding.tweenViewport(target),
       // The scope's lens is switched from its on-canvas tab bar.
@@ -641,7 +643,21 @@ export class Controller {
 
   private _wireModel(): void {
     this.model.on("change", () => {
+      // ``m.tracks`` is rebuilt when hides/filters change; only then can the
+      // pointer index change. Keep the hovered track by path before the draw,
+      // then re-derive hover against the rebuilt scatter positions on the
+      // *following* frame (queued after the draw rAF).
+      const tracks = this.model.tracks;
+      const tracksChanged = tracks !== this._hoverResyncTracks;
+      if (tracksChanged) {
+        const prev = this._hoverResyncTracks;
+        this._hoverResyncTracks = tracks;
+        if (prev) this.interaction.remapHoveredTrack(prev, tracks);
+      }
       this.canvas.scheduleDraw();
+      if (tracksChanged) {
+        requestAnimationFrame(() => this.interaction.resyncHoverFromLastPointer());
+      }
       this.status.update(this.model);
       this._syncRightPanelVisibility();
       this._syncInspectorSelection();
@@ -653,13 +669,6 @@ export class Controller {
       this.folders.syncActiveLabels();
       this.folders.syncExternalVisibility();
       this._syncViewModifierChips();
-      // ``m.tracks`` is rebuilt when hides/filters change; only then can the
-      // pointer index change. Selection/status changes reuse the same array.
-      const tracks = this.model.tracks;
-      if (tracks !== this._hoverResyncTracks) {
-        this._hoverResyncTracks = tracks;
-        requestAnimationFrame(() => this.interaction.resyncHoverFromLastPointer());
-      }
     });
   }
 
@@ -1494,8 +1503,10 @@ export class Controller {
       return;
     }
     // The inspector shows the head's projected folder, so load predictions on
-    // first use rather than waiting for that colour mode.
+    // first use rather than waiting for that colour mode. Structure bookmarks
+    // name the inspector's description segments, so fetch them on selection.
     if (!m.folderPredictionsLoaded) void this.analysis.fetchFolderPredictions();
+    this._fetchStructure(path);
     void this.inspect.action("open", path);
     this._handlePreview();
   }

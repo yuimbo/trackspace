@@ -416,20 +416,19 @@ its top-tabber reserve when the inspector toggles:
   and mirrored to `CanvasView.focusedPath`. The inspector `×` deselects the primary
   track only, handing the inspector to the next selected track (or collapsing the
   right panel when the selection empties). The rich content is **flattened** (no tabs/folds):
-  header with title/artist, canonical Key/BPM chips (competing estimates in a hover
-  tip) and close; a transport seekbar (play/pause
+  header with title/artist, folder + cluster tags and canonical Key/BPM chips
+  (competing estimates in a hover tip) and close; a transport seekbar (play/pause
   + progress/time); a full-width **Describe** strip of clickable AllMusicCaps phrases
-  (with a *click a phrase to search* hint); then a two-column grid — left is
-  **Placement** (Current folder / Cluster navigation chips); right is a single
-  **Similar tracks** group holding the quiet segmented
+  (with a *click a phrase to search* hint); then the full-width **Coordinates** grid
+  (audio-feature bars and semantic axes together); then a full-width **Similar tracks**
+  group holding the quiet segmented
   `Nearest | Farthest` ranking control, the `Show nearest/farthest` slider and a
   virtualized, scroll-paged ranked result list (`Nearest/Farthest` + `similarity`
   column; each scroll near the end fetches the next 20-row page from
   `GET /api/tracks/similar?offset=…`). Each
   result row also carries compact folder/tag jump targets that hover-glow and, on
   click, select and fit every visible track in that result's folder or cluster. A
-  full-width **Coordinates** grid (audio-feature bars and semantic axes together) and
-  then a full-width **Steer** block close
+  full-width **Steer** block closes
   the panel. When the library finishes loading (not in read-only eval mode) the app
   fires a non-blocking `GET /api/tracks/similar/warm` so the server's whole-library
   similarity matrix is built before the first selection; opening the inspector never
@@ -1138,13 +1137,14 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   a **tag** glyph), and the stat chips carry a **Tempo** / **Key** caption. A chip with
   a colour is **filled** (`chip-filled`; a nested folder gets a parent→own **gradient**,
   `dirTagColors`) with its text in the dark canvas colour for contrast. The
-  **inspector shows the genres inline** (`genreList`): a caption **above** each
-  chip (so the chip gets the full row width), for the track's **Folder** and **Cluster**,
-  styled the same. The folder and cluster chips are navigation targets, so
+  **inspector puts the genre tags in the header** (`headerMeta`): the track's
+  **Folder** and **Cluster** chips sit next to the BPM/key chips, with the folder/tag
+  glyphs distinguishing them; a nested folder path mutes its parent prefix and
+  emphasises the leaf folder name. The folder and cluster chips are navigation targets, so
   **S** / **H** / **F** act on them like a sidebar row. The compact hover preview
   keeps no location tags. The inspector (and the hover surfaces around it) carry no
   native browser `title` tooltips, which would overlap the custom card. BPM/key render as
-  **chips** in the header (`TooltipBar.chip` via `featureChips`) because a key or a BPM
+  **chips** in the header (`TooltipBar.chip`) because a key or a BPM
   has no magnitude to bar; only the canonical value is shown, with competing estimates
   in a custom `.tt-info-tip` hover tip. The BPM and key
   chips are **filled** with the same colours as the tempo/key colour modes
@@ -1292,8 +1292,13 @@ same seam as `SearchCoordinator`:
   math as `/api/tracks/centroid`); one or zero selected tracks use the single
   reference track. A selection change re-homes the filter around the new query
   (same-percent/rank mode, cached ranking, no fetch when the centroid query is
-  unchanged; an unavailable ranking clears the stale filter); every selected track
-  stays kept alongside the nearest slice, and an empty selection clears it. The slider is
+  unchanged; a failed re-home keeps the previous anchor); every selected track
+  stays kept alongside the nearest slice, and closing the inspector or emptying the
+  selection keeps the filter anchored to its last query. **A + scroll** (`adjust-proximity`)
+  adjusts the filter percent (starting one from 100 %), anchored to the hovered track
+  when one is under the pointer and otherwise to the active filter or selection; its
+  shortcut is shown in the hover tooltip on the Show nearest/farthest label and on the
+  proximity chip's slider title. The slider is
   excluded from the card's re-render key, so dragging does not rebuild the input
   under the pointer. Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst
   applies the first step at once and the last on the trailing edge, so the filter
@@ -1325,8 +1330,9 @@ same seam as `SearchCoordinator`:
   with weak matches; the top phrase is always kept. A phrase localized to one of the
   track's cached segments (its best-matching excerpt) records the segment centre as a
   fraction of duration, but the chip shows no visible figure: hovering it reveals a
-  small tooltip with the phrase strength, the segment position (`at 20%`) and whether
-  it is more specific than its neighbours.
+  small tooltip with the phrase strength, the nearest structure bookmark when known
+  (`best segment near intro/drop/break`) and whether it is more specific than its
+  neighbours.
   AllMusicCaps has no text decoder, so these are ranked candidates, not generated text:
   the expanded built-in bank (Genre, Mood, Density, Motion, Texture, Low-end,
   Instruments, Vocals, Use, Production) is extended with the library's cluster style
@@ -1352,9 +1358,8 @@ same seam as `SearchCoordinator`:
   shrinking the track. Audio features use `low energy / high energy` and
   `not danceable / danceable` poles with the value as the percentile, running
   low → high left → right (positive wording on the right). Axis percentiles and
-  segment positions are not printed inline; hovering a bar shows its number in a
-  tooltip (`98% · at 80%` for a localized semantic axis, the numeric value for an
-  audio feature). The block shows immediately with audio features and appends
+  segment positions are not printed inline; hovering a semantic axis bar shows only
+  its percentile value (`98th percentile`), and an audio-feature bar its value. The block shows immediately with audio features and appends
   semantic axes when the describe fetch lands.
   Each axis is a difference of the two pole text embeddings, z-scored against a
   reference mean/std, and ranked by `|z| × reliability` (`AXES` in

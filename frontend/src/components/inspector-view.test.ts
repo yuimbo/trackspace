@@ -37,7 +37,7 @@ describe("InspectorView", () => {
   it("renders the selected track's details and exploration, and clears on deselect", () => {
     expect(host.classList.contains("hidden")).toBe(false);
     expect(host.querySelector(".tt-title")?.textContent).toBe("Song");
-    expect(host.querySelector(".tt-genres")).not.toBeNull();
+    expect(host.querySelector(".tt-head-meta .chip")).not.toBeNull();
     expect(host.querySelector("[data-inspect-proximity]")).not.toBeNull();
 
     view.clearInspect();
