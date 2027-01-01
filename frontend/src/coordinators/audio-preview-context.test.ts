@@ -616,6 +616,41 @@ describe("AudioPreviewContext", () => {
     }
   });
 
+  it("retries blocked playback when the window regains focus", async () => {
+    const onPlaybackUnblocked = vi.fn();
+    const { audio, ctx } = makeContext({ onPlaybackUnblocked });
+    audio.play = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error("blocked"), { name: "NotAllowedError" }),
+      )
+      .mockResolvedValueOnce(undefined);
+    ctx.playSelection("a.mp3");
+    await flushPromises();
+    window.dispatchEvent(new Event("focus"));
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    await flushPromises();
+    expect(ctx.state.playing).toBe(true);
+    expect(onPlaybackUnblocked).toHaveBeenCalledOnce();
+  });
+
+  it("notifies unblocked when a new preview plays after a blocked one", async () => {
+    const onPlaybackUnblocked = vi.fn();
+    const { audio, ctx } = makeContext({ onPlaybackUnblocked });
+    audio.play = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error("blocked"), { name: "NotAllowedError" }),
+      )
+      .mockResolvedValueOnce(undefined);
+    ctx.playSelection("a.mp3");
+    await flushPromises();
+    expect(ctx.state).toMatchObject({ playing: false });
+    ctx.playSelection("b.mp3");
+    await flushPromises();
+    expect(onPlaybackUnblocked).toHaveBeenCalledOnce();
+  });
+
   it("caps neighbour prefetches to the configured limit in proximity order", async () => {
     const ordered = Array.from(
       { length: 24 },

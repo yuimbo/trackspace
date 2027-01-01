@@ -245,6 +245,7 @@ export class Controller {
         );
       },
       onPlaybackUnblocked: () => {
+        this._autoplayHintShown = false;
         this._autoplayHint?.dismiss();
         this._autoplayHint = null;
       },

@@ -71,7 +71,7 @@ export interface AudioPreviewDeps {
   prefetchAudio?(path: string, signal: AbortSignal): Promise<void>;
   /** Called once when the browser blocks playback until a user gesture. */
   onPlaybackBlocked?(): void;
-  /** Called when a blocked playback succeeds after a gesture. */
+  /** Called when playback succeeds again after being blocked. */
   onPlaybackUnblocked?(): void;
 }
 
@@ -151,6 +151,8 @@ export class AudioPreviewContext {
   /** Playback was rejected by autoplay policy; retry on the next gesture. */
   private _playBlocked = false;
   private _gestureRetry: (() => void) | null = null;
+  /** The blocked hint was reported and not yet cleared by a working play. */
+  private _blockedHint = false;
 
   constructor(private deps: AudioPreviewDeps) {
     this._audio = deps.audio;
@@ -735,17 +737,23 @@ export class AudioPreviewContext {
       if (_isAutoplayBlock(err)) {
         this._playBlocked = true;
         this._armGestureRetry();
-        this.deps.onPlaybackBlocked?.();
+        if (!this._blockedHint) {
+          this._blockedHint = true;
+          this.deps.onPlaybackBlocked?.();
+        }
       }
+    };
+    const succeeded = () => {
+      if (gen !== this._generation) return;
+      this._clearPlayBlocked();
+      this._notifyUnblocked();
     };
     try {
       const played = this._audio.play();
       if (played && typeof played.then === "function") {
-        void played.then(() => {
-          if (gen === this._generation) this._clearPlayBlocked(true);
-        }, fail);
+        void played.then(succeeded, fail);
       } else {
-        this._clearPlayBlocked(true);
+        succeeded();
       }
     } catch (err) {
       fail(err);
@@ -760,12 +768,21 @@ export class AudioPreviewContext {
     "touchstart",
   ] as const;
 
-  /** Arm a one-shot listener so the next user gesture retries playback. */
+  /**
+   * Arm a retry for blocked playback: the next user gesture, or the window
+   * regaining focus/visibility (e.g. after allowing Auto-Play in Settings).
+   */
   private _armGestureRetry(): void {
     if (this._gestureRetry || typeof window === "undefined") return;
     const retry = () => {
-      this._disarmGestureRetry();
-      if (!this._playBlocked || !this._path || !this._owner || this._playing) {
+      if (
+        !this._playBlocked ||
+        !this._path ||
+        !this._owner ||
+        this._playing ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
         return;
       }
       this._resume();
@@ -774,6 +791,8 @@ export class AudioPreviewContext {
     for (const type of AudioPreviewContext._GESTURE_EVENTS) {
       window.addEventListener(type, retry);
     }
+    window.addEventListener("focus", retry);
+    document.addEventListener("visibilitychange", retry);
   }
 
   private _disarmGestureRetry(): void {
@@ -783,13 +802,20 @@ export class AudioPreviewContext {
     for (const type of AudioPreviewContext._GESTURE_EVENTS) {
       window.removeEventListener(type, retry);
     }
+    window.removeEventListener("focus", retry);
+    document.removeEventListener("visibilitychange", retry);
   }
 
-  private _clearPlayBlocked(notify = false): void {
-    const wasBlocked = this._playBlocked;
+  private _clearPlayBlocked(): void {
     this._playBlocked = false;
     this._disarmGestureRetry();
-    if (wasBlocked && notify) this.deps.onPlaybackUnblocked?.();
+  }
+
+  /** Hide the blocked hint once any playback succeeds. */
+  private _notifyUnblocked(): void {
+    if (!this._blockedHint) return;
+    this._blockedHint = false;
+    this.deps.onPlaybackUnblocked?.();
   }
 
   private _stopCurrent(): void {
