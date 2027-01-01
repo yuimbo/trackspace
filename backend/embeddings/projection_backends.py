@@ -433,6 +433,14 @@ class _TsneFit:
     coords: np.ndarray  # coords (2-D or 3-D) aligned with ``paths``
     pca: object  # fitted sklearn PCA, for projecting new rows
     embedding: object  # fitted openTSNE TSNEEmbedding, for .transform()
+    opentsne_version: str  # installed openTSNE version the fit was produced with
+
+
+def _opentsne_version() -> str:
+    """Version of the installed openTSNE package, or ``"unknown"``."""
+    import openTSNE  # lazy — heavy import
+
+    return str(getattr(openTSNE, "__version__", "unknown"))
 
 
 def reset_tsne_fit_cache() -> None:
@@ -453,8 +461,9 @@ def _load_persisted_fit(feature_cache: object, key: str) -> "_TsneFit | None":
 
     The in-process fit cache dies with the process, so without this a restart
     refits every lens (~20 s each) even though the layout coordinates are
-    already cached. An unreadable or older blob reads as a miss: a library
-    upgrade simply refits rather than loading an incompatible pickle.
+    already cached. An unreadable, older-recipe, or different-openTSNE-version
+    blob reads as a miss: a library upgrade refits rather than loading an
+    incompatible pickled ``TSNEEmbedding``.
     """
     getter = getattr(feature_cache, "get_tsne_fit", None)
     if getter is None:
@@ -467,7 +476,21 @@ def _load_persisted_fit(feature_cache: object, key: str) -> "_TsneFit | None":
     except Exception:
         log.warning("openTSNE fit: unreadable persisted fit for %s", key)
         return None
-    return fit if isinstance(fit, _TsneFit) else None
+    if not isinstance(fit, _TsneFit):
+        return None
+    # Fits pickled before version tracking lack the attribute; treat those as a
+    # mismatch too so an upgrade drops the column instead of failing at transform.
+    fit_version = getattr(fit, "opentsne_version", None)
+    current = _opentsne_version()
+    if fit_version != current:
+        log.warning(
+            "openTSNE fit: version mismatch for %s (fit=%s installed=%s); refitting",
+            key,
+            fit_version,
+            current,
+        )
+        return None
+    return fit
 
 
 def _store_persisted_fit(feature_cache: object, key: str, fit: "_TsneFit") -> None:
@@ -913,6 +936,11 @@ def _fit_cache_put(key: str, fit: "_TsneFit") -> None:
             _tsne_fit_stats["evict"] += 1
 
 
+def _fit_cache_remove(key: str) -> None:
+    with _fit_cache_lock:
+        _tsne_fit_cache.pop(key, None)
+
+
 def _project_tsne_incremental(
     mat: np.ndarray,
     paths: list[str],
@@ -970,19 +998,31 @@ def _project_tsne_incremental(
             _tsne_fit_stats["reuse"] += 1
             return np.asarray([fit.coords[index[p]] for p in paths], dtype=np.float32)
         if len(new_rows) <= _opentsne_refit_fraction() * max(1, len(fit.paths)):
-            coords = np.empty((len(paths), dims), dtype=np.float32)
-            for i, p in enumerate(paths):
-                known = index.get(p)
-                if known is not None:
-                    coords[i] = fit.coords[known]
-            new_reduced = fit.pca.transform(mat[new_rows])
-            partial = fit.embedding.transform(new_reduced)
-            coords[new_rows] = np.asarray(partial, dtype=np.float32)
-            # ``transform`` recentres the fitted embedding in place; re-read it so
-            # the cached reference frame stays consistent for the next update.
-            fit.coords = np.asarray(fit.embedding, dtype=np.float32)
-            _tsne_fit_stats["transform"] += 1
-            return coords
+            try:
+                coords = np.empty((len(paths), dims), dtype=np.float32)
+                for i, p in enumerate(paths):
+                    known = index.get(p)
+                    if known is not None:
+                        coords[i] = fit.coords[known]
+                new_reduced = fit.pca.transform(mat[new_rows])
+                partial = fit.embedding.transform(new_reduced)
+                coords[new_rows] = np.asarray(partial, dtype=np.float32)
+            except Exception as e:
+                # A fit whose embedding cannot transform (e.g. left by an
+                # incompatible openTSNE) must be dropped and refitted here, not
+                # fall through to the non-incremental backend. The refit below
+                # overwrites the persisted blob under the same key.
+                log.warning(
+                    "openTSNE transform failed for %s; refitting: %s", fit_key, e
+                )
+                _fit_cache_remove(fit_key)
+                fit = None
+            else:
+                # ``transform`` recentres the fitted embedding in place; re-read it
+                # so the cached reference frame stays consistent for the next update.
+                fit.coords = np.asarray(fit.embedding, dtype=np.float32)
+                _tsne_fit_stats["transform"] += 1
+                return coords
 
     reduced, pca = _pca_reduce(mat, _opentsne_pca_dim(mat.shape[1], pca_dim))
     if layout_mode == "hierarchical":
@@ -1025,7 +1065,9 @@ def _project_tsne_incremental(
             perplexity_gamma=perplexity_gamma,
         )
     if cache_fit:
-        fit = _TsneFit(list(paths), coords, pca, embedding)
+        fit = _TsneFit(
+            list(paths), coords, pca, embedding, _opentsne_version()
+        )
         _fit_cache_put(fit_key, fit)
         _store_persisted_fit(feature_cache, fit_key, fit)
     _tsne_fit_stats["fit"] += 1

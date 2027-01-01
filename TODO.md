@@ -284,14 +284,6 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       `TRACKSPACE_MADMOM_FAST=0` restores the ensemble. `FEATURES_VERSION` was
       bumped for the recipe/decode changes; validate against a labelled tempo set before
       relying on it further.
-- [ ] **Validate persisted openTSNE fits against the installed library version.**
-      A `tsne_fit_cache` blob is namespaced by the recipe but not the openTSNE
-      version; a library upgrade can unpickle an incompatible `TSNEEmbedding` and
-      fail later at `transform`, which currently falls through to the
-      non-incremental backend rather than dropping the fit and refitting openTSNE.
-      Record/check the openTSNE version in the fit or drop and refit on transform
-      errors. Files: `backend/embeddings/projection_backends.py`,
-      `backend/embeddings/feature_cache.py`.
 - [ ] **Projection backends: re-benchmark after a torch/librosa bump.** mlx-vis only
       wins below ~7k tracks (n=7k: 10.4 s vs sklearn 12.8 s; n=10k: 24.6 vs 19.3;
       n=14k: 45.6 vs 42.0), so the 10k `TRACKSPACE_MLX_TSNE_MAX_POINTS` cap is

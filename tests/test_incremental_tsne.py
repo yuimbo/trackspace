@@ -253,10 +253,70 @@ def test_cached_fit_has_full_affinities_and_reuses_after_warm():
     assert fit.paths == _paths(120)
     assert fit.embedding.affinities.P.shape == (120, 120)
     assert fit.coords.shape == (120, 2)
+    assert fit.opentsne_version == pb._opentsne_version()
 
     again = pb._project_tsne(mat, paths=_paths(120), config_key="cfg")
     assert np.array_equal(again, full)
     assert pb.tsne_fit_stats() == {"fit": 1, "transform": 0, "reuse": 1, "evict": 0}
+
+
+def test_persisted_fit_with_different_opentsne_version_refits(monkeypatch):
+    """A fit pickled by another openTSNE version is a miss, not a transform crash."""
+    store = _FakeFitStore()
+    mat = _matrix(120)
+    pb._project_tsne(
+        mat, paths=_paths(120), config_key="cfg", feature_cache=store
+    )
+    pb.reset_tsne_fit_cache()
+
+    monkeypatch.setattr(pb, "_opentsne_version", lambda: "0.0.0-other")
+    assert pb.preload_tsne_fits(store) == 0
+    assert len(pb._tsne_fit_cache) == 0
+
+    out = pb._project_tsne(
+        mat, paths=_paths(120), config_key="cfg", feature_cache=store
+    )
+    assert out.shape == (120, 2)
+    assert pb.tsne_fit_stats()["fit"] == 1
+    assert pb.tsne_fit_stats()["reuse"] == 0
+    loaded = pb._load_persisted_fit(store, next(iter(store.blobs)))
+    assert loaded is not None
+    assert loaded.opentsne_version == "0.0.0-other"
+
+
+def test_transform_failure_drops_fit_and_refits_opentsne():
+    """A broken cached embedding refits openTSNE instead of falling back to the
+    non-incremental backend."""
+    mat = _matrix(120)
+    pb._project_tsne(mat, paths=_paths(120), config_key="cfg")
+    fit = next(iter(pb._tsne_fit_cache.values()))
+
+    class _BrokenEmbedding:
+        def transform(self, rows):
+            raise RuntimeError("incompatible pickle")
+
+    fit.embedding = _BrokenEmbedding()
+    added = _matrix(10, seed=7)
+    sup_paths = _paths(120) + _paths(10, offset=1000)
+    out = pb._project_tsne(
+        np.vstack([mat, added]), paths=sup_paths, config_key="cfg"
+    )
+    assert out.shape == (130, 2)
+    assert np.isfinite(out).all()
+    stats = pb.tsne_fit_stats()
+    assert stats["fit"] == 2
+    assert stats["transform"] == 0
+    # The replacement fit is healthy and usable for the next update.
+    refit = next(iter(pb._tsne_fit_cache.values()))
+    assert refit.embedding is not fit.embedding
+    more = _matrix(5, seed=11)
+    out2 = pb._project_tsne(
+        np.vstack([mat, added, more]),
+        paths=sup_paths + _paths(5, offset=2000),
+        config_key="cfg",
+    )
+    assert out2.shape == (135, 2)
+    assert pb.tsne_fit_stats()["transform"] == 1
 
 
 def test_preload_warms_fit_cache_so_first_request_reuses():

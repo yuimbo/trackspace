@@ -656,7 +656,11 @@ neighbourhood-recall cost). Key facts:
 - CPU-only, so it does **not** take `inference_lock` (unlike mlx-vis).
 - Persisted fit (`tsne_fit_cache`, same key, capped `_TSNE_FIT_KEEP = 6` rows) stores
   magic-prefixed deflated blobs (`TSF2` = zlib level 1; legacy raw `TSF1` read),
-  unpickled defensively (bad/older blob = miss and refit). At startup a background
+  unpickled defensively (bad/older blob = miss and refit). The `_TsneFit` records the
+  openTSNE version it was produced with; a blob from another installed version (or one
+  predating version tracking) is rejected on load and refit. A `transform` failure drops
+  the in-memory fit and refits openTSNE rather than falling through to the
+  non-incremental backend. At startup a background
   thread (`preload_tsne_fits`, exposed through `trackspace_lifecycle`) warms the
   in-memory cache from fits matching the current recipe, so the first projection
   after a restart transforms instead of refitting; it no-ops when openTSNE is

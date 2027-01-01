@@ -223,9 +223,9 @@ helpers, workers, and blueprints around it.
   icons revive terminal jobs too.
 - **Startup openTSNE fit preload.** `main()` starts a daemon thread calling the
   `preload_tsne_fits` lifecycle hook, which warms the in-memory fit cache from
-  persisted `tsne_fit_cache` blobs matching the current recipe. It is best-effort and
-  non-blocking: missing openTSNE, an empty cache, or a corrupt blob leaves the lazy
-  load path untouched.
+  persisted `tsne_fit_cache` blobs matching the current recipe and installed openTSNE
+  version. It is best-effort and non-blocking: missing openTSNE, an empty cache, or a
+  corrupt/mismatched blob leaves the lazy load path untouched.
 - Flask runs with `use_reloader=False`: the reloader would fork a second set of worker
   threads competing for the same queue.
 - **Every cache connection goes through `sqlite_conn.ClosingConnection`.** Each cache's
