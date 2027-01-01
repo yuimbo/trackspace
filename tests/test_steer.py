@@ -18,7 +18,7 @@ from backend.embeddings.semantic_steering import (
 )
 from backend.factory import _register_error_handlers
 from backend.routes.api_search import create_api_search_blueprint
-from backend.services.search_index import SearchIndex
+from backend.services.search_index import SearchIndex, track_set_token
 
 
 def _app(*blueprints) -> Flask:
@@ -113,13 +113,13 @@ _ROWS = {
 }
 
 
-def _client(*, clap=None, rows=None, segments=None, axes=_AXES):
+def _client(*, clap=None, rows=None, segments=None, axes=_AXES, search_index=None):
     bp = create_api_search_blueprint(
         clap_mod=clap or _FakeClap(),
         feature_cache=_FakeCache(_ROWS if rows is None else rows, segments),
         embedding_version=2,
         build_track_infos_fn=lambda folder, recursive: list(_INFOS),
-        search_index=SearchIndex(),
+        search_index=search_index if search_index is not None else SearchIndex(),
         axis_directions=AxisDirections(axes),
     )
     return _app(bp).test_client()
@@ -287,3 +287,36 @@ def test_temporal_steer_breaks_equal_best_segment_ties_in_both_directions():
             "path": "seed.mp3", "toward": toward,
         }).get_json()
         assert body["results"][0]["path"] == expected
+
+
+class _RecordingIndex(SearchIndex):
+    def __init__(self):
+        super().__init__()
+        self.lookup_keys = []
+        self.build_keys = []
+
+    def lookup(self, key):
+        self.lookup_keys.append(key)
+        return super().lookup(key)
+
+    def build(self, key, entries):
+        self.build_keys.append(key)
+        return super().build(key, entries)
+
+
+def test_search_and_steer_share_search_index_key_inputs():
+    index = _RecordingIndex()
+    c = _client(search_index=index)
+    expected = (2, 0, track_set_token(_INFOS))
+    search = c.get("/api/search?q=dark%20music").get_json()
+    assert search["ok"] is True
+    assert index.lookup_keys == [expected]
+    assert index.build_keys == [expected]
+    steer = c.get(
+        "/api/tracks/steer",
+        query_string={"path": "seed.mp3", "toward": "bright music"},
+    ).get_json()
+    assert steer["ok"] is True
+    # Steer reuses the same key, so it hits the index built by search.
+    assert index.lookup_keys == [expected, expected]
+    assert index.build_keys == [expected]

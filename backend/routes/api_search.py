@@ -211,6 +211,10 @@ def create_api_search_blueprint(
                 return 0
         return 0
 
+    def _search_index_key(key_track: str) -> tuple[int, int, str]:
+        """Invalidation key shared by search and steer index reads."""
+        return (embedding_version, _write_epoch(), key_track)
+
     def _build_entries(
         infos: Sequence[dict[str, Any]], dim: int
     ) -> list[tuple[str, np.ndarray, np.ndarray | None]]:
@@ -274,7 +278,7 @@ def create_api_search_blueprint(
             return jsonify({"ok": False, "error": error}), 503
 
         infos, key_track = _infos_and_token()
-        key = (embedding_version, _write_epoch(), key_track)
+        key = _search_index_key(key_track)
         cache_key = (key, _text_checkpoint_identity(), query)
         hit = ranked_cache.get(cache_key)
         if hit is not None:
@@ -458,7 +462,7 @@ def create_api_search_blueprint(
                     503,
                 )
             dim = int(seed_vec.size)
-            key = (embedding_version, _write_epoch(), key_track)
+            key = _search_index_key(key_track)
             data = index.lookup(key)
             if data is None:
                 tracks = _build_entries(infos, dim)

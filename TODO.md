@@ -259,12 +259,6 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       waiting and stop sharing workers with scans. Files:
       `backend/routes/api_embeddings.py`, `backend/trackspace_state.py`,
       `backend/services/projection_priority.py`.
-- [ ] **Share the search-index key builder between search and steer.** `/api/search`
-      and `/api/tracks/steer` each build `(embedding_version, write_epoch, track_set)`
-      inline before `SearchIndex.lookup/build` (`backend/routes/api_search.py`), so a
-      new invalidation input can drift between the two call sites just as the ranked
-      cache key did. Extract one helper inside the blueprint. Files:
-      `backend/routes/api_search.py`.
 - [ ] **Structure pool sizing.** The `structure` stage defaults to
   `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a
