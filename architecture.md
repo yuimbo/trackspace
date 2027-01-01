@@ -452,7 +452,9 @@ legacy library.
   `(clustering revision, weights, library mtime, FeatureCache write epoch)`
   (`services/similarity.py`, no TTL — background analysis writes invalidate it);
   `GET /api/tracks/similar/warm` builds the same cache without a query track (the
-  frontend calls it once after the library loads, skipped in read-only eval mode).
+  frontend calls it once after the library loads, skipped in read-only eval mode);
+  the analysis drain handler re-warms it off the worker thread after stages that
+  advance the write epoch or clustering revision.
   Folder colour anchors (`services/folder_anchors.py`) are the same shape of read:
   subtree centroids over the frozen weighted matrix cached by library signature + roots
   + roles, embedded in the folder-tree partial; the build runs off the request thread

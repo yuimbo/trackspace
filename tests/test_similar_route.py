@@ -316,6 +316,37 @@ def test_similar_warm_without_vectors_is_503():
     assert r.get_json()["ok"] is False
 
 
+def test_blueprint_exposes_the_warm_callable():
+    build_calls: list[int] = []
+    cache = _FakeCache({"maest": _VECTORS, "maest_logits": _VECTORS})
+
+    def build_track_infos(_folder, _recursive):
+        build_calls.append(1)
+        return _INFOS
+
+    bp = create_api_similar_blueprint(
+        analysis_deps=_deps(cache),
+        index=SimilarityIndex(),
+        clusters=_FakeClusters(),
+        build_track_infos_fn=build_track_infos,
+        library_mtime_signature=lambda _f, _r: "sig",
+    )
+    assert bp.warm_similarity_index() == 4
+    assert bp.warm_similarity_index() == 4
+    assert len(build_calls) == 1
+
+
+def test_blueprint_warm_callable_is_a_noop_without_vectors():
+    bp = create_api_similar_blueprint(
+        analysis_deps=_deps(_FakeCache({"maest": {}, "maest_logits": {}})),
+        index=SimilarityIndex(),
+        clusters=_FakeClusters(),
+        build_track_infos_fn=lambda _f, _r: _INFOS,
+        library_mtime_signature=lambda _f, _r: "sig",
+    )
+    assert bp.warm_similarity_index() is None
+
+
 def test_similar_without_vectors_is_503():
     client, _ = _app(rows={"maest": {}, "maest_logits": {}})
     r = client.get("/api/tracks/similar?path=t0.mp3")

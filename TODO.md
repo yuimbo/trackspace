@@ -211,14 +211,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   cadence. Files: `frontend/src/coordinators/embedding-coordinator.ts`,
   `backend/routes/api_embeddings.py`, `backend/embeddings/layout.py`.
 
-- [ ] **Eagerly re-warm the similarity index after a drained analysis run.** The
-      `SimilarityIndex` key now includes `FeatureCache.write_epoch`, so a background
-      analysis batch invalidates the matrix lazily on the next `/api/tracks/similar`
-      request; that first request pays the full gather/weight build. Expose a
-      server-side warm callable from the blueprint and invoke it from the analysis
-      drain handler in `backend/app.py` (behind the same read-only checks as `/warm`,
-      off the request thread). Files: `backend/routes/api_similar.py`,
-      `backend/factory.py`, `backend/app.py`.
 - [ ] **Warm neighbour structure rows with the audio preload.** Hovering a track
       prefetches its map neighbours' audio, but a neighbour's first audition still
       fetches `/api/tracks/structure` lazily and plays from 0 until the drop row

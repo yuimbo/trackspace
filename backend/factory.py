@@ -336,15 +336,17 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             ),
         )
     )
-    app.register_blueprint(
-        create_api_similar_blueprint(
-            analysis_deps=deps.analysis_deps,
-            index=deps.similarity_index,
-            clusters=deps.clusters,
-            build_track_infos_fn=deps.build_track_infos_fn,
-            library_mtime_signature=deps.library_mtime_signature,
-            track_infos_cached=deps.track_infos_cached,
-        )
+    similar_bp = create_api_similar_blueprint(
+        analysis_deps=deps.analysis_deps,
+        index=deps.similarity_index,
+        clusters=deps.clusters,
+        build_track_infos_fn=deps.build_track_infos_fn,
+        library_mtime_signature=deps.library_mtime_signature,
+        track_infos_cached=deps.track_infos_cached,
+    )
+    app.register_blueprint(similar_bp)
+    app.extensions["trackspace_warm_similarity"] = (
+        similar_bp.warm_similarity_index
     )
     app.register_blueprint(
         create_api_structure_blueprint(

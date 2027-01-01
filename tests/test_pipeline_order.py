@@ -211,6 +211,54 @@ def test_later_drain_clusters_without_retraining_supervised(tmp_path):
         state.thread_pool.shutdown(wait=False)
 
 
+def test_analysis_drain_warms_similarity_off_the_event_thread(tmp_path):
+    import threading
+    import time
+
+    from backend.app import build_app
+    from backend.jobs import KIND_FEATURES, KIND_SCAN
+    from backend.trackspace_state import TrackspaceState
+
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    try:
+        app = build_app(state)
+        assert callable(app.extensions["trackspace_warm_similarity"])
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        threads: list[str] = []
+
+        def fake_warm():
+            threads.append(threading.current_thread().name)
+            started.set()
+            release.wait(timeout=5)
+            finished.set()
+            return 0
+
+        app.extensions["trackspace_warm_similarity"] = fake_warm
+        sink = state.workers.get(KIND_FEATURES)._on_event
+
+        # The drain callback returns without waiting for the gather; the warm
+        # runs on the shared thread pool.
+        before = time.monotonic()
+        sink({"type": "drained", "kind": KIND_FEATURES, "libraries": ["legacy"]})
+        assert time.monotonic() - before < 0.5
+        assert started.wait(timeout=2)
+        assert threads and threads[0] != threading.current_thread().name
+        release.set()
+        assert finished.wait(timeout=2)
+
+        # Metadata-only scan drains do not invalidate the similarity index.
+        threads.clear()
+        state.workers.get(KIND_SCAN)._on_event(
+            {"type": "drained", "kind": KIND_SCAN, "libraries": ["legacy"]}
+        )
+        time.sleep(0.05)
+        assert threads == []
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
 def test_layout_prefetch_gate_yields_to_per_track_analysis(tmp_path):
     from backend.app import _layout_prefetch_gate_open
     from backend.jobs import (

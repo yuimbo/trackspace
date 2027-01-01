@@ -557,7 +557,9 @@ re-clusters and similarity ranking stay in the map's space for every slider stat
 (`services/similarity.py`) caches this same matrix keyed on `(clustering revision,
 source weights, features recipe token, library mtime signature,
 FeatureCache.write_epoch())` with no TTL, so a background analysis batch that fills in
-embeddings for existing files invalidates the cached matrix on the next lookup. The
+embeddings for existing files invalidates the cached matrix on the next lookup; the
+analysis drain handler eagerly re-warms it off the worker thread so the first
+inspection after the run is a cache hit. The
 same cached matrix serves single-track `/api/tracks/similar?path=…` rankings and
 multi-selection centroid rankings (`?paths=…`, `POST /api/tracks/centroid` ordering):
 both sum the selected unit rows in bounded batches into one mean vector, and the

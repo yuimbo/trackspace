@@ -1175,6 +1175,36 @@ def build_app(
     #: the library that drained last may differ from the ones already waiting.
     cluster_dirty_libraries: set[str] = set()
 
+    def _schedule_similarity_warm(libraries: list[str]) -> None:
+        """Re-warm the similarity matrix off the worker thread after a drain.
+
+        Background analysis writes advance ``FeatureCache.write_epoch`` (and a
+        cluster pass changes the clustering revision), invalidating the lazily
+        built matrix. Rebuilding here keeps the first ``/api/tracks/similar``
+        request after the run a cache hit without blocking the drain handler.
+        """
+        warm = app.extensions.get("trackspace_warm_similarity")
+        if not callable(warm):
+            return
+
+        def _run(lib: str) -> None:
+            try:
+                with library_context(lib):
+                    warm()
+            except Exception:
+                log.exception("similarity warm failed for library %s", lib)
+
+        for lib in dict.fromkeys(libraries):
+            state.thread_pool.submit(_run, lib)
+
+    #: Per-track/derived stages whose cached writes invalidate the similarity key.
+    _SIMILARITY_WARM_KINDS = (
+        *CLUSTER_INPUT_KINDS,
+        KIND_STRUCTURE,
+        KIND_SUPERVISED,
+        KIND_CLUSTER,
+    )
+
     def _after_cluster_inputs_changed(event: dict) -> None:
         """Queue library-wide follow-up work once a per-track stage drains.
 
@@ -1200,6 +1230,8 @@ def build_app(
         ] if isinstance(raw_libraries, list) else []
         if not libraries:
             libraries = [LEGACY_LIBRARY_ID]
+        if kind in _SIMILARITY_WARM_KINDS:
+            _schedule_similarity_warm(libraries)
         if kind == KIND_CLUSTER:
             # Warm the default lens first so a Genre user does not wait behind
             # four other full t-SNE fits.
