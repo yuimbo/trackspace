@@ -132,3 +132,136 @@ def test_projection_slot_shares_one_acquisition_within_scope():
         slot.acquire()  # second fit in the pair reuses the held slot
         assert pp.user_projection_active()
     assert not pp.user_projection_active()
+
+
+def test_waiting_user_projection_cancels_before_slot():
+    held = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with pp.user_projection():
+            held.set()
+            release.wait(2)
+
+    h = _run(holder)
+    assert held.wait(2)
+    cancel = threading.Event()
+    errors: list[Exception] = []
+
+    def waiter():
+        try:
+            with pp.user_projection(cancel_event=cancel):
+                pass
+        except Exception as exc:  # pragma: no cover - asserted below
+            errors.append(exc)
+
+    w = _run(waiter)
+    time.sleep(0.08)
+    cancel.set()
+    w.join(2)
+    assert not w.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], pp.ProjectionSuperseded)
+    release.set()
+    h.join(2)
+    # The cancelled waiter did not leak a _user_waiting count.
+    with pp.prefetch_projection():
+        pass
+    assert not pp.user_projection_active()
+
+
+def test_flights_coalesce_identical_inflight_compute():
+    from concurrent.futures import ThreadPoolExecutor
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    flights = pp.ProjectionFlights()
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[threading.Event] = []
+
+    def compute(cancel_event):
+        calls.append(cancel_event)
+        started.set()
+        release.wait(2)
+        return "ok"
+
+    try:
+        f1, e1 = flights.submit(("k",), executor=executor, compute=compute)
+        assert started.wait(2)
+        f2, e2 = flights.submit(("k",), executor=executor, compute=compute)
+        assert f1 is f2 and e1 is e2
+        assert len(calls) == 1
+        release.set()
+        assert f1.result(2) == "ok"
+        assert f2.result(2) == "ok"
+        assert len(calls) == 1
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
+
+
+def test_flights_full_request_supersedes_running_draft():
+    from concurrent.futures import ThreadPoolExecutor
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    flights = pp.ProjectionFlights()
+    started = threading.Event()
+    release = threading.Event()
+
+    def draft_compute(cancel_event):
+        started.set()
+        release.wait(2)
+        return "draft"
+
+    try:
+        d_future, d_event = flights.submit(
+            ("k",), executor=executor, compute=draft_compute, draft=True
+        )
+        assert started.wait(2)
+        f_future, f_event = flights.submit(
+            ("k",), executor=executor, compute=lambda ev: "full"
+        )
+        assert d_event.is_set()
+        assert not f_event.is_set()
+        assert f_future is not d_future
+        release.set()
+        assert f_future.result(2) == "full"
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
+
+
+def test_flights_full_request_cancels_queued_draft():
+    from concurrent.futures import ThreadPoolExecutor
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    flights = pp.ProjectionFlights()
+    started = threading.Event()
+    release = threading.Event()
+    draft_ran: list[int] = []
+
+    def blocker(cancel_event):
+        started.set()
+        release.wait(2)
+        return "blocker"
+
+    def draft_compute(cancel_event):
+        draft_ran.append(1)
+        return "draft"
+
+    try:
+        flights.submit(("other",), executor=executor, compute=blocker, draft=True)
+        assert started.wait(2)
+        d_future, d_event = flights.submit(
+            ("k",), executor=executor, compute=draft_compute, draft=True
+        )
+        f_future, _ = flights.submit(
+            ("k",), executor=executor, compute=lambda ev: "full"
+        )
+        assert d_event.is_set()
+        assert d_future.cancelled()
+        release.set()
+        assert f_future.result(2) == "full"
+        assert draft_ran == []
+    finally:
+        release.set()
+        executor.shutdown(wait=True)

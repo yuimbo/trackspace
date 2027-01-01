@@ -36,6 +36,21 @@ def test_import_backend_app_has_no_side_effects(tmp_path):
     assert not data_dir.exists(), "importing backend.app created its data dir"
 
 
+def test_state_close_shuts_down_bounded_dedicated_executors(tmp_path):
+    import pytest
+
+    from backend.trackspace_state import TrackspaceState
+
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    assert state.projection_executor is not state.thread_pool
+    assert state.projection_executor._max_workers <= 4
+    state.close()
+    with pytest.raises(RuntimeError):
+        state.projection_executor.submit(lambda: None)
+    with pytest.raises(RuntimeError):
+        state.thread_pool.submit(lambda: None)
+
+
 def test_build_app_accepts_injected_state(tmp_path):
     """``build_app(state)`` wires the app around a caller-supplied state."""
     from backend.app import build_app

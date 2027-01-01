@@ -17,6 +17,7 @@ import hashlib
 import inspect
 import os
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -197,6 +198,7 @@ def _make_client(
     job_queue=None,
     on_view_projected=None,
     projection_executor=None,
+    return_app=False,
 ):
     roots_map = roots
     library_roots = ["a"] if library_roots is None else list(library_roots)
@@ -305,6 +307,8 @@ def _make_client(
     app.register_blueprint(library_bp)
     app.register_blueprint(embeddings_bp)
     app.testing = True
+    if return_app:
+        return app
     return app.test_client()
 
 
@@ -984,4 +988,116 @@ def test_projection_fit_runs_on_injected_executor(
         assert len(fake_embeddings.calls) == 1
         assert fake_embeddings.calls[0]["thread"].startswith("proj-fit")
     finally:
+        executor.shutdown(wait=True)
+
+
+class _BlockingEmbeddings(_FakeEmbeddings):
+    """Holds the first projection fit open so overlapping requests can meet."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def compute_projection(self, infos, *_a, **_k):
+        self.started.set()
+        self.release.wait(2)
+        return super().compute_projection(infos, *_a, **_k)
+
+
+def test_identical_inflight_projection_requests_coalesce(roots, tmp_path):
+    embeddings = _BlockingEmbeddings()
+    executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="proj-fit")
+    app = _make_client(
+        roots,
+        tmp_path,
+        embeddings,
+        projection_executor=executor,
+        return_app=True,
+    )
+    results: dict[str, object] = {}
+
+    def call(name: str) -> None:
+        results[name] = app.test_client().get("/api/embeddings/projection")
+
+    t1 = threading.Thread(target=call, args=("a",))
+    t1.start()
+    try:
+        assert embeddings.started.wait(2)
+        t2 = threading.Thread(target=call, args=("b",))
+        t2.start()
+        # Give the second request time to reach the coalescing registry while
+        # the first fit is still blocked.
+        time.sleep(0.2)
+        embeddings.release.set()
+        t1.join(5)
+        t2.join(5)
+        assert not t1.is_alive() and not t2.is_alive()
+        assert results["a"].status_code == 200  # type: ignore[union-attr]
+        assert results["b"].status_code == 200  # type: ignore[union-attr]
+        assert len(embeddings.calls) == 1
+    finally:
+        embeddings.release.set()
+        t1.join(2)
+        executor.shutdown(wait=True)
+
+
+class _DraftBlockingEmbeddings(_FakeEmbeddings):
+    """Blocks only draft previews so a full request can supersede them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.draft_started = threading.Event()
+        self.release_draft = threading.Event()
+
+    def compute_projection(self, infos, *_a, **_k):
+        if _k.get("draft"):
+            self.draft_started.set()
+            self.release_draft.wait(2)
+        return super().compute_projection(infos, *_a, **_k)
+
+
+def test_full_projection_supersedes_inflight_draft(roots, tmp_path):
+    embeddings = _DraftBlockingEmbeddings()
+    executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="proj-fit")
+    app = _make_client(
+        roots,
+        tmp_path,
+        embeddings,
+        projection_executor=executor,
+        return_app=True,
+    )
+    draft_result: dict[str, object] = {}
+    full_result: dict[str, object] = {}
+
+    def call_draft() -> None:
+        draft_result["r"] = app.test_client().get(
+            "/api/embeddings/projection?draft=1"
+        )
+
+    def call_full() -> None:
+        full_result["r"] = app.test_client().get("/api/embeddings/projection")
+
+    t_draft = threading.Thread(target=call_draft)
+    t_draft.start()
+    try:
+        assert embeddings.draft_started.wait(2)
+        t_full = threading.Thread(target=call_full)
+        t_full.start()
+        # The draft handler returns immediately once superseded, without
+        # waiting for its still-blocked fit to finish.
+        t_draft.join(2)
+        assert not t_draft.is_alive()
+        draft_res = draft_result["r"]
+        assert draft_res.status_code == 200  # type: ignore[union-attr]
+        assert draft_res.get_json() == {"positions": [], "revision": None}  # type: ignore[union-attr]
+        embeddings.release_draft.set()
+        t_full.join(5)
+        assert not t_full.is_alive()
+        full_res = full_result["r"]
+        assert full_res.status_code == 200  # type: ignore[union-attr]
+        assert full_res.get_json()["positions"]  # type: ignore[union-attr]
+    finally:
+        embeddings.release_draft.set()
+        t_draft.join(2)
         executor.shutdown(wait=True)

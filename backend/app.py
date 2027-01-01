@@ -1758,6 +1758,9 @@ def build_app(
             list_mp3s=_list_mp3s,
             cached_read_all=_route_cached_read_all,
             executor=_ContextPropagatingExecutor(state.thread_pool),
+            projection_executor=_ContextPropagatingExecutor(
+                state.projection_executor
+            ),
             read_paths_parallel=read_paths_parallel,
             track_dict_from_read_service=track_dict_from_read_service,
             build_track_list_service=build_track_list_service,
@@ -2208,7 +2211,7 @@ def main():
     finally:
         admin_server.shutdown()
         user_server.shutdown()
-        state.workers.stop_all()
+        state.close()
 
 
 if __name__ == "__main__":

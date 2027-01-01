@@ -242,14 +242,15 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       and benchmark asynchronous ordering at
       `frontend/src/coordinators/playlist-coordinator.ts:144` with cancellation
       on selection changes. Preserve immediate playback and primary focus.
-- [ ] **Projection route still awaits its off-thread fit.** Fits now run on
-      `state.thread_pool` and a 3-D pair shares one user slot, but the HTTP handler
-      still blocks on `future.result()` and shares the pool with library scans. A
-      dedicated projection executor (or a client-pollable layout job with
-      cancellation on query supersession) would let a superseded lens switch stop
-      waiting and stop sharing workers with scans. Files:
-      `backend/routes/api_embeddings.py`, `backend/trackspace_state.py`,
-      `backend/services/projection_priority.py`.
+- [ ] **Let a superseded full projection request stop waiting.** Fits now run on
+      the dedicated bounded `state.projection_executor` (isolated from
+      library-scan workers; `state.close()` shuts it down), identical in-flight
+      requests coalesce, and superseded draft previews cancel. Still open: the
+      HTTP handler blocks on `future.result()`, so a full lens switch superseded
+      by a newer query keeps running its fit instead of stopping. A
+      client-pollable layout job with cancellation on query supersession would
+      fix this. Files: `backend/routes/api_embeddings.py`,
+      `backend/trackspace_state.py`, `backend/services/projection_priority.py`.
 - [ ] **Structure pool sizing.** The `structure` stage defaults to
   `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a

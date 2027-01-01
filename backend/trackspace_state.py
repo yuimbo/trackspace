@@ -33,6 +33,11 @@ class TrackspaceState:
     data_dir: str
     dist_dir: str
     thread_pool: ThreadPoolExecutor
+    #: Dedicated pool for user projection fits: a long layout fit must neither
+    #: wait behind library scans nor starve their workers. Fits are serialised
+    #: by the projection slot, so a small bounded pool is enough to let cached
+    #: requests through while a fit runs.
+    projection_executor: ThreadPoolExecutor
     track_cache: TrackCache
     feature_cache: FeatureCache
     embed_broadcaster: EmbeddingBroadcaster
@@ -83,6 +88,10 @@ class TrackspaceState:
             thread_pool=ThreadPoolExecutor(
                 max_workers=min(32, (os.cpu_count() or 4) * 4),
             ),
+            projection_executor=ThreadPoolExecutor(
+                max_workers=2,
+                thread_name_prefix="trackspace-projection",
+            ),
             # Sized to hold the whole library in memory: a smaller LRU thrashes on
             # a library-wide scan and every page load re-hits SQLite per track.
             track_cache=TrackCache(
@@ -105,3 +114,9 @@ class TrackspaceState:
             clusters=LibraryClusterStores(),
             similarity=SimilarityIndex(),
         )
+
+    def close(self) -> None:
+        """Stop workers and bounded executors owned by this state."""
+        self.workers.stop_all()
+        self.projection_executor.shutdown(wait=False, cancel_futures=True)
+        self.thread_pool.shutdown(wait=False, cancel_futures=True)

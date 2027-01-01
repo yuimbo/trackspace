@@ -160,6 +160,8 @@ class TrackspaceBlueprintDeps:
     list_mp3s: Callable[[str, bool], list[str]]
     cached_read_all: Callable[[str], dict[str, Any]]
     executor: Executor
+    #: Dedicated pool for projection fits, isolated from library-scan workers.
+    projection_executor: Executor
     read_paths_parallel: Callable[..., Any]
     track_dict_from_read_service: Callable[..., Any]
     build_track_list_service: Callable[..., Any]
@@ -319,7 +321,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             rhythm_version=deps.rhythm_version,
             structure_version=deps.structure_version,
             on_view_projected=deps.on_view_projected,
-            executor=deps.executor,
+            executor=deps.projection_executor,
             caption_cache=caption_cache,
             visible_root_ids=deps.visible_root_ids,
         )

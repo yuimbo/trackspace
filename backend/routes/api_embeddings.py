@@ -8,6 +8,7 @@ from collections.abc import Callable
 from concurrent.futures import Executor
 from dataclasses import replace
 from typing import Any, Protocol
+from urllib.parse import parse_qsl
 
 from flask import Blueprint, jsonify, request
 
@@ -42,7 +43,13 @@ from backend.services.lens_layout import (
     gauge_scope_for,
     versions_tuple,
 )
-from backend.services.projection_priority import ProjectionSlot, projection_slot
+from backend.services.library_context import current_library_id
+from backend.services.projection_priority import (
+    ProjectionFlights,
+    ProjectionSlot,
+    ProjectionSuperseded,
+    projection_slot,
+)
 from backend.services.projection_request import (
     effective_source_weights,
     projection_settings_payload,
@@ -136,6 +143,7 @@ def create_api_embeddings_blueprint(
 ) -> Blueprint:
     bp = Blueprint("api_embeddings", __name__)
     caption_cache = caption_cache or CaptionEmbeddingCache()
+    projection_flights = ProjectionFlights()
 
     def _event_allowed(event: dict[str, Any], allowed: set[str] | None) -> bool:
         if allowed is None:
@@ -732,8 +740,9 @@ def create_api_embeddings_blueprint(
         pversions = _versions()
         weights0 = effective_source_weights(proj)
 
-        def _positions_for(
-            proj: Any,
+        def _compute_one(
+            cancel_event: threading.Event | None,
+            fit_proj: Any,
             fit_infos: list[dict[str, Any]],
             place_infos: list[dict[str, Any]],
             *,
@@ -741,25 +750,39 @@ def create_api_embeddings_blueprint(
             report_progress: bool = True,
             slot: ProjectionSlot | None = None,
         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
-            """Fitted positions for *proj* plus any Nyström-placed tracks.
+            """Fitted positions for *fit_proj* plus any Nyström-placed tracks.
 
             Shared by the plain 2-D path and the 3-D alignment reference, so the
             reference is exactly the layout a ``dims=2`` request with the same
-            query would return. The fit runs on the injected pool thread when
-            wired, keeping the long CPU/accelerator work off the request thread.
+            query would return.
             """
 
+            def _check_cancel() -> None:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ProjectionSuperseded()
+
+            def _on_progress(phase: str, done: int, total: int) -> None:
+                _check_cancel()
+                if report_progress:
+                    _layout_progress(phase, done, total)
+
             def _compute():
+                _check_cancel()
+                on_progress = (
+                    _on_progress
+                    if report_progress or cancel_event is not None
+                    else None
+                )
                 fit_positions, revision = compute_lens_projection(
                     fit_infos,
                     feature_cache,
-                    proj,
+                    fit_proj,
                     embeddings_mod=embeddings_mod,
                     batch_fetch_maps=batch_fetch_maps,
                     layout_revision_for_projection=layout_revision_for_projection,
                     source_versions=pversions,
                     embedding_version=embedding_version,
-                    on_progress=_layout_progress if report_progress else None,
+                    on_progress=on_progress,
                     align_ref=align_ref,
                     # One workspace family for every lens and every view: the
                     # configured library roots, never the requested folder's paths.
@@ -773,84 +796,157 @@ def create_api_embeddings_blueprint(
                     slot=slot,
                     **({"draft": True} if draft else {}),
                 )
+                _check_cancel()
                 placed_positions = (
                     _place_into_chart(
                         base_infos=fit_infos,
                         place_infos=place_infos,
                         base_positions=fit_positions,
-                        proj=proj,
+                        proj=fit_proj,
                         revision=revision,
                         weights0=weights0,
                     )
                     if place_infos
                     else []
                 )
+                _check_cancel()
                 return fit_positions + placed_positions, fit_positions, revision
 
-            if executor is not None:
-                return executor.submit(_compute).result()
             return _compute()
 
-        # A 3-D layout's head-on (x,y) is an arbitrary rotation/reflection of the
-        # same lens's 2-D layout, so pin it to that layout — computed with the
-        # *requested* fit scope (3-D itself always fits everything and so cannot
-        # serve as its own reference). Run the reference before the 3-D fit: the
-        # projection slot is not re-entrant. A reference failure must never fail
-        # the 3-D request — an ungauged 3-D map is cosmetic, not an error.
-        align_ref = None
-        if proj.dims == 3:
-            ref_proj = replace(proj, dims=2)
-            if paths_filter is not None:
-                ref_fit_infos, ref_place_infos = infos, []
-            else:
-                ref_fit_infos, ref_place_infos = _split_fit_scope(
-                    infos,
-                    rel=rel,
-                    include_external=include_external,
-                    fit_scope=raw_fit_scope,
-                )
-            # Hold one user projection slot around the 2-D reference + 3-D fit so
-            # a background prefetch cannot slide between them. The slot acquires
-            # lazily, so a fully cached pair still returns without waiting.
-            with projection_slot(user=True) as shared_slot:
-                try:
-                    _ref_positions, _ref_fit, _ref_revision = _positions_for(
-                        ref_proj,
-                        ref_fit_infos,
-                        ref_place_infos,
-                        report_progress=False,
+        def _compute_request(
+            cancel_event: threading.Event | None,
+        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+            """Run the whole projection request (including the 3-D reference pair).
+
+            One task per request lets identical concurrent requests coalesce into
+            one future, and lets the 3-D pair hold a single projection slot inside
+            the worker thread.
+            """
+            if proj.dims == 3:
+                ref_proj = replace(proj, dims=2)
+                if paths_filter is not None:
+                    ref_fit_infos, ref_place_infos = infos, []
+                else:
+                    ref_fit_infos, ref_place_infos = _split_fit_scope(
+                        infos,
+                        rel=rel,
+                        include_external=include_external,
+                        fit_scope=raw_fit_scope,
+                    )
+                align_ref: list[dict[str, Any]] | None = None
+                # Hold one user projection slot around the 2-D reference + 3-D fit
+                # so a background prefetch cannot slide between them. The slot
+                # acquires lazily, so a fully cached pair still returns without
+                # waiting.
+                with projection_slot(
+                    user=True, cancel_event=cancel_event if draft else None
+                ) as shared_slot:
+                    try:
+                        _ref_positions, _ref_fit, _ref_revision = _compute_one(
+                            cancel_event,
+                            ref_proj,
+                            ref_fit_infos,
+                            ref_place_infos,
+                            report_progress=False,
+                            slot=shared_slot,
+                        )
+                        # Only the *fitted* reference tracks: placed externals
+                        # carry Nyström approximation error, so aligning a 3-D fit
+                        # to them would bake that error into the head-on frame. A
+                        # reference with no fitted tracks is no reference.
+                        align_ref = (
+                            [
+                                {"path": p["path"], "x": p["x"], "y": p["y"]}
+                                for p in _ref_fit
+                            ]
+                            if _ref_fit
+                            else None
+                        )
+                    except ProjectionSuperseded:
+                        raise
+                    except Exception:
+                        log.warning(
+                            "3-D projection: 2-D reference layout failed; leaving the "
+                            "3-D layout ungauged",
+                            exc_info=True,
+                        )
+                        align_ref = None
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ProjectionSuperseded()
+                    return _compute_one(
+                        cancel_event,
+                        proj,
+                        fit_infos,
+                        place_infos,
+                        align_ref=align_ref,
                         slot=shared_slot,
                     )
-                    # Only the *fitted* reference tracks: placed externals carry
-                    # Nyström approximation error, so aligning a 3-D fit to them
-                    # would bake that error into the head-on frame. A reference
-                    # with no fitted tracks is no reference.
-                    align_ref = (
-                        [
-                            {"path": p["path"], "x": p["x"], "y": p["y"]}
-                            for p in _ref_fit
-                        ]
-                        if _ref_fit
-                        else None
+            if draft:
+                with projection_slot(
+                    user=True, cancel_event=cancel_event
+                ) as draft_slot:
+                    return _compute_one(
+                        cancel_event,
+                        proj,
+                        fit_infos,
+                        place_infos,
+                        align_ref=None,
+                        slot=draft_slot,
                     )
-                except Exception:
-                    log.warning(
-                        "3-D projection: 2-D reference layout failed; leaving the 3-D "
-                        "layout ungauged",
-                        exc_info=True,
-                    )
-                    align_ref = None
-                positions, fit_positions, revision = _positions_for(
-                    proj,
-                    fit_infos,
-                    place_infos,
-                    align_ref=align_ref,
-                    slot=shared_slot,
-                )
-        else:
-            positions, fit_positions, revision = _positions_for(
-                proj, fit_infos, place_infos, align_ref=align_ref,
+            return _compute_one(
+                cancel_event,
+                proj,
+                fit_infos,
+                place_infos,
+                align_ref=None,
             )
+
+        def _flight_base_key() -> Any:
+            # ``draft`` is intentionally excluded: a full request for the same
+            # view supersedes a streaming draft preview.
+            params = tuple(
+                sorted(
+                    (k, v)
+                    for k, v in parse_qsl(query, keep_blank_values=True)
+                    if k != "draft"
+                )
+            )
+            return (
+                current_library_id(),
+                params,
+                subset_key,
+                _track_set_token(
+                    [t["path"] for t in all_infos], sort=True
+                ),
+            )
+
+        if executor is not None:
+            future, cancel_token = projection_flights.submit(
+                _flight_base_key(),
+                executor=executor,
+                compute=_compute_request,
+                draft=draft,
+            )
+            if draft:
+                while not future.done():
+                    if cancel_token.wait(0.05):
+                        return jsonify({"positions": [], "revision": None})
+                if cancel_token.is_set():
+                    if not future.cancelled():
+                        try:
+                            future.exception()
+                        except Exception:
+                            pass
+                    return jsonify({"positions": [], "revision": None})
+            try:
+                positions, fit_positions, revision = future.result()
+            except ProjectionSuperseded:
+                if draft:
+                    return jsonify({"positions": [], "revision": None})
+                raise
+        else:
+            positions, fit_positions, revision = _compute_request(None)
 
         # The current view is ready: warm every other built-in lens/view variant
         # in the background so switching views is a cache hit instead of a cold
