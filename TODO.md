@@ -223,9 +223,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       a small JSON export/import in the saved-views menu would let a tuned view move
       between machines. Files: `frontend/src/coordinators/embedding-coordinator.ts`
       (`openLensPresetMenu`), `frontend/src/model.ts` (`lensPresets`).
-- [ ] **Tempo colour legend.** Pair the key legend in
-      `frontend/src/components/key-legend.ts` with a tempo guide that shows
-      how hue wraps at double tempo and how brightness changes with BPM.
 - [ ] **Folder action popout hover gap.** The 6 px gap between a folder row and the
       keyboard/hover action popout briefly clears `canvas.hoverTarget` when the pointer
       crosses it (restored on popout `mouseenter`). Files:

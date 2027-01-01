@@ -622,7 +622,8 @@ available is refused with a warn toast. Moving the cluster **granularity** slide
 live, as the handle moves, and switches to cluster colour, so the re-partition it triggers is visible rather than
 hidden behind another mode. The tempo and key modes reuse the polar geometry of their lenses
 (`bpmSpiralPolar` / `camelotPolar`) — angle → hue, radius → brightness — so tracks close on that map read as
-close in colour. See `design-patterns.md` → *Persistent canvas tabbers*.
+close in colour. Each of those two modes shows its own status-bar colour legend (key
+palette or tempo-octave guide). See `design-patterns.md` → *Persistent canvas tabbers*.
 
 **Predicted folder** colours each track by the folder head's nearest learned folder (`dirColor` of the predicted
 virtual path), not the track's own folder, so the map shows where the head *thinks* a track belongs. It is fetched

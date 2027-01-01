@@ -25,7 +25,7 @@ import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
 import { api, postJSON } from "../lib/api";
 import { placeAt } from "../lib/dom";
-import { syncKeyLegend } from "../components/key-legend";
+import { syncKeyLegend, syncTempoLegend } from "../components/key-legend";
 import { spreadPoints } from "../lib/mood-spread";
 import { clamp, confirmAction } from "../lib/util";
 import type { EvalDims } from "../lib/layout-eval";
@@ -2925,6 +2925,7 @@ export class EmbeddingCoordinator {
     const tuning = document.getElementById("projection-tuning-fold");
     if (tuning) tuning.classList.toggle("hidden", lens.kind !== "projection");
     syncKeyLegend(m.colorMode === "key" && !m.evalMode);
+    syncTempoLegend(m.colorMode === "tempo" && !m.evalMode);
     // The confident gate only exists while predicted-folder colouring is active.
     const confident = document.getElementById("head-confident-fold");
     if (confident) confident.classList.toggle("hidden", m.colorMode !== "head");

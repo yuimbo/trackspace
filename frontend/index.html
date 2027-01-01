@@ -468,12 +468,22 @@
 
   <footer id="statusbar">
     <span id="status-text" role="status" aria-live="polite">Select a folder to begin</span>
-    <details id="key-legend" class="ds-disclosure ds-disclosure-compact hidden">
-      <summary>Key colours <span class="key-palette" aria-hidden="true"></span></summary>
-      <div class="key-legend-panel">
+    <details id="key-legend" class="ds-disclosure ds-disclosure-compact color-legend hidden">
+      <summary>Key colours <span class="legend-palette" aria-hidden="true"></span></summary>
+      <div class="legend-panel">
         <table>
           <caption>Relative keys share a hue. Major keys are brighter, minor keys darker.</caption>
           <thead><tr><th scope="col">Major</th><th scope="col">Minor</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </details>
+    <details id="tempo-legend" class="ds-disclosure ds-disclosure-compact color-legend hidden">
+      <summary>Tempo colours <span class="legend-palette" aria-hidden="true"></span></summary>
+      <div class="legend-panel">
+        <table>
+          <caption>Hue repeats at double tempo; brighter means faster BPM (60–250).</caption>
+          <thead><tr><th scope="col">60–120 BPM</th><th scope="col">120–240 BPM</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>

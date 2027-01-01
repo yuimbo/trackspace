@@ -11,7 +11,7 @@ import {
   lerpPos,
   SCOPE_OPEN_SCALE,
 } from "./embedding-coordinator";
-import { keyColor } from "../lib/colors";
+import { keyColor, tempoColor } from "../lib/colors";
 import { bpmSpiralXY } from "../lib/lenses";
 import { SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
@@ -812,32 +812,59 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect($nIter.value).toBe("300");
   });
 
-  it("shows a single legend in key mode and closes it on colour changes", () => {
+  it("shows one colour legend at a time and closes it on colour changes", () => {
     document.body.insertAdjacentHTML("beforeend", `
       <details id="key-legend" class="hidden">
-        <summary>Key colours <span class="key-palette"></span></summary>
+        <summary>Key colours <span class="legend-palette"></span></summary>
+        <table><tbody></tbody></table>
+      </details>
+      <details id="tempo-legend" class="hidden">
+        <summary>Tempo colours <span class="legend-palette"></span></summary>
         <table><tbody></tbody></table>
       </details>`);
     const { model, coord } = makeHarness(projectionRoute);
-    const legend = document.querySelector<HTMLDetailsElement>("#key-legend")!;
+    const keyLegend = document.querySelector<HTMLDetailsElement>("#key-legend")!;
+    const tempoLegend = document.querySelector<HTMLDetailsElement>("#tempo-legend")!;
     model.colorMode = "key";
     coord.syncLensChrome();
-    expect(legend.classList.contains("hidden")).toBe(false);
-    legend.open = true;
+    expect(keyLegend.classList.contains("hidden")).toBe(false);
+    expect(tempoLegend.classList.contains("hidden")).toBe(true);
+    keyLegend.open = true;
     coord.syncLensChrome();
-    expect(legend.open).toBe(true);
-    expect(legend.querySelectorAll(".key-palette .key-swatch")).toHaveLength(24);
-    const rows = legend.querySelectorAll("tbody tr");
+    expect(keyLegend.open).toBe(true);
+    expect(keyLegend.querySelectorAll(".legend-palette .legend-swatch")).toHaveLength(24);
+    const rows = keyLegend.querySelectorAll("tbody tr");
     expect(rows).toHaveLength(12);
     expect(rows[0].children[0].textContent).toBe("1B · B");
     expect(rows[7].children[0].textContent).toBe("8B · C");
     expect(rows[7].children[1].textContent).toBe("8A · Am");
     const swatch = rows[7].children[1].firstElementChild as HTMLElement;
     expect(swatch.style.backgroundColor).toBe(keyColor(0.75, 0));
+
     model.colorMode = "tempo";
     coord.syncLensChrome();
-    expect(legend.classList.contains("hidden")).toBe(true);
-    expect(legend.open).toBe(false);
+    expect(keyLegend.classList.contains("hidden")).toBe(true);
+    expect(keyLegend.open).toBe(false);
+    expect(tempoLegend.classList.contains("hidden")).toBe(false);
+    tempoLegend.open = true;
+    coord.syncLensChrome();
+    expect(tempoLegend.open).toBe(true);
+    expect(tempoLegend.querySelectorAll(".legend-palette .legend-swatch")).toHaveLength(24);
+    const tempoRows = tempoLegend.querySelectorAll("tbody tr");
+    expect(tempoRows).toHaveLength(12);
+    expect(tempoRows[0].children[0].textContent).toBe("60 BPM");
+    expect(tempoRows[0].children[1].textContent).toBe("120 BPM");
+    expect(tempoRows[11].children[0].textContent).toBe("113 BPM");
+    expect(tempoRows[11].children[1].textContent).toBe("227 BPM");
+    const lowSwatch = tempoRows[0].children[0].firstElementChild as HTMLElement;
+    const highSwatch = tempoRows[0].children[1].firstElementChild as HTMLElement;
+    expect(lowSwatch.style.backgroundColor).toBe(tempoColor(0));
+    expect(highSwatch.style.backgroundColor).toBe(tempoColor((120 - 60) / (250 - 60)));
+
+    model.colorMode = "folder";
+    coord.syncLensChrome();
+    expect(tempoLegend.classList.contains("hidden")).toBe(true);
+    expect(tempoLegend.open).toBe(false);
   });
 
   it("hides the Advanced disclosure when all of its folds are hidden", () => {
