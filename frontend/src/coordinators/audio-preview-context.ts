@@ -13,7 +13,7 @@
 // Promoting a hover audition into playlist playback keeps the same audio
 // position, so hovering a playlist row and clicking it continues seamlessly.
 
-import { BassFluxMeter, type AnalyserLike } from "../lib/bass-flux";
+import { BASS_FFT_SIZE, BassFluxMeter, type AnalyserLike } from "../lib/bass-flux";
 import { BufferingNoise } from "../lib/buffering-noise";
 import { PreviewStream } from "../lib/preview-stream";
 import type { PreviewSection, TrackStructure } from "../model";
@@ -154,9 +154,22 @@ export class AudioPreviewContext {
   private _gestureRetry: (() => void) | null = null;
   /** The blocked hint was reported and not yet cleared by a working play. */
   private _blockedHint = false;
-  /** Bass-flux meter over the streaming transport's analyser (lazy, one per tap). */
+  /** Bass-flux meter over the active transport's analyser (lazy, one per tap). */
   private _flux: BassFluxMeter | null = null;
   private _fluxSource: AnalyserLike | null = null;
+  /**
+   * Persistent WebAudio tap for the native `<audio>` fallback. A media element
+   * can only be bound to one MediaElementAudioSourceNode for its lifetime, so
+   * the graph is built once and reused; `source → destination` carries the
+   * audible signal at unity (the element's own `volume` stays the only volume
+   * control, no double attenuation) and a parallel 60 Hz high-pass → analyser →
+   * silent sink feeds bass flux at any preview volume.
+   */
+  private _nativeTap?: {
+    context: AudioContext;
+    analyser: AnalyserNode;
+  };
+  private _nativeTapFailed = false;
   /** Same-frame cache so flux + impulse callers share one meter read. */
   private _fluxFrame: { at: number; level: number; impulse: number } | null = null;
 
@@ -205,19 +218,71 @@ export class AudioPreviewContext {
   /** Opening the system audio device can block the UI for hundreds of ms.
    * Prepare once during library loading and reuse for every playback owner. */
   preparePlayback(): void {
-    if (this._stream || this._streamFailed || typeof HTMLAudioElement === "undefined" ||
-        !(this.deps.audio instanceof HTMLAudioElement) ||
-        typeof AudioContext === "undefined" || typeof Worker === "undefined" ||
-        typeof AudioDecoder === "undefined") return;
+    const canStream =
+      typeof HTMLAudioElement !== "undefined" &&
+      this.deps.audio instanceof HTMLAudioElement &&
+      typeof AudioContext !== "undefined" &&
+      typeof Worker !== "undefined" &&
+      typeof AudioDecoder !== "undefined";
+    if (!this._stream && !this._streamFailed && canStream) {
+      let context: AudioContext | undefined;
+      try {
+        context = new AudioContext();
+        this._stream = new PreviewStream(context, fatal => this._fallback(fatal));
+        this._listen(this._stream);
+      } catch {
+        this._streamFailed = true;
+        void context?.close();
+      }
+      return;
+    }
+    if (!this._stream) this._ensureNativeTap();
+  }
+
+  /**
+   * Build the analyser tap for the native `<audio>` element, once. Failure
+   * (no WebAudio, CORS/tainting rejection, engine quirk) leaves playback
+   * untouched and just reports zero bass flux.
+   */
+  private _ensureNativeTap(): void {
+    if (this._nativeTap || this._nativeTapFailed) return;
+    if (typeof AudioContext === "undefined") return;
     let context: AudioContext | undefined;
     try {
       context = new AudioContext();
-      this._stream = new PreviewStream(context, fatal => this._fallback(fatal));
-      this._listen(this._stream);
+      const source = context.createMediaElementSource(
+        this.deps.audio as unknown as HTMLMediaElement,
+      );
+      const highpass = context.createBiquadFilter();
+      highpass.type = "highpass";
+      highpass.frequency.value = 60;
+      highpass.Q.value = 0.707;
+      const analyser = context.createAnalyser();
+      analyser.fftSize = BASS_FFT_SIZE;
+      // Flux is a frame-to-frame difference; analyser smoothing would hide it.
+      analyser.smoothingTimeConstant = 0;
+      analyser.minDecibels = -80;
+      analyser.maxDecibels = 0;
+      const sink = context.createGain();
+      sink.gain.value = 0;
+      // Audible path at unity: the element's own volume remains authoritative.
+      source.connect(context.destination);
+      source.connect(highpass);
+      highpass.connect(analyser);
+      analyser.connect(sink);
+      sink.connect(context.destination);
+      this._nativeTap = { context, analyser };
+      this._resumeNativeTap();
     } catch {
-      this._streamFailed = true;
-      void context?.close();
+      this._nativeTapFailed = true;
+      void context?.close().catch(() => {});
     }
+  }
+
+  private _resumeNativeTap(): void {
+    const context = this._nativeTap?.context;
+    if (!context || context.state !== "suspended") return;
+    void context.resume().catch(() => {});
   }
 
   private _fallback(fatal: boolean): void {
@@ -234,6 +299,8 @@ export class AudioPreviewContext {
     }
     if (this._audio !== stream) return;
     this._audio = this.deps.audio;
+    this._ensureNativeTap();
+    this._resetBassFlux();
     if (!this._path) return;
     this._pending ??= { resume: { time, section: this._section } };
     this._audio.src = audioSrc(this._path);
@@ -266,7 +333,7 @@ export class AudioPreviewContext {
   /**
    * Real-time bass spectral-flux level (0..1) of the audio actually playing.
    * Read once per animation frame by the pulse loop; returns 0 while paused or
-   * on the native fallback transport (which has no analyser tap).
+   * when no analyser tap is available.
    */
   bassFlux(nowMs?: number): number {
     return this._sampleBass(nowMs).level;
@@ -284,7 +351,12 @@ export class AudioPreviewContext {
     const zero = { level: 0, impulse: 0 };
     if (!this._playing) return zero;
     const stream = this._stream;
-    const analyser = stream && this._audio === stream ? stream.analyser : null;
+    const analyser =
+      stream && this._audio === stream
+        ? stream.analyser
+        : this._audio === this.deps.audio
+          ? this._nativeTap?.analyser ?? null
+          : null;
     if (!analyser) return zero;
     if (this._fluxSource !== analyser || !this._flux) {
       this._fluxSource = analyser;
@@ -756,6 +828,7 @@ export class AudioPreviewContext {
     const audio = this._stream && (this._stream.ready || navigator.userActivation?.hasBeenActive)
       ? this._stream : this.deps.audio;
     this._audio = audio;
+    if (audio === this.deps.audio) this._ensureNativeTap();
     audio.volume = this.deps.audio.volume;
     audio.src = audioSrc(path);
     try {
@@ -781,6 +854,7 @@ export class AudioPreviewContext {
   }
 
   private _playAudio(gen: number): void {
+    if (this._audio === this.deps.audio) this._resumeNativeTap();
     const fail = (err?: unknown) => {
       if (gen !== this._generation || !this._playing) return;
       this._playing = false;

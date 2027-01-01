@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TrackStructure } from "../model";
+import { BASS_FFT_SIZE } from "../lib/bass-flux";
 import {
   AudioPreviewContext,
   HOVER_PREVIEW_DEBOUNCE_MS,
@@ -95,6 +96,87 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** Minimal WebAudio context recording the native `<audio>` tap graph. */
+function stubNoise(ctx: AudioPreviewContext): void {
+  (ctx as unknown as { _noise: unknown })._noise = {
+    setActive: vi.fn(),
+    setVolume: vi.fn(),
+  };
+}
+
+function installFakeAudioContext(opts: { failSource?: boolean } = {}) {
+  const analyser = {
+    fftSize: 0,
+    frequencyBinCount: 512,
+    smoothingTimeConstant: 1,
+    minDecibels: 0,
+    maxDecibels: 0,
+    context: { sampleRate: 48000 },
+    data: new Uint8Array(512),
+    connected: [] as unknown[],
+    connect(node: unknown) {
+      this.connected.push(node);
+    },
+    getByteFrequencyData(array: Uint8Array) {
+      array.set(this.data);
+    },
+  };
+  const source = {
+    connected: [] as unknown[],
+    connect(node: unknown) {
+      this.connected.push(node);
+    },
+  };
+  const highpass = {
+    type: "",
+    frequency: { value: 0 },
+    Q: { value: 0 },
+    connected: [] as unknown[],
+    connect(node: unknown) {
+      this.connected.push(node);
+    },
+  };
+  const sink = {
+    gain: { value: 1 },
+    connected: [] as unknown[],
+    connect(node: unknown) {
+      this.connected.push(node);
+    },
+  };
+  const destination = { kind: "destination" };
+  const resume = vi.fn(() => Promise.resolve());
+  const close = vi.fn(() => Promise.resolve());
+  const createMediaElementSource = vi.fn(() => {
+    if (opts.failSource) throw new Error("tainted");
+    return source;
+  });
+  class FakeAudioContext {
+    state: AudioContextState = "suspended";
+    destination = destination;
+    resume = resume;
+    close = close;
+    createMediaElementSource = createMediaElementSource;
+    createAnalyser = vi.fn(() => analyser);
+    createBiquadFilter = vi.fn(() => highpass);
+    createGain = vi.fn(() => sink);
+  }
+  vi.stubGlobal("AudioContext", FakeAudioContext);
+  return {
+    analyser,
+    source,
+    highpass,
+    sink,
+    destination,
+    resume,
+    close,
+    createMediaElementSource,
+  };
+}
+
 describe("AudioPreviewContext", () => {
   it("shares the worker across fresh selection and playlist starts", () => {
     const { audio, ctx } = makeContext();
@@ -147,6 +229,64 @@ describe("AudioPreviewContext", () => {
     ctx.resume();
     analyser.data.fill(150);
     expect(ctx.bassFlux(1600)).toBe(0); // re-primed after pause/resume
+  });
+
+  it("taps the native audio fallback with a persistent MediaElementSource analyser", () => {
+    const tap = installFakeAudioContext();
+    const { audio, ctx } = makeContext();
+    stubNoise(ctx);
+    ctx.playSelection("a.mp3");
+    audio.loadMetadata(100);
+
+    // One tap per element, audible path at unity, analysis branch silent.
+    expect(tap.createMediaElementSource).toHaveBeenCalledTimes(1);
+    expect(tap.createMediaElementSource).toHaveBeenCalledWith(audio);
+    expect(tap.source.connected).toEqual([tap.destination, tap.highpass]);
+    expect(tap.highpass.type).toBe("highpass");
+    expect(tap.highpass.frequency.value).toBe(60);
+    expect(tap.highpass.connected).toEqual([tap.analyser]);
+    expect(tap.analyser.fftSize).toBe(BASS_FFT_SIZE);
+    expect(tap.analyser.connected).toEqual([tap.sink]);
+    expect(tap.sink.gain.value).toBe(0);
+    expect(tap.sink.connected).toEqual([tap.destination]);
+    // Element volume remains the single volume control.
+    ctx.setVolume(0.4);
+    expect(audio.volume).toBe(0.4);
+
+    expect(ctx.bassFlux(0)).toBe(0); // first frame primes the meter
+    tap.analyser.data.fill(140);
+    expect(ctx.bassFlux(20)).toBeLessThan(0.02); // fading in after start
+    expect(ctx.bassImpulse(20)).toBeGreaterThan(0);
+    tap.analyser.data.fill(20);
+    ctx.bassFlux(800);
+    tap.analyser.data.fill(160);
+    expect(ctx.bassFlux(1400)).toBeGreaterThan(0.3);
+    ctx.pause();
+    expect(ctx.bassFlux(1500)).toBe(0);
+
+    // Starting another track reuses the same tap rather than re-binding.
+    ctx.playSelection("b.mp3");
+    audio.loadMetadata(120);
+    expect(tap.createMediaElementSource).toHaveBeenCalledTimes(1);
+    expect(ctx.bassFlux(1600)).toBe(0);
+    tap.analyser.data.fill(150);
+    ctx.bassFlux(1800);
+    tap.analyser.data.fill(170);
+    expect(ctx.bassFlux(2000)).toBeGreaterThan(0);
+  });
+
+  it("fails gracefully to zero bass flux when the native tap cannot be built", () => {
+    installFakeAudioContext({ failSource: true });
+    const { audio, ctx } = makeContext();
+    stubNoise(ctx);
+    ctx.playSelection("a.mp3");
+    expect(audio.src).toBe("/api/audio/a.mp3");
+    expect(audio.play).toHaveBeenCalledOnce();
+    audio.loadMetadata(100);
+    expect(ctx.bassFlux(0)).toBe(0);
+    expect(ctx.bassFlux(500)).toBe(0);
+    // Playback is unaffected by the failed tap.
+    expect(ctx.state).toMatchObject({ path: "a.mp3", playing: true });
   });
 
   it("reports buffering until playback starts and during a mid-track wait", () => {

@@ -487,12 +487,6 @@ run and listening pass are done.
       models/clusters/coverage into one `/api/status` snapshot consumed by both
       coordinators would remove the last duplicate poll and the two SSE interpretations.
       Files: `frontend/src/coordinators/*`, `backend/routes/`.
-- [ ] **Bass-flux tap on the native-audio fallback.** `AudioPreviewContext.bassFlux`
-      reads the analyser on `PreviewStream` only; the native `<audio>` fallback (when
-      WebCodecs/AudioWorklet is unavailable) returns 0, so its pulse keeps the BPM beat
-      but never flares/ripples on bass onsets. Tap it with a
-      `MediaElementAudioSourceNode` → analyser in `preparePlayback`/`_fallback`, minding
-      volume routing. Files: `coordinators/audio-preview-context.ts`, `lib/bass-flux.ts`.
 - [ ] **Optional: split `coordinators/canvas-interaction.ts`** (1864 lines; the
       second-largest frontend file after `canvas-view.ts` at 3736, just ahead of
       `embedding-coordinator.ts` at 2595). The fit-view math (`_vpFromWorldBounds`,

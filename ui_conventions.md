@@ -172,7 +172,9 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   The same pulse reacts to the realtime playing audio: `PreviewStream` splits off a silent analysis branch
   (source → 60 Hz high-pass → analyser → zero-gain sink) before the preview volume gain, so
   sub-bass rumble is filtered from detection without colouring playback; the analyser uses a
-  wide −80..0 dB window and is unsmoothed at 1024 points (~21 ms). `lib/bass-flux.ts` reads the 60–180 Hz
+  wide −80..0 dB window and is unsmoothed at 1024 points (~21 ms). The native `<audio>`
+  fallback gets the same analysis branch via a persistent `MediaElementAudioSourceNode`
+  (element volume stays authoritative; a failed tap degrades to zero flux). `lib/bass-flux.ts` reads the 60–180 Hz
   intensity and temporally high-passes it (fast EMA minus slow EMA), normalizing the
   positive onset by its rolling 4 s p80 so that p80 maps to amplitude 1. It emits a
   smoothed 0..1 onset level (`AudioPreviewContext.bassFlux`, wired to
