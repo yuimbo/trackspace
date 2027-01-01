@@ -57,35 +57,52 @@ export interface AudioElementLike {
   addEventListener(type: string, listener: () => void): void;
 }
 
-/** Detached element used only to pull a hovered track's bytes into cache. */
-export interface AudioPreloadElement {
-  preload: string;
-  src: string;
-  load(): void;
-  pause(): void;
-  removeAttribute(name: string): void;
-}
-
 export interface AudioPreviewDeps {
   audio: AudioElementLike;
   getStructure(path: string): TrackStructure | undefined;
   /** Best-matching search segment centre as a fraction of the duration. */
   getSearchSection(path: string): number | undefined;
-  /** Injectable preload element factory (unit tests stay audio-free). */
-  createPreload?: () => AudioPreloadElement;
+  /**
+   * Closest tracks to *path* in the current map, nearest first. Called when a
+   * preview starts so adjacent tracks are warmed in the background.
+   */
+  getNeighbors?(path: string, limit: number): string[];
+  /** Warm one track's bytes into the browser HTTP cache (injectable in tests). */
+  prefetchAudio?(path: string, signal: AbortSignal): Promise<void>;
+  /** Called once when the browser blocks playback until a user gesture. */
+  onPlaybackBlocked?(): void;
+  /** Called when a blocked playback succeeds after a gesture. */
+  onPlaybackUnblocked?(): void;
 }
 
 /** Quiet time before a hovered track takes over playback. */
 export const HOVER_PREVIEW_DEBOUNCE_MS = 50;
 
+/** Neighbouring tracks warmed behind the previewed track for instant traversal. */
+export const NEIGHBOR_PRELOAD_LIMIT = 20;
+
+/** Remember this many completed prefetches so revisits do not refetch. */
+const PREFETCH_MEMORY_LIMIT = 256;
+
 function audioSrc(path: string): string {
   return withLibraryParam(`/api/audio/${encodeURIComponent(path)}`);
 }
 
-function createAudioPreload(): AudioPreloadElement {
-  const audio = new Audio();
-  audio.preload = "auto";
-  return audio;
+/** True for the browser's autoplay-policy rejection from `play()`. */
+function _isAutoplayBlock(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { name?: unknown }).name === "NotAllowedError"
+  );
+}
+
+/** Pull one audio file into the browser HTTP cache without touching playback. */
+function fetchAudio(path: string, signal: AbortSignal): Promise<void> {
+  return fetch(audioSrc(path), { signal }).then(async (response) => {
+    if (!response.ok) throw new Error(`Audio prefetch failed (${response.status})`);
+    await response.arrayBuffer();
+  });
 }
 
 interface StartOptions {
@@ -122,15 +139,21 @@ export class AudioPreviewContext {
   private _generation = 0;
   private _listeners = new Set<(state: AudioPreviewState) => void>();
   private _endedListeners = new Set<(state: AudioPreviewState) => void>();
-  private _createPreload: () => AudioPreloadElement;
-  /** One detached element warming the currently hovered track. */
-  private _preloadAudio: AudioPreloadElement | null = null;
-  private _preloadedPath: string | null = null;
+  /** In-flight warm-up of the track being grazed. */
+  private _pathPrefetch: { path: string; controller: AbortController } | null = null;
+  /** Sequential background warm-up of map neighbours. */
+  private _neighborQueue: string[] = [];
+  private _neighborAbort: AbortController | null = null;
+  private _neighborTarget: string | null = null;
+  /** Tracks already downloaded into the HTTP cache this session (bounded LRU). */
+  private _prefetched = new Set<string>();
   private _hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Playback was rejected by autoplay policy; retry on the next gesture. */
+  private _playBlocked = false;
+  private _gestureRetry: (() => void) | null = null;
 
   constructor(private deps: AudioPreviewDeps) {
     this._audio = deps.audio;
-    this._createPreload = deps.createPreload ?? createAudioPreload;
     this._listen(this._audio);
   }
 
@@ -145,10 +168,18 @@ export class AudioPreviewContext {
       if (audio === this._audio) this._onEnded();
     });
     audio.addEventListener("waiting", () => {
-      if (audio === this._audio && this._playing) this._setBuffering(true);
+      if (audio === this._audio && this._playing) {
+        this._setBuffering(true);
+        // Foreground playback needs the bandwidth: abort background warming.
+        this._cancelNeighborPrefetch();
+      }
     });
     audio.addEventListener("playing", () => {
-      if (audio === this._audio) this._setBuffering(false);
+      if (audio !== this._audio) return;
+      this._setBuffering(false);
+      if (this._path && this._owner && this._owner !== "playlist") {
+        this._warmNeighbors(this._path);
+      }
     });
   }
 
@@ -261,12 +292,19 @@ export class AudioPreviewContext {
     if (!path) return;
     if (this._path === path && this._owner) {
       this._cancelHoverTimer();
-      this._releasePreload();
+      this._cancelPathPrefetch();
       return;
     }
+    // The hovered track takes priority over any background neighbour fetches.
+    this._cancelNeighborPrefetch();
     this.preparePlayback();
-    if (this._stream) this._stream.wake();
-    else this._preload(path);
+    if (this._stream) {
+      this._cancelPathPrefetch();
+      this._stream.wake();
+    } else if (this._pathPrefetch?.path !== path) {
+      this._cancelPathPrefetch();
+      this._preload(path);
+    }
     this._cancelHoverTimer();
     this._hoverTimer = setTimeout(() => {
       this._hoverTimer = null;
@@ -301,7 +339,7 @@ export class AudioPreviewContext {
   /** Pointer left the hovered track: restore the suspended primary, if any. */
   endPreview(): void {
     this._cancelHoverTimer();
-    this._releasePreload();
+    this._cancelPathPrefetch();
     if (this._owner !== "hover") return;
     if (this._suspended) this._restoreSuspended();
     else this._stopCurrent();
@@ -314,7 +352,8 @@ export class AudioPreviewContext {
    */
   stopPreview(): void {
     this._cancelHoverTimer();
-    this._releasePreload();
+    this._cancelPathPrefetch();
+    this._cancelNeighborPrefetch();
     if (this._owner === "hover") {
       const base = this._suspended;
       this._suspended = null;
@@ -386,6 +425,7 @@ export class AudioPreviewContext {
         this._suspended = null;
         this._owner = "playlist";
         this._autoDrop = false;
+        this._cancelNeighborPrefetch();
         this._resume();
         return;
       }
@@ -518,47 +558,112 @@ export class AudioPreviewContext {
     }
   }
 
-  /**
-   * Start fetching *path* in the single detached element; never touches
-   * playback. Retargeting aborts the previous fetch so grazing many dots never
-   * stacks concurrent audio connections against live playback.
-   */
-  private _preload(path: string): void {
-    if (this._path === path && this._owner) {
-      this._cancelHoverTimer();
-      this._releasePreload();
-      return;
-    }
-    if (this._preloadedPath === path) return;
+  private _prefetch(path: string, signal: AbortSignal): Promise<void> {
     try {
-      let el = this._preloadAudio;
-      if (!el) {
-        el = this._createPreload();
-        el.preload = "auto";
-        this._preloadAudio = el;
-      }
-      this._preloadedPath = path;
-      el.pause();
-      el.src = audioSrc(path);
-      el.load();
-    } catch {
-      this._preloadedPath = null;
+      return (this.deps.prefetchAudio ?? fetchAudio)(path, signal);
+    } catch (err) {
+      return Promise.reject(err);
     }
   }
 
-  /** Stop and clear the detached preload element, aborting any fetch. */
-  private _releasePreload(): void {
-    const el = this._preloadAudio;
-    if (this._preloadedPath === null) return;
-    this._preloadedPath = null;
-    if (!el) return;
-    try {
-      el.pause();
-      el.removeAttribute("src");
-      el.load();
-    } catch {
-      /* detached element already torn down */
+  private _rememberPrefetch(path: string): void {
+    this._prefetched.delete(path);
+    this._prefetched.add(path);
+    if (this._prefetched.size <= PREFETCH_MEMORY_LIMIT) return;
+    const oldest = this._prefetched.values().next().value;
+    if (oldest !== undefined) this._prefetched.delete(oldest);
+  }
+
+  /**
+   * Warm *path* while the pointer grazes it (native playback fallback only;
+   * the streaming path fetches for playback itself). Never touches playback,
+   * and retargeting aborts the previous fetch so grazing many dots never
+   * stacks connections.
+   */
+  private _preload(path: string): void {
+    if (this._path === path && this._owner) return;
+    if (this._pathPrefetch?.path === path) return;
+    this._cancelPathPrefetch();
+    const controller = new AbortController();
+    this._pathPrefetch = { path, controller };
+    void this._prefetch(path, controller.signal).then(
+      () => {
+        if (this._pathPrefetch?.controller !== controller) return;
+        this._pathPrefetch = null;
+        this._rememberPrefetch(path);
+      },
+      () => {
+        if (this._pathPrefetch?.controller === controller) {
+          this._pathPrefetch = null;
+        }
+      },
+    );
+  }
+
+  private _cancelPathPrefetch(): void {
+    const prefetch = this._pathPrefetch;
+    if (!prefetch) return;
+    this._pathPrefetch = null;
+    prefetch.controller.abort();
+  }
+
+  /**
+   * Warm the audio of the closest tracks around *path* into the HTTP cache:
+   * one background fetch at a time in proximity order, abortable whenever the
+   * foreground track needs the connection. Completed tracks are skipped.
+   */
+  private _warmNeighbors(path: string): void {
+    if (
+      this._neighborTarget === path &&
+      (this._neighborAbort || this._neighborQueue.length)
+    ) {
+      return;
     }
+    this._cancelNeighborPrefetch();
+    this._neighborTarget = path;
+    const wanted: string[] = [];
+    const seen = new Set<string>([path]);
+    try {
+      for (const p of this.deps.getNeighbors?.(path, NEIGHBOR_PRELOAD_LIMIT) ?? []) {
+        if (seen.size > NEIGHBOR_PRELOAD_LIMIT) break;
+        if (!p || seen.has(p)) continue;
+        seen.add(p);
+        if (!this._prefetched.has(p)) wanted.push(p);
+      }
+    } catch {
+      /* neighbour lookup is best-effort */
+    }
+    this._neighborQueue = wanted;
+    this._pumpNeighborPrefetch();
+  }
+
+  private _pumpNeighborPrefetch(): void {
+    if (this._neighborAbort) return;
+    let path = this._neighborQueue.shift();
+    while (path && (path === this._path || this._prefetched.has(path))) {
+      path = this._neighborQueue.shift();
+    }
+    if (!path) return;
+    const controller = new AbortController();
+    this._neighborAbort = controller;
+    const done = (ok: boolean) => {
+      if (this._neighborAbort !== controller) return;
+      this._neighborAbort = null;
+      if (ok) this._rememberPrefetch(path);
+      this._pumpNeighborPrefetch();
+    };
+    void this._prefetch(path, controller.signal).then(
+      () => done(true),
+      () => done(false),
+    );
+  }
+
+  private _cancelNeighborPrefetch(): void {
+    this._neighborQueue = [];
+    this._neighborTarget = null;
+    const controller = this._neighborAbort;
+    this._neighborAbort = null;
+    controller?.abort();
   }
 
   private _start(
@@ -566,9 +671,11 @@ export class AudioPreviewContext {
     owner: PlaybackSource,
     opts: StartOptions,
   ): void {
-    // A different primary replaced whatever was warming; only keep the preload
-    // for the path we are about to load, then release it once metadata lands.
-    if (this._preloadedPath !== path) this._releasePreload();
+    this._clearPlayBlocked();
+    // Foreground load wins: abort every background prefetch. Playback itself
+    // uses its own transport and must never share a request with warming.
+    this._cancelPathPrefetch();
+    this._cancelNeighborPrefetch();
     if (!opts.preserveSuspended) this._suspended = null;
     this._generation++;
     const gen = this._generation;
@@ -620,30 +727,76 @@ export class AudioPreviewContext {
   }
 
   private _playAudio(gen: number): void {
-    try {
-      const played = this._audio.play();
-      if (played && typeof played.then === "function") {
-        void played.then(
-          () => {},
-          () => {
-            if (gen !== this._generation || !this._playing) return;
-            this._playing = false;
-            this._updateBuffering(false);
-            this._emit();
-          },
-        );
-      }
-    } catch {
-      if (gen !== this._generation) return;
+    const fail = (err?: unknown) => {
+      if (gen !== this._generation || !this._playing) return;
       this._playing = false;
       this._updateBuffering(false);
       this._emit();
+      if (_isAutoplayBlock(err)) {
+        this._playBlocked = true;
+        this._armGestureRetry();
+        this.deps.onPlaybackBlocked?.();
+      }
+    };
+    try {
+      const played = this._audio.play();
+      if (played && typeof played.then === "function") {
+        void played.then(() => {
+          if (gen === this._generation) this._clearPlayBlocked(true);
+        }, fail);
+      } else {
+        this._clearPlayBlocked(true);
+      }
+    } catch (err) {
+      fail(err);
     }
+  }
+
+  /** Gestures that count as user activation for the blocked-playback retry. */
+  private static readonly _GESTURE_EVENTS = [
+    "click",
+    "keydown",
+    "pointerdown",
+    "touchstart",
+  ] as const;
+
+  /** Arm a one-shot listener so the next user gesture retries playback. */
+  private _armGestureRetry(): void {
+    if (this._gestureRetry || typeof window === "undefined") return;
+    const retry = () => {
+      this._disarmGestureRetry();
+      if (!this._playBlocked || !this._path || !this._owner || this._playing) {
+        return;
+      }
+      this._resume();
+    };
+    this._gestureRetry = retry;
+    for (const type of AudioPreviewContext._GESTURE_EVENTS) {
+      window.addEventListener(type, retry);
+    }
+  }
+
+  private _disarmGestureRetry(): void {
+    const retry = this._gestureRetry;
+    if (!retry) return;
+    this._gestureRetry = null;
+    for (const type of AudioPreviewContext._GESTURE_EVENTS) {
+      window.removeEventListener(type, retry);
+    }
+  }
+
+  private _clearPlayBlocked(notify = false): void {
+    const wasBlocked = this._playBlocked;
+    this._playBlocked = false;
+    this._disarmGestureRetry();
+    if (wasBlocked && notify) this.deps.onPlaybackUnblocked?.();
   }
 
   private _stopCurrent(): void {
     this._cancelHoverTimer();
-    this._releasePreload();
+    this._clearPlayBlocked();
+    this._cancelPathPrefetch();
+    this._cancelNeighborPrefetch();
     this._generation++;
     this._pending = null;
     this._path = null;
@@ -705,7 +858,6 @@ export class AudioPreviewContext {
   private _onLoadedMetadata(): void {
     const pending = this._pending;
     if (!pending || !this._path) return;
-    if (this._preloadedPath === this._path) this._releasePreload();
     this._pending = null;
     const duration = Number.isFinite(this._audio.duration)
       ? this._audio.duration

@@ -27,6 +27,7 @@ import {
   hideLoad,
   setLoadBar,
   clearLoadBar,
+  type ToastHandle,
 } from "./lib/toast";
 import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
@@ -34,6 +35,7 @@ import { withLibraryParam } from "./lib/library";
 import { sectionStartSeconds } from "./lib/structure";
 import { displayFolderPath } from "./lib/path-presenter";
 import { mostCentralSelectedTrack } from "./lib/selected-tracks";
+import { nearestNeighborPaths } from "./lib/neighbors";
 import { cycle, clamp, clamp01, confirmAction } from "./lib/util";
 import { bloomRangeLabel } from "./lib/bloom";
 import {
@@ -111,6 +113,10 @@ export class Controller {
 
   /** Single shared audio playback context (hover, selection, playlist, inspector). */
   private audio: AudioPreviewContext;
+  /** Show the autoplay-blocked hint at most once per page session. */
+  private _autoplayHintShown = false;
+  /** Sticky hint shown while preview audio is blocked by autoplay policy. */
+  private _autoplayHint: ToastHandle | null = null;
   /** Last track the playback context loaded; structure is fetched once per start. */
   private _lastPlaybackPath: string | null = null;
   /** Paths queued for one batched structure request across a hover burst. */
@@ -208,6 +214,38 @@ export class Controller {
       audio: document.getElementById("preview-audio") as HTMLAudioElement,
       getStructure: (path) => this.model.trackStructure.get(path),
       getSearchSection: (path) => this.model.searchSections.get(path),
+      getNeighbors: (path, limit) => {
+        const m = this.model;
+        return nearestNeighborPaths(
+          m.embeddingPositions.keys(),
+          path,
+          (candidate) => {
+            const track = m.trackByPath(candidate);
+            if (!track || !m.isVisible(track)) return undefined;
+            return (
+              m.scopePositions.get(candidate) ??
+              m.embeddingPositions.get(candidate)
+            );
+          },
+          limit,
+        );
+      },
+      onPlaybackBlocked: () => {
+        if (this._autoplayHintShown) return;
+        this._autoplayHintShown = true;
+        this._autoplayHint = toast(
+          "Preview audio is blocked by the browser.\n" +
+            "Click or tap anywhere to enable it.\n" +
+            "On Safari, allow Auto-Play for this site: Settings → Websites → Auto-Play → Allow All Auto-Play.",
+          "warn",
+          undefined,
+          { durationMs: 0, dismissible: true },
+        );
+      },
+      onPlaybackUnblocked: () => {
+        this._autoplayHint?.dismiss();
+        this._autoplayHint = null;
+      },
     });
     this.audio.setVolume(previewGain(this.model.previewVolume));
     this.audio.subscribe((state) => this._onPlaybackState(state));

@@ -3,8 +3,8 @@ import type { TrackStructure } from "../model";
 import {
   AudioPreviewContext,
   HOVER_PREVIEW_DEBOUNCE_MS,
+  NEIGHBOR_PRELOAD_LIMIT,
   type AudioElementLike,
-  type AudioPreloadElement,
   type AudioPreviewState,
 } from "./audio-preview-context";
 
@@ -40,39 +40,49 @@ class FakeAudio implements AudioElementLike {
   }
 }
 
-class FakePreload implements AudioPreloadElement {
-  preload = "";
-  src = "";
-  load = vi.fn(() => {});
-  pause = vi.fn(() => {});
-  removeAttribute = vi.fn((name: string) => {
-    if (name === "src") this.src = "";
-  });
+interface PrefetchCall {
+  path: string;
+  signal: AbortSignal;
+  resolve: () => void;
+  reject: (err?: unknown) => void;
 }
 
 function makeContext(opts: {
   structures?: Map<string, TrackStructure>;
   searchSections?: Map<string, number>;
+  getNeighbors?: (path: string, limit: number) => string[];
+  onPlaybackBlocked?: () => void;
+  onPlaybackUnblocked?: () => void;
 } = {}) {
   const audio = new FakeAudio();
   const states: AudioPreviewState[] = [];
   const ended: AudioPreviewState[] = [];
-  const preloads: FakePreload[] = [];
+  const prefetches: PrefetchCall[] = [];
   const structures = opts.structures ?? new Map<string, TrackStructure>();
   const searchSections = opts.searchSections ?? new Map<string, number>();
   const ctx = new AudioPreviewContext({
     audio,
     getStructure: (path) => structures.get(path),
     getSearchSection: (path) => searchSections.get(path),
-    createPreload: () => {
-      const p = new FakePreload();
-      preloads.push(p);
-      return p;
-    },
+    getNeighbors: opts.getNeighbors,
+    onPlaybackBlocked: opts.onPlaybackBlocked,
+    onPlaybackUnblocked: opts.onPlaybackUnblocked,
+    prefetchAudio: (path, signal) =>
+      new Promise<void>((resolve, reject) => {
+        prefetches.push({ path, signal, resolve, reject });
+        signal.addEventListener("abort", () =>
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+        );
+      }),
   });
   ctx.subscribe((s) => states.push(s));
   ctx.onEnded((s) => ended.push(s));
-  return { audio, ctx, states, ended, structures, searchSections, preloads };
+  return { audio, ctx, states, ended, structures, searchSections, prefetches };
+}
+
+async function flushPromises(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 /** Hover *path* and let the dwell debounce elapse. */
@@ -354,8 +364,8 @@ describe("AudioPreviewContext", () => {
     expect(ended.at(-1)).toMatchObject({ path: "a.mp3", owner: "selection" });
   });
 
-  it("preloads a grazed track immediately but waits to interrupt playback", () => {
-    const { audio, ctx, preloads } = makeContext();
+  it("prefetches a grazed track immediately but waits to interrupt playback", () => {
+    const { audio, ctx, prefetches } = makeContext();
     ctx.playPlaylist("a.mp3");
     audio.loadMetadata(120);
     audio.currentTime = 30;
@@ -363,10 +373,9 @@ describe("AudioPreviewContext", () => {
     const playsBefore = audio.play.mock.calls.length;
 
     ctx.preview("b.mp3");
-    expect(preloads).toHaveLength(1);
-    expect(preloads[0].preload).toBe("auto");
-    expect(preloads[0].src).toBe("/api/audio/b.mp3");
-    expect(preloads[0].load).toHaveBeenCalled();
+    expect(prefetches).toHaveLength(1);
+    expect(prefetches[0].path).toBe("b.mp3");
+    expect(prefetches[0].signal.aborted).toBe(false);
     // Playback is still the playlist track: the graze did not interrupt it.
     expect(ctx.state).toMatchObject({
       path: "a.mp3",
@@ -379,6 +388,7 @@ describe("AudioPreviewContext", () => {
     vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS - 1);
     expect(ctx.state.path).toBe("a.mp3");
     vi.advanceTimersByTime(1);
+    expect(prefetches[0].signal.aborted).toBe(true);
     expect(ctx.state).toMatchObject({
       path: "b.mp3",
       owner: "hover",
@@ -386,8 +396,8 @@ describe("AudioPreviewContext", () => {
     });
   });
 
-  it("preloads every crossed track but only plays the one the cursor settles on", () => {
-    const { audio, ctx, preloads } = makeContext();
+  it("prefetches every crossed track but only plays the one the cursor settles on", () => {
+    const { audio, ctx, prefetches } = makeContext();
     ctx.playPlaylist("a.mp3");
     audio.loadMetadata(120);
 
@@ -396,12 +406,18 @@ describe("AudioPreviewContext", () => {
     ctx.preview("c.mp3");
     vi.advanceTimersByTime(20);
     ctx.preview("d.mp3");
-    expect(preloads).toHaveLength(1);
-    expect(preloads[0].src).toBe("/api/audio/d.mp3");
-    expect(preloads[0].load).toHaveBeenCalledTimes(3);
+    expect(prefetches.map((p) => p.path)).toEqual([
+      "b.mp3",
+      "c.mp3",
+      "d.mp3",
+    ]);
+    expect(prefetches[0].signal.aborted).toBe(true);
+    expect(prefetches[1].signal.aborted).toBe(true);
+    expect(prefetches[2].signal.aborted).toBe(false);
     expect(ctx.state).toMatchObject({ path: "a.mp3", owner: "playlist" });
 
     vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
+    expect(prefetches[2].signal.aborted).toBe(true);
     expect(ctx.state).toMatchObject({
       path: "d.mp3",
       owner: "hover",
@@ -410,17 +426,19 @@ describe("AudioPreviewContext", () => {
   });
 
   it("cancels a pending hover preview when the pointer leaves or a click takes over", () => {
-    const { audio, ctx } = makeContext();
+    const { audio, ctx, prefetches } = makeContext();
     ctx.playPlaylist("a.mp3");
     audio.loadMetadata(120);
 
     ctx.preview("b.mp3");
     ctx.endPreview();
+    expect(prefetches[0].signal.aborted).toBe(true);
     vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
     expect(ctx.state).toMatchObject({ path: "a.mp3", owner: "playlist" });
 
     ctx.preview("b.mp3");
     ctx.playPlaylist("c.mp3");
+    expect(prefetches[1].signal.aborted).toBe(true);
     vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
     expect(ctx.state).toMatchObject({
       path: "c.mp3",
@@ -429,19 +447,191 @@ describe("AudioPreviewContext", () => {
     });
   });
 
-  it("reuses one preload element and retargets it when the hovered track changes", () => {
-    const { audio, ctx, preloads } = makeContext();
+  it("does not restart the graze prefetch for the same track but aborts it on change", () => {
+    const { audio, ctx, prefetches } = makeContext();
     ctx.playPlaylist("a.mp3");
     audio.loadMetadata(120);
 
     ctx.preview("b.mp3");
     ctx.preview("b.mp3");
-    expect(preloads).toHaveLength(1);
-    expect(preloads[0].src).toBe("/api/audio/b.mp3");
+    expect(prefetches).toHaveLength(1);
+    expect(prefetches[0].path).toBe("b.mp3");
 
     ctx.preview("c.mp3");
-    expect(preloads).toHaveLength(1);
-    expect(preloads[0].src).toBe("/api/audio/c.mp3");
-    expect(preloads[0].load).toHaveBeenCalledTimes(2);
+    expect(prefetches.map((p) => p.path)).toEqual(["b.mp3", "c.mp3"]);
+    expect(prefetches[0].signal.aborted).toBe(true);
+  });
+
+  it("warms the previewed track's map neighbours one at a time after it plays", async () => {
+    const getNeighbors = vi.fn(() => ["b.mp3", "c.mp3"]);
+    const { audio, ctx, prefetches } = makeContext({ getNeighbors });
+    ctx.playSelection("a.mp3");
+    // Foreground load has priority: no neighbour fetches while it buffers.
+    expect(getNeighbors).not.toHaveBeenCalled();
+    expect(prefetches).toHaveLength(0);
+
+    audio.loadMetadata(120);
+    expect(getNeighbors).not.toHaveBeenCalled();
+    audio.emit("playing");
+
+    expect(getNeighbors).toHaveBeenCalledWith("a.mp3", NEIGHBOR_PRELOAD_LIMIT);
+    expect(prefetches.map((p) => p.path)).toEqual(["b.mp3"]);
+
+    prefetches[0].resolve();
+    await flushPromises();
+    expect(prefetches.map((p) => p.path)).toEqual(["b.mp3", "c.mp3"]);
+
+    prefetches[1].resolve();
+    await flushPromises();
+    expect(prefetches).toHaveLength(2);
+  });
+
+  it("aborts the neighbour prefetch while buffering and resumes nearest-first", async () => {
+    const { audio, ctx, prefetches } = makeContext({
+      getNeighbors: () => ["b.mp3", "c.mp3"],
+    });
+    ctx.playSelection("a.mp3");
+    audio.loadMetadata(120);
+    audio.emit("playing");
+    expect(prefetches.map((p) => p.path)).toEqual(["b.mp3"]);
+
+    audio.emit("waiting");
+    expect(prefetches[0].signal.aborted).toBe(true);
+    expect(prefetches).toHaveLength(1);
+
+    audio.emit("playing");
+    expect(prefetches.map((p) => p.path)).toEqual(["b.mp3", "b.mp3"]);
+    expect(prefetches[1].signal.aborted).toBe(false);
+
+    prefetches[1].resolve();
+    await flushPromises();
+    expect(prefetches.map((p) => p.path)).toEqual([
+      "b.mp3",
+      "b.mp3",
+      "c.mp3",
+    ]);
+  });
+
+  it("retargets and cancels the neighbour prefetch as the preview moves", async () => {
+    const neighbors: Record<string, string[]> = {
+      "a.mp3": ["b.mp3", "c.mp3"],
+      "b.mp3": ["a.mp3", "d.mp3"],
+    };
+    const { audio, ctx, prefetches } = makeContext({
+      getNeighbors: (path) => neighbors[path] ?? [],
+    });
+    ctx.playSelection("a.mp3");
+    audio.loadMetadata(120);
+    audio.emit("playing");
+    prefetches[0].resolve();
+    await flushPromises();
+    expect(prefetches.map((p) => p.path)).toEqual(["b.mp3", "c.mp3"]);
+
+    ctx.playSelection("b.mp3");
+    expect(prefetches[1].signal.aborted).toBe(true);
+
+    audio.loadMetadata(120);
+    audio.emit("playing");
+    expect(prefetches.map((p) => p.path)).toEqual([
+      "b.mp3",
+      "c.mp3",
+      "a.mp3",
+    ]);
+    prefetches[2].resolve();
+    await flushPromises();
+    expect(prefetches.map((p) => p.path)).toEqual([
+      "b.mp3",
+      "c.mp3",
+      "a.mp3",
+      "d.mp3",
+    ]);
+  });
+
+  it("cancels neighbour warming when preview stops and never warms playlist playback", async () => {
+    const getNeighbors = vi.fn(() => ["b.mp3"]);
+    const { audio, ctx, prefetches } = makeContext({ getNeighbors });
+    ctx.playSelection("a.mp3");
+    audio.loadMetadata(120);
+    audio.emit("playing");
+    expect(prefetches.map((p) => p.path)).toEqual(["b.mp3"]);
+
+    ctx.stopPreview();
+    expect(prefetches[0].signal.aborted).toBe(true);
+
+    ctx.playPlaylist("a.mp3");
+    audio.loadMetadata(120);
+    audio.emit("playing");
+    await flushPromises();
+    expect(prefetches).toHaveLength(1);
+    expect(getNeighbors).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a play blocked by the autoplay policy on the next user gesture", async () => {
+    const onPlaybackBlocked = vi.fn();
+    const onPlaybackUnblocked = vi.fn();
+    const { audio, ctx } = makeContext({
+      onPlaybackBlocked,
+      onPlaybackUnblocked,
+    });
+    audio.play = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error("blocked"), { name: "NotAllowedError" }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    ctx.playSelection("a.mp3");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctx.state).toMatchObject({ path: "a.mp3", playing: false });
+    expect(onPlaybackBlocked).toHaveBeenCalledOnce();
+    expect(onPlaybackUnblocked).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new MouseEvent("click"));
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    expect(ctx.state).toMatchObject({ path: "a.mp3", playing: true });
+    expect(onPlaybackBlocked).toHaveBeenCalledOnce();
+    expect(onPlaybackUnblocked).toHaveBeenCalledOnce();
+  });
+
+  it("also retries blocked playback on a pointerdown or touchstart gesture", async () => {
+    for (const event of ["pointerdown", "touchstart"] as const) {
+      const onPlaybackBlocked = vi.fn();
+      const { audio, ctx } = makeContext({ onPlaybackBlocked });
+      audio.play = vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error("blocked"), { name: "NotAllowedError" }),
+        )
+        .mockResolvedValue(undefined);
+      ctx.playSelection("a.mp3");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onPlaybackBlocked).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event(event));
+      expect(audio.play).toHaveBeenCalledTimes(2);
+      await Promise.resolve();
+      expect(ctx.state.playing).toBe(true);
+    }
+  });
+
+  it("caps neighbour prefetches to the configured limit in proximity order", async () => {
+    const ordered = Array.from(
+      { length: 24 },
+      (_, i) => `n${String(i).padStart(2, "0")}.mp3`,
+    );
+    const getNeighbors = vi.fn(() => ["a.mp3", ...ordered]);
+    const { audio, ctx, prefetches } = makeContext({ getNeighbors });
+    ctx.playSelection("a.mp3");
+    audio.loadMetadata(120);
+    audio.emit("playing");
+    for (let i = 0; i < NEIGHBOR_PRELOAD_LIMIT; i++) {
+      expect(prefetches).toHaveLength(i + 1);
+      expect(prefetches[i].path).toBe(ordered[i]);
+      prefetches[i].resolve();
+      await flushPromises();
+    }
+    expect(prefetches).toHaveLength(NEIGHBOR_PRELOAD_LIMIT);
   });
 });

@@ -370,6 +370,39 @@ describe("Controller playlist hover", () => {
   });
 });
 
+describe("Controller hover preview blocked hint", () => {
+  it("shows a sticky gesture + Safari setting hint when playback is blocked", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const h = makeHarness();
+    vi.spyOn(HTMLMediaElement.prototype, "play")
+      .mockRejectedValueOnce(
+        Object.assign(new Error("blocked"), { name: "NotAllowedError" }),
+      )
+      .mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    h.model.hoverPreview = true;
+    const internals = h.ctrl as unknown as {
+      _startPreview(track: Track): void;
+    };
+    internals._startPreview(h.model.trackByPath("a.mp3")!);
+    vi.advanceTimersByTime(HOVER_PREVIEW_DEBOUNCE_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const hint = document.querySelector<HTMLElement>(".toast-sticky");
+    expect(hint).toBeTruthy();
+    expect(hint!.textContent).toContain("Click or tap anywhere");
+    expect(hint!.textContent).toContain("Auto-Play");
+    expect(hint!.querySelector(".toast-close")).toBeTruthy();
+
+    window.dispatchEvent(new MouseEvent("click"));
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(500);
+    expect(document.querySelector(".toast-sticky")).toBeNull();
+  });
+});
+
 describe("Controller non-map hover card", () => {
   it("shows the hover card for a hovered inspector result row and clears it on leave", async () => {
     const h = makeHarness();
