@@ -210,6 +210,7 @@ class TrackspaceBlueprintDeps:
     users: Any = None
     library_registry: Any = None
     uploads: Any = None
+    tempo_corrections: Any = None
     #: Register user-library roots and watch newly added ones.
     sync_user_roots: Callable[[], list[str]] | None = None
     #: Optional scope filter: root ids belonging to the selected library.
@@ -382,6 +383,10 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             emit_scan_progress_events=deps.emit_scan_progress_events,
             sse_response=deps.sse_response,
             virtual_from_abs=deps.virtual_from_abs,
+            tempo_corrections=deps.tempo_corrections,
+            resolve_virtual_path=deps.resolve_virtual_path,
+            users=deps.users,
+            registry=deps.library_registry,
         )
     )
     app.register_blueprint(

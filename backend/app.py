@@ -89,6 +89,7 @@ from backend.services.analysis_pipeline import (
 )
 from backend.services.ingest import make_ingest_handler
 from backend.services.uploads import UploadManager
+from backend.services.tempo_corrections import TempoCorrectionStore
 from backend.services.dir_colors import dir_color
 from backend.services.folder_anchors import FolderAnchors
 from backend.services.layout_revision_for_status import layout_revision_for_projection
@@ -383,6 +384,7 @@ def build_app(
         or os.path.join(os.path.dirname(os.path.abspath(state.data_dir)), "users"),
     )
     uploads = UploadManager(state.data_dir, registry, users)
+    tempo_corrections = TempoCorrectionStore(state.data_dir)
 
     _lib_sig_lock = threading.Lock()
     _lib_sig_state: dict = {"epoch": 0, "cache": {}}
@@ -1710,6 +1712,7 @@ def build_app(
             sync_user_roots=_sync_user_library_roots,
             scoped_root_ids=_scoped_root_ids,
             uploads=uploads,
+            tempo_corrections=tempo_corrections,
             analysis_deps=ANALYSIS_DEPS,
             maest_mod=maest_mod,
             mert_mod=mert_mod,
@@ -1723,6 +1726,7 @@ def build_app(
     app.extensions["trackspace_users"] = users
     app.extensions["trackspace_libraries"] = registry
     app.extensions["trackspace_uploads"] = uploads
+    app.extensions["trackspace_tempo_corrections"] = tempo_corrections
     # Lifecycle hooks ``main()`` runs after CLI parsing. They close over the
     # state and watch deps, so expose them rather than leaking a module global.
     app.extensions["trackspace_lifecycle"] = {
