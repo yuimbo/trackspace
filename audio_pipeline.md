@@ -594,6 +594,43 @@ neighbourhood-recall cost). Key facts:
 - In-memory fit cache holds `_OPENTSNE_FIT_CACHE_MAX = 8` entries (one per lens), so a
   full prefetch cycle never evicts a fit it will reuse.
 
+**Layout fidelity harness (`embeddings/layout_fidelity.py`).** Shared metrics for
+scoring any layout / weight-conditioned extension against its high-dimensional
+reference. All accept a `sample` query budget (scored against the whole set) and the
+scoring helpers return zeros on malformed/empty input rather than raising:
+
+- `neighbourhood_recall` — fraction of each point's *k* high-dim neighbours kept in
+  2-D; `boundary_recall` splits that recovery within vs across a fixed partition.
+- `trustworthiness` — Venna & Kaski / sklearn definition (layout neighbours outside
+  the high-dim kNN are penalised by their high-dim rank); identical to
+  `sklearn.manifold.trustworthiness` with `sample=None`.
+- `near_duplicate_collapse` — for high-dim near-duplicates at cosine ≥ `threshold`
+  (default 0.999), reports the pair/track share and the fraction that collapse within
+  `collapse_eps` in 2-D, plus the share of all points sharing a 2-D position.
+- `weight_holdout_generalization` — builds the weighted reference from per-source
+  blocks (`sqrt(w)` additive metric) on *held-out weight combinations*, scores a
+  surface such as `LandmarkModel.evaluate`, and returns a stationary control
+  (`surface(weights0)` for every combination). A stationary map is perfectly smooth
+  and derivative-correct but loses recall here; the control is what catches it.
+- `derivative_correctness` — evaluates `J·Δw` against the *same frozen mapping* at
+  decreasing step sizes and reports the residual order; a correct nonlinear
+  derivative leaves an O(h²) residual (`observed_order ≈ 2`), whereas a refit-based
+  finite difference does not converge.
+- Operational invariants are covered in `tests/test_layout_fidelity.py`: row
+  permutation invariance of every metric, a 3,000-point synthetic scale check,
+  insertion batches via `build_landmark_model(place_infos=…)`, and byte-stable old
+  coordinates across batches.
+
+Measured on the local 499-track `genre_full` genre-space map
+(`data/genre-space/first/directed-maps/coords_genre_full.json`, cached weighted source
+blocks): neighbourhood recall@10 0.477, trustworthiness@10 0.937. Re-measured
+near-duplicate collapse at cosine ≥ 0.999, `collapse_eps=1e-4`: 4 near-duplicate pairs
+covering 8 tracks (1.6 % of tracks, 0.0032 % of pairs), half the pairs collapsed
+within 1e-4 (all within 1e-3), and 0.8 % of tracks shared a 2-D position within 1e-4.
+This replaces the previously unrecorded “0.5 % at 0.999” figure, which had no cohort
+or metric definition attached. Full-library trustworthiness / hold-out / 10k–20k
+timings remain to be run (TODO).
+
 **Scope-subset refinement.** A semantic scope (`POST /api/embeddings/projection` with
 `{"paths": [...]}`) fits a fresh PCA→t-SNE on the subset.
 `compute_projection(..., semantic_context_infos=…)` slices requested rows from the main

@@ -216,7 +216,10 @@ implemented, so a library-root cohort of `>= 10k` eligible tracks is **refused**
 rather than measured on the wrong engine. Use
 `backend/benchmark_production_projection.py` for the 15,571-track all-roots set.
 The numbers are timings on this machine/this data, not cross-library speedup
-claims.
+claims. Its per-recipe local metric uses `layout_fidelity.neighbourhood_recall`
+(sample 256); the shared fidelity harness also provides trustworthiness,
+near-duplicate collapse, weight hold-out and derivative checks documented in
+`audio_pipeline.md` → *Layout fidelity harness*.
 
 ```bash
 # Default recipes × sizes 500,1000,2000,4000 (+ the full eligible set, always last)

@@ -134,17 +134,20 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   fingerprint set) so the frozen transform has one deterministic provenance. Files:
   `backend/embeddings/source_normalization.py`,
   `backend/services/analysis_pipeline.py`.
-- [ ] **Fidelity harness: the researcher's §8 checks.** The neighbourhood-recall
-  half is built (`backend/embeddings/layout_fidelity.py`, bench entrypoint in
-  `tests/test_profiling_embeddings.py`, unit tests in `tests/test_layout_fidelity.py`,
-  boundary recall in `tests/test_hierarchical_layout.py`) and measured the incremental
-  placement (0.313 vs the base layout's 0.360 at k=10). The near-duplicate collapse
-  figure (0.5% at 0.999) is unrecorded — re-measure and cite it. Still open:
-  trustworthiness, weight hold-out generalization (hold out *weight combinations*, not
-  just tracks — a stationary map is perfectly smooth and fails this), derivative
-  correctness (`J·Δw` against the *same frozen mapping* at decreasing step sizes,
-  expecting a quadratic residual), and operational checks (10k/20k, insertion batches,
-  row permutations, old-coordinate byte-stability).
+- [ ] **Run the fidelity harness on the real library and record the numbers.**
+  The §8 harness is now built in `backend/embeddings/layout_fidelity.py` with unit
+  coverage in `tests/test_layout_fidelity.py`: neighbourhood recall, boundary recall,
+  trustworthiness (sklearn-parity), near-duplicate collapse, weight hold-out
+  generalization (with stationary control), derivative correctness (quadratic
+  residual order), and operational checks (row permutation, synthetic scale,
+  insertion batches, byte-stable old coordinates). A 499-track `genre_full`
+  measurement is recorded in `audio_pipeline.md` → *Layout fidelity harness*.
+  Remaining real-library runs to capture: trustworthiness and the explicit
+  four-field near-duplicate collapse on the full combined-lens layout (replacing
+  the old unattributed 0.5 %-at-0.999 figure), landmark weight hold-out across real
+  weight combinations, derivative residual on the production landmark model, and
+  10k/20k operational timings / insertion batches against the real incremental
+  cache. Files: `backend/embeddings/layout_fidelity.py`, `audio_pipeline.md`.
 - [ ] **Landmark 2-D fidelity is unmeasured.** The landmark extension's derivative
   is exact (checked against central differences of the same `g`), but whether its 2-D
   layout tracks the *real* t-SNE chart across the weight range is empirical. The harness
