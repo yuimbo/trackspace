@@ -201,3 +201,46 @@ def test_clustering_weighted_matrix_matches_composite_gather(monkeypatch):
     # Missing clap row is zero in both spaces.
     assert np.all(cl_mat[-1, -6:] == 0.0)
     assert np.all(comp_mat[-1, -6:] == 0.0)
+
+
+def test_features_block_matches_composite_gather_for_tuned_recipe():
+    """Clustering and the map agree on a tuned features blend/mask."""
+    import backend.embeddings.clustering as clustering
+
+    layout._composite_cache.clear()
+    layout._source_row_cache_clear()
+    rng = np.random.default_rng(9)
+    n = 10
+    fps = [f"fp{i:02d}" for i in range(n)]
+    infos = [{"path": f"lib/t{i}.mp3", "fingerprint": fp} for i, fp in enumerate(fps)]
+    raw = rng.uniform(size=(n, 6)).astype(np.float32)
+    cache = _MetaCache({"features": {fp: raw[i] for i, fp in enumerate(fps)}})
+    mask = np.array([1, 0, 1, 1, 0, 1], dtype=np.float32)
+    weights = {"features": 0.4}
+
+    comp_paths, comp_mat, *_ = layout._gather_composite_vecs(
+        infos,
+        cache,
+        sources=("features",),
+        source_weights=weights,
+        feature_mask=mask,
+        features_blend=0.7,
+    )
+    cl_mat, used, effective = clustering.build_weighted_matrix(
+        {"features": raw},
+        weights,
+        feature_mask=mask,
+        features_blend=0.7,
+    )
+    assert comp_paths == [t["path"] for t in infos]
+    assert used == ["features"] and effective == weights
+    assert np.allclose(cl_mat, comp_mat, atol=1e-5)
+    assert np.all(cl_mat[:, [1, 4]] == 0.0)
+    # A different recipe describes a different block.
+    other, _, _ = clustering.build_weighted_matrix(
+        {"features": raw},
+        weights,
+        feature_mask=np.ones(6, dtype=np.float32),
+        features_blend=0.42,
+    )
+    assert not np.allclose(cl_mat, other)

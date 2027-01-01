@@ -34,6 +34,10 @@ from backend.embeddings import clustering as clustering_mod
 from backend.embeddings import structure as structure_mod
 from backend.embeddings import supervised as supervised_mod
 from backend.embeddings.clustering import ClusterResult, ProgressFn
+from backend.embeddings.layout import (
+    features_recipe_token,
+    normalize_feature_recipe,
+)
 from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS, MERT_LAYER_SOURCES
 from backend.embeddings.source_normalization import resolve_source_transforms
 from backend.embeddings.projection_config import (
@@ -63,6 +67,7 @@ from backend.services.library_context import (
     library_context,
 )
 from backend.services.search_index import track_set_token
+from backend.tuning import FROZEN_FEATURES_BLEND
 
 log = logging.getLogger(__name__)
 
@@ -183,6 +188,8 @@ class ClusterStore:
         self._result: ClusterResult | None = None
         self._computed_at: float = 0.0
         self._weights: dict[str, float] | None = None
+        self._feature_mask: np.ndarray | None = None
+        self._features_blend: float | None = None
 
     def set(self, result: ClusterResult | None) -> None:
         with self._lock:
@@ -210,6 +217,48 @@ class ClusterStore:
         with self._lock:
             return dict(self._weights) if self._weights else None
 
+    def set_feature_recipe(
+        self,
+        feature_mask: np.ndarray | None = None,
+        features_blend: float | None = None,
+    ) -> None:
+        """Set the requested audio-feature recipe (both ``None`` restores defaults).
+
+        Stored like *weights* so automatic re-clusters keep the same effective
+        ``features`` block as the map request that tuned it.
+        """
+        with self._lock:
+            if feature_mask is None and features_blend is None:
+                self._feature_mask = None
+                self._features_blend = None
+                return
+            mask, blend = normalize_feature_recipe(
+                feature_mask,
+                FROZEN_FEATURES_BLEND
+                if features_blend is None
+                else float(features_blend),
+            )
+            self._feature_mask = mask
+            self._features_blend = blend
+
+    def feature_recipe(self) -> tuple[np.ndarray, float] | None:
+        """Requested ``(mask, blend)``, or ``None`` for the frozen defaults."""
+        with self._lock:
+            if self._feature_mask is None or self._features_blend is None:
+                return None
+            return self._feature_mask.copy(), float(self._features_blend)
+
+    def requested_features(self) -> dict[str, Any] | None:
+        recipe = self.feature_recipe()
+        if recipe is None:
+            return None
+        mask, blend = recipe
+        return {
+            "blend": float(blend),
+            "mask": [float(v) for v in mask],
+            "token": features_recipe_token(mask, blend),
+        }
+
     def assignments_for(self, resolution: float) -> dict[str, int]:
         """path → cluster id at the nearest available resolution."""
         with self._lock:
@@ -223,15 +272,21 @@ class ClusterStore:
 
     def summary(self) -> dict[str, Any]:
         requested = self.weights()
+        requested_features = self.requested_features()
         with self._lock:
             res = self._result
             at = self._computed_at
         if res is None:
-            return {"available": False, "requested_weights": requested}
+            return {
+                "available": False,
+                "requested_weights": requested,
+                "requested_features": requested_features,
+            }
         return {
             "available": True,
             "computed_at": at,
             "requested_weights": requested,
+            "requested_features": requested_features,
             **res.as_dict(),
         }
 
@@ -280,6 +335,19 @@ class LibraryClusterStores:
 
     def weights(self) -> dict[str, float] | None:
         return self._current().weights()
+
+    def set_feature_recipe(
+        self,
+        feature_mask: np.ndarray | None = None,
+        features_blend: float | None = None,
+    ) -> None:
+        self._current().set_feature_recipe(feature_mask, features_blend)
+
+    def feature_recipe(self) -> tuple[np.ndarray, float] | None:
+        return self._current().feature_recipe()
+
+    def requested_features(self) -> dict[str, Any] | None:
+        return self._current().requested_features()
 
     def assignments_for(self, resolution: float) -> dict[str, int]:
         return self._current().assignments_for(resolution)
@@ -1141,6 +1209,16 @@ def make_cluster_handler(
             )
             with library_context(lib):
                 effective_weights = lib_store.weights() or weights
+                feature_recipe = (
+                    lib_store.feature_recipe()
+                    if hasattr(lib_store, "feature_recipe")
+                    else None
+                )
+                cluster_kwargs: dict[str, Any] = {}
+                if feature_recipe is not None:
+                    cluster_kwargs["feature_mask"], cluster_kwargs[
+                        "features_blend"
+                    ] = feature_recipe
                 try:
                     result = run_clustering(
                         deps,
@@ -1148,6 +1226,7 @@ def make_cluster_handler(
                         weights=effective_weights,
                         on_progress=emit,
                         previous_result=lib_store.get(),
+                        **cluster_kwargs,
                     )
                 except Exception as e:
                     log.exception("Clustering failed for library %s", lib)
@@ -1447,6 +1526,8 @@ def run_clustering(
     *,
     build_track_infos: Callable[[str, bool], list[dict[str, Any]]],
     weights: dict[str, float] | None = None,
+    feature_mask: np.ndarray | None = None,
+    features_blend: float = FROZEN_FEATURES_BLEND,
     on_progress: ProgressFn | None = None,
     previous_result: ClusterResult | None = None,
 ) -> ClusterResult | None:
@@ -1516,6 +1597,17 @@ def run_clustering(
         except Exception:
             log.exception("Supervised projection failed; clustering without new rows")
 
+    cluster_kwargs: dict[str, Any] = {}
+    recipe_mask, recipe_blend = normalize_feature_recipe(
+        feature_mask, features_blend
+    )
+    if features_recipe_token(recipe_mask, recipe_blend) != features_recipe_token(
+        None, FROZEN_FEATURES_BLEND
+    ):
+        cluster_kwargs = {
+            "feature_mask": recipe_mask,
+            "features_blend": recipe_blend,
+        }
     return clustering_mod.cluster_tracks(
         paths,
         blocks,
@@ -1535,6 +1627,7 @@ def run_clustering(
         source_present=prep.present,
         on_progress=on_progress,
         previous_result=previous_result,
+        **cluster_kwargs,
     )
 
 

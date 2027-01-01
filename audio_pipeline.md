@@ -539,16 +539,21 @@ shared mean; the scalar aligns dispersion with a `[0.25, 4]` guard. It deliberat
 logit columns). Stats live in `FeatureCache` metadata
 (`source_norm:v1:<source>:sv<version>`), fitted at ≥64 rows and updated while growing
 toward 512, then frozen so adding tracks never drifts. The transform token is part of
-the composite/fit key; `features` keeps its own encoding (clustering applies the same
-Camelot/spiral re-encoding and frozen blend). `clustering.build_weighted_matrix`
+the composite/fit key; `features` keeps its own encoding (the shared
+`layout.prepare_feature_row` Camelot/spiral re-encoding plus mask and blend used by
+both the map and clustering). `clustering.build_weighted_matrix`
 consumes the same frozen per-source transforms and presence masks — resolved through the
 shared `source_normalization.resolve_source_transforms` / `SourceTransform.apply_block`
 path — so clustering, similarity ranking and folder anchors share the map's weighted
 block geometry. Missing optional source rows stay zero (never centred into a nonzero
 vector), sources below the reference minimum use plain per-row L2, and the clustering
-revision includes the transform tokens. `CLUSTERING_VERSION` bumped to 3 for the recipe
-change. The inspection similarity index (`services/similarity.py`) caches this same
-matrix keyed on `(clustering revision, source weights, library mtime signature,
+revision includes the transform tokens and, when the `features` block is active, the
+features recipe token. The effective `features_blend`/`features_mask` is stored on the
+cluster store (set alongside weights by `/api/clusters/rebuild`) so automatic
+re-clusters and similarity ranking stay in the map's space for every slider state.
+`CLUSTERING_VERSION` bumped to 4 for the recipe change. The inspection similarity index
+(`services/similarity.py`) caches this same matrix keyed on `(clustering revision,
+source weights, features recipe token, library mtime signature,
 FeatureCache.write_epoch())` with no TTL, so a background analysis batch that fills in
 embeddings for existing files invalidates the cached matrix on the next lookup. The
 same cached matrix serves single-track `/api/tracks/similar?path=…` rankings and
@@ -1392,8 +1397,9 @@ graph
 multi-resolution cluster hierarchy
 ```
 
-`CLUSTERING_VERSION = 3` is part of the clustering revision and invalidates cached runs
-when bumped; the revision also carries the resolved source-transform tokens. The `genre_full` clustering recipe mirrors the projection recipe
+`CLUSTERING_VERSION = 4` is part of the clustering revision and invalidates cached runs
+when bumped; the revision also carries the resolved source-transform tokens and (when
+`features` has nonzero weight) the features blend/mask recipe token. The `genre_full` clustering recipe mirrors the projection recipe
 (`CLUSTER_GENRE_FULL_WEIGHTS` aliases `GENRE_FULL_RECIPE_WEIGHTS`): MAEST logits .40 /
 maest .20 / maest_layer7 .25 / mert_l19 .075 / mert_l23 .075, rhythm/clap/supervised
 zero. MERT layer gathering is available, and the legacy `clap` block is AllMusicCaps over

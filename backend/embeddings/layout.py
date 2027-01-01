@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 import numpy as np
 
+from backend.tuning import FROZEN_FEATURES_BLEND
+
 from .allmusiccaps import (
     ALLMUSIC_SR,
     EMBEDDING_VERSION,
@@ -48,6 +50,7 @@ from .projection_backends import (
 )
 from .projection_config import (
     DEFAULT_PROJECTION_METHOD,
+    FROZEN_FEATURE_MASK,
     FROZEN_FOLDER_BASIS_MODE,
     FROZEN_FOLDER_BOOST,
     FROZEN_FOLDER_DEPTH_BOOST,
@@ -522,6 +525,58 @@ def _source_version(source: str, feature_cache=None) -> int:
     return _static_source_version(source)
 
 
+def normalize_feature_recipe(
+    feature_mask: np.ndarray | None,
+    features_blend: float = FROZEN_FEATURES_BLEND,
+) -> tuple[np.ndarray, float]:
+    """Canonical ``(mask, blend)`` for the 6-D audio-feature composite block.
+
+    Shared by the map gather and clustering so both describe the same block for
+    any tuned slider state. A missing or wrong-width mask falls back to all-ones
+    and the blend is clamped to the supported range.
+    """
+    if feature_mask is None:
+        mask = FROZEN_FEATURE_MASK.astype(np.float32, copy=True)
+    else:
+        mask = np.asarray(feature_mask, dtype=np.float32).reshape(-1)
+        if mask.size != FROZEN_FEATURE_MASK.size:
+            mask = FROZEN_FEATURE_MASK.astype(np.float32, copy=True)
+        else:
+            mask = mask.copy()
+    return mask, float(np.clip(features_blend, 0.05, 1.0))
+
+
+def prepare_feature_row(
+    raw: np.ndarray,
+    feature_mask: np.ndarray,
+    features_blend: float = FROZEN_FEATURES_BLEND,
+) -> np.ndarray:
+    """Encode, mask, normalise and blend one raw audio-feature row.
+
+    The one implementation of the perceptual ``features`` block used by both the
+    composite map (``_get_prepared_source_row``) and clustering.
+    """
+    encoded = encode_feature_vector(raw)
+    if encoded is None:
+        encoded = np.zeros_like(np.asarray(raw, dtype=np.float32).reshape(-1))
+    v = np.asarray(encoded, dtype=np.float32) * feature_mask
+    n = float(np.linalg.norm(v))
+    if n < 1e-9:
+        n = 1.0
+    blend = float(np.clip(features_blend, 0.05, 1.0))
+    return (v / n * blend).astype(np.float32)
+
+
+def features_recipe_token(
+    feature_mask: np.ndarray | None,
+    features_blend: float = FROZEN_FEATURES_BLEND,
+) -> str:
+    """Stable cache/revision token for a features recipe (defaults included)."""
+    mask, blend = normalize_feature_recipe(feature_mask, features_blend)
+    bits = "".join("1" if float(v) >= 0.5 else "0" for v in mask)
+    return f"{bits}:{blend:.6g}:e{FEATURE_ENCODING_VERSION}"
+
+
 def _get_prepared_source_row(
     source: str,
     fp: str,
@@ -565,14 +620,7 @@ def _get_prepared_source_row(
             return hit
         # Re-encode the cached raw row into the perceptual space before masking;
         # a row that cannot be encoded contributes a zero block, like a missing one.
-        encoded = encode_feature_vector(raw)
-        if encoded is None:
-            encoded = np.zeros_like(raw)
-        v = encoded * feature_mask
-        n = float(np.linalg.norm(v))
-        if n < 1e-9:
-            n = 1.0
-        v = (v / n * b).astype(np.float32)
+        v = prepare_feature_row(raw, feature_mask, b)
         _source_row_cache_put(key, v)
         return v
 
@@ -693,14 +741,7 @@ def _gather_composite_vecs(
     if not paths:
         return paths, np.empty((0, 0), dtype=np.float32), 0, 0, "", "", {}
 
-    if feature_mask is None:
-        mask = np.ones(AUDIO_FEATURE_DIM, dtype=np.float32)
-    else:
-        mask = np.asarray(feature_mask, dtype=np.float32).reshape(-1)
-        if mask.size != AUDIO_FEATURE_DIM:
-            mask = np.ones(AUDIO_FEATURE_DIM, dtype=np.float32)
-
-    blend = float(np.clip(features_blend, 0.05, 1.0))
+    mask, blend = normalize_feature_recipe(feature_mask, features_blend)
     versions_token = _source_versions_token(
         feature_cache, supervised_version=supervised_version, sources=sources
     )

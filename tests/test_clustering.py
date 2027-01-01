@@ -571,3 +571,75 @@ def test_cluster_tracks_reuses_previous_result_on_same_revision(monkeypatch) -> 
         paths, blocks, weights={"maest_logits": 1.0}, previous_result=first
     )
     assert second is first
+
+
+def test_features_block_uses_tuned_recipe_and_matches_map_encoding() -> None:
+    """Clustering's features block matches the map for a tuned blend/mask."""
+    import backend.embeddings.layout as layout
+
+    rng = np.random.default_rng(11)
+    raw = rng.uniform(size=(12, 6)).astype(np.float32)
+    mask = np.array([1, 0, 1, 1, 0, 1], dtype=np.float32)
+    blend = 0.7
+    present = np.array([True] * 10 + [False, False])
+    block = raw.copy()
+    block[~present] = 0.0
+
+    mat, used, _ = cl.build_weighted_matrix(
+        {"features": block},
+        {"features": 0.3},
+        source_present={"features": present},
+        feature_mask=mask,
+        features_blend=blend,
+    )
+    assert used == ["features"]
+    expected_rows = [
+        layout.prepare_feature_row(raw[i], mask, blend) for i in range(10)
+    ] + [np.zeros(6, dtype=np.float32), np.zeros(6, dtype=np.float32)]
+    expected = np.stack(expected_rows) * float(np.sqrt(0.3))
+    assert np.allclose(mat, expected, atol=1e-5)
+    # Masked columns are zero and present rows carry the tuned blend norm.
+    assert np.all(mat[:, [1, 4]] == 0.0)
+    assert np.allclose(
+        np.linalg.norm(mat[:10], axis=1), blend * np.sqrt(0.3), atol=1e-5
+    )
+    assert np.all(mat[10:] == 0.0)
+
+
+def test_cluster_revision_tracks_features_recipe_when_block_is_used() -> None:
+    paths, mat, _ = _synthetic_library(n_genres=3, per_genre=10, dim=6)
+    blocks = {"features": mat}
+    weights = {"features": 1.0}
+    base = cl.cluster_tracks(paths, blocks, weights=weights)
+    assert base is not None
+    masked = cl.cluster_tracks(
+        paths,
+        blocks,
+        weights=weights,
+        feature_mask=np.array([1, 1, 1, 1, 1, 0], dtype=np.float32),
+    )
+    assert masked is not None and masked.revision != base.revision
+    adjusted = cl.cluster_tracks(
+        paths, blocks, weights=weights, features_blend=0.8
+    )
+    assert adjusted is not None and adjusted.revision != base.revision
+    assert base.features_blend == pytest.approx(0.42)
+    assert base.feature_mask == [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    assert adjusted.features_blend == pytest.approx(0.8)
+    assert masked.feature_mask == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+
+    # With the features block unused the recipe cannot change the space.
+    other = cl.cluster_tracks(
+        paths,
+        {"features": mat, "maest_logits": mat},
+        weights={"maest_logits": 1.0, "features": 0.0},
+    )
+    other_tuned = cl.cluster_tracks(
+        paths,
+        {"features": mat, "maest_logits": mat},
+        weights={"maest_logits": 1.0, "features": 0.0},
+        feature_mask=np.array([1, 1, 1, 1, 1, 0], dtype=np.float32),
+        features_blend=0.8,
+    )
+    assert other is not None and other_tuned is not None
+    assert other.revision == other_tuned.revision

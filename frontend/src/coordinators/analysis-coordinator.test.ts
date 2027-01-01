@@ -2317,6 +2317,51 @@ describe("AnalysisCoordinator source weights", () => {
     expect(refreshProjection).toHaveBeenCalled();
   });
 
+  it("forwards the audio-feature recipe when features weight is active", async () => {
+    const { model, coord, fetchSpy } = makeHarness();
+    model.lensId = "combined";
+    model.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS, features: 0.2 };
+    model.projectionTuning = {
+      ...model.projectionTuning,
+      featuresBlend: 0.7,
+      featuresMask: "101011",
+    };
+    coord.bindPanel();
+    const $rhythm = document.querySelector<HTMLInputElement>(
+      "#cluster-weights input[data-source='rhythm']",
+    )!;
+    $rhythm.value = "0.5";
+    $rhythm.dispatchEvent(new Event("input"));
+    document.getElementById("btn-apply-weights")!.click();
+    await flush();
+    expect(rebuildBody(fetchSpy)).toEqual({
+      weights: model.clusterWeights,
+      features_blend: 0.7,
+      features_mask: "101011",
+    });
+  });
+
+  it("applyFeatureRecipe re-clusters only when features weight is active", async () => {
+    const { model, coord, fetchSpy } = makeHarness();
+    model.lensId = "combined";
+    coord.bindPanel();
+    await coord.applyFeatureRecipe();
+    expect(didRebuild(fetchSpy)).toBe(false);
+
+    model.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS, features: 0.2 };
+    model.projectionTuning = {
+      ...model.projectionTuning,
+      featuresBlend: 0.7,
+      featuresMask: "101011",
+    };
+    await coord.applyFeatureRecipe();
+    expect(rebuildBody(fetchSpy)).toEqual({
+      weights: model.clusterWeights,
+      features_blend: 0.7,
+      features_mask: "101011",
+    });
+  });
+
   it("resetWeightDefaults commits the genre recipe defaults when the genre lens is active", async () => {
     const { model, coord, fetchSpy } = makeHarness();
     model.genreFullEnabled = true;

@@ -333,6 +333,8 @@ export class Controller {
       // cluster panel and both sliders.
       syncClusterResolution: () =>
         this.analysis.syncClusterResolutionFromModel(),
+      // The audio-feature blend/mask sliders also shape the clustering space.
+      onFeaturesRecipeChanged: () => void this.analysis.applyFeatureRecipe(),
     });
 
     // Read-only layout-evaluation gallery (`?layout_eval=1`). It reuses the

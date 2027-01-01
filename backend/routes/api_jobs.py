@@ -20,7 +20,13 @@ from backend.embeddings.clustering import (
     CLUSTER_RECIPE_IDS,
     DEFAULT_WEIGHTS,
 )
-from backend.embeddings.projection_config import recipe_for
+from backend.embeddings.projection_config import (
+    FEATURES_BLEND_MAX,
+    FEATURES_BLEND_MIN,
+    FROZEN_FEATURE_MASK,
+    recipe_for,
+)
+from backend.tuning import FROZEN_FEATURES_BLEND
 from backend.jobs import (
     JOB_KINDS,
     KIND_CLAP,
@@ -346,6 +352,44 @@ def create_api_jobs_blueprint(
         but keeps the recipe's identity (gated by ``genre_full_enabled``).
         """
         data = parse_json_body(required=False)
+        if "features_blend" in data or "features_mask" in data:
+            current = (
+                clusters.feature_recipe()
+                if hasattr(clusters, "feature_recipe")
+                else None
+            )
+            if current is not None:
+                mask, blend = current
+                mask = [float(v) for v in mask]
+            else:
+                mask = [float(v) for v in FROZEN_FEATURE_MASK]
+                blend = float(FROZEN_FEATURES_BLEND)
+            raw_blend = data.get("features_blend")
+            if raw_blend is not None:
+                try:
+                    blend = float(raw_blend)
+                except (TypeError, ValueError):
+                    raise ApiValidationError(
+                        "field 'features_blend' must be a number"
+                    ) from None
+                if not (
+                    FEATURES_BLEND_MIN <= blend <= FEATURES_BLEND_MAX
+                ):
+                    raise ApiValidationError(
+                        f"field 'features_blend' must be between "
+                        f"{FEATURES_BLEND_MIN:g} and {FEATURES_BLEND_MAX:g}"
+                    )
+            raw_mask = data.get("features_mask")
+            if raw_mask is not None:
+                text = str(raw_mask).strip()
+                want = int(FROZEN_FEATURE_MASK.size)
+                if len(text) != want or any(c not in "01" for c in text):
+                    raise ApiValidationError(
+                        f"field 'features_mask' must be a {want}-character "
+                        "0/1 string"
+                    )
+                mask = [1.0 if c == "1" else 0.0 for c in text]
+            clusters.set_feature_recipe(mask, blend)
         recipe = opt_str(data, "recipe", default="").strip().lower()
         if recipe:
             one_of(recipe, CLUSTER_RECIPE_IDS, field="recipe")

@@ -36,9 +36,17 @@ import numpy as np
 
 from backend.tuning import FROZEN_FEATURES_BLEND
 
-from .feature_encoding import encode_feature_vector
+from .layout import (
+    features_recipe_token,
+    normalize_feature_recipe,
+    prepare_feature_row,
+)
 from .linalg_utils import l2_normalize
-from .projection_config import GENRE_FULL_RECIPE_WEIGHTS, PROJECTION_RECIPE_IDS
+from .projection_config import (
+    FROZEN_FEATURE_MASK,
+    GENRE_FULL_RECIPE_WEIGHTS,
+    PROJECTION_RECIPE_IDS,
+)
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +56,9 @@ ProgressFn = Callable[[str, int, int], None]
 #: Bump when the clustering recipe changes (invalidates cached cluster runs).
 #: v3: block preprocessing consumes the shared frozen source transforms instead
 #: of dataset-dependent column standardisation.
-CLUSTERING_VERSION = 3
+#: v4: the audio-feature blend/mask recipe is threaded into the clustering space
+#: and hashed into the revision when the ``features`` block is used.
+CLUSTERING_VERSION = 4
 
 #: Plan §8 starting weights. MAEST's genre/style space leads; rhythm is a
 #: meaningful but minority voice; CLAP is complementary texture (and the only
@@ -137,6 +147,10 @@ class ClusterResult:
     n_tracks: int
     pca_dim: int
     knn_k: int
+    features_blend: float = FROZEN_FEATURES_BLEND
+    feature_mask: list[float] = field(
+        default_factory=lambda: [float(v) for v in FROZEN_FEATURE_MASK]
+    )
     _tree: list[dict[str, Any]] | None = field(
         default=None, init=False, repr=False
     )
@@ -183,6 +197,8 @@ class ClusterResult:
             "weights": self.weights,
             "pca_dim": self.pca_dim,
             "knn_k": self.knn_k,
+            "features_blend": float(self.features_blend),
+            "feature_mask": [float(v) for v in self.feature_mask],
             "clustering_version": CLUSTERING_VERSION,
             "levels": [lv.as_dict() for lv in self.levels],
             "resolutions": [lv.resolution for lv in self.levels],
@@ -318,29 +334,28 @@ def build_cluster_tree(levels: Sequence[ClusterLevel]) -> list[dict[str, Any]]:
 
 
 def _encode_features_block(
-    arr: np.ndarray, present: np.ndarray | None
+    arr: np.ndarray,
+    present: np.ndarray | None,
+    *,
+    feature_mask: np.ndarray | None = None,
+    features_blend: float = FROZEN_FEATURES_BLEND,
 ) -> np.ndarray:
-    """Perceptual features block, matching ``layout._get_prepared_source_row``.
+    """Perceptual features block matching the composite map's row preparation.
 
-    The composite map re-encodes the 6-D audio features (Camelot + tempo spiral),
-    normalises the row and scales by the frozen blend. Clustering applies the
-    same fixed default so a nonzero ``features`` weight describes one space.
+    Uses the same ``features_blend`` / ``feature_mask`` recipe as
+    ``layout._get_prepared_source_row`` so a nonzero ``features`` weight
+    describes one space for every slider state. Missing track rows stay zero.
     """
-    blend = float(np.clip(FROZEN_FEATURES_BLEND, 0.05, 1.0))
-    mask = None if present is None else np.asarray(present, dtype=bool).reshape(-1)
+    mask, blend = normalize_feature_recipe(feature_mask, features_blend)
+    present_mask = (
+        None if present is None else np.asarray(present, dtype=bool).reshape(-1)
+    )
     rows: list[np.ndarray] = []
     for i, raw in enumerate(arr):
-        if mask is not None and not mask[i]:
+        if present_mask is not None and not present_mask[i]:
             rows.append(np.zeros(arr.shape[1], dtype=np.float32))
             continue
-        encoded = encode_feature_vector(raw)
-        if encoded is None:
-            encoded = np.zeros_like(raw)
-        v = encoded
-        n = float(np.linalg.norm(v))
-        if n < 1e-9:
-            n = 1.0
-        rows.append((v / n * blend).astype(np.float32))
+        rows.append(prepare_feature_row(raw, mask, blend))
     return np.stack(rows, axis=0)
 
 
@@ -350,6 +365,8 @@ def build_weighted_matrix(
     *,
     source_transforms: Mapping[str, Any] | None = None,
     source_present: Mapping[str, np.ndarray] | None = None,
+    feature_mask: np.ndarray | None = None,
+    features_blend: float = FROZEN_FEATURES_BLEND,
 ) -> tuple[np.ndarray, list[str], dict[str, float]]:
     """Stack per-source blocks into one weighted matrix.
 
@@ -360,7 +377,8 @@ def build_weighted_matrix(
     false) stays a zero vector. Sources without a transform (small references,
     metadata-less test caches) use plain per-row L2 normalisation, matching the
     projection's fallback. The ``features`` block is perceptually re-encoded
-    like the composite. Every block is then multiplied by ``sqrt(weight)``.
+    with *feature_mask* / *features_blend* like the composite. Every block is
+    then multiplied by ``sqrt(weight)``.
 
     Squared Euclidean distance is additive over blocks, so this reproduces
     ``d² = Σ wᵢ · dᵢ²`` — plan §8's weighted distance — while letting ordinary
@@ -383,7 +401,12 @@ def build_weighted_matrix(
             continue
         present = present_maps.get(name)
         if name == "features":
-            prepared = _encode_features_block(arr, present)
+            prepared = _encode_features_block(
+                arr,
+                present,
+                feature_mask=feature_mask,
+                features_blend=features_blend,
+            )
         else:
             transform = transforms.get(name)
             if transform is not None:
@@ -890,6 +913,7 @@ def compute_clustering_revision(
     knn_k: int,
     cache_versions: Sequence[int] = (),
     transform_tokens: Sequence[str] = (),
+    feature_recipe_token: str = "",
 ) -> str:
     """Deterministic id for one clustering configuration + track set."""
     h = hashlib.sha256()
@@ -904,6 +928,8 @@ def compute_clustering_revision(
     h.update(",".join(str(int(v)) for v in cache_versions).encode())
     for t in sorted(str(t) for t in transform_tokens):
         h.update(f"|tx:{t}".encode())
+    if feature_recipe_token:
+        h.update(f"|feat:{feature_recipe_token}".encode())
     return h.hexdigest()
 
 
@@ -920,6 +946,8 @@ def cluster_tracks(
     cache_versions: Sequence[int] = (),
     source_transforms: Mapping[str, Any] | None = None,
     source_present: Mapping[str, np.ndarray] | None = None,
+    feature_mask: np.ndarray | None = None,
+    features_blend: float = FROZEN_FEATURES_BLEND,
     on_progress: ProgressFn | None = None,
     previous_result: ClusterResult | None = None,
 ) -> ClusterResult | None:
@@ -945,11 +973,14 @@ def cluster_tracks(
         log.info("Clustering skipped: only %d track(s)", n)
         return None
 
+    mask, blend = normalize_feature_recipe(feature_mask, features_blend)
     mat, used, effective = build_weighted_matrix(
         source_blocks,
         weights,
         source_transforms=source_transforms,
         source_present=source_present,
+        feature_mask=mask,
+        features_blend=blend,
     )
     if mat.size == 0:
         log.warning("Clustering skipped: no usable feature sources")
@@ -966,6 +997,9 @@ def cluster_tracks(
         for name in used
         if name in transforms and transforms[name] is not None
     )
+    features_token = (
+        features_recipe_token(mask, blend) if "features" in used else ""
+    )
     revision = compute_clustering_revision(
         paths,
         effective,
@@ -975,6 +1009,7 @@ def cluster_tracks(
         knn_k,
         cache_versions,
         transform_tokens,
+        features_token,
     )
     if (
         previous_result is not None
@@ -1052,4 +1087,6 @@ def cluster_tracks(
         n_tracks=n,
         pca_dim=int(reduced.shape[1]),
         knn_k=int(knn_k),
+        features_blend=blend,
+        feature_mask=[float(v) for v in mask],
     )

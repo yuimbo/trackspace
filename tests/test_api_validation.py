@@ -656,12 +656,28 @@ class _FakeClusters:
 
     def __init__(self):
         self._weights: dict[str, float] | None = None
+        self._features: tuple[list[float], float] | None = None
 
     def set_weights(self, weights):
         self._weights = dict(weights) if weights else None
 
     def weights(self):
         return self._weights
+
+    def set_feature_recipe(self, feature_mask, features_blend):
+        if feature_mask is None and features_blend is None:
+            self._features = None
+            return
+        self._features = (
+            [float(v) for v in feature_mask],
+            float(features_blend),
+        )
+
+    def feature_recipe(self):
+        if self._features is None:
+            return None
+        mask, blend = self._features
+        return list(mask), blend
 
     def get(self):
         return None
@@ -879,6 +895,35 @@ def test_rebuild_genre_full_weight_override_rejects_all_zero(rebuild_client_genr
     assert "positive weight" in r.get_json()["error"]
     assert enqueued == []
     assert clusters.weights() is None
+
+
+def test_rebuild_stores_features_recipe_and_validates_bounds(rebuild_client):
+    client, clusters, enqueued, _ = rebuild_client
+    r = client.post(
+        "/api/clusters/rebuild",
+        json={
+            "weights": {"rhythm": 0.5, "features": 0.2},
+            "features_blend": 0.7,
+            "features_mask": "101101",
+        },
+    )
+    assert r.status_code == 200
+    mask, blend = clusters.feature_recipe()
+    assert mask == [1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+    assert blend == pytest.approx(0.7)
+    assert len(enqueued) == 1
+
+    bad_blend = client.post(
+        "/api/clusters/rebuild", json={"features_blend": 2.0}
+    )
+    assert bad_blend.status_code == 400
+    assert "features_blend" in bad_blend.get_json()["error"]
+    bad_mask = client.post(
+        "/api/clusters/rebuild", json={"features_mask": "102"}
+    )
+    assert bad_mask.status_code == 400
+    assert "features_mask" in bad_mask.get_json()["error"]
+    assert len(enqueued) == 1
 
 
 def test_rebuild_custom_weights_still_allowed(rebuild_client):

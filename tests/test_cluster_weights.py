@@ -199,3 +199,50 @@ def test_frontend_weights_match_the_shared_json():
     )
     shared = json.loads(path.read_text(encoding="utf-8"))
     assert shared == DEFAULT_WEIGHTS
+
+
+def test_cluster_store_feature_recipe_round_trip():
+    import numpy as np
+
+    store = ClusterStore()
+    assert store.feature_recipe() is None
+    assert store.requested_features() is None
+    mask = np.array([1, 0, 1, 1, 0, 1], dtype=np.float32)
+    store.set_feature_recipe(mask, 0.7)
+    got_mask, got_blend = store.feature_recipe()
+    assert np.array_equal(got_mask, mask)
+    assert got_blend == 0.7
+    summary = store.summary()
+    assert summary["requested_features"]["blend"] == 0.7
+    assert summary["requested_features"]["mask"] == [1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+    store.set_feature_recipe(None, None)
+    assert store.feature_recipe() is None
+
+
+def test_cluster_handler_forwards_stored_feature_recipe(monkeypatch):
+    import numpy as np
+
+    captured: dict = {}
+
+    def _fake_run_clustering(
+        deps,
+        *,
+        build_track_infos,
+        weights=None,
+        feature_mask=None,
+        features_blend=0.42,
+        on_progress=None,
+        previous_result=None,
+    ):
+        captured["feature_mask"] = feature_mask
+        captured["features_blend"] = features_blend
+        return None
+
+    monkeypatch.setattr(ap, "run_clustering", _fake_run_clustering)
+    store = ClusterStore()
+    mask = np.array([1, 0, 1, 1, 0, 1], dtype=np.float32)
+    store.set_feature_recipe(mask, 0.7)
+    handler = make_cluster_handler(_NO_DEPS, store, build_track_infos=lambda f, r: [])
+    handler([_job()])
+    assert np.array_equal(captured["feature_mask"], mask)
+    assert captured["features_blend"] == 0.7

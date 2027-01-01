@@ -157,6 +157,7 @@ interface Harness {
   coord: EmbeddingCoordinator;
   fetchSpy: ReturnType<typeof vi.fn>;
   viewMods: ReturnType<typeof makeViewMods>;
+  onFeaturesRecipeChanged: ReturnType<typeof vi.fn>;
 }
 
 const STATUS_OK = {
@@ -209,18 +210,29 @@ function makeHarness(
     viewPosForMapPos: (p: MapPos, _blend?: number) => ({ wx: p.x, wy: p.y }),
   };
   const viewMods = makeViewMods();
+  const onFeaturesRecipeChanged = vi.fn();
   const coord = new EmbeddingCoordinator({
     model,
     status: { update },
     canvas,
     viewMods: viewMods.sink,
     renderProjectionSettings,
+    onFeaturesRecipeChanged,
   });
   const fetchSpy = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
     Promise.resolve(jsonResponse(routes(String(input)))),
   );
   vi.stubGlobal("fetch", fetchSpy);
-  return { model, update, scheduleDraw, canvas, coord, fetchSpy, viewMods };
+  return {
+    model,
+    update,
+    scheduleDraw,
+    canvas,
+    coord,
+    fetchSpy,
+    viewMods,
+    onFeaturesRecipeChanged,
+  };
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -534,6 +546,19 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect(reset).not.toContain("perplexity=");
     expect(reset).not.toContain("final_exaggeration=");
     expect(reset).not.toContain("features_mask=");
+  });
+
+  it("notifies clusters only when the audio-feature recipe changes", async () => {
+    const { coord, onFeaturesRecipeChanged } = makeHarness(projectionRoute);
+    coord.setProjectionTuning({ featuresBlend: 0.6 });
+    expect(onFeaturesRecipeChanged).toHaveBeenCalledTimes(1);
+    coord.setProjectionTuning({ folderBoost: 3 });
+    expect(onFeaturesRecipeChanged).toHaveBeenCalledTimes(1);
+    coord.setProjectionTuning({ featuresMask: "101011" });
+    expect(onFeaturesRecipeChanged).toHaveBeenCalledTimes(2);
+    // Resetting the tuning vector also notifies when it restores features.
+    coord.resetProjectionDefaults();
+    expect(onFeaturesRecipeChanged).toHaveBeenCalledTimes(3);
   });
 
   it("binds projection tuning controls and rejects invalid edits", async () => {

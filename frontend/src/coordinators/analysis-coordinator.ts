@@ -30,6 +30,7 @@ import {
   GENRE_FULL_WEIGHTS,
 } from "../lib/lenses";
 import type { ProjectionSettings } from "../lib/projection-settings";
+import { DEFAULT_PROJECTION_TUNING } from "../lib/projection-tuning";
 import { api, postJSON } from "../lib/api";
 import { visibleClusterTree } from "../lib/cluster-tree";
 import { clamp, confirmAction } from "../lib/util";
@@ -1086,6 +1087,43 @@ export class AnalysisCoordinator {
     return `${on}/${dim} on · ${mask.map((v) => (v >= 0.5 ? "1" : "0")).join("")}`;
   }
 
+  /** Audio-feature recipe to persist alongside a rebuild when ``features`` is active.
+   *
+   *  The map request sends the same blend/mask from ``model.projectionTuning``;
+   *  including it here (and when those sliders change) keeps the clustering
+   *  space identical to the map for every slider state. Omitted when the
+   *  features block carries zero weight, where the recipe cannot affect clusters.
+   */
+  private _featuresRecipePayload(
+    weights: Record<string, number>,
+  ): Record<string, number | string> {
+    if ((weights.features ?? 0) <= 0) return {};
+    const t = this.deps.model.projectionTuning;
+    return {
+      features_blend: t.featuresBlend,
+      features_mask: t.featuresMask,
+    };
+  }
+
+  /** Re-cluster after a projection-tuning feature blend/mask change. */
+  async applyFeatureRecipe(): Promise<void> {
+    const m = this.deps.model;
+    const genreActive = m.lens().id === "genre_full";
+    const weights = genreActive ? m.genreWeights : m.clusterWeights;
+    if ((weights.features ?? 0) <= 0) return;
+    const t = m.projectionTuning;
+    try {
+      await postJSON("/api/clusters/rebuild", {
+        weights,
+        features_blend: t.featuresBlend,
+        features_mask: t.featuresMask,
+      });
+      toast("Re-clustering with updated audio features…", "ok");
+    } catch {
+      /* api() already toasted */
+    }
+  }
+
   /** Read the live slider values into a complete weight map. */
   private _readWeightSliders(): Record<string, number> {
     const m = this.deps.model;
@@ -1131,7 +1169,10 @@ export class AnalysisCoordinator {
     if (!clusterChanged) return;
     const weights = m.clusterWeights;
     try {
-      await postJSON("/api/clusters/rebuild", { weights });
+      await postJSON("/api/clusters/rebuild", {
+        weights,
+        ...this._featuresRecipePayload(weights),
+      });
       toast("Re-clustering with default weights…", "ok");
       await this.deps.refreshProjection?.();
       this.deps.fetchWeightJacobian?.();
@@ -1147,7 +1188,10 @@ export class AnalysisCoordinator {
     m.clusterWeights = weights;
     m.saveLS();
     try {
-      await postJSON("/api/clusters/rebuild", { weights });
+      await postJSON("/api/clusters/rebuild", {
+        weights,
+        ...this._featuresRecipePayload(weights),
+      });
       toast("Re-clustering with new weights…", "ok");
       // The layout is re-weighted independently of the cluster job, so refresh on
       // success only — a rejected vector would fail the projection the same way.

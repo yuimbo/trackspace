@@ -5,8 +5,8 @@ matrix is built with the same :func:`clustering.build_weighted_matrix` recipe
 (frozen reference-calibrated per-source transform → ``sqrt(weight)``, plain
 per-row L2 fallback), so "nearest" and "anti" mean what the user sees.
 Read-only over ``FeatureCache`` — nothing re-runs an encoder — and the built
-matrix is cached by ``(clustering revision, weights, library mtime, FeatureCache
-write epoch)`` so a burst of inspect clicks pays the gather once while background
+matrix is cached by ``(clustering revision, weights, features recipe, library mtime,
+FeatureCache write epoch)`` so a burst of inspect clicks pays the gather once while background
 analysis writes still invalidate a stale matrix.
 
 This is deliberately **not** an embedding source and never feeds projection or
@@ -23,7 +23,12 @@ from typing import Any
 import numpy as np
 
 from backend.embeddings.clustering import build_weighted_matrix
+from backend.embeddings.layout import (
+    features_recipe_token,
+    normalize_feature_recipe,
+)
 from backend.embeddings.linalg_utils import l2_normalize
+from backend.tuning import FROZEN_FEATURES_BLEND
 
 log = logging.getLogger(__name__)
 
@@ -62,10 +67,28 @@ def resolve_similarity_index(
             write_epoch = 0
     result = clusters.get()
     weights = result.weights if result is not None else clusters.weights()
+    if result is not None:
+        feature_mask = getattr(result, "feature_mask", None)
+        features_blend = getattr(
+            result, "features_blend", FROZEN_FEATURES_BLEND
+        )
+    else:
+        recipe = (
+            clusters.feature_recipe()
+            if hasattr(clusters, "feature_recipe")
+            else None
+        )
+        if recipe is not None:
+            feature_mask, features_blend = recipe
+        else:
+            feature_mask, features_blend = None, FROZEN_FEATURES_BLEND
+    mask, blend = normalize_feature_recipe(feature_mask, features_blend)
+    features_active = float((weights or {}).get("features", 0.0)) > 0.0
     lib_sig = library_mtime_signature("", True)
     key = (
         result.revision if result is not None else None,
         tuple(sorted((weights or {}).items())),
+        features_recipe_token(mask, blend) if features_active else "",
         lib_sig,
         write_epoch,
     )
@@ -94,6 +117,8 @@ def resolve_similarity_index(
         weights,
         source_transforms=prep.transforms,
         source_present=prep.present,
+        feature_mask=mask,
+        features_blend=blend,
     )
 
 
@@ -191,6 +216,8 @@ class SimilarityIndex:
         *,
         source_transforms: dict[str, Any] | None = None,
         source_present: dict[str, np.ndarray] | None = None,
+        feature_mask: np.ndarray | None = None,
+        features_blend: float = FROZEN_FEATURES_BLEND,
     ) -> tuple[list[str], np.ndarray, dict[str, int]] | None:
         """Weight, normalise, and cache the matrix; ``None`` when unusable."""
         matrix, _used, _effective = build_weighted_matrix(
@@ -198,6 +225,8 @@ class SimilarityIndex:
             weights,
             source_transforms=source_transforms,
             source_present=source_present,
+            feature_mask=feature_mask,
+            features_blend=features_blend,
         )
         if matrix.size == 0:
             log.info("Similarity index: no usable feature sources")

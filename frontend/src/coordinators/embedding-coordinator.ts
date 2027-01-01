@@ -320,6 +320,8 @@ export interface EmbeddingDeps {
   ): void;
   /** Apply a preset-restored cluster granularity to the cluster panel/sliders. */
   syncClusterResolution?(): void;
+  /** Re-cluster after the audio-feature blend/mask sliders change. */
+  onFeaturesRecipeChanged?(): void;
 }
 
 /** Smallest scope half-extent, in world units. */
@@ -870,6 +872,9 @@ export class EmbeddingCoordinator {
     if (this._evalInert) return;
     this.invalidateLayoutCache();
     void this.refreshProjection();
+    if ("featuresBlend" in patch || "featuresMask" in patch) {
+      void this.deps.onFeaturesRecipeChanged?.();
+    }
   }
 
   /** Restore every projection setting to its default (tuning, layout, budget,
@@ -881,11 +886,17 @@ export class EmbeddingCoordinator {
     m.setPerplexityForActiveView(null);
     // Clear both dimensionality budgets, not just the active one.
     m.tsneIteration = {};
+    const featuresChanged =
+      m.projectionTuning.featuresBlend !==
+        DEFAULT_PROJECTION_TUNING.featuresBlend ||
+      m.projectionTuning.featuresMask !==
+        DEFAULT_PROJECTION_TUNING.featuresMask;
     m.setProjectionTuningForActiveView({ ...DEFAULT_PROJECTION_TUNING });
     m.saveLS();
     if (this._evalInert) return;
     this.invalidateLayoutCache();
     this._resyncTsneControl?.();
+    if (featuresChanged) void this.deps.onFeaturesRecipeChanged?.();
     if (m.view3d.on) {
       void this.setView3D(false);
     } else {
