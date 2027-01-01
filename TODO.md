@@ -495,14 +495,6 @@ run and listening pass are done.
 - [ ] **Optional: `lib/event-bus.ts`, `model/persistence.ts`, `api/types.ts`.**
       Extract the EventBus base, localStorage persistence, and shared API response
       types out of `model.ts` / `lib/api.ts`.
-- [ ] **ApiClient dependency injection.** `Analysis`, `Embedding`, `Head` and
-      `FolderTree` coordinators import `lib/api` directly, while `Search` and
-      `Inspect` take injectable fetchers — so only the latter are unit-testable
-      without `vi.stubGlobal("fetch")`. Introduce one `ApiClient` interface in
-      `lib/api.ts`, add it to each coordinator's deps (defaulting to the module
-      singleton), and build the four test harnesses from a shared fake. Files:
-      `frontend/src/lib/api.ts`, `coordinators/{analysis,embedding,head,folder-tree}-coordinator.ts`
-      and their tests.
 - [ ] **Shared lens registry.** Musical lens sources are now backend-owned
       (`MUSICAL_PROJECTIONS` in `backend/embeddings/projection_config.py`), but the
       frontend `BUILTIN_LENSES` list/order and the legacy combined/MAEST/Folder-head

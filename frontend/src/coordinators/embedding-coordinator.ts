@@ -23,7 +23,7 @@ import { Model, type Billboard, type MapPos, type Scope, type Track, DEFAULT_CLU
 import { type Lens, type MoodAxisOption, type SpreadAnchor, type SpreadOffsets, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, moodAxisLabel, musicalLensId, lensWaitSources, lensWeights, embeddingSpreadOffsets } from "../lib/lenses";
 import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
-import { api, postJSON } from "../lib/api";
+import { type ApiClient, defaultApiClient } from "../lib/api";
 import { placeAt } from "../lib/dom";
 import { syncKeyLegend, syncTempoLegend } from "../components/key-legend";
 import { spreadPoints } from "../lib/mood-spread";
@@ -320,6 +320,8 @@ export interface EmbeddingDeps {
   ): void;
   /** Re-cluster after the audio-feature blend/mask sliders change. */
   onFeaturesRecipeChanged?(): void;
+  /** Injectable HTTP client (tests); defaults to the shared API client. */
+  api?: ApiClient;
 }
 
 /** Newly created scopes open 1.5× larger than the drawn/fitted region. */
@@ -475,7 +477,10 @@ export class EmbeddingCoordinator {
     this.deps.canvas.scheduleDraw();
   }
 
+  private readonly _api: ApiClient;
+
   constructor(private deps: EmbeddingDeps) {
+    this._api = deps.api ?? defaultApiClient;
     this.deps.model.on("change", () => {
       this._onScopeSelectionChange();
       this._scheduleMoodSpread();
@@ -763,7 +768,7 @@ export class EmbeddingCoordinator {
     const seq = this._settingsSeq.next();
     try {
       // Inline error below: a failed settings read must not also toast.
-      const settings = await api<ProjectionSettings>(
+      const settings = await this._api.api<ProjectionSettings>(
         `/api/embeddings/projection-settings?${qs}`,
         undefined,
         true,
@@ -1303,7 +1308,7 @@ export class EmbeddingCoordinator {
     // have been re-applied. A response for a stale key must not be cached.
     const seq = this._jacobianSeq.next();
     try {
-      const raw = await api<unknown>(
+      const raw = await this._api.api<unknown>(
         `/api/embeddings/projection?${qs}&jacobian=1`,
       );
       // A newer fetch started (a re-apply while this was in flight), or the view
@@ -1434,7 +1439,7 @@ export class EmbeddingCoordinator {
       return;
     }
     try {
-      const status = await api<{
+      const status = await this._api.api<{
         model_ready: boolean;
         maest_model_ready?: boolean;
         maest_error?: string | null;
@@ -1551,7 +1556,7 @@ export class EmbeddingCoordinator {
         m.embeddingsGenerating = true;
         this.deps.canvas.scheduleDraw();
 
-        await postJSON("/api/embeddings/generate", {
+        await this._api.postJSON("/api/embeddings/generate", {
           folder: "",
           recursive: true,
           priority_paths: this._priorityPaths(),
@@ -1614,7 +1619,7 @@ export class EmbeddingCoordinator {
   private _fixedMap(url: string): Promise<FixedMap | null> {
     const cached = this._fixedMaps.get(url);
     if (cached) return cached;
-    const pending = api<{ positions: ProjectionPos[]; axes?: MoodAxisOption[] }>(
+    const pending = this._api.api<{ positions: ProjectionPos[]; axes?: MoodAxisOption[] }>(
       url,
       undefined,
       true,
@@ -2112,7 +2117,7 @@ export class EmbeddingCoordinator {
     clearTimeout(this._embedPollTimer);
     this._embedPollTimer = setTimeout(async () => {
       try {
-        const status = await api<{
+        const status = await this._api.api<{
           model_ready: boolean;
           maest_model_ready?: boolean;
         }>("/api/embeddings/status?folder=&recursive=1&models_only=1");
@@ -2331,7 +2336,7 @@ export class EmbeddingCoordinator {
     const reqSeq = this._projectionSeq.next();
     try {
       const qs = `${this._projectionQueryString()}&draft=1`;
-      const raw = await api<unknown>(`/api/embeddings/projection?${qs}`);
+      const raw = await this._api.api<unknown>(`/api/embeddings/projection?${qs}`);
       if (!this._projectionSeq.isCurrent(reqSeq)) return;
       const { positions, revision } = parseProjectionResponse(raw);
       if (!positions.length) return;
@@ -2365,7 +2370,7 @@ export class EmbeddingCoordinator {
     m.layoutProgress = null;
     this.deps.canvas.scheduleDraw();
     try {
-      const raw = await api<unknown>(
+      const raw = await this._api.api<unknown>(
         `/api/embeddings/projection?${qs}`,
       );
       // A newer projection (a lens switch, or the full layout after the batch)
@@ -2491,7 +2496,7 @@ export class EmbeddingCoordinator {
         if (m.embeddingsGenerating) {
           // Eligibility / revision can move while the batch fills in; confirm with server.
           try {
-            const s = await api<EmbeddingLayoutStatusHint>(
+            const s = await this._api.api<EmbeddingLayoutStatusHint>(
               `/api/embeddings/status?${qs}`,
             );
             rev = s.layout_revision;
@@ -2525,7 +2530,7 @@ export class EmbeddingCoordinator {
     this._projectionFetchPending = true;
     this.deps.canvas.scheduleDraw();
     try {
-      const raw = await api<unknown>(
+      const raw = await this._api.api<unknown>(
         `/api/embeddings/projection?${qs}`,
       );
       // A newer projection was requested while this one was in flight (a refit
@@ -3496,7 +3501,7 @@ export class EmbeddingCoordinator {
     const qs = this._projectionQueryString(undefined, lens, 2);
     const cached = this._layoutCache.get(qs);
     if (cached) return new Map(cached.positions);
-    const raw = await api<unknown>(
+    const raw = await this._api.api<unknown>(
       `/api/embeddings/projection?${qs}`,
       undefined,
       silent,
@@ -3525,7 +3530,7 @@ export class EmbeddingCoordinator {
     const cached = this._layoutCache.get(cacheKey);
     if (cached) return new Map(cached.positions);
     const out = await this._scopeLayoutFlight.run(cacheKey, async () => {
-      const raw = await postJSON<unknown>(
+      const raw = await this._api.postJSON<unknown>(
         `/api/embeddings/projection?${qs}`,
         { paths },
       );

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model } from "../model";
 import { HeadCoordinator } from "./head-coordinator";
 import { toast } from "../lib/toast";
+import { makeFakeApiClient } from "../lib/test-api-client";
 
 vi.mock("../lib/toast", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/toast")>();
@@ -66,16 +67,15 @@ function makeHarness(
   const refreshProjection = vi.fn();
   const refreshClusters = vi.fn();
   const onRootsChanged = vi.fn();
+  const api = makeFakeApiClient(routes);
   const coord = new HeadCoordinator({
     model,
     refreshProjection,
     refreshClusters,
     onRootsChanged,
+    api,
   });
-  const fetchSpy = vi.fn((input: RequestInfo | URL) =>
-    Promise.resolve(jsonResponse(routes(String(input)))),
-  );
-  vi.stubGlobal("fetch", fetchSpy);
+  const fetchSpy = api.fetchSpy;
   return { model, coord, fetchSpy, refreshProjection, refreshClusters, onRootsChanged };
 }
 
@@ -724,34 +724,30 @@ describe("HeadCoordinator import", () => {
     const refreshProjection = vi.fn();
     const refreshPredictions = vi.fn();
     const model = new Model();
-    const coord = new HeadCoordinator({
-      model,
-      refreshProjection,
-      refreshPredictions,
-    });
-    const fetchSpy = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === "/api/supervised/head") {
-        return Promise.resolve(jsonResponse({ available: true }));
+    const api = makeFakeApiClient((input, init) => {
+      if (input === "/api/supervised/head") {
+        return { available: true };
       }
       const form = init?.body as FormData;
       if (form.get("force") === "1") {
         sawForce = true;
-        return Promise.resolve(
-          jsonResponse({ ok: true, head: { run_id: 2, n_classes: 4 } }),
-        );
+        return { ok: true, head: { run_id: 2, n_classes: 4 } };
       }
-      return Promise.resolve(
-        jsonResponse(
-          {
-            ok: false,
-            error:
-              "head was trained on different encoder versions: maest (trained 1, now 2)",
-          },
-          false,
-        ),
+      return jsonResponse(
+        {
+          ok: false,
+          error:
+            "head was trained on different encoder versions: maest (trained 1, now 2)",
+        },
+        false,
       );
     });
-    vi.stubGlobal("fetch", fetchSpy);
+    const coord = new HeadCoordinator({
+      model,
+      refreshProjection,
+      refreshPredictions,
+      api,
+    });
     coord.bindPanel();
 
     const $file = document.getElementById("head-import-file") as HTMLInputElement;

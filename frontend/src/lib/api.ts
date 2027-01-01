@@ -239,3 +239,34 @@ export function errorMessage(err: unknown, fallback = "Something went wrong"): s
   if (typeof err === "string" && err) return err;
   return fallback;
 }
+
+/** HTTP operations coordinators depend on. Inject a fake in tests instead of stubbing `fetch`. */
+export interface ApiClient {
+  api<T = unknown>(
+    url: string,
+    opts?: RequestInit,
+    silent?: boolean,
+    options?: RequestOptions,
+  ): Promise<T>;
+  postJSON<T = unknown>(
+    url: string,
+    body: unknown,
+    silent?: boolean,
+    options?: RequestOptions,
+  ): Promise<T>;
+  postForm<T = unknown>(
+    url: string,
+    form: FormData,
+    silent?: boolean,
+    options?: RequestOptions,
+  ): Promise<T>;
+  apiBlob(url: string, silent?: boolean): Promise<Blob>;
+}
+
+/** Default client backed by this module's `fetch`-based helpers. */
+export const defaultApiClient: ApiClient = {
+  api,
+  postJSON,
+  postForm,
+  apiBlob,
+};

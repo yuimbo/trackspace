@@ -24,7 +24,7 @@ import {
   clusterTracksByTempo,
   trackCamelotFifths,
 } from "../lib/bloom";
-import { postJSON } from "../lib/api";
+import { type ApiClient, defaultApiClient } from "../lib/api";
 import { visibleClusterTree } from "../lib/cluster-tree";
 import { confirmAction } from "../lib/util";
 import { clearOnNewTimer, latestSeq } from "../lib/async";
@@ -162,6 +162,8 @@ export interface FolderTreeDeps {
   onClusterResolution?(index: number): void;
   /** Commit the granularity drag on slider release. */
   onClusterResolutionEnd?(): void;
+  /** Injectable HTTP client (tests); defaults to the shared API client. */
+  api?: ApiClient;
 }
 
 export class FolderTreeCoordinator {
@@ -239,7 +241,10 @@ export class FolderTreeCoordinator {
     folders: Set<string>;
   } | null = null;
 
+  private readonly _api: ApiClient;
+
   constructor(private deps: FolderTreeDeps) {
+    this._api = deps.api ?? defaultApiClient;
     this.$folderTree = document.getElementById("folder-tree")!;
   }
 
@@ -551,7 +556,7 @@ export class FolderTreeCoordinator {
   revealInFinder(folderPath: string): void {
     if (!this._canManageFolders()) return;
     const path = folderPath === "." ? "" : folderPath;
-    void postJSON("/api/folders/reveal", { path });
+    void this._api.postJSON("/api/folders/reveal", { path });
   }
 
   /** Reflect read-only parity on the tree controls (create rows, root drags). */
@@ -1136,7 +1141,7 @@ export class FolderTreeCoordinator {
   }
 
   private async _addRootPath(path: string, role: string): Promise<void> {
-    const res = await postJSON<{ ok: boolean; changed?: boolean; error?: string }>(
+    const res = await this._api.postJSON<{ ok: boolean; changed?: boolean; error?: string }>(
       "/api/roots/add",
       { path, role },
     );
@@ -1190,7 +1195,7 @@ export class FolderTreeCoordinator {
   }
 
   private async _removeRoot(rootId: string): Promise<void> {
-    const res = await postJSON<{ ok: boolean; error?: string }>("/api/roots/remove", { root_id: rootId });
+    const res = await this._api.postJSON<{ ok: boolean; error?: string }>("/api/roots/remove", { root_id: rootId });
     if (!res.ok) {
       toast(res.error || "Failed to remove root", "error");
       return;
@@ -1219,7 +1224,7 @@ export class FolderTreeCoordinator {
 
   /** Toggle a root between My library and External (analysed either way). */
   private async _setRootRole(rootId: string, role: string): Promise<void> {
-    const res = await postJSON<{ ok: boolean; error?: string }>(
+    const res = await this._api.postJSON<{ ok: boolean; error?: string }>(
       "/api/roots/role",
       { root_id: rootId, role },
     );
@@ -1473,7 +1478,7 @@ export class FolderTreeCoordinator {
       n = 1;
     while (true) {
       try {
-        const res = await postJSON<{
+        const res = await this._api.postJSON<{
           ok: boolean;
           path: string;
           error?: string;
@@ -2032,7 +2037,7 @@ export class FolderTreeCoordinator {
   ): Promise<void> {
     let next: SelectionDescribeState;
     try {
-      const res = await postJSON<SelectionDescribeResponse>(
+      const res = await this._api.postJSON<SelectionDescribeResponse>(
         "/api/tracks/describe",
         { paths, limit: SELECTION_DESCRIBE_LIMIT },
         true,

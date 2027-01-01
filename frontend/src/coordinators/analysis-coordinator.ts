@@ -31,7 +31,7 @@ import {
 } from "../lib/lenses";
 import type { ProjectionSettings } from "../lib/projection-settings";
 import { DEFAULT_PROJECTION_TUNING } from "../lib/projection-tuning";
-import { api, postJSON } from "../lib/api";
+import { type ApiClient, defaultApiClient } from "../lib/api";
 import { visibleClusterTree } from "../lib/cluster-tree";
 import { clamp, confirmAction } from "../lib/util";
 import {
@@ -107,6 +107,8 @@ export interface AnalysisDeps {
   runCanvasAction?(action: FolderCanvasAction): void;
   /** Ingest/transcode queue activity changed; let upload status re-check failures. */
   onIngestActivity?(): void;
+  /** Injectable HTTP client (tests); defaults to the shared API client. */
+  api?: ApiClient;
 }
 
 /** Shape of ``GET /api/clusters``. */
@@ -333,7 +335,11 @@ export class AnalysisCoordinator {
     this._syncApplyEnabled();
   }, 100);
 
-  constructor(private deps: AnalysisDeps) {}
+  private readonly _api: ApiClient;
+
+  constructor(private deps: AnalysisDeps) {
+    this._api = deps.api ?? defaultApiClient;
+  }
 
   /** Subscribe to the queue stream and pull the initial queue/cluster state. */
   start(): void {
@@ -395,7 +401,7 @@ export class AnalysisCoordinator {
     if ($rebuild) {
       $rebuild.addEventListener("click", async () => {
         try {
-          await postJSON("/api/clusters/rebuild", {});
+          await this._api.postJSON("/api/clusters/rebuild", {});
           toast("Clustering queued…", "ok");
         } catch {
           /* api() already toasted */
@@ -483,7 +489,7 @@ export class AnalysisCoordinator {
     this._analyzingSelection = true;
     this._renderSelectionAction();
     try {
-      await postJSON("/api/embeddings/generate", {
+      await this._api.postJSON("/api/embeddings/generate", {
         folder: "",
         recursive: true,
         stages: [],
@@ -525,7 +531,7 @@ export class AnalysisCoordinator {
         : `Re-run ${label} for every track missing it?`;
     if (!confirmAction(message)) return;
     try {
-      await postJSON("/api/embeddings/generate", {
+      await this._api.postJSON("/api/embeddings/generate", {
         folder: "",
         recursive: true,
         stages: stage ? [stage] : [],
@@ -547,7 +553,7 @@ export class AnalysisCoordinator {
 
   private async _fetchCoverageOnce(): Promise<void> {
     try {
-      const d = await api<CoverageResponse>(
+      const d = await this._api.api<CoverageResponse>(
         "/api/embeddings/status?folder=&recursive=1",
       );
       this._renderCoverage(d);
@@ -572,7 +578,7 @@ export class AnalysisCoordinator {
   /** Fetch the actionable "broken files" list behind the coverage counts. */
   async fetchProblems(): Promise<void> {
     try {
-      const d = await api<ProblemsResponse>("/api/analysis/problems");
+      const d = await this._api.api<ProblemsResponse>("/api/analysis/problems");
       this._problems = d;
       this._renderProblems(d);
     } catch {
@@ -643,7 +649,7 @@ export class AnalysisCoordinator {
         e.stopPropagation();
         if (this.deps.model.readOnly) return;
         const folder = track?.folder ?? path.split("/").slice(0, -1).join("/");
-        void postJSON("/api/folders/reveal", { path: folder });
+        void this._api.postJSON("/api/folders/reveal", { path: folder });
       });
       row.appendChild(reveal);
 
@@ -667,7 +673,7 @@ export class AnalysisCoordinator {
   private async _retryTrack(path: string, kinds: string[]): Promise<void> {
     if (this.deps.model.readOnly) return;
     try {
-      await postJSON("/api/embeddings/generate", {
+      await this._api.postJSON("/api/embeddings/generate", {
         folder: "",
         recursive: true,
         stages: kinds,
@@ -1160,7 +1166,7 @@ export class AnalysisCoordinator {
     if ((weights.features ?? 0) <= 0) return;
     const t = m.projectionTuning;
     try {
-      await postJSON("/api/clusters/rebuild", {
+      await this._api.postJSON("/api/clusters/rebuild", {
         weights,
         features_blend: t.featuresBlend,
         features_mask: t.featuresMask,
@@ -1216,7 +1222,7 @@ export class AnalysisCoordinator {
     if (!clusterChanged) return;
     const weights = m.clusterWeights;
     try {
-      await postJSON("/api/clusters/rebuild", {
+      await this._api.postJSON("/api/clusters/rebuild", {
         weights,
         ...this._featuresRecipePayload(weights),
       });
@@ -1235,7 +1241,7 @@ export class AnalysisCoordinator {
     m.clusterWeights = weights;
     m.saveLS();
     try {
-      await postJSON("/api/clusters/rebuild", {
+      await this._api.postJSON("/api/clusters/rebuild", {
         weights,
         ...this._featuresRecipePayload(weights),
       });
@@ -1369,7 +1375,7 @@ export class AnalysisCoordinator {
     this._genreApplying = true;
     this._setGenreControlsDisabled(true);
     try {
-      await postJSON("/api/clusters/rebuild", {
+      await this._api.postJSON("/api/clusters/rebuild", {
         recipe: "genre_full",
         weights: applied,
       });
@@ -1614,7 +1620,7 @@ export class AnalysisCoordinator {
     m.folderPredictionsLoading = true;
     this.deps.status.update(m);
     try {
-      const d = await api<PredictionsResponse>("/api/supervised/predictions");
+      const d = await this._api.api<PredictionsResponse>("/api/supervised/predictions");
       m.folderPredictionsAvailable = Boolean(d.available);
       m.folderPredictions = new Map(Object.entries(d.assignments ?? {}));
       m.folderPredictionMatches = new Set(d.matched ?? []);
@@ -1973,7 +1979,7 @@ export class AnalysisCoordinator {
   /** Pull authoritative queue counts (SQL aggregates on the server). */
   async refreshQueueStatus(): Promise<void> {
     try {
-      const st = await api<QueueStatus>("/api/jobs/status");
+      const st = await this._api.api<QueueStatus>("/api/jobs/status");
       const m = this.deps.model;
       const prevRevision = m.clusterRevision;
       m.queueStatus = st;
@@ -2015,7 +2021,7 @@ export class AnalysisCoordinator {
     const m = this.deps.model;
     const requestedResolution = m.clusterResolution;
     try {
-      const d = await api<ClusterResponse>(
+      const d = await this._api.api<ClusterResponse>(
         `/api/clusters?resolution=${requestedResolution}`,
       );
 
@@ -2184,7 +2190,7 @@ export class AnalysisCoordinator {
       await Promise.all(
         missing.map(async (res) => {
           try {
-            const d = await api<ClusterResponse>(
+            const d = await this._api.api<ClusterResponse>(
               `/api/clusters?resolution=${res}`,
             );
             if (!d.available) return;

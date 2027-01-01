@@ -11,7 +11,7 @@
 
 import { type Model } from "../model";
 import { toast } from "../lib/toast";
-import { api, apiBlob, postJSON, postForm } from "../lib/api";
+import { type ApiClient, defaultApiClient } from "../lib/api";
 import { confirmAction } from "../lib/util";
 import { Poller } from "../lib/async";
 import { Modal } from "../lib/dom";
@@ -26,6 +26,8 @@ export interface HeadDeps {
   refreshPredictions?(): void;
   /** Refresh the folder tree after an imprint root is added or removed. */
   onRootsChanged?(): Promise<void> | void;
+  /** Injectable HTTP client (tests); defaults to the shared API client. */
+  api?: ApiClient;
 }
 
 /** One node of ``GET /api/folders`` — the training-folder selector's tree. */
@@ -92,7 +94,10 @@ export class HeadCoordinator {
   /** The imprint dialog, with one backdrop + Esc dismissal wiring. */
   private _modal = new Modal("head-modal");
 
+  private readonly _api: ApiClient;
+
   constructor(private deps: HeadDeps) {
+    this._api = deps.api ?? defaultApiClient;
     this._trainFolders = new Set(deps.model.trainFolders);
   }
 
@@ -254,7 +259,7 @@ export class HeadCoordinator {
     if (!this._canManageHead()) return;
     const folders = [...this._trainFolders];
     try {
-      await postJSON("/api/supervised/train", { folders });
+      await this._api.postJSON("/api/supervised/train", { folders });
       toast(
         folders.length
           ? `Training on ${folders.length} folder(s)…`
@@ -275,7 +280,7 @@ export class HeadCoordinator {
   /** Load the folder tree and render the training-folder checkboxes. */
   private async _loadTrainingFolders(): Promise<void> {
     try {
-      const res = await api<{ roots: FolderNode[] }>("/api/folders");
+      const res = await this._api.api<{ roots: FolderNode[] }>("/api/folders");
       this._trainFolderRoots = res.roots ?? [];
       this._renderTrainingFolders();
     } catch {
@@ -441,7 +446,7 @@ export class HeadCoordinator {
     this._setImprintActionsDisabled(true);
     this._imprintReady = false;
     try {
-      const res = await postJSON<ImprintStatus & {
+      const res = await this._api.postJSON<ImprintStatus & {
         root_id?: string;
         folder?: string;
       }>("/api/supervised/imprint/analyze", { path });
@@ -501,7 +506,7 @@ export class HeadCoordinator {
     const folder = this._imprintFolder;
     if (!folder) return;
     try {
-      const res = await api<ImprintStatus>(
+      const res = await this._api.api<ImprintStatus>(
         `/api/supervised/imprint/status?folder=${encodeURIComponent(folder)}`,
       );
       // A newer target (or a finished imprint) owns the note now.
@@ -553,7 +558,7 @@ export class HeadCoordinator {
     if (matchPercentile != null) body.match_percentile = matchPercentile;
     this._setImprintActionsDisabled(true);
     try {
-      const res = await postJSON<{
+      const res = await this._api.postJSON<{
         ok: boolean;
         tracks?: number;
         moved?: number;
@@ -610,7 +615,7 @@ export class HeadCoordinator {
     this._stopImprintPoll();
     if (!rootId) return;
     try {
-      await postJSON("/api/supervised/imprint/finish", { root_id: rootId });
+      await this._api.postJSON("/api/supervised/imprint/finish", { root_id: rootId });
     } catch {
       /* api() already toasted */
     }
@@ -621,7 +626,7 @@ export class HeadCoordinator {
   private async _checkStaleImprints(): Promise<void> {
     if (!this._canManageHead()) return;
     try {
-      const res = await api<{ ok: boolean; roots?: { root_id: string }[] }>(
+      const res = await this._api.api<{ ok: boolean; roots?: { root_id: string }[] }>(
         "/api/supervised/imprint/temp_roots",
       );
       const roots = res.roots ?? [];
@@ -642,7 +647,7 @@ export class HeadCoordinator {
   private async _discardImprints(): Promise<void> {
     if (!this._canManageHead()) return;
     try {
-      const res = await postJSON<{ ok: boolean; discarded?: number }>(
+      const res = await this._api.postJSON<{ ok: boolean; discarded?: number }>(
         "/api/supervised/imprint/discard",
         {},
       );
@@ -667,7 +672,7 @@ export class HeadCoordinator {
   private async _refreshUndo(): Promise<void> {
     if (!this._canManageHead()) return;
     try {
-      const res = await api<UndoStatus>("/api/supervised/fanout/undo");
+      const res = await this._api.api<UndoStatus>("/api/supervised/fanout/undo");
       this._setUndoAvailable(Boolean(res.available));
     } catch {
       /* transient; the next apply/undo updates the button */
@@ -689,7 +694,7 @@ export class HeadCoordinator {
   private async _undoMoves(): Promise<void> {
     if (!this._canManageHead()) return;
     try {
-      const res = await postJSON<{
+      const res = await this._api.postJSON<{
         ok: boolean;
         restored?: number;
         total?: number;
@@ -722,7 +727,7 @@ export class HeadCoordinator {
   /** Fetch the installed head's metadata and render the info block. */
   async refreshHeadInfo(): Promise<void> {
     try {
-      const info = await api<HeadInfo>("/api/supervised/head");
+      const info = await this._api.api<HeadInfo>("/api/supervised/head");
       this._renderHeadInfo(info);
     } catch {
       /* transient; the next train/import refreshes it */
@@ -789,7 +794,7 @@ export class HeadCoordinator {
   private async _exportHead(): Promise<void> {
     if (!this._canManageHead()) return;
     try {
-      const blob = await apiBlob("/api/supervised/export", true);
+      const blob = await this._api.apiBlob("/api/supervised/export", true);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -821,7 +826,7 @@ export class HeadCoordinator {
     form.append("bundle", file);
     if (force) form.append("force", "1");
     try {
-      const res = await postForm<{
+      const res = await this._api.postForm<{
         ok: boolean;
         head?: { run_id?: number; n_classes?: number };
       }>("/api/supervised/import", form, true);
@@ -857,7 +862,7 @@ export class HeadCoordinator {
     const form = new FormData();
     form.append("bundle", file);
     try {
-      const res = await postForm<{
+      const res = await this._api.postForm<{
         ok: boolean;
         compare?: {
           compatible: boolean;

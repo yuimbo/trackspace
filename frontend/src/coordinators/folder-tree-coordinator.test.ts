@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model, type HoverTarget, type Track } from "../model";
 import { FolderTreeCoordinator } from "./folder-tree-coordinator";
 import { setActiveLibraryId } from "../lib/library";
+import { makeFakeApiClient } from "../lib/test-api-client";
 
 vi.mock("htmx.org", () => ({ default: { ajax: vi.fn() } }));
 import htmx from "htmx.org";
@@ -17,15 +18,6 @@ function makeTrack(over: Partial<Track> = {}): Track {
     title: "",
     ...over,
   };
-}
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return {
-    ok,
-    status: ok ? 200 : 500,
-    statusText: ok ? "OK" : "Internal Server Error",
-    json: () => Promise.resolve(body),
-  } as Response;
 }
 
 const TREE_HTML = `
@@ -112,6 +104,7 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     if (list.length) model.clusterResolution = list[Math.min(idx, list.length - 1)];
   });
   const onClusterResolutionEnd = vi.fn();
+  const api = makeFakeApiClient(routes);
   const coord = new FolderTreeCoordinator({
     model,
     canvas,
@@ -125,12 +118,10 @@ function makeHarness(routes: (url: string) => unknown = () => ({})): Harness {
     onSearchTerm,
     onClusterResolution,
     onClusterResolutionEnd,
+    api,
   });
   coord.bind();
-  const fetchSpy = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
-    Promise.resolve(jsonResponse(routes(String(input)))),
-  );
-  vi.stubGlobal("fetch", fetchSpy);
+  const fetchSpy = api.fetchSpy;
   return {
     model,
     canvas,

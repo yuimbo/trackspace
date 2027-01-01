@@ -15,6 +15,7 @@ import { keyColor, tempoColor } from "../lib/colors";
 import { bpmSpiralXY, camelotXY } from "../lib/lenses";
 import { SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
+import { makeFakeApiClient } from "../lib/test-api-client";
 
 // ─── Fakes ───────────────────────────────────────────────────
 
@@ -211,6 +212,7 @@ function makeHarness(
   };
   const viewMods = makeViewMods();
   const onFeaturesRecipeChanged = vi.fn();
+  const api = makeFakeApiClient(routes);
   const coord = new EmbeddingCoordinator({
     model,
     status: { update },
@@ -218,11 +220,9 @@ function makeHarness(
     viewMods: viewMods.sink,
     renderProjectionSettings,
     onFeaturesRecipeChanged,
+    api,
   });
-  const fetchSpy = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
-    Promise.resolve(jsonResponse(routes(String(input)))),
-  );
-  vi.stubGlobal("fetch", fetchSpy);
+  const fetchSpy = api.fetchSpy;
   return {
     model,
     update,
@@ -940,25 +940,18 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
   it("clears the loading pill when a cached lens supersedes an in-flight fit", async () => {
     let releaseClap: (() => void) | null = null;
-    const { model, coord } = makeHarness(projectionRoute);
-    const route = globalThis.fetch;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).includes("lens=timbre")) {
-          return new Promise<Response>((resolve) => {
-            releaseClap = () =>
-              resolve(
-                jsonResponse({
-                  positions: [{ path: "a.mp3", x: 0.9, y: 0.9 }],
-                  revision: "rev-1",
-                }),
-              );
-          });
-        }
-        return route(input, init);
-      }),
-    );
+    const { model, coord } = makeHarness((url) => {
+      if (url.includes("lens=timbre")) {
+        return new Promise((resolve) => {
+          releaseClap = () =>
+            resolve({
+              positions: [{ path: "a.mp3", x: 0.9, y: 0.9 }],
+              revision: "rev-1",
+            });
+        });
+      }
+      return projectionRoute(url);
+    });
     await coord.ensureAndProject(); // caches the combined lens
     expect(model.projectionPending).toBe(false);
 
@@ -1042,28 +1035,21 @@ describe("EmbeddingCoordinator projection fetch", () => {
   });
 
   it("drops a stale Jacobian response when a newer fetch supersedes it", async () => {
-    let releaseOld!: (v: Response) => void;
-    const { model, coord } = makeHarness();
-    const base = globalThis.fetch;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).includes("jacobian=1")) {
-          // The first (old) request is held; a later one resolves immediately.
-          if (!releaseOld) {
-            return new Promise<Response>((r) => (releaseOld = r));
-          }
-          return Promise.resolve(
-            jsonResponse({
-              positions: [{ path: "a.mp3", x: 0.2, y: 0.2 }],
-              weights: { ...DEFAULT_CLUSTER_WEIGHTS, rhythm: 0.5 },
-              jacobian: { rhythm: [[0.1, 0.1]] },
-            }),
-          );
+    let releaseOld!: (v: unknown) => void;
+    const { model, coord } = makeHarness((url) => {
+      if (url.includes("jacobian=1")) {
+        // The first (old) request is held; a later one resolves immediately.
+        if (!releaseOld) {
+          return new Promise((r) => (releaseOld = r));
         }
-        return base(input, init);
-      }),
-    );
+        return {
+          positions: [{ path: "a.mp3", x: 0.2, y: 0.2 }],
+          weights: { ...DEFAULT_CLUSTER_WEIGHTS, rhythm: 0.5 },
+          jacobian: { rhythm: [[0.1, 0.1]] },
+        };
+      }
+      return {};
+    });
     model.embeddingsReady = true;
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.2 }]]);
 
@@ -1074,13 +1060,11 @@ describe("EmbeddingCoordinator projection fetch", () => {
 
     // The stale first response lands after the newer one: its base (rhythm-less)
     // must not overwrite the current Jacobian.
-    releaseOld(
-      jsonResponse({
-        positions: [{ path: "a.mp3", x: 0.9, y: 0.9 }],
-        weights: { ...DEFAULT_CLUSTER_WEIGHTS },
-        jacobian: { maest: [[0.5, 0.5]] },
-      }),
-    );
+    releaseOld({
+      positions: [{ path: "a.mp3", x: 0.9, y: 0.9 }],
+      weights: { ...DEFAULT_CLUSTER_WEIGHTS },
+      jacobian: { maest: [[0.5, 0.5]] },
+    });
     await old;
     const cached = coord["_weightJacobian"]!;
     expect(cached.weights.rhythm).toBe(0.5);
@@ -1451,26 +1435,20 @@ describe("EmbeddingCoordinator 3-D view", () => {
   };
 
   it("holds the camera still until the toggled layout lands, then runs blend and positions together", async () => {
-    const { model, coord, canvas } = makeHarness(projectionRoute);
+    let resolveProjection!: (v: unknown) => void;
+    const { model, coord, canvas } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/projection")) {
+        return new Promise((resolve) => {
+          resolveProjection = resolve;
+        });
+      }
+      return projectionRoute(url);
+    });
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     model.embeddingPositions = new Map([
       ["a.mp3", { x: 0.5, y: 0.5 }],
       ["b.mp3", { x: 0.1, y: 0.1 }],
     ]);
-
-    let resolveProjection!: (v: unknown) => void;
-    const base = globalThis.fetch;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).startsWith("/api/embeddings/projection")) {
-          return new Promise<Response>((resolve) => {
-            resolveProjection = (v: unknown) => resolve(jsonResponse(v));
-          });
-        }
-        return base(input, init);
-      }),
-    );
 
     const toggling = coord.setView3D(true);
     // The flag flipped, but with the 3-D layout still in flight the camera has
@@ -1537,20 +1515,14 @@ describe("EmbeddingCoordinator 3-D view", () => {
   });
 
   it("completes the camera tween when the toggled layout fetch fails", async () => {
-    const { model, coord, canvas } = makeHarness(projectionRoute);
+    const { model, coord, canvas } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/projection")) {
+        return jsonResponse({ error: "boom" }, false);
+      }
+      return projectionRoute(url);
+    });
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     model.embeddingPositions = new Map([["a.mp3", { x: 0.2, y: 0.3 }]]);
-
-    const base = globalThis.fetch;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).startsWith("/api/embeddings/projection")) {
-          return Promise.resolve(jsonResponse({ error: "boom" }, false));
-        }
-        return base(input, init);
-      }),
-    );
 
     await coord.setView3D(true);
     expect(model.view3d.on).toBe(true);
@@ -1852,36 +1824,25 @@ describe("EmbeddingCoordinator generation stream", () => {
       ],
     };
     let resolveProjection!: () => void;
-    const { model, coord, fetchSpy } = makeHarness();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.startsWith("/api/embeddings/status")) {
-          return Promise.resolve(jsonResponse(statusGenerating));
+    const { model, coord, fetchSpy } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return statusGenerating;
+      if (url.startsWith("/api/embeddings/projection")) {
+        if (url.includes("method=pca")) {
+          return {
+            positions: [{ path: "a.mp3", x: 0.5, y: 0.5 }],
+            revision: "pca-preview",
+          };
         }
-        if (url.startsWith("/api/embeddings/projection")) {
-          if (url.includes("method=pca")) {
-            return Promise.resolve(
-              jsonResponse({
-                positions: [{ path: "a.mp3", x: 0.5, y: 0.5 }],
-                revision: "pca-preview",
-              }),
-            );
-          }
-          return new Promise((resolve) => {
-            resolveProjection = () =>
-              resolve(
-                jsonResponse({
-                  positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }],
-                  revision: "tsne-layout",
-                }),
-              );
-          });
-        }
-        return Promise.resolve(jsonResponse({}));
-      }),
-    );
+        return new Promise((resolve) => {
+          resolveProjection = () =>
+            resolve({
+              positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }],
+              revision: "tsne-layout",
+            });
+        });
+      }
+      return {};
+    });
     model.genreFullEnabled = true;
     model.lensId = "genre_full";
     await coord.ensureAndProject();
@@ -2338,30 +2299,21 @@ describe("EmbeddingCoordinator lens switching", () => {
   it("keeps Mood waiting on 503 and retries instead of settling ready", async () => {
     vi.useFakeTimers();
     try {
-      const { model, coord } = makeHarness();
-      vi.spyOn(model, "saveLS").mockImplementation(() => {});
       let moodCalls = 0;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url.startsWith("/api/lenses/mood")) {
-            moodCalls++;
-            if (moodCalls === 1) {
-              return Promise.resolve(
-                jsonResponse(
-                  { ok: false, error: "Mood needs the semantic model to be ready" },
-                  false,
-                ),
-              );
-            }
-            return Promise.resolve(
-              jsonResponse({ positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }] }),
+      const { model, coord } = makeHarness((url) => {
+        if (url.startsWith("/api/lenses/mood")) {
+          moodCalls++;
+          if (moodCalls === 1) {
+            return jsonResponse(
+              { ok: false, error: "Mood needs the semantic model to be ready" },
+              false,
             );
           }
-          return Promise.resolve(jsonResponse({}));
-        }),
-      );
+          return { positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }] };
+        }
+        return {};
+      });
+      vi.spyOn(model, "saveLS").mockImplementation(() => {});
 
       await coord.switchToLens("mood_axes");
       expect(moodCalls).toBe(1);
@@ -2382,25 +2334,16 @@ describe("EmbeddingCoordinator lens switching", () => {
   it("keeps Mood waiting on an empty 200 and retries until positions arrive", async () => {
     vi.useFakeTimers();
     try {
-      const { model, coord } = makeHarness();
-      vi.spyOn(model, "saveLS").mockImplementation(() => {});
       let moodCalls = 0;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url.startsWith("/api/lenses/mood")) {
-            moodCalls++;
-            if (moodCalls === 1) {
-              return Promise.resolve(jsonResponse({ ok: true, positions: [] }));
-            }
-            return Promise.resolve(
-              jsonResponse({ positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }] }),
-            );
-          }
-          return Promise.resolve(jsonResponse({}));
-        }),
-      );
+      const { model, coord } = makeHarness((url) => {
+        if (url.startsWith("/api/lenses/mood")) {
+          moodCalls++;
+          if (moodCalls === 1) return { ok: true, positions: [] };
+          return { positions: [{ path: "a.mp3", x: 0.3, y: 0.6 }] };
+        }
+        return {};
+      });
+      vi.spyOn(model, "saveLS").mockImplementation(() => {});
 
       await coord.switchToLens("mood_axes");
       expect(moodCalls).toBe(1);
@@ -2421,13 +2364,14 @@ describe("EmbeddingCoordinator lens switching", () => {
   });
 
   it("discards a late Mood response after switching to Key", async () => {
-    const { model, coord } = makeHarness();
+    let finish!: (response: unknown) => void;
+    const { model, coord } = makeHarness(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    let finish!: (response: Response) => void;
-    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { finish = resolve; }));
     const first = coord.switchToLens("mood_axes");
     await coord.switchToLens("camelot");
-    finish(jsonResponse({ positions: [{ path: "late.mp3", x: 0.2, y: 0.8 }] }));
+    finish({ positions: [{ path: "late.mp3", x: 0.2, y: 0.8 }] });
     await first;
     expect(model.embeddingPositions.has("late.mp3")).toBe(false);
     expect(model.projectionPending).toBe(false);

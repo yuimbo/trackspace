@@ -10,6 +10,7 @@ import {
 import { AnalysisCoordinator } from "./analysis-coordinator";
 import type { ProjectionSettings } from "../lib/projection-settings";
 import { toast } from "../lib/toast";
+import { makeFakeApiClient } from "../lib/test-api-client";
 
 vi.mock("../lib/toast", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/toast")>();
@@ -40,15 +41,6 @@ class FakeEventSource {
   close(): void {
     this.closed = true;
   }
-}
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return {
-    ok,
-    status: ok ? 200 : 500,
-    statusText: ok ? "OK" : "Internal Server Error",
-    json: () => Promise.resolve(body),
-  } as Response;
 }
 
 function makeQueueStatus(overrides: Partial<QueueStatus> = {}): QueueStatus {
@@ -169,6 +161,7 @@ function makeHarness(
     hoverTarget: null as HoverTarget | null,
     hoveredIdx: -1,
   };
+  const api = makeFakeApiClient(routes);
   const coord = new AnalysisCoordinator({
     model,
     status: { update },
@@ -182,11 +175,9 @@ function makeHarness(
     restoreExactWeightBaseline,
     runCanvasAction,
     head,
+    api,
   });
-  const fetchSpy = vi.fn((input: RequestInfo | URL) =>
-    Promise.resolve(jsonResponse(routes(String(input)))),
-  );
-  vi.stubGlobal("fetch", fetchSpy);
+  const fetchSpy = api.fetchSpy;
   return {
     model,
     update,
@@ -1077,23 +1068,27 @@ describe("AnalysisCoordinator cluster fetch", () => {
   });
 
   it("coalesces concurrent fetches into one trailing fetch", async () => {
-    let resolveFetch!: (r: Response) => void;
-    const fetchSpy = vi.fn(
-      () => new Promise<Response>((r) => (resolveFetch = r)),
+    let resolveFetch!: () => void;
+    const api = makeFakeApiClient(
+      () =>
+        new Promise((r) => {
+          resolveFetch = () => r({ available: false });
+        }),
     );
-    vi.stubGlobal("fetch", fetchSpy);
+    const fetchSpy = api.fetchSpy;
     const model = new Model();
     const coord = new AnalysisCoordinator({
       model,
       status: { update: vi.fn() },
       scheduleDraw: vi.fn(),
       canvas: { hoverTarget: null },
+      api,
     });
     const p1 = coord.fetchClusters();
     const p2 = coord.fetchClusters();
     // The second call is coalesced, not issued.
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    resolveFetch(jsonResponse({ available: false }));
+    resolveFetch();
     await Promise.all([p1, p2]);
     // Settling the first issues exactly one trailing fetch for the latest state.
     expect(fetchSpy).toHaveBeenCalledTimes(2);
@@ -1134,28 +1129,21 @@ describe("AnalysisCoordinator cluster fetch", () => {
       scheduleDraw: vi.fn(),
       canvas: { hoverTarget: null },
       onPrimaryTrack,
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) =>
-        Promise.resolve(
-          jsonResponse(
-            String(input).startsWith("/api/clusters")
-              ? {
-                  available: true,
-                  revision: "r",
-                  resolution: 1.5,
-                  resolutions: [1.5],
-                  assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
-                  names: { "7": "Techno" },
-                  sizes: { "7": 2, "9": 1 },
-                  centroid_paths: { "7": "b.mp3", "9": "c.mp3" },
-                }
-              : {},
-          ),
-        ),
+      api: makeFakeApiClient((url) =>
+        url.startsWith("/api/clusters")
+          ? {
+              available: true,
+              revision: "r",
+              resolution: 1.5,
+              resolutions: [1.5],
+              assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
+              names: { "7": "Techno" },
+              sizes: { "7": 2, "9": 1 },
+              centroid_paths: { "7": "b.mp3", "9": "c.mp3" },
+            }
+          : {},
       ),
-    );
+    });
     await coord.fetchClusters();
     const items = document.querySelectorAll<HTMLElement>(
       "#cluster-list .cluster-item",
@@ -1210,28 +1198,21 @@ describe("AnalysisCoordinator cluster fetch", () => {
       scheduleDraw: vi.fn(),
       canvas: { hoverTarget: null },
       previewTrack,
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) =>
-        Promise.resolve(
-          jsonResponse(
-            String(input).startsWith("/api/clusters")
-              ? {
-                  available: true,
-                  revision: "r",
-                  resolution: 1.5,
-                  resolutions: [1.5],
-                  assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
-                  names: { "7": "Techno" },
-                  sizes: { "7": 2, "9": 1 },
-                  centroid_paths: { "7": "a.mp3", "9": "c.mp3" },
-                }
-              : {},
-          ),
-        ),
+      api: makeFakeApiClient((url) =>
+        url.startsWith("/api/clusters")
+          ? {
+              available: true,
+              revision: "r",
+              resolution: 1.5,
+              resolutions: [1.5],
+              assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
+              names: { "7": "Techno" },
+              sizes: { "7": 2, "9": 1 },
+              centroid_paths: { "7": "a.mp3", "9": "c.mp3" },
+            }
+          : {},
       ),
-    );
+    });
     await coord.fetchClusters();
     const items = document.querySelectorAll<HTMLElement>(
       "#cluster-list .cluster-item",
@@ -1253,28 +1234,21 @@ describe("AnalysisCoordinator cluster fetch", () => {
       canvas: { hoverTarget: null },
       previewTrack,
       endPreview,
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) =>
-        Promise.resolve(
-          jsonResponse(
-            String(input).startsWith("/api/clusters")
-              ? {
-                  available: true,
-                  revision: "r",
-                  resolution: 1.5,
-                  resolutions: [1.5],
-                  assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
-                  names: { "7": "Techno" },
-                  sizes: { "7": 2, "9": 1 },
-                  centroid_paths: { "7": "a.mp3", "9": "c.mp3" },
-                }
-              : {},
-          ),
-        ),
+      api: makeFakeApiClient((url) =>
+        url.startsWith("/api/clusters")
+          ? {
+              available: true,
+              revision: "r",
+              resolution: 1.5,
+              resolutions: [1.5],
+              assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
+              names: { "7": "Techno" },
+              sizes: { "7": 2, "9": 1 },
+              centroid_paths: { "7": "a.mp3", "9": "c.mp3" },
+            }
+          : {},
       ),
-    );
+    });
     await coord.fetchClusters();
     const items = document.querySelectorAll<HTMLElement>(
       "#cluster-list .cluster-item",
@@ -1885,18 +1859,14 @@ describe("AnalysisCoordinator panel bindings", () => {
   });
 
   it("coalesces a mid-fetch resolution change into one trailing fetch", async () => {
-    const { model, coord } = makeHarness();
     const calls: string[] = [];
     const resolvers: Array<() => void> = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        calls.push(String(input));
-        return new Promise<Response>((resolve) => {
-          resolvers.push(() => resolve(jsonResponse({ available: false })));
-        });
-      }),
-    );
+    const { model, coord } = makeHarness((url) => {
+      calls.push(url);
+      return new Promise((resolve) => {
+        resolvers.push(() => resolve({ available: false }));
+      });
+    });
 
     model.clusterResolution = 1.5;
     const first = coord.fetchClusters();
@@ -1914,38 +1884,32 @@ describe("AnalysisCoordinator panel bindings", () => {
   });
 
   it("keeps a newer granularity choice when an in-flight response lands", async () => {
-    const { model, coord } = makeHarness();
     let resolveFetch!: () => void;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            resolveFetch = () =>
-              resolve(
-                jsonResponse({
-                  available: true,
-                  revision: "r",
-                  resolution: 1.5,
-                  resolutions: [0.4, 1.5, 3.0],
-                  assignments: { "a.mp3": 1 },
-                  names: { "1": "Mid" },
-                  sizes: { "1": 1 },
-                  paths: ["a.mp3"],
-                  levels: [
-                    { resolution: 0.4, names: { "5": "Broad" }, sizes: { "5": 1 } },
-                    { resolution: 1.5, names: { "1": "Mid" }, sizes: { "1": 1 } },
-                    { resolution: 3.0, names: { "1": "Fine" }, sizes: { "1": 1 } },
-                  ],
-                  level_labels: [
-                    { resolution: 0.4, labels: [5] },
-                    { resolution: 1.5, labels: [1] },
-                    { resolution: 3.0, labels: [1] },
-                  ],
-                }),
-              );
-          }),
-      ),
+    const { model, coord } = makeHarness(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = () =>
+            resolve({
+              available: true,
+              revision: "r",
+              resolution: 1.5,
+              resolutions: [0.4, 1.5, 3.0],
+              assignments: { "a.mp3": 1 },
+              names: { "1": "Mid" },
+              sizes: { "1": 1 },
+              paths: ["a.mp3"],
+              levels: [
+                { resolution: 0.4, names: { "5": "Broad" }, sizes: { "5": 1 } },
+                { resolution: 1.5, names: { "1": "Mid" }, sizes: { "1": 1 } },
+                { resolution: 3.0, names: { "1": "Fine" }, sizes: { "1": 1 } },
+              ],
+              level_labels: [
+                { resolution: 0.4, labels: [5] },
+                { resolution: 1.5, labels: [1] },
+                { resolution: 3.0, labels: [1] },
+              ],
+            });
+        }),
     );
     model.clusterResolutions = [0.4, 1.5, 3.0];
     model.clustersAvailable = true;
