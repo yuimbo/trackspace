@@ -1109,8 +1109,11 @@ TTL caps staleness when another process writes the queue.
 `complete`/`fail`/`renew` are guarded by `state='running'` and `lease_owner`, so an
 expired worker cannot clobber the new owner. Startup calls `reclaim_all_running()` (one
 server owns `jobs.db`), interrupting every `running` row from a previous process even if
-its lease hasn't expired. Reviving a terminal row refreshes its payload, so a
-re-enqueued singleton (e.g. `supervise` with different folders) doesn't run stale.
+its lease hasn't expired. The shared reclaimer's `reclaim_expired()` runs a read-only
+pre-check for an expired running lease before `BEGIN IMMEDIATE`, so an idle server's
+periodic tick takes no write lock (the UPDATE still re-checks under the lock). Reviving
+a terminal row refreshes its payload, so a re-enqueued singleton (e.g. `supervise` with
+different folders) doesn't run stale.
 
 **Library-wide work waits for its inputs.** A per-track drain queues `cluster` only once
 every clustering input kind (`features`, `maest`, `mert`, `clap`) is idle

@@ -299,6 +299,8 @@ class WorkerPool:
 
     def _reclaim_loop(self) -> None:
         # One shared reclaimer instead of every worker racing its own timer.
+        # reclaim_expired() pre-checks for an expired lease with a read, so an
+        # idle tick does not take SQLite's write lock.
         while not self._reclaim_stop.is_set():
             if self._queue is not None:
                 try:

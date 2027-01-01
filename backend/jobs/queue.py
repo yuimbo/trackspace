@@ -576,6 +576,17 @@ class JobQueue:
         """
         now = time.time()
         with self._conn() as conn:
+            # Cheap read pre-check before taking the write lock. The shared
+            # reclaimer calls this every timer tick; without this an idle
+            # server issued BEGIN IMMEDIATE on every tick and contended with
+            # active writers. The UPDATE's WHERE below still re-checks under
+            # the lock, so expiry remains atomic.
+            if conn.execute(
+                "SELECT 1 FROM jobs WHERE state='running' "
+                "AND lease_expires IS NOT NULL AND lease_expires < ? LIMIT 1",
+                (now,),
+            ).fetchone() is None:
+                return 0
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute(
                 """

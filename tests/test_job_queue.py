@@ -682,6 +682,56 @@ def test_empty_claim_skips_the_write_transaction(q: JobQueue) -> None:
     assert any(s.startswith("BEGIN IMMEDIATE") for s in statements)
 
 
+def test_idle_reclaim_skips_the_write_transaction(q: JobQueue) -> None:
+    """A reclaimer tick with no expired lease must not take SQLite's write lock."""
+    statements: list[str] = []
+
+    class _Recording:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def execute(self, sql, params=()):
+            statements.append(sql.strip().upper())
+            return self._inner._conn.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._inner._conn, name)
+
+    def record(queue: JobQueue) -> None:
+        real_conn = queue._conn
+        queue._conn = lambda: _Recording(real_conn())
+
+    record(q)
+
+    # Nothing running at all.
+    assert q.reclaim_expired() == 0
+    assert any(s.startswith("SELECT 1 FROM JOBS") for s in statements)
+    assert not any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+
+    # Running with a live lease is also idle for the reclaimer.
+    _enqueue(q, "maest", 1)
+    q.claim("maest", limit=1)
+    statements.clear()
+    assert q.reclaim_expired() == 0
+    assert any(s.startswith("SELECT 1 FROM JOBS") for s in statements)
+    assert not any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+
+    # With an actual expired lease the reclaim still opens the IMMEDIATE tx.
+    expired = JobQueue(q._db_path, lease_seconds=-1.0)
+    expired.enqueue_many("maest", [("expired-k", {"path": "/m/e.mp3"})])
+    expired.claim("maest", limit=1)
+    record(expired)
+    statements.clear()
+    assert expired.reclaim_expired() == 1
+    assert any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+
+
 def test_worker_default_idle_sleep_is_raised(q: JobQueue) -> None:
     from backend.jobs.worker import DEFAULT_IDLE_SLEEP
 
