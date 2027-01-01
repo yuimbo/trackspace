@@ -363,10 +363,6 @@ export class Controller {
       // labels; this coordinator only supplies the backend's effective config.
       renderProjectionSettings: (settings, error) =>
         this.analysis.renderProjectionSettings(settings, error),
-      // A lens preset restores its captured granularity; apply it to the
-      // cluster panel and both sliders.
-      syncClusterResolution: () =>
-        this.analysis.syncClusterResolutionFromModel(),
       // The audio-feature blend/mask sliders also shape the clustering space.
       onFeaturesRecipeChanged: () => void this.analysis.applyFeatureRecipe(),
     });
@@ -443,7 +439,6 @@ export class Controller {
       closeScope: () => this.embedding.closeScope(),
       // The persistent top tabbers switch the main lens / colour mode.
       switchLens: (lensId) => void this.embedding.switchToLens(lensId),
-      openLensPresetMenu: (x, y) => this.embedding.openLensPresetMenu(x, y),
       // Clicking an on-canvas Mood axis label opens its list picker.
       openMoodAxisPicker: (which, x, y) =>
         this.embedding.openMoodAxisPicker(which, x, y),

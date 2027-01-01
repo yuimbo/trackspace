@@ -9,8 +9,7 @@
 //   locally (Camelot wheel, Tempo) or by a batched server read (Mood). Harmony
 //   combines MERT L4 similarity with musical key.
 //
-// Presets (a base lens plus tweaked display options) live on the model, not here;
-// this module is the built-in registry and the deterministic geometry.
+// This module is the built-in registry and the deterministic geometry.
 
 import type { Track } from "../model";
 import { clamp } from "./util";
@@ -71,19 +70,6 @@ export function stepColorMode(mode: ColorMode, dir: 1 | -1 = 1): ColorMode {
   const n = COLOR_MODES.length;
   return COLOR_MODES[(idx + dir + n) % n];
 }
-
-/** A saved view: a base lens plus the display options the user tweaked. */
-export interface LensPreset {
-  id: string;
-  name: string;
-  baseLens: string;
-  weights: Record<string, number>;
-  colorMode: ColorMode;
-  clusterResolution: number;
-}
-
-/** Hit id for the trailing "Save view" tab in the top preset row. */
-export const LENS_PRESET_SAVE_TAB = "__save_view__";
 
 /** Radial spread offset in [0,1]² map coordinates. */
 export interface SpreadOffset {
@@ -728,7 +714,7 @@ export const GENRE_FULL_WEIGHTS: Record<string, number> = {
 /** Lenses made redundant by the genre map: hidden from the E-cycle / tabber. */
 const GENRE_HIDDEN_IDS = new Set(["maest", "supervised"]);
 
-/** Old view and preset IDs keep working independently of genre availability. */
+/** Old view IDs keep working independently of genre availability. */
 export function musicalLensId(id: string): string {
   if (id === "clap") return "timbre";
   if (id === "genre_l23") return "genre_full";
@@ -740,8 +726,8 @@ export function musicalLensId(id: string): string {
  *
  *  ``combined`` (the old combined map), the single-source MAEST / Folder-head
  *  probes (``maest``/``supervised``) and the removed tag-axis view (``tags``) all
- *  resolve to the genre map when it is enabled. Used by preset migration and the
- *  E-cycle so a saved legacy id never wraps to an invalid (or surprising) target.
+ *  resolve to the genre map when it is enabled. Used by saved-lens migration and
+ *  the E-cycle so a legacy id never wraps to an invalid (or surprising) target.
  */
 export function legacyToGenreLensId(id: string): string {
   if (
@@ -791,34 +777,31 @@ export function scopeLenses(genreFullEnabled = false): Lens[] {
   return [...availableLenses(genreFullEnabled)];
 }
 
-/** Next built-in lens id for the **E** cycle; a preset cycles from its base lens. */
+/** Next built-in lens id for the **E** cycle. */
 export function nextLensId(
   id: string,
-  baseLens?: string,
   available: readonly Lens[] = BUILTIN_LENSES,
 ): string {
-  return stepLensId(id, 1, available, baseLens);
+  return stepLensId(id, 1, available);
 }
 
 /** Previous built-in lens id for the **Shift+E** cycle. */
 export function prevLensId(
   id: string,
-  baseLens?: string,
   available: readonly Lens[] = BUILTIN_LENSES,
 ): string {
-  return stepLensId(id, -1, available, baseLens);
+  return stepLensId(id, -1, available);
 }
 
 function stepLensId(
   id: string,
   dir: 1 | -1,
   available: readonly Lens[],
-  baseLens?: string,
 ): string {
-  let from = musicalLensId(baseLens ?? id);
+  let from = musicalLensId(id);
   // A legacy map id that the genre map replaced resolves to the genre map when it
-  // is present, so E from a saved legacy lens (a preset base) lands on a valid map
-  // target instead of an unknown id.
+  // is present, so E from a saved legacy lens lands on a valid map target
+  // instead of an unknown id.
   if (available.some((l) => l.id === GENRE_FULL_LENS.id)) {
     from = legacyToGenreLensId(from);
   }

@@ -2335,53 +2335,6 @@ describe("EmbeddingCoordinator lens switching", () => {
     expect(document.getElementById("mood-axis-picker")).toBeNull();
   });
 
-  it("saves, applies and deletes lens presets from the saved-views menu", async () => {
-    const { model, coord, scheduleDraw } = makeHarness();
-    const saveLS = vi.spyOn(model, "saveLS").mockImplementation(() => {});
-    vi.stubGlobal("confirm", vi.fn(() => true));
-
-    coord.openLensPresetMenu(120, 80);
-    const menu = document.getElementById("lens-preset-menu")!;
-    expect(menu).toBeTruthy();
-    expect(menu.querySelector(".lens-preset-menu-empty")?.textContent).toBe(
-      "No saved views yet.",
-    );
-
-    const input = menu.querySelector<HTMLInputElement>("#lens-preset-name")!;
-    input.value = "  Bright  ";
-    menu
-      .querySelector<HTMLFormElement>(".lens-preset-menu-form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(model.lensPresets.map((p) => p.name)).toEqual(["Bright"]);
-    expect(saveLS).toHaveBeenCalled();
-    expect(scheduleDraw).toHaveBeenCalled();
-    expect(document.getElementById("lens-preset-menu")).toBeNull();
-    const preset = model.lensPresets[0];
-
-    const switchSpy = vi
-      .spyOn(coord, "switchToLens")
-      .mockResolvedValue(undefined);
-    model.lensId = "camelot";
-    coord.openLensPresetMenu(120, 80);
-    document
-      .querySelector<HTMLButtonElement>(".lens-preset-menu-apply")!
-      .click();
-    expect(switchSpy).toHaveBeenCalledWith(preset.id);
-    expect(document.getElementById("lens-preset-menu")).toBeNull();
-
-    model.lensId = preset.id;
-    coord.openLensPresetMenu(120, 80);
-    document
-      .querySelector<HTMLButtonElement>(".lens-preset-menu-delete")!
-      .click();
-    expect(model.lensPresets).toEqual([]);
-    expect(switchSpy).toHaveBeenLastCalledWith(
-      model.defaultMapLensId(),
-      true,
-    );
-    expect(document.getElementById("lens-preset-menu")).toBeNull();
-  });
-
   it("keeps Mood waiting on 503 and retries instead of settling ready", async () => {
     vi.useFakeTimers();
     try {

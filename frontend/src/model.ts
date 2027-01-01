@@ -14,7 +14,6 @@ import {
   trackTempoNorm,
   type ColorMode,
   type Lens,
-  type LensPreset,
   type MoodAxisOption,
 } from "./lib/lenses";
 import {
@@ -363,32 +362,6 @@ function _migrateBloomRanges(
       const v = r[k];
       if (typeof v === "number" && Number.isFinite(v)) out[k] = clamp01(v);
     }
-  }
-  return out;
-}
-
-function _migrateLensPresets(raw: unknown): LensPreset[] {
-  if (!Array.isArray(raw)) return [];
-  const out: LensPreset[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const p = item as Record<string, unknown>;
-    if (typeof p.id !== "string" || typeof p.name !== "string") continue;
-    out.push({
-      id: p.id,
-      name: p.name,
-      // A legacy base lens (combined / maest / supervised) resolves to the genre
-      // map, matching the scope-lens migration: the genre map replaced those maps.
-      baseLens: legacyToGenreLensId(
-        typeof p.baseLens === "string" ? p.baseLens : "combined",
-      ),
-      weights: _migrateClusterWeights(p.weights),
-      colorMode: _migrateColorMode(p.colorMode, p.colorByCluster),
-      clusterResolution:
-        typeof p.clusterResolution === "number" && p.clusterResolution > 0
-          ? p.clusterResolution
-          : 1.5,
-    });
   }
   return out;
 }
@@ -829,12 +802,9 @@ export class Model extends EventBus {
   shading: ShadingTune = { ...DEFAULT_SHADING };
 
   /**
-   * Active lens id (built-in or preset). Every built-in is an embedding-space
-   * lens. See `lib/lenses.ts`.
+   * Active lens id. Every lens is an embedding-space lens. See `lib/lenses.ts`.
    */
   private _lensId = "genre_full";
-  /** User presets: a base lens plus saved display options. Persisted. */
-  lensPresets: LensPreset[] = [];
 
   /**
    * True when the server opted into the ``genre_full`` blocks (``--enable-genre-full``),
@@ -917,36 +887,19 @@ export class Model extends EventBus {
     );
   }
 
-  /** The active lens, resolving a preset id to its base lens. */
+  /** The active lens. */
   lens(): Lens {
-    const preset = this.lensPresets.find((p) => p.id === this._lensId);
-    return getLens(preset ? preset.baseLens : this._lensId);
+    return getLens(this._lensId);
   }
 
   /** Next built-in lens id for the **E** cycle. */
   nextLens(): string {
-    const preset = this.lensPresets.find((p) => p.id === this._lensId);
-    return nextLensId(
-      this._lensId,
-      preset?.baseLens,
-      availableLenses(this.genreFullEnabled),
-    );
+    return nextLensId(this._lensId, availableLenses(this.genreFullEnabled));
   }
 
   /** Previous built-in lens id for the **Shift+E** cycle. */
   prevLens(): string {
-    const preset = this.lensPresets.find((p) => p.id === this._lensId);
-    return prevLensId(
-      this._lensId,
-      preset?.baseLens,
-      availableLenses(this.genreFullEnabled),
-    );
-  }
-
-  /** Built-in lens the active view is based on: a preset's base, else the lens id. */
-  activeBaseLensId(): string {
-    const preset = this.lensPresets.find((p) => p.id === this._lensId);
-    return preset?.baseLens ?? this._lensId;
+    return prevLensId(this._lensId, availableLenses(this.genreFullEnabled));
   }
 
   /** Per-dimensionality key for a budget override: ``d2``/``d3``. */
@@ -1020,35 +973,6 @@ export class Model extends EventBus {
   /** The default map lens: genre when enabled, else legacy combined. */
   defaultMapLensId(): string {
     return defaultMapLensId(this.genreFullEnabled);
-  }
-
-  /** Apply a saved preset: base lens plus its captured display options. */
-  applyLensPreset(p: LensPreset): void {
-    this._lensId = p.id;
-    this.clusterWeights = { ...DEFAULT_CLUSTER_WEIGHTS, ...p.weights };
-    this.colorMode = p.colorMode;
-    this.clusterResolution = p.clusterResolution;
-    this.emit("change");
-  }
-
-  /** Capture the current lens + display options as a new preset. */
-  addLensPreset(name: string): LensPreset {
-    const preset: LensPreset = {
-      id: `preset:${Date.now().toString(36)}`,
-      name,
-      baseLens: this.lens().id,
-      weights: { ...this.clusterWeights },
-      colorMode: this.colorMode,
-      clusterResolution: this.clusterResolution,
-    };
-    this.lensPresets = [...this.lensPresets, preset];
-    this._lensId = preset.id;
-    return preset;
-  }
-
-  deleteLensPreset(id: string): void {
-    this.lensPresets = this.lensPresets.filter((p) => p.id !== id);
-    if (this._lensId === id) this._lensId = this.defaultMapLensId();
   }
 
   embeddingPositions: Map<string, MapPos> = new Map();
@@ -2313,7 +2237,6 @@ export class Model extends EventBus {
         hoverPreview: this.hoverPreview,
         previewVolume: this.previewVolume,
         lensId: this._lensId,
-        lensPresets: this.lensPresets,
         scopeLensId: this.scopeLensId,
         clusterResolution: this.clusterResolution,
         colorMode: this.colorMode,
@@ -2375,16 +2298,18 @@ export class Model extends EventBus {
           this.moodYAxis = this.moodXAxis === "loungy" ? "melancholic" : "loungy";
         }
         this.moodSpread = (d as { moodSpread?: unknown }).moodSpread === true;
+        const storedLens =
+          typeof d.lensId === "string" &&
+          !d.lensId.startsWith("preset:")
+            ? d.lensId
+            : null;
         this._lensId =
-          typeof d.lensId === "string"
-            ? _migrateLegacyMapLensId(d.lensId)
+          storedLens !== null
+            ? _migrateLegacyMapLensId(storedLens)
             : // A fresh startup (no saved lens) lands on the Genre map, the
               // user-agreed default; the coordinator reconciles it to the
               // combined fallback if the server did not enable genre.
               "genre_full";
-        this.lensPresets = _migrateLensPresets(
-          (d as { lensPresets?: unknown }).lensPresets,
-        );
         if (typeof (d as { scopeLensId?: unknown }).scopeLensId === "string") {
           this.scopeLensId = _migrateLegacyMapLensId(
             (d as { scopeLensId: string }).scopeLensId,
@@ -2567,7 +2492,7 @@ export class Model extends EventBus {
               byDim[dim].push({ lens: musicalLensId(legacy[1]), ...v });
             }
             const activeDim = this.view3d.on ? 3 : 2;
-            const activeLens = this.activeBaseLensId();
+            const activeLens = this._lensId;
             for (const dim of [2, 3] as const) {
               const list = byDim[dim];
               if (list.length === 0) continue;

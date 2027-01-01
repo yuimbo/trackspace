@@ -163,13 +163,12 @@ pressing **E** / **C** moves the highlight and a click switches directly. No
 transient flash, no toast — a toast stacks a history of "now X" / "now Y", and a
 flash disappears exactly when the user wants to confirm the state.
 
-- `CanvasView._drawTopTabs(w)` draws the lens, colour and saved-view preset rows
-  with `_drawTabs` (the same routine the scope tab bar uses) and stores their
-  screen rects.
+- `CanvasView._drawTopTabs(w)` draws the lens and colour rows with `_drawTabs`
+  (the same routine the scope tab bar uses) and stores their screen rects.
 - The tabbers are **chrome**, not data: clicking one is routed before any gesture
   (`topLensTabAt` / `topColorTabAt` in `canvas-interaction.ts`) and only calls the
   coordinator (`switchLens`, `setColorMode`).
-- It is view state: the rows read `model.activeBaseLensId()` and `model.colorMode`
+- It is view state: the rows read `model.lensId` and `model.colorMode`
   each frame, so no model event or persistence is needed — just `scheduleDraw()`.
 - A mode that cannot apply is still explained with a warn toast; a one-off outcome
   ("Analysis complete") is still a toast.
@@ -200,19 +199,20 @@ clear callbacks, one chip stack in a canvas corner:
 ```ts
 type ViewModifierKind =
   | "search" | "proximity" | "scope" | "exclusions" | "filters" | "external";
-interface ViewModifier { id: string; kind: ViewModifierKind; label: string; detail?: string; value?: number; checked?: boolean; permanent?: boolean; glyph?: string; rule?: RuleChip; }
+interface ViewModifier { id: string; kind: ViewModifierKind; label: string; detail?: string; value?: number; checked?: boolean; permanent?: boolean; glyph?: string; rule?: RuleChip; entries?: ExclusionEntry[]; }
 interface ViewRule extends ViewModifier {
   matches?(track: Track): boolean;      // true = keep; absent = no visibility effect
 }
 ```
 
-An exclusions chip carries a `rule` (`RuleChip`) naming the class it filtered with,
-rendered as a coloured chip pill in place of the plain label and prefixed by its action
-`glyph` (◉ solo / ⊘ excluded); the chip is built by the shared `lib/chip` pill, so the
-stack and the hover card share one geometry. `Model.hoverTargetRule` / `bloomRule` /
-`selectionRule` build the readouts, and `CanvasInteractionController.solo` returns the
-`{ rule, keep }` it isolated so `Controller` can push a chip whose detail is the keep-set
-size.
+An exclusions chip carries either a single `rule` (`RuleChip`) or `entries`
+(`ExclusionEntry[]`) rendered as stacked coloured rule pills inside one chip, each behind
+its action `glyph` (◉ solo / ⊘ excluded) with its own row ×. The pills use the shared
+`lib/chip` geometry, so the stack and the hover card match. **S** replaces the whole
+exclusion filter (a new solo drops the previous solo/entries); **Shift+S** appends an
+exclusion combined with AND. `Model.hoverTargetRule` / `bloomRule` / `selectionRule`
+build the readouts, and `CanvasInteractionController.solo` returns the `{ rule, keep }`
+it isolated so `Controller` can push the new entry with its keep-set size.
 
 - `Model.viewRules` is the stack, **oldest → newest**; `Model.viewModifiers` is a
   getter over the same array (the corner view renders the descriptors). A rule that

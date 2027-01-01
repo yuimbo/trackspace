@@ -215,10 +215,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   cadence. Files: `frontend/src/coordinators/embedding-coordinator.ts`,
   `backend/routes/api_embeddings.py`, `backend/embeddings/layout.py`.
 
-- [ ] **Lens preset JSON export/import.** Saved views persist only in this browser;
-      a small JSON export/import in the saved-views menu would let a tuned view move
-      between machines. Files: `frontend/src/coordinators/embedding-coordinator.ts`
-      (`openLensPresetMenu`), `frontend/src/model.ts` (`lensPresets`).
 - [ ] **Multiple scopes.** Only one scope is open at a time; a second X + drag
   replaces it. Multiple non-overlapping scopes (and a per-scope close) would let a
   user compare two clusters in two lenses at once. `Model.scope` / `scopePositions`

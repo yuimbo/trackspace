@@ -27,7 +27,7 @@ import { api, postJSON } from "../lib/api";
 import { placeAt } from "../lib/dom";
 import { syncKeyLegend, syncTempoLegend } from "../components/key-legend";
 import { spreadPoints } from "../lib/mood-spread";
-import { clamp, confirmAction } from "../lib/util";
+import { clamp } from "../lib/util";
 import type { EvalDims } from "../lib/layout-eval";
 import type { ProjectionSettings } from "../lib/projection-settings";
 import {
@@ -318,8 +318,6 @@ export interface EmbeddingDeps {
     settings: ProjectionSettings | null,
     error?: string,
   ): void;
-  /** Apply a preset-restored cluster granularity to the cluster panel/sliders. */
-  syncClusterResolution?(): void;
   /** Re-cluster after the audio-feature blend/mask sliders change. */
   onFeaturesRecipeChanged?(): void;
 }
@@ -395,8 +393,6 @@ export class EmbeddingCoordinator {
   private _resyncMoodControls: (() => void) | null = null;
   /** Close hook for the open on-canvas Mood axis list picker. */
   private _moodPickerClose: (() => void) | null = null;
-  /** Close hook for the open saved-views preset menu. */
-  private _presetMenuClose: (() => void) | null = null;
 
   private _animFrame = 0;
   /**
@@ -653,7 +649,6 @@ export class EmbeddingCoordinator {
   /** Stop background work: the model-ready poll and the generation SSE stream. */
   stop(): void {
     this.closeMoodAxisPicker();
-    this.closeLensPresetMenu();
     this._clearMoodSpread();
     clearTimeout(this._embedPollTimer);
     this._embedPollTimer = 0;
@@ -1866,116 +1861,6 @@ export class EmbeddingCoordinator {
     this._moodPickerClose?.();
   }
 
-  /** Close the saved-views menu, if open. */
-  closeLensPresetMenu(): void {
-    this._presetMenuClose?.();
-  }
-
-  /** Open the saved-views menu: save the current view, or apply/delete a saved one. */
-  openLensPresetMenu(clientX: number, clientY: number): void {
-    const m = this.deps.model;
-    this.closeLensPresetMenu();
-    const menu = document.createElement("div");
-    menu.id = "lens-preset-menu";
-    menu.className = "lens-preset-menu";
-    menu.setAttribute("role", "dialog");
-    menu.setAttribute("aria-label", "Saved views");
-    const heading = document.createElement("div");
-    heading.className = "lens-preset-menu-heading";
-    heading.textContent = "Saved views";
-    menu.appendChild(heading);
-    const form = document.createElement("form");
-    form.className = "lens-preset-menu-form";
-    const input = document.createElement("input");
-    input.id = "lens-preset-name";
-    input.type = "text";
-    input.placeholder = "View name";
-    input.setAttribute("aria-label", "View name");
-    const save = document.createElement("button");
-    save.type = "submit";
-    save.className = "btn-primary";
-    save.textContent = "Save";
-    form.append(input, save);
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const name = input.value.trim();
-      if (!name) {
-        input.focus();
-        return;
-      }
-      m.addLensPreset(name);
-      m.saveLS();
-      this.deps.canvas.scheduleDraw();
-      this.closeLensPresetMenu();
-    });
-    menu.appendChild(form);
-    const list = document.createElement("div");
-    list.className = "lens-preset-menu-list";
-    if (!m.lensPresets.length) {
-      const empty = document.createElement("div");
-      empty.className = "ds-empty lens-preset-menu-empty";
-      empty.textContent = "No saved views yet.";
-      list.appendChild(empty);
-    }
-    for (const preset of m.lensPresets) {
-      const row = document.createElement("div");
-      row.className = "lens-preset-menu-row";
-      const apply = document.createElement("button");
-      apply.type = "button";
-      apply.className = "lens-preset-menu-apply";
-      apply.classList.toggle("active", m.lensId === preset.id);
-      apply.dataset.presetId = preset.id;
-      apply.textContent = preset.name;
-      apply.title = `Switch to ${preset.name} (${getLens(preset.baseLens).label})`;
-      apply.addEventListener("click", () => {
-        this.closeLensPresetMenu();
-        void this.switchToLens(preset.id);
-      });
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "lens-preset-menu-delete";
-      del.dataset.presetId = preset.id;
-      del.textContent = "×";
-      del.title = `Delete ${preset.name}`;
-      del.setAttribute("aria-label", `Delete view ${preset.name}`);
-      del.addEventListener("click", () => {
-        if (!confirmAction(`Delete saved view "${preset.name}"?`)) return;
-        const wasActive = m.lensId === preset.id;
-        m.deleteLensPreset(preset.id);
-        m.saveLS();
-        this.deps.canvas.scheduleDraw();
-        this.closeLensPresetMenu();
-        if (wasActive) void this.switchToLens(m.defaultMapLensId(), true);
-      });
-      row.append(apply, del);
-      list.appendChild(row);
-    }
-    menu.appendChild(list);
-    document.body.appendChild(menu);
-    const onDocDown = (e: MouseEvent) => {
-      if (!menu.contains(e.target as Node)) this.closeLensPresetMenu();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.stopImmediatePropagation();
-      this.closeLensPresetMenu();
-    };
-    document.addEventListener("mousedown", onDocDown, true);
-    document.addEventListener("keydown", onKey, true);
-    this._presetMenuClose = () => {
-      document.removeEventListener("mousedown", onDocDown, true);
-      document.removeEventListener("keydown", onKey, true);
-      menu.remove();
-      this._presetMenuClose = null;
-    };
-    placeAt(
-      menu,
-      { left: clientX, right: clientX, top: clientY, bottom: clientY },
-      { side: "below", gap: 4 },
-    );
-    input.focus();
-  }
-
   /** Open a list picker for one Mood axis at a viewport point (client coords). */
   openMoodAxisPicker(which: "x" | "y", clientX: number, clientY: number): void {
     const m = this.deps.model;
@@ -2202,19 +2087,19 @@ export class EmbeddingCoordinator {
    *  Mirrors the symmetric migration: a genre map lens on a disabled server falls
    *  back to the legacy combined map, and an active legacy map lens
    *  (``combined``/``maest``/``supervised``) on an enabled server converts to the
-   *  genre map. Presets resolve through their base lens.
+   *  genre map.
    */
   private _reconcileLensWithGenre(genreOn: boolean): boolean {
     const m = this.deps.model;
-    const base = m.activeBaseLensId();
-    if (!genreOn && base === GENRE_FULL_LENS.id) {
+    const lens = m.lensId;
+    if (!genreOn && lens === GENRE_FULL_LENS.id) {
       // The genre map is unavailable: fall back to the legacy combined map.
       m.lensId = "combined";
       return true;
     }
     if (
       genreOn &&
-      (base === "combined" || base === "maest" || base === "supervised")
+      (lens === "combined" || lens === "maest" || lens === "supervised")
     ) {
       m.lensId = GENRE_FULL_LENS.id;
       return true;
@@ -2829,7 +2714,7 @@ export class EmbeddingCoordinator {
   }
 
   /**
-   * Switch to a lens (built-in id or preset id), animating the transition.
+   * Switch to a lens, animating the transition.
    *
    * With a hovered track (or else a focused selected track) in view, the
    * viewport pans with the layout so that track keeps its on-screen position;
@@ -2857,13 +2742,6 @@ export class EmbeddingCoordinator {
       this._maybeRestoreScopeSelection();
     }
     m.lensId = target;
-    // A preset carries the display options it was saved with; applying them here
-    // keeps the select and the weights panel consistent with the canvas.
-    const preset = m.lensPresets.find((p) => p.id === target);
-    if (preset) {
-      m.applyLensPreset(preset);
-      this.deps.syncClusterResolution?.();
-    }
     const lens = m.lens();
     m.embeddingModelsLoading = false;
 

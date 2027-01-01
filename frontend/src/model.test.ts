@@ -273,31 +273,29 @@ describe("Model lens", () => {
     expect(m.lensId).toBe("genre_full");
   });
 
-  it("migrates saved musical lenses, presets and scopes together", () => {
+  it("migrates saved musical lenses and scopes together", () => {
     for (const [id, current] of Object.entries({ camelot: "camelot", harmony: "harmony", genre_l23: "genre_full", clap: "timbre", rhythm: "rhythm", mood: "mood" })) {
       localStorage.setItem("trackspace", JSON.stringify({
-        lensId: id, scopeLensId: id, lensPresets: [{ id: "p", name: "Saved", baseLens: id }],
+        lensId: id, scopeLensId: id,
       }));
       const m = new Model();
       m.loadLS();
       expect(m.lensId).toBe(current);
       expect(m.scopeLensId).toBe(current);
-      expect(m.lensPresets[0].baseLens).toBe(current);
     }
   });
 
-  it("migrates stored preset base lenses to the genre map", () => {
-    for (const legacy of ["combined", "maest", "supervised"]) {
-      localStorage.setItem(
-        "trackspace",
-        JSON.stringify({
-          lensPresets: [{ id: "preset:1", name: "My view", baseLens: legacy }],
-        }),
-      );
-      const m = new Model();
-      m.loadLS();
-      expect(m.lensPresets[0].baseLens).toBe("genre_full");
-    }
+  it("falls back to the Genre map when a stored lens id references a removed preset", () => {
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({
+        lensId: "preset:1",
+        lensPresets: [{ id: "preset:1", name: "My view", baseLens: "timbre" }],
+      }),
+    );
+    const m = new Model();
+    m.loadLS();
+    expect(m.lensId).toBe("genre_full");
   });
 
   it("migrates a saved scope lens id to the genre map", () => {
@@ -310,16 +308,13 @@ describe("Model lens", () => {
     expect(m.scopeLensId).toBe("genre_full");
   });
 
-  it("persists the active lens and presets", () => {
+  it("persists the active lens", () => {
     const m = new Model();
     m.lensId = "clap";
-    const p = m.addLensPreset("My view");
     m.saveLS();
     const m2 = new Model();
     m2.loadLS();
-    expect(m2.lensId).toBe(p.id);
-    expect(m2.lensPresets.map((x) => x.name)).toEqual(["My view"]);
-    expect(m2.lensPresets[0].baseLens).toBe("timbre");
+    expect(m2.lensId).toBe("timbre");
   });
 
   it("persists the selected Mood axes", () => {
@@ -411,29 +406,6 @@ describe("Model lens", () => {
     const m2 = new Model();
     m2.loadLS();
     expect(m2.headColorConfident).toBe(false);
-  });
-
-  it("applying a preset restores its display options", () => {
-    const m = new Model();
-    m.clusterWeights = { ...m.clusterWeights, rhythm: 0.5 };
-    m.colorMode = "tempo";
-    m.clusterResolution = 3;
-    const p = m.addLensPreset("loud");
-    m.clusterWeights = { ...m.clusterWeights, rhythm: 0.1 };
-    m.colorMode = "folder";
-    m.applyLensPreset(p);
-    expect(m.lensId).toBe(p.id);
-    expect(m.clusterWeights.rhythm).toBeCloseTo(0.5, 6);
-    expect(m.colorMode).toBe("tempo");
-    expect(m.clusterResolution).toBe(3);
-  });
-
-  it("deleting the active preset falls back to the default map lens", () => {
-    const m = new Model();
-    const p = m.addLensPreset("x");
-    m.deleteLensPreset(p.id);
-    expect(m.lensId).toBe("combined");
-    expect(m.lensPresets).toEqual([]);
   });
 });
 

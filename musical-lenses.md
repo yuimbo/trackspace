@@ -425,8 +425,8 @@ selected axis pair per process.
 ## Compatibility
 
 Legacy ids migrate in the frontend wherever lens state is read: `clap → timbre`,
-including saved active lens, scope lens, presets, scope chips and per-view t-SNE
-iteration keys. `camelot` and `harmony` pass through unchanged (`camelot` stays the
+including saved active lens, scope lens, scope chips and per-view t-SNE iteration
+keys. `camelot` and `harmony` pass through unchanged (`camelot` stays the
 Camelot wheel; `harmony` combines L4 and key). `legacyToGenreLensId` maps `combined`,
 `maest` and `supervised` to `genre_full` when the genre map is enabled; `maest` and
 `supervised` are hidden from the lens cycle (`GENRE_HIDDEN_IDS`), and `combined` is

@@ -299,12 +299,18 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
 - **Rows carry no inline action icons.** Hovering a row opens a single action popout
   (`#folder-actions`, `.folder-actions`) to its right; `FolderTreeCoordinator` builds the
   buttons from the row's data attributes and hides the popout on leave, scroll, or resize.
+  Cluster rows use the same toolbar (`#cluster-actions`) with the shared canvas actions
+  (**F** Select tracks, **S** Isolate, **H** Fit view, **Shift+S** Exclude).
   Each button shows a glyph, a label, and — where the action has a global hotkey — a `<kbd>`
   badge (`focus-folder` **F**, `isolate-selection` **S**, `fit-view` **H**,
   `exclude-selection` **Shift+S**). The buttons dispatch through `runCanvasAction` (the same
   `Controller._runCanvasAction` the hotkeys call), `POST /api/folders/reveal`,
   `POST /api/roots/role`, `POST /api/roots/remove` (after a `confirm`), `POST /api/folders/create`,
-  or the head panel's imprint prefill via `onImprintRoot`. On the read-only user
+  or the head panel's imprint prefill via `onImprintRoot`.
+- **One leading marker per row.** Expandable rows show a larger coloured chevron in the
+  folder/cluster's own colour; leaf rows show a matching dot in the same slot (no separate
+  swatch), with tighter root padding and depth indentation (`10px` per level). The active
+  folder label highlight follows the selection and clears when the selection empties. On the read-only user
   port (`model.readOnly`) only the canvas/view actions remain in the popout:
   reveal, rename, New subfolder, root role/remove, imprint/project-here, the
   inline `+ New folder` rows, double-click rename, and root-row drags are all
@@ -727,10 +733,6 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 - Hotkey **E** cycles the available lenses forward; **Shift+E** cycles backward. The
   **top lens tabber** always shows them with the active lens highlighted, so the
   change is legible without a separate selector and a tab can be clicked directly.
-  A **preset row** below the colour tabber lists saved views (click to switch)
-  followed by **Save view…**, which opens a small menu to name the current lens +
-  display options or delete a saved view (`model.lensPresets`, persisted in
-  `localStorage`).
 - A projection lens requests a source subset (`sources=`) from the backend; the
   combined lens projects every frozen source and exists only as the `--no-genre-full`
   fallback. The source set is part of `layout_revision`, so each lens caches its own
@@ -900,8 +902,8 @@ a sticky tab strip (`#sidebar-tabs`, `LeftPanelBinder`, shared `PanelTabsBinder`
 the right panel):
 
 - **Folder** (`#folder-section`, default) — the folder tree.
-- **Clusters** (`#cluster-section`) — microgenre granularity slider, cluster
-  tree and **Rebuild clusters**. The tree is cut at the active **Granularity**
+- **Clusters** (`#cluster-section`) — microgenre granularity label + slider on one row,
+  cluster tree and **Rebuild clusters** (no cluster-count caption line). The tree is cut at the active **Granularity**
   level, and intermediate levels are skipped when every parent's split is too
   lopsided to distinguish meaningful subgroups (less than 10 % of a parent in
   non-dominant children). Concatenated Leiden cuts are not strict subsets, so the
@@ -1029,9 +1031,8 @@ preview is a **right-aligned**
 status-bar speaker toggle + volume (`#status-preview`). The status bar does **not** repeat the
 active lens — the top tabber is that feedback. `OptionsPanelBinder` owns the hover-preview
 control and the **Rendering** sliders (motion blur, 3-D perspective/shading, external-track
-opacity); the lens `<select>`, colour `<select>` and preset save/delete buttons do not exist,
-because the top tabbers are their single surface. (The lens-preset model methods remain for a
-future surface; nothing in the UI reaches them yet.)
+opacity); the lens `<select>` and colour `<select>` do not exist, because the top
+tabbers are their single surface.
 
 ### Active view modifiers
 
@@ -1061,17 +1062,18 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   never mask each other and each is dismissed independently.
 - **Scope** — `EmbeddingCoordinator`: an open scope pushes a chip naming its lens;
   closing it (a lens switch, a click away, **X**, or the chip) removes it.
-- **Exclusions** — **one chip per solo/exclude action** (pushed where the action
-  runs), so the stack reads as the history of what filtered the view: a *Solo* chip whose
-  × clears the exclusions, and an *Excluded* chip per excluded target whose × reveals
-  just that target. Each chip names the **rule** it filtered with as a coloured chip pill
-  in place of the plain label — a folder in its colour family, a cluster/key/BPM in its
-  lens colour — behind the action glyph (◉ solo / ⊘ excluded); the readout is the
-  keep/exclude set size (`Model.hoverTargetRule` / `bloomRule` / `selectionRule`), and a
-  long path or a multi-folder selection (capped at two names, `+N more`) lives in the
-  chip's hover title. A second **S** stacks another entry rather than updating the first.
-  When no exclusions remain (**Alt+s**, or a chip's ×) the stale chips are dropped. It
-  deliberately does **not** count the distance filter's hides.
+- **Exclusions** — **one combined chip** whose body stacks the individual rules
+  (`ViewModifier.entries`) as coloured rule pills behind their action glyphs (◉ solo /
+  ⊘ excluded). **S** is a fresh isolate: soloing another folder/cluster replaces the
+  whole exclusion filter (the previous solo chip is dropped, never left stale), and
+  **Shift+S** adds an exclusion that combines with the current filter using AND. Each
+  stacked rule carries its own row ×: removing a solo clears the exclusions, removing an
+  exclusion reveals just that target. Each rule pill names the class it filtered with — a
+  folder in its colour family, a cluster/key/BPM in its lens colour — and the readout is
+  the keep/exclude set size (`Model.hoverTargetRule` / `bloomRule` / `selectionRule`);
+  a long path or a multi-folder selection (capped at two names, `+N more`) lives in the
+  chip's hover title. When no exclusions remain (**Alt+s**, or the chip's clear) the
+  chip is dropped. It deliberately does **not** count the distance filter's hides.
 - **Filters** — one chip per active filter group. A permanent
   **+** button at the end of the stack opens a popup filter list showing every
   supported type (Tempo, Key, Energy, Dance) with its icon and hint; choosing one

@@ -102,11 +102,6 @@ describe("lens registry", () => {
     expect(prevLensId("tempo")).toBe("tagging");
   });
 
-  it("cycles from a preset's base lens", () => {
-    expect(nextLensId("preset:1", "clap")).toBe("rhythm");
-    expect(prevLensId("preset:1", "clap")).toBe("supervised");
-  });
-
   it("scope lenses include the embedding lenses and omit the removed tag view", () => {
     const ids = scopeLenses().map((l) => l.id);
     expect(ids).not.toContain("tags");
@@ -120,7 +115,7 @@ describe("lens registry", () => {
 
   it("migrates the legacy tags lens to the genre map", () => {
     expect(getLens("tags")).toBe(GENRE_FULL_LENS);
-    expect(nextLensId("tags", undefined, availableLenses(true))).toBe("timbre");
+    expect(nextLensId("tags", availableLenses(true))).toBe("timbre");
   });
 
   it("per-source lenses zero the other blocks", () => {
@@ -188,22 +183,20 @@ describe("lens registry", () => {
     const ids = availableLenses(true).map((l) => l.id);
     expect(ids).toEqual(["genre_full", "timbre", "rhythm", "mood", "mood_axes", "harmony", "camelot", "tagging", "tempo"]);
     // E from the last feature lens wraps into the genre map; back out on Shift+E.
-    expect(nextLensId("tempo", undefined, availableLenses(true))).toBe("genre_full");
-    expect(prevLensId("genre_full", undefined, availableLenses(true))).toBe("tempo");
-    expect(nextLensId("genre_full", undefined, availableLenses(true))).toBe("timbre");
+    expect(nextLensId("tempo", availableLenses(true))).toBe("genre_full");
+    expect(prevLensId("genre_full", availableLenses(true))).toBe("tempo");
+    expect(nextLensId("genre_full", availableLenses(true))).toBe("timbre");
     // Cycle unchanged (no genre map) when the lens is unavailable.
-    expect(nextLensId("tempo", undefined, availableLenses(false))).toBe("combined");
+    expect(nextLensId("tempo", availableLenses(false))).toBe("combined");
   });
 
   it("E from a hidden legacy lens resolves to the genre map", () => {
     // With genre enabled, a legacy map id that is no longer on the cycle (a saved
-    // preset base, or a transient active id) steps from the genre map it maps to.
+    // legacy lens, or a transient active id) steps from the genre map it maps to.
     const available = availableLenses(true);
-    expect(nextLensId("maest", undefined, available)).toBe("timbre");
-    expect(nextLensId("supervised", undefined, available)).toBe("timbre");
-    expect(nextLensId("combined", undefined, available)).toBe("timbre");
-    // A preset's legacy base lens resolves the same way.
-    expect(nextLensId("preset:1", "combined", available)).toBe("timbre");
+    expect(nextLensId("maest", available)).toBe("timbre");
+    expect(nextLensId("supervised", available)).toBe("timbre");
+    expect(nextLensId("combined", available)).toBe("timbre");
   });
 
   it("genre_full resolves to its own lens with the unified genre analysis sources", () => {
