@@ -1,4 +1,5 @@
 import { createKbd, el } from "./lib/dom";
+import { visibleCanvasRect } from "./lib/canvas-bounds";
 
 /** Modifier keys, in the fixed column order the F1 list lays them out. */
 export type Modifier = "mod" | "ctrl" | "alt" | "shift";
@@ -99,7 +100,7 @@ export const HOTKEY_MAP: HotkeyBinding[] = [
   { action: "deselect",        key: "Escape", mod: false, shift: false, alt: false, label: "Esc",                    title: "Close / deselect", description: "Close the inspect card, else clear the newest filter, else deselect" },
   { action: "toggle-view",     key: "e",      mod: false, shift: false, alt: false, label: "E",                      title: "Next lens",       description: "Cycle lenses: map → per-source maps → feature wheels" },
   { action: "toggle-view-prev", key: "e",      mod: false, shift: true,  alt: false, label: "Shift+E",              title: "Previous lens",   description: "Cycle lenses backward" },
-  { action: "toggle-clusters", key: "c",      mod: false, shift: false, alt: false, label: "C",                      title: "Next colour",     description: "Cycle dot colour: folder → predicted folder → cluster → tempo → key" },
+  { action: "toggle-clusters", key: "c",      mod: false, shift: false, alt: false, label: "C",                      title: "Next colour",     description: "Cycle dot colour: folder → cluster → tempo → key" },
   { action: "toggle-clusters-prev", key: "c", mod: false, shift: true,  alt: false, label: "Shift+C",              title: "Previous colour", description: "Cycle dot colour backward" },
   { action: "toggle-shortcuts", key: "F1",     mod: false, shift: false, alt: false, label: "F1",                     title: "Shortcuts",       description: "Show this shortcut list", dispatch: false },
 ];
@@ -504,20 +505,24 @@ export function layoutShortcutOverlay(container: HTMLElement): void {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const margin = 8;
+  const canvas = visibleCanvasRect();
+  const bounds = canvas ?? { left: 0, top: 0, right: vw, bottom: vh };
   for (const zone of SHORTCUT_ZONES) {
     const card = container.querySelector<HTMLElement>(`[data-zone="${zone.area}"]`);
     if (!card) continue;
     let rect: Rect | null = null;
     let anchor = zone.anchors[zone.anchors.length - 1];
     for (const candidate of zone.anchors) {
-      rect = visibleRect(candidate.selector);
+      const usesCanvas =
+        candidate.selector === "#viewport" || candidate.selector === "#main";
+      rect = usesCanvas && canvas ? canvas : visibleRect(candidate.selector);
       if (rect) {
         anchor = candidate;
         break;
       }
     }
     if (!rect) {
-      rect = { left: 0, top: 0, width: vw, height: vh };
+      rect = { left: bounds.left, top: bounds.top, width: bounds.right - bounds.left, height: bounds.bottom - bounds.top };
       anchor = zone.anchors[zone.anchors.length - 1];
     }
     const w = card.offsetWidth;
@@ -526,8 +531,8 @@ export function layoutShortcutOverlay(container: HTMLElement): void {
     const py = rect.top + rect.height * anchor.at[1];
     let left = px - w * anchor.cardAt[0] + (anchor.dx ?? 0);
     let top = py - h * anchor.cardAt[1] + (anchor.dy ?? 0);
-    left = Math.max(margin, Math.min(left, vw - w - margin));
-    top = Math.max(margin, Math.min(top, vh - h - margin));
+    left = Math.max(bounds.left + margin, Math.min(left, bounds.right - w - margin));
+    top = Math.max(bounds.top + margin, Math.min(top, bounds.bottom - h - margin));
     card.style.left = `${Math.round(left)}px`;
     card.style.top = `${Math.round(top)}px`;
   }

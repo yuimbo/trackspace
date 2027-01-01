@@ -991,12 +991,7 @@ export class CanvasInteractionController {
 
     if (e.ctrlKey || e.metaKey) {
       const factor = Math.exp(-dy * 0.005);
-      const [wx, wy] = cv.s2w(sx, sy);
-      const zMin = cv.minZoom();
-      vp.zoom = clamp(vp.zoom * factor, zMin, 50);
-      const [wx2, wy2] = cv.s2w(sx, sy);
-      vp.ox += wx - wx2;
-      vp.oy += wy - wy2;
+      this._zoomAt(sx, sy, factor);
     } else {
       const isTrackpad =
         e.deltaMode === 0 && (Math.abs(dx) > 0 || Math.abs(dy) < 50);
@@ -1007,14 +1002,31 @@ export class CanvasInteractionController {
         vp.oy += wy1 - wy0;
       } else {
         const f = dy < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR;
-        const [wx, wy] = cv.s2w(sx, sy);
-        vp.zoom = clamp(vp.zoom * f, cv.minZoom(), 50);
-        const [wx2, wy2] = cv.s2w(sx, sy);
-        vp.ox += wx - wx2;
-        vp.oy += wy - wy2;
+        this._zoomAt(sx, sy, f);
       }
     }
     cv.scheduleDraw();
+  }
+
+  /** Zoom around the hovered dot when one is under the pointer, else around the pointer. */
+  private _zoomAt(sx: number, sy: number, factor: number): void {
+    const m = this.deps.model;
+    const cv = this.deps.canvas;
+    const vp = m.vp;
+    let ax = sx;
+    let ay = sy;
+    if (cv.hoveredIdx >= 0) {
+      const dot = cv.positions.find((p) => p.idx === cv.hoveredIdx);
+      if (dot) {
+        ax = dot.sx;
+        ay = dot.sy;
+      }
+    }
+    const [wx, wy] = cv.s2w(ax, ay);
+    vp.zoom = clamp(vp.zoom * factor, cv.minZoom(), 50);
+    const [wx2, wy2] = cv.s2w(ax, ay);
+    vp.ox += wx - wx2;
+    vp.oy += wy - wy2;
   }
 
   /* ── Document-level drag (folder drop) ──────────────────── */

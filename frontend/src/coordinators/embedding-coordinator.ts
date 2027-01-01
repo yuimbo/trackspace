@@ -274,6 +274,16 @@ export interface EmbeddingDeps {
     worldPosForTrack(t: Track): { wx: number; wy: number; wz?: number } | null;
     /** Position ignoring any scope, for membership and open/close anchors. */
     outerPosForTrack(t: Track): { wx: number; wy: number; wz?: number } | null;
+    /** The focused selected track path, when there is one. */
+    focusedPath?: string | null;
+    /** A track hovered from a non-canvas row, when there is one. */
+    hoveredPath?: string | null;
+    /** Index into `model.tracks` for the hovered canvas dot, or -1. */
+    hoveredIdx?: number;
+    /** True while *t* projects inside the canvas viewport. */
+    isTrackInView?(t: Track): boolean;
+    /** Viewport-frame coords for a raw map position (current camera applied). */
+    viewPosForMapPos?(pos: MapPos): { wx: number; wy: number };
   };
   /** Render the effective projection configuration in View options. A null
    *  *settings* means "nothing to show"; *error* explains an unavailable payload. */
@@ -312,6 +322,16 @@ export class EmbeddingCoordinator {
   private _layoutCache = new Map<string, CachedLayout>();
   /** Deterministic lens id → radial spread offsets from its embedding map. */
   private _spreadCache = new Map<string, SpreadCacheEntry>();
+  /**
+   * Track-set signature of the latest deterministic layout request. Used to
+   * re-apply the lens when the library stream appends tracks after the first
+   * layout pass (fresh load), and to skip duplicate requests for the same set.
+   */
+  private _deterministicKey: {
+    lensId: string;
+    tracksRef: Track[];
+    trackCount: number;
+  } | null = null;
   /** Query-string → effective projection settings (cheap, never evicts a fit). */
   private _settingsCache = new Map<string, ProjectionSettings>();
   /** Monotonic id so a slow settings fetch cannot overwrite a newer lens/view. */
@@ -357,6 +377,12 @@ export class EmbeddingCoordinator {
   private _toggleTarget: 0 | 1 | null = null;
   /** Monotonic request id; a slow projection must not overwrite a newer one. */
   private _projectionSeq = latestSeq();
+  /**
+   * Track whose on-screen position the next applied layout should keep (hovered
+   * track first, else the focused selected track). Captured when a lens switch
+   * starts; consumed by `_applyPositions`.
+   */
+  private _lensAlignAnchorPath: string | null = null;
   private _fixedMaps = new Map<string, Promise<FixedMap | null>>();
   /** Monotonic request id for scope recomputes (lens switch / resize). */
   private _scopeSeq = latestSeq();
@@ -418,7 +444,36 @@ export class EmbeddingCoordinator {
     this.deps.model.on("change", () => {
       this._onScopeSelectionChange();
       this._scheduleMoodSpread();
+      this._refreshDeterministicLayout();
     });
+  }
+
+  /**
+   * Re-run a deterministic lens when the track set changes after its layout was
+   * built. Library loading streams batches after the first flush, and the
+   * deterministic layout (including its embedding spread) is computed from the
+   * tracks present at that moment; without this refresh later tracks never get
+   * positions or arrive with stale/empty spread and collapse onto the exact
+   * key/BPM markers on the guide.
+   */
+  private _refreshDeterministicLayout(): void {
+    const m = this.deps.model;
+    if (this._evalInert) return;
+    const lens = m.lens();
+    if (lens.kind !== "deterministic") return;
+    // Wait for the library stream to finish; a partial layout would just flash
+    // and be superseded by the next change event.
+    if (!m.allTracks.length || m.libraryLoadProgress !== null) return;
+    const key = this._deterministicKey;
+    if (
+      key &&
+      key.lensId === lens.id &&
+      key.tracksRef === m.allTracks &&
+      key.trackCount === m.allTracks.length
+    ) {
+      return;
+    }
+    void this._applyDeterministic(lens);
   }
 
   /** Drop cached scope membership/raw layout (after outer layout or scope changes). */
@@ -581,6 +636,7 @@ export class EmbeddingCoordinator {
   invalidateLayoutCache(): void {
     this._layoutCache.clear();
     this._spreadCache.clear();
+    this._deterministicKey = null;
     this._fixedMaps.clear();
     this.invalidateWeightJacobian();
   }
@@ -1843,6 +1899,13 @@ export class EmbeddingCoordinator {
       clearTimeout(this._fixedRetryTimer);
       this._fixedRetryTimer = null;
     }
+    // The library stream appends tracks in batches; a deterministic layout built
+    // mid-stream would only cover part of them (or stack the rest on the class
+    // markers). Wait for the final library change, which triggers the refresh.
+    if (m.libraryLoadProgress !== null) {
+      this._settleProjection(seq);
+      return;
+    }
     const url = this._fixedMapUrl(lens);
     if (url) {
       m.projectionPending = true;
@@ -1880,13 +1943,20 @@ export class EmbeddingCoordinator {
     }
     if (!positions) return;
     this._settleProjection(seq);
+    const tracksRef = m.allTracks;
+    const tracks = tracksRef.slice();
+    this._deterministicKey = {
+      lensId: lens.id,
+      tracksRef,
+      trackCount: tracks.length,
+    };
     let spread: SpreadOffsets | undefined;
     if (lens.compute && lens.spreadSource) {
-      spread = await this._spreadOffsets(lens);
+      spread = await this._spreadOffsets(lens, tracks, tracksRef);
       if (!this._projectionSeq.isCurrent(seq) || m.lens() !== lens) return;
     }
     if (lens.compute) {
-      for (const t of m.allTracks) {
+      for (const t of tracks) {
         const p = lens.compute(t, spread);
         if (p) positions.set(t.path, p);
       }
@@ -1896,13 +1966,16 @@ export class EmbeddingCoordinator {
   }
 
   /** Embedding-derived radial offsets for a deterministic lens, cached per track set. */
-  private _spreadOffsets(lens: Lens): Promise<SpreadOffsets> {
+  private _spreadOffsets(
+    lens: Lens,
+    tracks: readonly Track[] = this.deps.model.allTracks,
+    tracksRef: Track[] = this.deps.model.allTracks,
+  ): Promise<SpreadOffsets> {
     if (!lens.spreadSource || !lens.spreadAnchor || !lens.spreadRadius) {
       return Promise.resolve(new Map());
     }
-    const tracks = this.deps.model.allTracks;
     const cached = this._spreadCache.get(lens.id);
-    if (cached && cached.tracksRef === tracks && cached.trackCount === tracks.length) {
+    if (cached && cached.tracksRef === tracksRef && cached.trackCount === tracks.length) {
       return cached.promise;
     }
     const anchorOf = lens.spreadAnchor;
@@ -1920,7 +1993,7 @@ export class EmbeddingCoordinator {
         )
       : Promise.resolve(new Map());
     const entry: SpreadCacheEntry = {
-      tracksRef: tracks,
+      tracksRef,
       trackCount: tracks.length,
       value: null,
       promise: Promise.resolve(new Map()),
@@ -2168,9 +2241,19 @@ export class EmbeddingCoordinator {
   private _animatePositionUpdate(
     newPositions: Map<string, MapPos>,
     ms = 260,
+    viewportTarget?: { ox: number; oy: number; zoom: number } | null,
   ): void {
     const cv = this.deps.canvas;
     const m = this.deps.model;
+    const vpFrom = viewportTarget
+      ? { ox: m.vp.ox, oy: m.vp.oy, zoom: m.vp.zoom }
+      : null;
+    const applyVp = (e: number): void => {
+      if (!viewportTarget || !vpFrom) return;
+      m.vp.ox = vpFrom.ox + (viewportTarget.ox - vpFrom.ox) * e;
+      m.vp.oy = vpFrom.oy + (viewportTarget.oy - vpFrom.oy) * e;
+      m.vp.zoom = vpFrom.zoom + (viewportTarget.zoom - vpFrom.zoom) * e;
+    };
 
     const startPos = new Map<string, MapPos>();
     for (const [path] of newPositions) {
@@ -2185,6 +2268,10 @@ export class EmbeddingCoordinator {
 
     if (startPos.size === 0) {
       cv.animPositions = null;
+      if (viewportTarget) {
+        Object.assign(m.vp, viewportTarget);
+        m.saveLS();
+      }
       cv.scheduleDraw();
       return;
     }
@@ -2207,11 +2294,16 @@ export class EmbeddingCoordinator {
       for (const [path, pos] of m.embeddingPositions) {
         if (!startPos.has(path)) cv.animPositions!.set(path, pos);
       }
+      applyVp(ease);
       cv.scheduleDraw();
       if (t < 1) {
         this._animFrame = requestAnimationFrame(step);
       } else {
         cv.animPositions = null;
+        if (viewportTarget) {
+          Object.assign(m.vp, viewportTarget);
+          m.saveLS();
+        }
         cv.scheduleDraw();
       }
     };
@@ -2322,10 +2414,17 @@ export class EmbeddingCoordinator {
     if (m.scope) this._invalidateScopeCaches();
     const target = this._toggleTarget;
     this._toggleTarget = null;
+    const alignPath = this._lensAlignAnchorPath;
+    this._lensAlignAnchorPath = null;
+    const viewportTarget =
+      alignPath !== null
+        ? this._anchorViewportTarget(alignPath, newPositions)
+        : null;
     if (m.embeddingPositions.size > 0) {
       this._animatePositionUpdate(
         newPositions,
         target !== null ? TOGGLE_MS : undefined,
+        viewportTarget,
       );
     } else {
       m.embeddingPositions = newPositions;
@@ -2333,6 +2432,67 @@ export class EmbeddingCoordinator {
     }
     if (target !== null) this._tweenBlend(target, TOGGLE_MS);
     if (m.lens().guide === "mood") this._scheduleMoodSpread();
+  }
+
+  /** Path of the track currently under the pointer (canvas dot or hovered row). */
+  private _hoveredTrackPath(): string | null {
+    const cv = this.deps.canvas;
+    if (cv.hoveredPath) return cv.hoveredPath;
+    if (cv.hoveredIdx !== undefined && cv.hoveredIdx >= 0) {
+      return this.deps.model.tracks[cv.hoveredIdx]?.path ?? null;
+    }
+    return null;
+  }
+
+  /** The track path that is visible and in view for *path*, if usable. */
+  private _alignableTrackPath(
+    path: string | null,
+    requireSelected: boolean,
+  ): string | null {
+    if (!path) return null;
+    const m = this.deps.model;
+    if (requireSelected && !m.selected.has(path)) return null;
+    const track = m.trackByPath(path);
+    if (!track || !m.isVisible(track)) return null;
+    if (this.deps.canvas.isTrackInView && !this.deps.canvas.isTrackInView(track)) {
+      return null;
+    }
+    return path;
+  }
+
+  /**
+   * Track in view to keep fixed across a lens switch: the hovered track wins
+   * over the focused selected track.
+   */
+  private _lensAlignAnchor(): string | null {
+    return (
+      this._alignableTrackPath(this._hoveredTrackPath(), false) ??
+      this._alignableTrackPath(this.deps.canvas.focusedPath ?? null, true)
+    );
+  }
+
+  /**
+   * Viewport pan that keeps *path* at its current on-screen position once the
+   * new lens layout lands. Same zoom; only the world origin moves, matching the
+   * screen-space delta between the old and new positions.
+   */
+  private _anchorViewportTarget(
+    path: string,
+    newPositions: Map<string, MapPos>,
+  ): { ox: number; oy: number; zoom: number } | null {
+    const m = this.deps.model;
+    const track = m.trackByPath(path);
+    if (!track || !m.isVisible(track)) return null;
+    const next = newPositions.get(path);
+    if (!next) return null;
+    const oldView = this.deps.canvas.worldPosForTrack(track);
+    if (!oldView) return null;
+    const newView =
+      this.deps.canvas.viewPosForMapPos?.(next) ?? { wx: next.x, wy: next.y };
+    const dx = newView.wx - oldView.wx;
+    const dy = newView.wy - oldView.wy;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+    return { ox: m.vp.ox + dx, oy: m.vp.oy + dy, zoom: m.vp.zoom };
   }
 
   private _animateToEmbeddings(): void {
@@ -2384,15 +2544,18 @@ export class EmbeddingCoordinator {
   /**
    * Switch to a lens (built-in id or preset id), animating the transition.
    *
-   * The camera stays where it is across the switch. Map → map and feature →
-   * feature animate through the shared `animPositions` overlay between their
-   * stored positions.
+   * With a hovered track (or else a focused selected track) in view, the
+   * viewport pans with the layout so that track keeps its on-screen position;
+   * otherwise the camera stays where it is. Map → map and feature → feature
+   * animate through the shared `animPositions` overlay between their stored
+   * positions.
    */
   async switchToLens(target: string): Promise<void> {
     const m = this.deps.model;
     if (this._evalInert) return;
     target = musicalLensId(target);
     if (m.lensId === target) return;
+    this._lensAlignAnchorPath = this._lensAlignAnchor();
     // A scope re-lays out its tracks over the *outer* lens; switching that lens
     // would leave the scope's positions describing a space that is no longer shown.
     if (m.scope) {

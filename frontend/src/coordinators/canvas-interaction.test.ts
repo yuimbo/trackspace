@@ -324,6 +324,46 @@ describe("CanvasInteractionController wheel", () => {
     expect(model.vp.zoom).toBeCloseTo(0.1, 5);
   });
 
+  it("anchors wheel zoom on the hovered track instead of the pointer", () => {
+    const { model, canvas } = makeHarness();
+    model.vp = { ox: 0, oy: 0, zoom: 1 };
+    canvas.hoveredIdx = 0;
+    canvas.positions = [{ idx: 0, sx: 300, sy: 400 }];
+    const s2w = (sx: number, sy: number): [number, number] => {
+      const z = model.vp.zoom;
+      return [sx / (1000 * z) + model.vp.ox, sy / (1000 * z) + model.vp.oy];
+    };
+    canvas.s2w.mockImplementation(s2w);
+    const beforeDot = s2w(300, 400);
+    const beforePointer = s2w(10, 10);
+
+    canvas.$canvas.dispatchEvent(
+      wheelEvent({ x: 10, y: 10, ctrlKey: true, deltaY: -100 }),
+    );
+
+    expect(s2w(300, 400)).toEqual(beforeDot);
+    expect(s2w(10, 10)).not.toEqual(beforePointer);
+  });
+
+  it("falls back to the pointer when no dot is hovered", () => {
+    const { model, canvas } = makeHarness();
+    model.vp = { ox: 0, oy: 0, zoom: 1 };
+    canvas.hoveredIdx = -1;
+    canvas.positions = [{ idx: 0, sx: 300, sy: 400 }];
+    const s2w = (sx: number, sy: number): [number, number] => {
+      const z = model.vp.zoom;
+      return [sx / (1000 * z) + model.vp.ox, sy / (1000 * z) + model.vp.oy];
+    };
+    canvas.s2w.mockImplementation(s2w);
+    const beforePointer = s2w(10, 10);
+
+    canvas.$canvas.dispatchEvent(
+      wheelEvent({ x: 10, y: 10, ctrlKey: true, deltaY: -100 }),
+    );
+
+    expect(s2w(10, 10)).toEqual(beforePointer);
+  });
+
 });
 
 // ─── Folder drop ─────────────────────────────────────────

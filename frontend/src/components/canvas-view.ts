@@ -7,6 +7,7 @@ import type {
   Track,
 } from "../model";
 import { clamp01 } from "../lib/util";
+import { visibleCanvasRect } from "../lib/canvas-bounds";
 import {
   blendCamera,
   orbitProject,
@@ -135,6 +136,11 @@ const TAB_EDGE_PAD = 6;
 const TAB_PAD_X = 9;
 const TAB_GAP = 6;
 const TAB_H = 20;
+/** Clickable Mood-axis pole label pill (px) + its dropdown caret glyph. */
+const MOOD_AXIS_PAD_X = 6;
+const MOOD_AXIS_H = 16;
+const MOOD_AXIS_CARET = "▾";
+const MOOD_AXIS_CARET_GAP = 3;
 /** Gap between the lens row and the trailing 3-D toggle. */
 const TAB_VIEW_GAP = 14;
 /** Gap (px) kept between the top tab rows and the View options panel. */
@@ -694,11 +700,21 @@ export class CanvasView {
     this.points = new PointLayer();
     this.$tip = document.getElementById("tooltip")!;
     if (typeof ResizeObserver !== "undefined") {
-      const opts = document.getElementById("view-options");
-      if (opts) {
-        new ResizeObserver(() => {
-          this._viewOptionsReserve = null;
-        }).observe(opts);
+      // Side panels and chrome overlays change the visible canvas without a
+      // window resize; re-measure and redraw when any of them change size.
+      const ro = new ResizeObserver(() => {
+        this.invalidateChromeLayout();
+        this.scheduleDraw();
+      });
+      for (const id of [
+        "view-options",
+        "library-rail",
+        "sidebar",
+        "right-panel",
+        "selection-dock",
+      ]) {
+        const el = document.getElementById(id);
+        if (el) ro.observe(el);
       }
     }
     // Late font swaps change the card's measured height/width; re-measure once.
@@ -1383,14 +1399,16 @@ export class CanvasView {
         }
         ctx.restore();
       }
-      ctx.fillStyle = tokenAlpha("--canvas-guide-label", 0.85);
       const xAxis = m.moodAxisOptions.find((a) => a.pos === m.moodXAxis);
       const yAxis = m.moodAxisOptions.find((a) => a.pos === m.moodYAxis);
       if (xAxis && yAxis) {
         const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
         const canvasW = this._frameW || this.$canvas.clientWidth;
-        const leftMax = Math.max(12, left - 4);
-        const rightMax = Math.max(12, canvasW - right - 4);
+        const span = this._visibleCanvasSpan(canvasW);
+        const caretW = ctx.measureText(MOOD_AXIS_CARET).width;
+        const chromeW = MOOD_AXIS_PAD_X * 2 + MOOD_AXIS_CARET_GAP + caretW;
+        const leftMax = Math.max(12, left - 2 - chromeW - (span.left + 4));
+        const rightMax = Math.max(12, span.right - 4 - (right + 2) - chromeW);
         const labels: {
           which: "x" | "y";
           text: string;
@@ -1402,26 +1420,46 @@ export class CanvasView {
         }[] = [
           { which: "y", text: cap(yAxis.neg), x: cx, y: top - 10, align: "center", title: `Click to choose Y axis (${moodAxisLabel(yAxis)})` },
           { which: "y", text: cap(yAxis.pos), x: cx, y: bottom + 10, align: "center", title: `Click to choose Y axis (${moodAxisLabel(yAxis)})` },
-          { which: "x", text: cap(xAxis.pos), x: left - 4, y: cy - 10, align: "right", maxWidth: leftMax, title: `Click to choose X axis (${moodAxisLabel(xAxis)})` },
-          { which: "x", text: cap(xAxis.neg), x: right + 4, y: cy - 10, align: "left", maxWidth: rightMax, title: `Click to choose X axis (${moodAxisLabel(xAxis)})` },
+          { which: "x", text: cap(xAxis.pos), x: left - 2, y: cy - 10, align: "right", maxWidth: leftMax, title: `Click to choose X axis (${moodAxisLabel(xAxis)})` },
+          { which: "x", text: cap(xAxis.neg), x: right + 2, y: cy - 10, align: "left", maxWidth: rightMax, title: `Click to choose X axis (${moodAxisLabel(xAxis)})` },
         ];
+        // Pole labels are chrome buttons, like the top tabbers: a bordered pill
+        // with a caret, so it reads as clickable without a hover-only cue.
+        ctx.textAlign = "left";
         for (const label of labels) {
-          ctx.textAlign = label.align;
-          ctx.fillText(label.text, label.x, label.y, label.maxWidth);
           const measured = ctx.measureText(label.text).width;
-          const w = label.maxWidth ? Math.min(measured, label.maxWidth) : measured;
-          const x0 =
+          const textW = label.maxWidth ? Math.min(measured, label.maxWidth) : measured;
+          const w = chromeW + textW;
+          let x0 =
             label.align === "left"
               ? label.x
               : label.align === "right"
                 ? label.x - w
                 : label.x - w / 2;
+          // Keep the clickable poles inside the visible canvas (clear of the
+          // side panels), even when the map square extends underneath them.
+          x0 = Math.max(span.left + 4, Math.min(x0, span.right - 4 - w));
+          const y0 = label.y - MOOD_AXIS_H / 2;
+          this._roundRect(x0, y0, w, MOOD_AXIS_H, 5);
+          ctx.fillStyle = tokenAlpha("--canvas-tab-bg", 0.86);
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = tokenAlpha("--canvas-tab-border", 0.45);
+          ctx.stroke();
+          ctx.fillStyle = tokenAlpha("--canvas-tab-text", 0.95);
+          ctx.fillText(label.text, x0 + MOOD_AXIS_PAD_X, label.y + 0.5, label.maxWidth);
+          ctx.fillStyle = tokenAlpha("--canvas-tab-border", 0.85);
+          ctx.fillText(
+            MOOD_AXIS_CARET,
+            x0 + MOOD_AXIS_PAD_X + textW + MOOD_AXIS_CARET_GAP,
+            label.y + 0.5,
+          );
           this.moodAxisHits.push({
             id: label.which,
-            x0: x0 - 4,
-            y0: label.y - 9,
-            x1: x0 + w + 4,
-            y1: label.y + 9,
+            x0,
+            y0,
+            x1: x0 + w,
+            y1: y0 + MOOD_AXIS_H,
             title: label.title,
           });
         }
@@ -1794,6 +1832,31 @@ export class CanvasView {
   /** Outer (pre-scope) position, for scope membership and anchors. */
   outerPosForTrack(t: Track): { wx: number; wy: number; wz?: number } | null {
     return this._outerTrackWPos(t);
+  }
+
+  /** True when *t* currently draws at a point inside the canvas viewport. */
+  isTrackInView(t: Track): boolean {
+    const pos = this._resolveTrackWPos(t);
+    if (!pos) return false;
+    const { sx, sy } = this._trackScreen(pos);
+    return (
+      sx >= 0 &&
+      sy >= 0 &&
+      sx <= this.$canvas.clientWidth &&
+      sy <= this.$canvas.clientHeight
+    );
+  }
+
+  /** Viewport-frame (rx, ry) coords a raw map position draws at (camera applied). */
+  viewPosForMapPos(pos: MapPos): { wx: number; wy: number } {
+    if (!this.model.shows3d) return { wx: pos.x, wy: pos.y };
+    const { rx, ry } = this._viewFrame({
+      wx: pos.x,
+      wy: pos.y,
+      wz: pos.z,
+      billboard: pos.billboard,
+    });
+    return { wx: rx, wy: ry };
   }
 
   /** Lens id under *sx,sy* when a scope tab is there, else null. */
@@ -2989,9 +3052,10 @@ export class CanvasView {
     ctx.textBaseline = "middle";
     const pw = Math.max(barW, ctx.measureText(label).width) + 28;
     const ph = fontSize + 34;
-    const cx = w / 2;
+    const span = this._visibleCanvasSpan(w);
+    const cx = (span.left + span.right) / 2;
     const cy = docked ? top + ph / 2 : h / 2;
-    const x = cx - pw / 2;
+    const x = Math.max(span.left, Math.min(span.right - pw, cx - pw / 2));
     const y = cy - ph / 2;
 
     ctx.beginPath();
@@ -3003,11 +3067,11 @@ export class CanvasView {
     ctx.stroke();
 
     ctx.fillStyle = tokenAlpha("--canvas-pill-text", 0.95);
-    ctx.fillText(label, cx, y + 10 + fontSize / 2);
+    ctx.fillText(label, x + pw / 2, y + 10 + fontSize / 2);
 
     // Determinate bar: overall finished/total across every queued stage, except
     // for the tail stages, where the reducer substitutes the stage's own steps.
-    const bx = cx - barW / 2;
+    const bx = x + (pw - barW) / 2;
     const by = y + ph - 12;
     ctx.fillStyle = tokenAlpha("--canvas-pill-track", 0.14);
     ctx.beginPath();
@@ -3055,8 +3119,9 @@ export class CanvasView {
     ctx.textBaseline = "middle";
     const pw = pad + spinnerR * 2 + gap + ctx.measureText(label).width + pad;
     const ph = 40;
-    const cx = w / 2;
-    const x = cx - pw / 2;
+    const span = this._visibleCanvasSpan(w);
+    const cx = (span.left + span.right) / 2;
+    const x = Math.max(span.left, Math.min(span.right - pw, cx - pw / 2));
     const rowY = top + 16;
     ctx.beginPath();
     ctx.roundRect(x, top, pw, ph, 8);
@@ -3074,7 +3139,7 @@ export class CanvasView {
     // animated indeterminate track otherwise (the layout base phase is opaque).
     const barW = Math.max(120, pw - 2 * pad);
     const barH = 4;
-    const bx = cx - barW / 2;
+    const bx = x + (pw - barW) / 2;
     const by = top + ph - 10;
     ctx.fillStyle = tokenAlpha("--canvas-pill-track", 0.14);
     ctx.beginPath();
@@ -3451,7 +3516,11 @@ export class CanvasView {
     const h = 22;
     const canvasW = this._frameW > 0 ? this._frameW : this.$canvas.clientWidth;
     const canvasH = this._frameH > 0 ? this._frameH : this.$canvas.clientHeight;
-    const x = Math.max(4, Math.min(canvasW - w - 4, cx - w / 2));
+    const span = this._visibleCanvasSpan(canvasW);
+    const x = Math.max(
+      span.left + 4,
+      Math.min(span.right - w - 4, cx - w / 2),
+    );
     const rawY = tabsAbove ? cy + ry + 16 : cy - ry - 16;
     const y = Math.max(h / 2 + 4, Math.min(canvasH - h / 2 - 4, rawY));
     this._roundRect(x, y - h / 2, w, h, 7);
@@ -3480,30 +3549,23 @@ export class CanvasView {
   }
 
   /**
-   * Leftmost x the top tab rows may use: clear of the sidebar when it overlays
-   * the top of the canvas.
+   * Leftmost x the top tab rows may use: clear of the library rail / sidebar
+   * overlaying the left edge of the canvas.
    */
   private _topTabsLeftLimit(): number {
     if (this._sidebarReserve !== null) return this._sidebarReserve;
-    const sidebar = document.getElementById("sidebar");
-    if (!sidebar || sidebar.classList.contains("hidden")) {
-      this._sidebarReserve = TAB_EDGE_PAD;
-      return this._sidebarReserve;
-    }
-    const rect = sidebar.getBoundingClientRect();
     const canvasRect = this.$canvas.getBoundingClientRect();
-    const overlaysTop =
-      rect.height > 0 && rect.top - canvasRect.top < TOP_TABS_BOTTOM;
-    this._sidebarReserve = overlaysTop
-      ? Math.max(TAB_EDGE_PAD, rect.right - canvasRect.left + TAB_EDGE_PAD)
-      : TAB_EDGE_PAD;
+    const visible = visibleCanvasRect(this.$canvas);
+    const edge = visible ? visible.left - canvasRect.left : 0;
+    this._sidebarReserve =
+      edge > 0 ? Math.max(TAB_EDGE_PAD, edge + TAB_EDGE_PAD) : TAB_EDGE_PAD;
     return this._sidebarReserve;
   }
 
   /**
-   * Rightmost x the top tab rows may use: the canvas edge, minus the visible
-   * View options panel (and a gap) only when it actually overlays the tab band,
-   * so the tabbers never run under it.
+   * Rightmost x the top tab rows may use: the visible canvas edge (clear of the
+   * right inspector and selection dock), minus the View options panel when it
+   * overlays the tab band.
    */
   private _topTabsRightLimit(w: number): number {
     const edgeLimit = Math.max(TAB_EDGE_PAD, w - TAB_EDGE_PAD);
@@ -3513,27 +3575,36 @@ export class CanvasView {
         Math.min(edgeLimit, w - this._viewOptionsReserve),
       );
     }
-    const opts = document.getElementById("view-options");
-    if (!opts || opts.classList.contains("hidden")) {
-      this._viewOptionsReserve = 0;
-      return edgeLimit;
-    }
-    const rect = opts.getBoundingClientRect();
     const canvasRect = this.$canvas.getBoundingClientRect();
-    const overlaysTop =
-      rect.height > 0 && rect.top - canvasRect.top < TOP_TABS_BOTTOM;
-    if (!overlaysTop) {
-      this._viewOptionsReserve = 0;
-      return edgeLimit;
+    const visible = visibleCanvasRect(this.$canvas);
+    const baseRight = visible ? visible.right - canvasRect.left : w;
+    let reserve = visible && baseRight < w ? w - baseRight + TAB_EDGE_PAD : 0;
+    const opts = document.getElementById("view-options");
+    if (opts && !opts.classList.contains("hidden")) {
+      const rect = opts.getBoundingClientRect();
+      const overlaysTop =
+        rect.height > 0 && rect.top - canvasRect.top < TOP_TABS_BOTTOM;
+      if (overlaysTop) {
+        const measured =
+          rect.width > 0 && visible
+            ? Math.max(0, baseRight - (rect.left - canvasRect.left))
+            : 0;
+        reserve = Math.max(
+          reserve,
+          (measured > 0 ? measured : VIEW_OPTIONS_FALLBACK_W) +
+            VIEW_OPTIONS_GAP,
+        );
+      }
     }
-    const measured =
-      rect.width > 0 && canvasRect.width > 0
-        ? Math.max(0, canvasRect.right - rect.left)
-        : 0;
-    const reserve =
-      (measured > 0 ? measured : VIEW_OPTIONS_FALLBACK_W) + VIEW_OPTIONS_GAP;
     this._viewOptionsReserve = reserve;
     return Math.max(TAB_EDGE_PAD, Math.min(edgeLimit, w - reserve));
+  }
+
+  /** Horizontal span of the visible canvas for overlays and status pills. */
+  private _visibleCanvasSpan(w: number): { left: number; right: number } {
+    const left = this._topTabsLeftLimit();
+    const right = Math.max(left, this._topTabsRightLimit(w));
+    return { left, right };
   }
 
   private _drawTopTabs(w: number): void {
@@ -3689,7 +3760,11 @@ export class CanvasView {
       rangeW +
       padX * 2;
     const cx = (tab.x0 + tab.x1) / 2;
-    const x = Math.max(4, Math.min(canvasW - chipW - 4, cx - chipW / 2));
+    const span = this._visibleCanvasSpan(canvasW);
+    const x = Math.max(
+      span.left + 4,
+      Math.min(span.right - chipW - 4, cx - chipW / 2),
+    );
     const y = tab.y1 + 6;
     const mid = y + h / 2 + 0.5;
 
@@ -3949,8 +4024,13 @@ export class CanvasView {
         this._tipSidePath = track.path;
         this._tipSide = "";
       }
-      const rightFits = a.left + 14 + tipW <= window.innerWidth - 4;
-      const leftFits = a.left - 14 - tipW >= 4;
+      const visible = visibleCanvasRect(this.$canvas);
+      const minX = visible ? visible.left + 4 : 4;
+      const maxX = visible ? visible.right - 4 : window.innerWidth - 4;
+      const minY = visible ? visible.top + 4 : 4;
+      const maxY = visible ? visible.bottom - 4 : window.innerHeight - 4;
+      const rightFits = a.left + 14 + tipW <= maxX;
+      const leftFits = a.left - 14 - tipW >= minX;
       let side = this._tipSide;
       if (!side) side = rightFits || !leftFits ? "right" : "left";
       else if (side === "right" && !rightFits && leftFits) side = "left";
@@ -3958,8 +4038,8 @@ export class CanvasView {
       this._tipSide = side;
       tx = side === "right" ? a.left + 14 : a.left - tipW - 14;
       ty = a.top - 10;
-      tx = Math.max(4, Math.min(tx, window.innerWidth - tipW - 4));
-      ty = Math.max(4, Math.min(ty, window.innerHeight - tipH - 4));
+      tx = Math.max(minX, Math.min(tx, maxX - tipW));
+      ty = Math.max(minY, Math.min(ty, maxY - tipH));
       const dpr = devicePixelRatio || 1;
       const snap = (v: number): number => Math.round(v * dpr) / dpr;
       // Transform-only positioning keeps the moving card on the compositor

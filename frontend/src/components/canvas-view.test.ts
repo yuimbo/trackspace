@@ -3076,8 +3076,8 @@ describe("CanvasView top tabbers", () => {
 
     cv.draw();
 
-    // The View options panel reserves ~202 px on the right; no tab may enter it.
-    const rightLimit = 800 - 190 - 12;
+    // No tab may come within 12 px of the View options panel's left edge.
+    const rightLimit = 600 - 12;
     for (const tabs of [cv.lensTabs, cv.colorTabs, cv.viewTabs]) {
       expect(tabs.length).toBeGreaterThan(0);
       for (const t of tabs) {
@@ -3132,6 +3132,35 @@ describe("CanvasView top tabbers", () => {
     const colorLeft = cv.colorTabs[0].x0;
     const colorRight = cv.colorTabs[cv.colorTabs.length - 1].x1;
     expect((colorLeft + colorRight) / 2).toBeCloseTo((286 + 1394) / 2, 0);
+  });
+
+  it("centres tab rows inside the canvas visible between the left panels and inspector", () => {
+    document.body.innerHTML =
+      '<aside id="library-rail"></aside><aside id="sidebar"></aside><section id="right-panel"></section><canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div>';
+    document.getElementById("library-rail")!.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 400, left: 0, right: 172, width: 172, height: 400 }) as DOMRect;
+    document.getElementById("sidebar")!.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 400, left: 172, right: 452, width: 280, height: 400 }) as DOMRect;
+    document.getElementById("right-panel")!.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 400, left: 1000, right: 1400, width: 400, height: 400 }) as DOMRect;
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 1400 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+
+    cv.draw();
+
+    // Visible canvas spans x 452..1000, inset by the tab edge pad on both sides.
+    for (const tabs of [cv.lensTabs, cv.colorTabs, cv.viewTabs]) {
+      for (const t of tabs) {
+        expect(t.x0).toBeGreaterThanOrEqual(458 - 1e-6);
+        expect(t.x1).toBeLessThanOrEqual(994 + 1e-6);
+      }
+    }
+    const groupLeft = cv.lensTabs[0].x0;
+    const groupRight = cv.viewTabs[cv.viewTabs.length - 1].x1;
+    expect((groupLeft + groupRight) / 2).toBeCloseTo((458 + 994) / 2, 0);
   });
 
   it("centres the lens row and 3-D toggle together as one group", () => {

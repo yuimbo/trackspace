@@ -12,6 +12,7 @@ import {
   SCOPE_OPEN_SCALE,
 } from "./embedding-coordinator";
 import { keyColor } from "../lib/colors";
+import { bpmSpiralXY } from "../lib/lenses";
 import { SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 
@@ -147,6 +148,11 @@ interface Harness {
     scheduleDraw: ReturnType<typeof vi.fn>;
     worldPosForTrack(t: Track): { wx: number; wy: number; wz?: number } | null;
     outerPosForTrack(t: Track): { wx: number; wy: number; wz?: number } | null;
+    focusedPath: string | null;
+    hoveredPath: string | null;
+    hoveredIdx: number;
+    isTrackInView: ReturnType<typeof vi.fn>;
+    viewPosForMapPos(p: MapPos): { wx: number; wy: number };
   };
   coord: EmbeddingCoordinator;
   fetchSpy: ReturnType<typeof vi.fn>;
@@ -196,6 +202,11 @@ function makeHarness(
     // stable outer position for scope membership and anchors.
     worldPosForTrack: (t: Track) => outerPos(model, t),
     outerPosForTrack: (t: Track) => outerPos(model, t),
+    focusedPath: null as string | null,
+    hoveredPath: null as string | null,
+    hoveredIdx: -1,
+    isTrackInView: vi.fn((_t: Track) => true),
+    viewPosForMapPos: (p: MapPos) => ({ wx: p.x, wy: p.y }),
   };
   const viewMods = makeViewMods();
   const coord = new EmbeddingCoordinator({
@@ -1811,7 +1822,7 @@ describe("EmbeddingCoordinator generation stream", () => {
 // ─── Lenses ────────────────────────────────────────────────
 
 describe("EmbeddingCoordinator lens switching", () => {
-  it("keeps the camera still across a lens switch", async () => {
+  it("keeps the camera still across a lens switch without a focused track", async () => {
     const { model, coord } = makeHarness(projectionRoute);
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     model.embeddingsReady = true;
@@ -1821,6 +1832,154 @@ describe("EmbeddingCoordinator lens switching", () => {
     expect(model.vp).toEqual({ ox: 0.1, oy: 0.2, zoom: 2 });
 
     await coord.switchToLens("timbre");
+    expect(model.vp).toEqual({ ox: 0.1, oy: 0.2, zoom: 2 });
+  });
+
+  it("pans the camera with the layout so a focused track keeps its screen position", async () => {
+    const { model, coord, canvas } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return STATUS_OK;
+      if (url.startsWith("/api/embeddings/projection-settings")) return SETTINGS_OK;
+      if (url.includes("lens=timbre")) {
+        return {
+          positions: [{ path: "a.mp3", x: 0.7, y: 0.8 }],
+          revision: "timbre-1",
+        };
+      }
+      return {
+        positions: [{ path: "a.mp3", x: 0.2, y: 0.3 }],
+        revision: "combined-1",
+      };
+    });
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    model.lensId = "combined";
+    model.setAllTracks([{ path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" }]);
+    model.replaceSelection(["a.mp3"]);
+    canvas.focusedPath = "a.mp3";
+    await coord.ensureAndProject();
+    pump(400);
+    model.vp = { ox: 0.1, oy: 0.2, zoom: 2 };
+
+    await coord.switchToLens("timbre");
+    // Mid-transition the focused track stays put: both the dot and the camera
+    // move by the same eased fraction of the world-space delta.
+    pump(130);
+    const midPos = canvas.animPositions?.get("a.mp3");
+    expect(midPos).toBeTruthy();
+    const posOffsetX = midPos!.x - model.vp.ox;
+    const posOffsetY = midPos!.y - model.vp.oy;
+    const oldOffsetX = 0.2 - 0.1;
+    const oldOffsetY = 0.3 - 0.2;
+    expect(posOffsetX).toBeCloseTo(oldOffsetX, 10);
+    expect(posOffsetY).toBeCloseTo(oldOffsetY, 10);
+
+    pump(400);
+    expect(model.vp).toEqual({ ox: 0.6, oy: 0.7, zoom: 2 });
+    // Old relative offset and new relative offset are identical.
+    expect(0.7 - model.vp.ox).toBeCloseTo(oldOffsetX, 10);
+    expect(0.8 - model.vp.oy).toBeCloseTo(oldOffsetY, 10);
+  });
+
+  it("aligns the hovered track over the focused selected track", async () => {
+    const track = (path: string) => ({
+      path,
+      filename: path,
+      folder: "",
+      artist: "",
+      title: "",
+    });
+    const { model, coord, canvas } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return STATUS_OK;
+      if (url.startsWith("/api/embeddings/projection-settings")) return SETTINGS_OK;
+      if (url.includes("lens=timbre")) {
+        return {
+          positions: [
+            { path: "a.mp3", x: 0.7, y: 0.8 },
+            { path: "b.mp3", x: 0.1, y: 0.2 },
+          ],
+          revision: "timbre-1",
+        };
+      }
+      return {
+        positions: [
+          { path: "a.mp3", x: 0.2, y: 0.3 },
+          { path: "b.mp3", x: 0.4, y: 0.6 },
+        ],
+        revision: "combined-1",
+      };
+    });
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    model.lensId = "combined";
+    model.setAllTracks([track("a.mp3"), track("b.mp3")]);
+    model.replaceSelection(["a.mp3"]);
+    canvas.focusedPath = "a.mp3";
+    canvas.hoveredIdx = 1;
+    await coord.ensureAndProject();
+    pump(400);
+    model.vp = { ox: 0.1, oy: 0.2, zoom: 2 };
+
+    await coord.switchToLens("timbre");
+    pump(400);
+    // Moved by b.mp3's delta (-0.3, -0.4), not selected a.mp3's (+0.5, +0.5).
+    expect(model.vp.ox).toBeCloseTo(-0.2, 10);
+    expect(model.vp.oy).toBeCloseTo(-0.2, 10);
+    expect(model.vp.zoom).toBe(2);
+    expect(0.1 - model.vp.ox).toBeCloseTo(0.4 - 0.1, 10);
+    expect(0.2 - model.vp.oy).toBeCloseTo(0.6 - 0.2, 10);
+  });
+
+  it("leaves the camera still when the focused track is not in view", async () => {
+    const { model, coord, canvas } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return STATUS_OK;
+      if (url.startsWith("/api/embeddings/projection-settings")) return SETTINGS_OK;
+      if (url.includes("lens=timbre")) {
+        return {
+          positions: [{ path: "a.mp3", x: 0.7, y: 0.8 }],
+          revision: "timbre-1",
+        };
+      }
+      return {
+        positions: [{ path: "a.mp3", x: 0.2, y: 0.3 }],
+        revision: "combined-1",
+      };
+    });
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    model.lensId = "combined";
+    model.setAllTracks([{ path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" }]);
+    model.replaceSelection(["a.mp3"]);
+    canvas.focusedPath = "a.mp3";
+    canvas.isTrackInView.mockReturnValue(false);
+    await coord.ensureAndProject();
+    pump(400);
+    model.vp = { ox: 0.1, oy: 0.2, zoom: 2 };
+
+    await coord.switchToLens("timbre");
+    pump(400);
+    expect(model.vp).toEqual({ ox: 0.1, oy: 0.2, zoom: 2 });
+  });
+
+  it("leaves the camera still when the next lens cannot place the focused track", async () => {
+    const { model, coord, canvas } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return STATUS_OK;
+      if (url.startsWith("/api/embeddings/projection-settings")) return SETTINGS_OK;
+      if (url.includes("lens=timbre")) {
+        return { positions: [], revision: "timbre-1" };
+      }
+      return {
+        positions: [{ path: "a.mp3", x: 0.2, y: 0.3 }],
+        revision: "combined-1",
+      };
+    });
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    model.lensId = "combined";
+    model.setAllTracks([{ path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" }]);
+    model.replaceSelection(["a.mp3"]);
+    canvas.focusedPath = "a.mp3";
+    await coord.ensureAndProject();
+    pump(400);
+    model.vp = { ox: 0.1, oy: 0.2, zoom: 2 };
+
+    await coord.switchToLens("timbre");
+    pump(400);
     expect(model.vp).toEqual({ ox: 0.1, oy: 0.2, zoom: 2 });
   });
 
@@ -2102,7 +2261,7 @@ describe("EmbeddingCoordinator lens switching", () => {
     }
   });
 
-  it("discards a late Mood response after switching to Camelot wheel", async () => {
+  it("discards a late Mood response after switching to Key", async () => {
     const { model, coord } = makeHarness();
     vi.spyOn(model, "saveLS").mockImplementation(() => {});
     let finish!: (response: Response) => void;
@@ -2171,6 +2330,49 @@ describe("EmbeddingCoordinator lens switching", () => {
     expect(b.y).toBeCloseTo(0.5, 9);
     expect(a.x).toBeCloseTo(0.91 - 0.05, 6);
     expect(b.x).toBeCloseTo(0.91 + 0.05, 6);
+  });
+
+  it("re-lays out a streaming deterministic lens with spread once tracks finish loading", async () => {
+    const { model, coord } = makeHarness((url) => {
+      if (url.includes("lens=rhythm")) {
+        return {
+          positions: [
+            { path: "a.mp3", x: 0.2, y: 0.5 },
+            { path: "b.mp3", x: 0.3, y: 0.5 },
+            { path: "c.mp3", x: 0.4, y: 0.5 },
+          ],
+          revision: "rhythm-1",
+        };
+      }
+      return {};
+    });
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    const feats = {
+      tempo: 0.5,
+      key: 0.5,
+      mode: 1,
+      energy: 0.5,
+      danceability: 0.5,
+    };
+    model.setAllTracks([
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "", audio_features: feats },
+      { path: "b.mp3", filename: "b.mp3", folder: "", artist: "", title: "", audio_features: feats },
+    ]);
+    model.libraryLoadProgress = { done: 2, total: 3 };
+    await coord.switchToLens("tempo");
+    expect(model.embeddingPositions.has("c.mp3")).toBe(false);
+    // The library stream appends the rest and finishes with a change event.
+    model.appendTracks([
+      { path: "c.mp3", filename: "c.mp3", folder: "", artist: "", title: "", audio_features: feats },
+    ]);
+    model.libraryLoadProgress = null;
+    model.emit("change");
+    await flush();
+    await flush();
+    expect(model.embeddingPositions.has("c.mp3")).toBe(true);
+    const base = bpmSpiralXY(0.5);
+    const c = model.embeddingPositions.get("c.mp3")!;
+    expect(c.x === base.x && c.y === base.y).toBe(false);
   });
 
   it("is a no-op when switchToLens targets the current lens", async () => {
@@ -2315,7 +2517,7 @@ describe("EmbeddingCoordinator scopes", () => {
     await coord.openScope({ shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" }, "camelot");
     expect(viewMods.stack).toHaveLength(1);
     expect(viewMods.stack[0].kind).toBe("scope");
-    expect(viewMods.stack[0].label).toBe("Camelot wheel");
+    expect(viewMods.stack[0].label).toBe("Key");
   });
 
   it("dismisses the scope chip on close", async () => {
@@ -2332,7 +2534,7 @@ describe("EmbeddingCoordinator scopes", () => {
     threeTracks(model);
     await coord.openScope({ shape: "circle", cx: 0.5, cy: 0.5, r: 0.1, lensId: "" }, "camelot");
     await coord.setScopeLens("tempo");
-    expect(viewMods.stack[0].label).toBe("Tempo spiral");
+    expect(viewMods.stack[0].label).toBe("Tempo");
   });
 
   it("removes the scope chip when the outer lens switches", async () => {

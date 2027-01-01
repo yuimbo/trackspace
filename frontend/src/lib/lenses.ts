@@ -42,10 +42,10 @@ export type LensKind = "projection" | "deterministic";
  *  `head` colours by the folder head's nearest learned folder, not the track's own. */
 export type ColorMode = "folder" | "head" | "cluster" | "tempo" | "key";
 
-/** Colour modes in **C** cycle order. */
+/** Colour modes in **C** cycle order. `head` remains supported by the renderer
+ *  but is hidden from the cycle and tabber. */
 export const COLOR_MODES: readonly ColorMode[] = [
   "folder",
-  "head",
   "cluster",
   "tempo",
   "key",
@@ -53,11 +53,11 @@ export const COLOR_MODES: readonly ColorMode[] = [
 
 /** Tab labels for the colour-mode tabber, keyed by mode. */
 export const COLOR_MODE_LABELS: Record<ColorMode, string> = {
-  folder: "Folder colour",
+  folder: "Folder",
   head: "Predicted folder",
-  cluster: "Cluster colour",
-  tempo: "Tempo colour",
-  key: "Key colour",
+  cluster: "Cluster",
+  tempo: "Tempo",
+  key: "Key",
 };
 
 /** Colour-mode tabs (id + label) for the top tabber and the View-tab select. */
@@ -633,13 +633,13 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   { id: "timbre", label: "Timbre", kind: "projection", musical: true },
   { id: "rhythm", label: "Rhythm", kind: "projection", musical: true },
   { id: "mood", label: "Mood", kind: "projection", musical: true },
-  { id: "mood_axes", label: "Mood axes", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
+  { id: "mood_axes", label: "Character", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
   {
     id: "harmony", label: "Harmony", kind: "projection", musical: true,
-    description: "Groups tracks by sound and compatible keys. Choose Camelot wheel for fixed key positions.",
+    description: "Groups tracks by sound and compatible keys. Choose Key for fixed key positions.",
   },
   {
-    id: "camelot", label: "Camelot wheel", kind: "deterministic", compute: camelotPosition, guide: "camelot",
+    id: "camelot", label: "Key", kind: "deterministic", compute: camelotPosition, guide: "camelot",
     spreadSource: "harmony", spreadRadius: CAMELOT_SPREAD_RADIUS,
     spreadInterpolation: NEIGHBOR_SPREAD_INTERPOLATION,
     spreadAnchor: camelotSpreadAnchor,
@@ -647,7 +647,7 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   },
   { id: "tagging", label: "Tagging", kind: "projection", musical: true },
   {
-    id: "tempo", label: "Tempo spiral", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral",
+    id: "tempo", label: "Tempo", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral",
     spreadSource: "rhythm", spreadRadius: TEMPO_SPREAD_RADIUS,
     spreadInterpolation: NEIGHBOR_SPREAD_INTERPOLATION,
     spreadAnchor: tempoSpreadAnchor,
