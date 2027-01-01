@@ -229,6 +229,9 @@ export class OptionsPanelBinder {
     if (!out) return;
     const pct = Math.round(this.deps.model.previewVolume * 100);
     out.textContent = `${pct}%`;
+    const $pv = document.getElementById("hover-preview-volume");
+    const wrap = $pv?.closest(".preview-volume-wrap") as HTMLElement | null;
+    wrap?.style.setProperty("--vol", `${pct}%`);
   }
 
   /** Mirror the motion-blur slider values onto their readouts. */

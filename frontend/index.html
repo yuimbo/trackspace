@@ -535,16 +535,18 @@
           <path class="status-speaker-slash" d="M16 9.5l6 5M22 9.5l-6 5" />
         </svg>
       </label>
-      <input
-        type="range"
-        id="hover-preview-volume"
-        min="0"
-        max="1"
-        step="0.01"
-        value="0.8"
-        title="Volume"
-        aria-label="Preview volume"
-      />
+      <span class="preview-volume-wrap">
+        <input
+          type="range"
+          id="hover-preview-volume"
+          min="0"
+          max="1"
+          step="0.01"
+          value="0.8"
+          title="Volume"
+          aria-label="Preview volume"
+        />
+      </span>
       <span id="hover-preview-volume-value" class="option-value"></span>
     </span>
   </footer>
