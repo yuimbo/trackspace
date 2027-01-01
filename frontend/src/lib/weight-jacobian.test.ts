@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   approximatePositions,
+  hasWeightDeltas,
   parseWeightJacobian,
   type WeightJacobian,
 } from "./weight-jacobian";
@@ -155,11 +156,17 @@ describe("parseWeightJacobian", () => {
     });
     expect(parsed).not.toBeNull();
     expect(parsed!.jacobian).toEqual({});
+    expect(hasWeightDeltas(parsed!)).toBe(false);
     // The step is anchored to the base cloud, so a drag leaves every track
     // exactly where the server placed it.
     const out = approximatePositions(parsed!, { maest: 0.7 });
     expect(out.get("a.mp3")).toEqual({ x: 0, y: 0, z: 0 });
     expect(out.get("b.mp3")).toEqual({ x: 1, y: 1, z: 1 });
+  });
+
+  it("reports available deltas only when a source row carries entries", () => {
+    expect(hasWeightDeltas(jac())).toBe(true);
+    expect(hasWeightDeltas({ ...jac(), jacobian: { maest: [] } })).toBe(false);
   });
 });
 
@@ -206,6 +213,19 @@ describe("approximatePositions", () => {
     const once = approximatePositions(jac(), { maest: 0.6, clap: 0.5 });
     const twice = approximatePositions(jac(), { maest: 0.6, clap: 0.5 });
     expect(twice.get("c.mp3")).toEqual(once.get("c.mp3"));
+  });
+
+  it("holds a track with no delta row in the frame while the chart moves", () => {
+    // A placed-external fallback row may lack a per-source delta (the server
+    // fitted the chart without it). It stays at its base coordinate instead of
+    // dropping out, and the rarer track still appears in the output.
+    const j = jac();
+    j.paths.push("external.mp3");
+    j.base.push({ x: 1.5, y: 0.5 });
+    const out = approximatePositions(j, { maest: 0.6, clap: 0.5 });
+    expect(out.has("external.mp3")).toBe(true);
+    expect(out.get("external.mp3")!.x).toBeGreaterThan(0);
+    expect(out.get("c.mp3")!.y).not.toBeCloseTo(0.5);
   });
 
   it("moves z alongside x and y for a 3-D payload", () => {

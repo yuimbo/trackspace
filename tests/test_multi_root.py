@@ -444,6 +444,64 @@ def test_projection_fit_scope_library_keeps_the_library_layout(client):
     }
 
 
+@pytest.mark.parametrize("library_roots", [["a"], []])
+def test_projection_fit_scope_with_fewer_than_two_fit_tracks_fits_visible(
+    tmp_path, fake_embeddings, library_roots
+):
+    """A chart needs at least two fitted tracks; with fewer there is no library
+    chart to preserve, so externals join the fit instead of being placed onto an
+    unfittable chart (and dropped from both positions and the Jacobian)."""
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    _mp3(a / "one.mp3")
+    _mp3(b / "two.mp3")
+    _mp3(b / "three.mp3")
+    roots = OrderedDict([("a", str(a)), ("b", str(b))])
+    client = _make_client(
+        roots, tmp_path, fake_embeddings, library_roots=library_roots
+    )
+    expected = {"a/one.mp3", "b/three.mp3", "b/two.mp3"}
+
+    r = client.get("/api/embeddings/projection?include_external=1&fit_scope=library")
+    assert r.status_code == 200
+    assert {p["path"] for p in r.get_json()["positions"]} == expected
+
+    # The fallback Jacobian refits the same visible tracks, so every track has a
+    # delta row aligned with the served positions.
+    r = client.get(
+        "/api/embeddings/projection?include_external=1&fit_scope=library&jacobian=1"
+    )
+    assert r.status_code == 200
+    body = r.get_json()
+    assert {p["path"] for p in body["positions"]} == expected
+    assert len(body["jacobian"]["clap"]) == len(expected)
+
+
+def test_projection_dims3_reference_collapses_with_fewer_than_two_fit_tracks(
+    tmp_path, fake_embeddings
+):
+    """The 3-D alignment reference uses the same collapsed fit scope, so its
+    align_ref covers the visible tracks rather than an unfittable library slice."""
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    _mp3(a / "one.mp3")
+    _mp3(b / "two.mp3")
+    _mp3(b / "three.mp3")
+    roots = OrderedDict([("a", str(a)), ("b", str(b))])
+    client = _make_client(roots, tmp_path, fake_embeddings, library_roots=["a"])
+    fake_embeddings.calls.clear()
+
+    r = client.get(
+        "/api/embeddings/projection?dims=3&include_external=1&fit_scope=library"
+    )
+    assert r.status_code == 200
+    ref_call, main_call = fake_embeddings.calls
+    expected = ["a/one.mp3", "b/three.mp3", "b/two.mp3"]
+    assert ref_call["paths"] == expected
+    assert main_call["paths"] == expected
+    assert [p["path"] for p in main_call["align_ref"]] == expected
+
+
 def test_projection_fit_scope_rejects_unknown_value(client):
     r = client.get("/api/embeddings/projection?fit_scope=everything")
     assert r.status_code == 400

@@ -201,13 +201,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       child can misclassify. If genres collapse or sub-genres split wrongly on
       the canvas, tune the two constants (or switch the test to the parent's own
       median track-to-centroid cosine, which self-calibrates per folder).
-- [ ] **Placed-external jacobian fallback.** The normal path is fixed (the jacobian
-  passes `place_infos`, so placed tracks move with the chart); remaining only the
-  degenerate fallback with fewer than two fit-scope tracks and an empty jacobian in
-  3-D. Extend the fallback too, or accept the transient. Files:
-  `backend/routes/api_embeddings.py` (`_place_into_chart`),
-  `frontend/src/lib/weight-jacobian.ts`.
-
 ## P2 — UX & interaction gaps
 
 - [ ] **Inspector follow-ups.** The selected-track inspector has Navigate

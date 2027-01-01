@@ -921,6 +921,35 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect(jacCalls()).toBe(2);
   });
 
+  it("does not report a preview when the Jacobian has no delta rows", async () => {
+    const { model, coord } = makeHarness((url) =>
+      url.includes("jacobian=1")
+        ? {
+            positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }],
+            weights: { ...DEFAULT_CLUSTER_WEIGHTS },
+            jacobian: {},
+            revision: "rev-1",
+          }
+        : url.startsWith("/api/embeddings/status")
+          ? STATUS_OK
+          : url.startsWith("/api/embeddings/projection")
+            ? {
+                positions: [{ path: "a.mp3", x: 0.1, y: 0.2 }],
+                revision: "rev-1",
+              }
+            : {},
+    );
+    await coord.ensureAndProject();
+    await coord.fetchWeightJacobian();
+    // The empty Jacobian (3-D degenerate fallback) is cached as a baseline,
+    // but a drag holds the exact positions instead of claiming a preview.
+    expect(coord["_weightJacobian"]).not.toBeNull();
+    expect(
+      coord.applyApproximateWeights({ ...DEFAULT_CLUSTER_WEIGHTS, maest: 0.6 }),
+    ).toBe(false);
+    expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.1, y: 0.2 });
+  });
+
   it("drops a stale Jacobian response when a newer fetch supersedes it", async () => {
     let releaseOld!: (v: Response) => void;
     const { model, coord } = makeHarness();

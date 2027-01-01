@@ -66,6 +66,14 @@ export function parseWeightJacobian(raw: unknown): WeightJacobian | null {
   };
 }
 
+/** Whether *jac* carries any per-source delta rows. Empty when the server could
+ *  not fit a chart (the 3-D degenerate fallback); a drag then has no
+ *  approximation and should hold the exact baseline instead of claiming a
+ *  preview. */
+export function hasWeightDeltas(jac: WeightJacobian): boolean {
+  return Object.values(jac.jacobian).some((rows) => rows.length > 0);
+}
+
 /** Min/max of one cloud; ``minZ``/``maxZ`` only meaningful when it carries z. */
 interface Bounds {
   minX: number;

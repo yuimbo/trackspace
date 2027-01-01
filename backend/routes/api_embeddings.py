@@ -171,6 +171,11 @@ def create_api_embeddings_blueprint(
         fit = [t for t in infos if t["path"].split("/", 1)[0] in library_ids]
         fit_paths = {t["path"] for t in fit}
         place = [t for t in infos if t["path"] not in fit_paths]
+        if place and len(fit) < 2:
+            # A chart needs at least two fitted tracks to preserve. With fewer,
+            # there is no library chart to keep still, so fit the visible tracks
+            # together instead of placing externals onto an unfittable chart.
+            return infos, []
         return fit, place
 
     def _place_into_chart(

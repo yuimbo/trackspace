@@ -41,6 +41,7 @@ import { SseSubscription, keyedInFlight, latestSeq, throttle } from "../lib/asyn
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 import {
   approximatePositions,
+  hasWeightDeltas,
   parseWeightJacobian,
   type WeightJacobian,
 } from "../lib/weight-jacobian";
@@ -1214,6 +1215,9 @@ export class EmbeddingCoordinator {
     const m = this.deps.model;
     if (
       !this._weightJacobian ||
+      // An empty Jacobian (e.g. the 3-D degenerate fallback) has no derivative;
+      // holding the exact baseline is not a preview.
+      !hasWeightDeltas(this._weightJacobian) ||
       // A Jacobian fetched for the other dimensionality (2-D vs 3-D) must never
       // be applied: the key carries ``dims=3``, so it only matches the current
       // projection query.

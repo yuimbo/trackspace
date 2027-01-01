@@ -976,7 +976,12 @@ dg_i/dw_s = −(1/tau) sum_l a_il Delta_ils (c_l − g_i)
   the backend display policy; does not preserve raw embedding distances or exact
   unnormalised shape.
 - Cost `O(N*M*S)` after the `Delta` cache (128 landmarks: ~51 MB at 20k tracks). The
-  route uses it for `?jacobian=1` and falls back to refit-FD when the chart cannot be fit.
+  route uses it for `?jacobian=1` and falls back to refit-FD when the 2-D chart cannot
+  be fit; the 3-D fallback returns the exact base with an empty Jacobian (frontend
+  reports preview unavailable and holds the baseline until release) to avoid S+1 full
+  3-D fits. Fit-scope splitting only keeps externals placed when at least two library
+  tracks exist to define the chart; with fewer, the visible tracks fit together so
+  externals remain in the chart and its Jacobian.
 
 **ADR — why the additive-metric kernel/landmark extension over neural weight-conditioned
 encoders, Parametric UMAP or t-SNE distillation.** The landmark extension recomputes
