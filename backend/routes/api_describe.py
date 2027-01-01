@@ -10,11 +10,13 @@ missing, and multi-track selection centroids stay pooled.
 
 The candidate bank is the built-in ``PROMPT_BANK`` plus the library's cluster style
 labels (``Library`` facet) and optional user-supplied ``phrases`` (``Custom`` facet,
-accepted as repeated GET query args or an optional POST field). Each distinct prompt
-tuple is encoded once per process by ``clap_describe.PromptBankCache``; the request
-thread only scores the cached matrix. That scoring needs no accelerator, and the one-time
-encode runs under ``clap.inference_lock`` inside ``generate_text_embeddings`` — the same
-serialisation the search route uses, so this adds no new concurrency risk.
+accepted as repeated GET query args or an optional POST field).
+``clap_describe.PromptBankCache`` caches assembled matrices per distinct prompt tuple
+and text embeddings per caption (both bounded LRUs), so phrase edits encode only new
+captions; the request thread only scores the cached matrix. That scoring needs no
+accelerator, and the caption encoding runs under ``clap.inference_lock`` inside
+``generate_text_embeddings`` — the same serialisation the search route uses, so this
+adds no new concurrency risk.
 """
 
 from __future__ import annotations

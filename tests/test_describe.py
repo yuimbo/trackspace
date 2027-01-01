@@ -204,7 +204,7 @@ def test_cluster_name_candidates_splits_joins_dedupes_and_skips_generic():
     assert cluster_name_candidates(None) == ()
 
 
-def test_prompt_bank_cache_reuses_encoded_tuples_and_evicts_lru():
+def test_prompt_bank_cache_reuses_unchanged_captions_across_phrase_sets():
     calls: list[list[str]] = []
 
     def embed(texts):
@@ -219,18 +219,115 @@ def test_prompt_bank_cache_reuses_encoded_tuples_and_evicts_lru():
     first = cache.matrix(prompts_a, embed)
     second = cache.matrix(prompts_a, embed)
     assert first is second
-    assert len(calls) == 1
+    assert calls == [["a techno track", "a calm track"]]
 
+    # Each phrase edit encodes only the new caption, never the shared base bank.
     cache.matrix(prompts_b, embed)
-    assert len(calls) == 2
-    # Touching prompts_a keeps it; prompts_b is the LRU entry and is evicted by c.
+    assert calls[-1] == ["b"]
     cache.matrix(prompts_a, embed)
     cache.matrix(prompts_c, embed)
+    assert calls[-1] == ["c"]
     assert len(calls) == 3
-    cache.matrix(prompts_a, embed)
+
+    # prompts_b's assembled bank was evicted, but its captions are still resident.
+    reassembled = cache.matrix(prompts_b, embed)
     assert len(calls) == 3
-    cache.matrix(prompts_b, embed)
+    assert reassembled is not None
+    assert reassembled.shape == (3, 2)
+
+
+def test_prompt_bank_cache_evicts_lru_bank_entries():
+    prompts_a = _PROMPTS
+    prompts_b = merge_prompts(_PROMPTS, custom_phrases=("b",))
+    prompts_c = merge_prompts(_PROMPTS, custom_phrases=("c",))
+    cache = PromptBankCache(max_entries=2)
+
+    bank_a = cache.bank(prompts_a)
+    bank_b = cache.bank(prompts_b)
+    assert cache.bank(prompts_a) is bank_a
+    cache.bank(prompts_c)
+    assert cache.bank(prompts_a) is bank_a
+    assert cache.bank(prompts_b) is not bank_b
+
+
+def test_caption_cache_evicts_lru_and_reencodes_only_evicted_captions():
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.ones((len(texts), 2), dtype=np.float32)
+
+    one = (Prompt(FACET_GENRE, "one"),)
+    two = (Prompt(FACET_GENRE, "two"),)
+    three = (Prompt(FACET_GENRE, "three"),)
+    cache = PromptBankCache(max_entries=1, max_captions=2)
+
+    cache.matrix(one, embed)
+    cache.matrix(two, embed)
+    # Re-using "one" touches it, so adding "three" evicts "two" instead.
+    cache.matrix(one, embed)
+    cache.matrix(three, embed)
+    assert calls == [["one"], ["two"], ["three"]]
+    cache.matrix(one, embed)
+    assert len(calls) == 3
+    cache.matrix(two, embed)
+    assert calls[-1] == ["two"]
     assert len(calls) == 4
+
+
+def test_prompt_bank_cache_reuses_cue_blend_captions_across_phrase_sets():
+    calls: list[list[str]] = []
+    vectors = {
+        "a dub track": [1.0, 0.0],
+        "a dub track, featuring echoes": [0.0, 1.0],
+        "new": [1.0, 1.0],
+    }
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.array([vectors[t] for t in texts], dtype=np.float32)
+
+    base = (Prompt(FACET_GENRE, "a dub track", (0.5, "echoes")),)
+    extended = merge_prompts(base, custom_phrases=("new",))
+    cache = PromptBankCache(max_entries=2)
+
+    first = cache.matrix(base, embed)
+    assert calls == [["a dub track", "a dub track, featuring echoes"]]
+    second = cache.matrix(extended, embed)
+    assert calls[-1] == ["new"]
+    assert np.allclose(second[0], first[0])
+    assert np.allclose(second[0], [2**-0.5, 2**-0.5], atol=1e-6)
+
+
+def test_prompt_bank_cache_is_thread_safe_and_encodes_shared_captions_once():
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        time.sleep(0.01)
+        return np.array(
+            [[float(sum(map(ord, t))), 1.0] for t in texts], dtype=np.float32
+        )
+
+    cache = PromptBankCache(max_entries=4)
+    prompts_x = merge_prompts(_PROMPTS, custom_phrases=("x",))
+    prompts_y = merge_prompts(_PROMPTS, custom_phrases=("y",))
+    phrase_sets = (_PROMPTS, prompts_x, prompts_y)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        matrices = list(
+            pool.map(lambda i: cache.matrix(phrase_sets[i % 3], embed), range(12))
+        )
+
+    encoded = [text for batch in calls for text in batch]
+    for caption in ("a techno track", "a calm track", "x", "y"):
+        assert encoded.count(caption) == 1
+    assert all(
+        matrix is not None and matrix.shape == (len(phrase_sets[i % 3]), 2)
+        for i, matrix in enumerate(matrices)
+    )
 
 
 # ─── coordinates ──────────────────────────────────────────
@@ -596,6 +693,26 @@ def test_describe_caches_encoded_prompts_per_phrase_set():
     assert len(clap.queries) == encoded
     c.get("/api/tracks/describe?path=a.mp3&phrases=other+vibe")
     assert len(clap.queries) == encoded + 1
+
+
+def test_describe_encodes_only_new_captions_when_phrases_change():
+    clap = _FakeClap()
+    c = _client(clap=clap)
+    c.get("/api/tracks/describe?path=a.mp3")
+    encoded = len(clap.queries)
+    c.get("/api/tracks/describe?path=a.mp3&phrases=my+vibe")
+    assert len(clap.queries) == encoded + 1
+    assert clap.queries[-1] == ["my vibe"]
+    c.get(
+        "/api/tracks/describe",
+        query_string=[
+            ("path", "a.mp3"),
+            ("phrases", "my vibe"),
+            ("phrases", "other vibe"),
+        ],
+    )
+    assert len(clap.queries) == encoded + 2
+    assert clap.queries[-1] == ["other vibe"]
 
 
 def test_describe_rejects_too_many_custom_phrases():

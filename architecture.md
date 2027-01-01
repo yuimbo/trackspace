@@ -317,9 +317,10 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   on a request thread. `/api/search`, `/api/tracks/describe` and `/api/tracks/steer`
   run only the AllMusicCaps text tower, under
   `allmusiccaps.inference_lock`; describe's base bank/axis directions are encoded once
-  per process and each distinct prompt tuple (library/custom phrases) is cached in a
-  bounded LRU by `embeddings/clap_describe.PromptBankCache` / `AxisDirections`, and its
-  text coordinates use the reference in `AXES`. Repetitive and static use
+  per process, `embeddings/clap_describe.PromptBankCache` keeps bounded LRUs of assembled
+  matrices per prompt tuple and per-caption text embeddings (phrase edits encode only
+  new captions), `AxisDirections` caches axis poles, and its text coordinates use the
+  reference in `AXES`. Repetitive and static use
   `segment_zscores` on complete stacks, averaging valid scores for selections; they stay
   whole-track rather than choosing a best segment.
   Their steering adjusts seed similarity by signed stability and falls back

@@ -623,18 +623,93 @@ def description_caption(prompt: Prompt) -> str:
     return prompt.text
 
 
+class CaptionEmbeddingCache:
+    """Bounded LRU of unit-normalised caption embeddings keyed by exact caption text.
+
+    A caption's embedding depends only on the string handed to the text tower, so
+    editing library/custom phrases can reuse every unchanged caption's vector and
+    encode only the new ones. The lock is held across the encoder call so concurrent
+    requests never encode the same caption twice.
+    """
+
+    def __init__(self, max_entries: int = 1024) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._vectors: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._dim: int | None = None
+        self._lock = threading.Lock()
+
+    def matrix(
+        self,
+        captions: Sequence[str],
+        embed_fn: Callable[[list[str]], np.ndarray | None],
+    ) -> np.ndarray | None:
+        """Unit-normalised rows aligned with *captions*, or ``None`` if unavailable."""
+        with self._lock:
+            rows_by_text: dict[str, np.ndarray] = {}
+            missing: list[str] = []
+            for text in dict.fromkeys(captions):
+                row = self._vectors.get(text)
+                if row is not None:
+                    self._vectors.move_to_end(text)
+                    rows_by_text[text] = row
+                else:
+                    missing.append(text)
+            if missing:
+                vecs = embed_fn(missing)
+                if vecs is None:
+                    return None
+                mat = np.asarray(vecs, dtype=np.float32)
+                if mat.ndim != 2 or mat.shape[0] != len(missing):
+                    log.warning(
+                        "AllMusicCaps caption encoder returned %s rows for %d captions; "
+                        "disabling describe",
+                        mat.shape,
+                        len(missing),
+                    )
+                    return None
+                if mat.shape[1] == 0:
+                    return None
+                if self._dim is not None and mat.shape[1] != self._dim:
+                    log.warning(
+                        "AllMusicCaps caption encoder changed dimension from %d to %d; "
+                        "disabling describe",
+                        self._dim,
+                        mat.shape[1],
+                    )
+                    return None
+                mat = l2_normalize(mat)
+                self._dim = mat.shape[1]
+                for text, row in zip(missing, mat):
+                    rows_by_text[text] = row
+                    self._vectors[text] = row
+                    self._vectors.move_to_end(text)
+                while len(self._vectors) > self._max_entries:
+                    self._vectors.popitem(last=False)
+            if not captions:
+                return np.zeros((0, self._dim or 0), dtype=np.float32)
+            return np.stack([rows_by_text[text] for text in captions])
+
+
 class PromptBank:
     """The phrase bank plus its lazily-built, process-lifetime text-embedding matrix.
 
     Encoding the bank is one batched text forward pass and the result is a property of
     the bank + loaded checkpoint, so it is built at most once. *embed_fn* is injected
-    (``allmusiccaps.generate_text_embeddings``) to keep the bank testable.
+    (``allmusiccaps.generate_text_embeddings``) to keep the bank testable. Captions
+    are encoded through a shared :class:`CaptionEmbeddingCache` when one is supplied,
+    so edits to a nearby bank reuse the unchanged captions' vectors.
     """
 
-    def __init__(self, prompts: Sequence[Prompt] = PROMPT_BANK) -> None:
+    def __init__(
+        self,
+        prompts: Sequence[Prompt] = PROMPT_BANK,
+        *,
+        caption_cache: CaptionEmbeddingCache | None = None,
+    ) -> None:
         self.prompts: tuple[Prompt, ...] = tuple(prompts)
         self._lock = threading.Lock()
         self._matrix: np.ndarray | None = None
+        self._caption_cache = caption_cache or CaptionEmbeddingCache()
 
     def matrix(self, embed_fn: Callable[[list[str]], np.ndarray | None]) -> np.ndarray | None:
         """Unit-normalised text matrix ``(len(prompts), dim)``, or ``None`` if unavailable."""
@@ -656,18 +731,16 @@ class PromptBank:
                 else:
                     blends.append((index, len(texts), weight))
                     texts.append(caption)
-            vecs = embed_fn(texts)
-            if vecs is None:
+            mat = self._caption_cache.matrix(texts, embed_fn)
+            if mat is None:
                 return None
-            mat = np.asarray(vecs, dtype=np.float32)
-            if mat.ndim != 2 or mat.shape[0] != len(texts):
+            if mat.shape[0] != len(texts):
                 log.warning(
-                    "AllMusicCaps prompt bank encoded %s rows for %d prompts; disabling describe",
+                    "AllMusicCaps prompt bank assembled %s rows for %d prompts; disabling describe",
                     mat.shape,
                     len(texts),
                 )
                 return None
-            mat = l2_normalize(mat)
             for index, extra, weight in blends:
                 mat[index] = (1 - weight) * mat[index] + weight * mat[extra]
             self._matrix = l2_normalize(mat[:len(self.prompts)])
@@ -675,18 +748,26 @@ class PromptBank:
 
 
 class PromptBankCache:
-    """Bounded process-lifetime cache of prompt banks keyed by the exact prompt tuple.
+    """Bounded process-lifetime cache of prompt banks plus per-caption embeddings.
 
-    The base bank is encoded once; a request with library labels or user phrases gets
-    its own ``PromptBank`` keyed on the resulting tuple, so repeated descriptions with
-    the same phrases never re-encode the text tower. The least-recently-used entry is
-    evicted past *max_entries* to bound memory as custom phrases change.
+    Assembled matrices are keyed by the exact prompt tuple (LRU bounded by
+    *max_entries*), while text embeddings are keyed by exact caption string in a
+    shared :class:`CaptionEmbeddingCache` (LRU bounded by *max_captions*). Adding or
+    removing library labels or custom phrases therefore encodes only the captions not
+    already cached, and only unit-normalised rows then get blended per prompt.
     """
 
-    def __init__(self, base: PromptBank | None = None, max_entries: int = 16) -> None:
+    def __init__(
+        self,
+        base: PromptBank | None = None,
+        max_entries: int = 16,
+        max_captions: int = 1024,
+    ) -> None:
         self._max_entries = max(1, int(max_entries))
+        self._captions = CaptionEmbeddingCache(max_captions)
         self._banks: OrderedDict[tuple[Prompt, ...], PromptBank] = OrderedDict()
         if base is not None:
+            base._caption_cache = self._captions
             self._banks[tuple(base.prompts)] = base
         self._lock = threading.Lock()
 
@@ -697,7 +778,7 @@ class PromptBankCache:
             if existing is not None:
                 self._banks.move_to_end(key)
                 return existing
-            bank = PromptBank(key)
+            bank = PromptBank(key, caption_cache=self._captions)
             self._banks[key] = bank
             while len(self._banks) > self._max_entries:
                 self._banks.popitem(last=False)

@@ -313,14 +313,13 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       after a library change can both walk the tree and read metadata. Share one
       future per `(folder, recursive, signature)` key. Files:
       `backend/app.py`, `backend/services/embedding_status_cache.py`.
-- [ ] **Describe prompt encoding re-encodes the whole bank on phrase edits.**
-      `PromptBankCache` (`backend/embeddings/clap_describe.py`) keys the encoded matrix
-      on the exact prompt tuple, so adding/removing one custom phrase encodes the full
-      base + library + custom list again on the request thread (under
-      `inference_lock`). Cache per-caption text embeddings (including blended cue
-      captions) and assemble the matrix for each tuple so only new captions encode.
-      Why: custom-phrase editing currently serialises behind a ~200+ prompt forward
-      pass. Files: `backend/embeddings/clap_describe.py`, `tests/test_describe.py`.
+- [ ] **Share caption embeddings across describe axes and search queries.**
+      `CaptionEmbeddingCache` now backs `PromptBankCache`, but `AxisDirections` still
+      encodes all 2×`len(AXES)` pole captions in one cold pass and `/api/search`
+      re-encodes query A after switching to B (only one `ranked_cache` entry). Route
+      both through a shared per-caption cache so repeated queries and overlapping
+      captions hit cached unit vectors. Files:
+      `backend/embeddings/clap_describe.py`, `backend/routes/api_search.py`.
 - [ ] **Structure pool sizing.** The `structure` stage defaults to
   `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a
