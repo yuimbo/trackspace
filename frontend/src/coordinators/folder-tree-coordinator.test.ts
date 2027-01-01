@@ -221,23 +221,29 @@ describe("FolderTreeCoordinator refresh", () => {
   });
 
   it("redraws with the canvas receiver on folder enter and leave", async () => {
+    vi.useFakeTimers();
     const { canvas, coord } = makeHarness();
     const scheduleGlowDraw = vi.fn();
     Object.assign(canvas, { scheduleGlowDraw });
     await coord.refresh();
     mouseenter(row("House"));
     mouseleave(row("House"));
+    vi.advanceTimersByTime(100);
     expect(scheduleGlowDraw.mock.contexts).toEqual([canvas, canvas]);
+    vi.useRealTimers();
   });
 
   it("rebinds row hover after the swap", async () => {
+    vi.useFakeTimers();
     const { canvas, coord } = makeHarness();
     await coord.refresh();
     mouseenter(row("House"));
     expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "House" });
     expect(canvas.scheduleDraw).toHaveBeenCalled();
     mouseleave(row("House"));
+    vi.advanceTimersByTime(100);
     expect(canvas.hoverTarget).toBeNull();
+    vi.useRealTimers();
   });
 
   it("restores manually opened folders after a swap", async () => {
@@ -1011,12 +1017,15 @@ describe("FolderTreeCoordinator active labels and overlay", () => {
 
 describe("FolderTreeCoordinator hover", () => {
   it("sets and clears the hovered folder prefix", async () => {
+    vi.useFakeTimers();
     const { canvas, coord } = makeHarness();
     await coord.refresh();
     mouseenter(row("House"));
     expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "House" });
     mouseleave(row("House"));
+    vi.advanceTimersByTime(150);
     expect(canvas.hoverTarget).toBeNull();
+    vi.useRealTimers();
   });
 
   it("keeps the hover while a canvas drag is active", async () => {
@@ -1069,6 +1078,43 @@ describe("FolderTreeCoordinator action popout", () => {
     mouseenter(row("House"));
     mouseleave(row("House"));
     vi.advanceTimersByTime(200);
+    expect(
+      document.getElementById("folder-actions")!.classList.contains("hidden"),
+    ).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("keeps canvas hover across the gap into the popout", async () => {
+    vi.useFakeTimers();
+    const { canvas, coord } = makeHarness();
+    await coord.refresh();
+    mouseenter(row("House"));
+    row("House").dispatchEvent(
+      new MouseEvent("mouseleave", { relatedTarget: document.body }),
+    );
+    $tree().dispatchEvent(new MouseEvent("mouseleave"));
+    vi.advanceTimersByTime(50);
+    const actions = document.getElementById("folder-actions")!;
+    expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "House" });
+    expect(actions.classList.contains("hidden")).toBe(false);
+    actions.dispatchEvent(new MouseEvent("mouseenter"));
+    vi.advanceTimersByTime(200);
+    expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "House" });
+    expect(actions.classList.contains("hidden")).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("clears canvas hover after the grace when leaving for good", async () => {
+    vi.useFakeTimers();
+    const { canvas, coord } = makeHarness();
+    await coord.refresh();
+    mouseenter(row("House"));
+    row("House").dispatchEvent(
+      new MouseEvent("mouseleave", { relatedTarget: document.body }),
+    );
+    $tree().dispatchEvent(new MouseEvent("mouseleave"));
+    vi.advanceTimersByTime(200);
+    expect(canvas.hoverTarget).toBeNull();
     expect(
       document.getElementById("folder-actions")!.classList.contains("hidden"),
     ).toBe(true);

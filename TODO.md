@@ -223,10 +223,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       a small JSON export/import in the saved-views menu would let a tuned view move
       between machines. Files: `frontend/src/coordinators/embedding-coordinator.ts`
       (`openLensPresetMenu`), `frontend/src/model.ts` (`lensPresets`).
-- [ ] **Folder action popout hover gap.** The 6 px gap between a folder row and the
-      keyboard/hover action popout briefly clears `canvas.hoverTarget` when the pointer
-      crosses it (restored on popout `mouseenter`). Files:
-      `frontend/src/coordinators/folder-tree-coordinator.ts`.
 - [ ] **Bloom scroll on cluster colouring.** Scrolling should bloom the selection at a
   finer/coarser clustering level from the current one. Not implemented. Files:
   `frontend/src/lib/bloom.ts`,

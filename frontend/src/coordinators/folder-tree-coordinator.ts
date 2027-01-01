@@ -179,6 +179,9 @@ export class FolderTreeCoordinator {
   /** True when the popout was opened from the keyboard and must not hover-close. */
   private _actionsKeyboard = false;
 
+  /** Grace before clearing canvas hover, so crossing the gap to the popout keeps it. */
+  private _hoverClear = clearOnNewTimer();
+
   /** Active tab of the selected-tracks overlay; falls back to folders when empty. */
   private _overlayTab: OverlayTab = "folders";
   /** Cached centroid-description state for the current selection key. */
@@ -592,10 +595,20 @@ export class FolderTreeCoordinator {
     else canvas.scheduleDraw();
   }
 
+  /** Clear the canvas hover unless a new row/popout claims it first. */
+  private _scheduleHoverClear(): void {
+    this._hoverClear.set(() => {
+      if (this.deps.isPointerBusy()) return;
+      this.deps.canvas.hoverTarget = null;
+      this._scheduleHoverDraw();
+    }, 90);
+  }
+
   /** Point the canvas hover at a folder row (or clear it when *row* is null). */
   private _setHoveredRow(row: HTMLElement | null): void {
     const path = row?.dataset.folderPath;
     if (row == null || path == null) return;
+    this._hoverClear.cancel();
     const prefix = path === "." ? "" : path;
     const current = this.deps.canvas.hoverTarget;
     this.deps.canvas.hoveredBloomTrack = null;
@@ -649,8 +662,7 @@ export class FolderTreeCoordinator {
     });
     this.$folderTree.addEventListener("mouseleave", () => {
       if (this.deps.isPointerBusy()) return;
-      this.deps.canvas.hoverTarget = null;
-      this._scheduleHoverDraw();
+      this._scheduleHoverClear();
     });
   }
 
@@ -711,8 +723,7 @@ export class FolderTreeCoordinator {
     });
     $overlay?.addEventListener("mouseleave", () => {
       if (this.deps.isPointerBusy()) return;
-      this.deps.canvas.hoverTarget = null;
-      this._scheduleHoverDraw();
+      this._scheduleHoverClear();
     });
   }
 
@@ -729,10 +740,10 @@ export class FolderTreeCoordinator {
         if (to && this._actionsEl.contains(to)) {
           // Moving onto the popout: keep the row's canvas hover alive.
           this._cancelHideActions();
+          this._hoverClear.cancel();
           return;
         }
-        this.deps.canvas.hoverTarget = null;
-        this._scheduleHoverDraw();
+        this._scheduleHoverClear();
         this._scheduleHideActions();
       });
     }
@@ -2161,6 +2172,7 @@ export class FolderTreeCoordinator {
         this._showFolderActions(row);
         return;
       }
+      this._hoverClear.cancel();
       this.deps.canvas.hoveredBloomTrack = null;
       this.deps.canvas.hoverTarget = item.hover;
       this._scheduleHoverDraw();
@@ -2171,11 +2183,16 @@ export class FolderTreeCoordinator {
       const to = (e as MouseEvent).relatedTarget as Node | null;
       if (isFolder && to && this._actionsEl.contains(to)) {
         this._cancelHideActions();
+        this._hoverClear.cancel();
+        return;
+      }
+      if (isFolder) {
+        this._scheduleHoverClear();
+        this._scheduleHideActions();
         return;
       }
       this.deps.canvas.hoverTarget = null;
       this._scheduleHoverDraw();
-      if (isFolder) this._scheduleHideActions();
     });
     if (!isFolder) {
       row.addEventListener("click", (e) => {
