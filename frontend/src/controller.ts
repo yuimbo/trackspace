@@ -6,6 +6,8 @@ import {
   type Track,
   type TrackStructure,
   DEFAULT_EXTERNAL_OPACITY,
+  DEFAULT_FILTER_RANGE,
+  LIBROSA_FEATURE_AXIS_IDS,
   isFullFilterRange,
   previewGain,
 } from "./model";
@@ -201,6 +203,12 @@ export class Controller {
       model,
       view: viewModifierView,
     });
+    this.viewModifiers.setFilterAxes?.(
+      LIBROSA_FEATURE_AXIS_IDS.map((id) => ({
+        id,
+        label: model.axisDisplayName(id),
+      })),
+    );
 
     this.cmdMgr = new CommandManager((effect) => {
       model.emit("change");
@@ -741,6 +749,11 @@ export class Controller {
       const lo = clamp01(Math.min(range[0], range[1]));
       const hi = clamp01(Math.max(range[0], range[1]));
       m.setFilterRange(tag, [lo, hi]);
+      m.saveLS();
+    };
+    this.viewModifiers.onAddFilter = (axis) => {
+      if (m.filterRanges[axis]) return;
+      m.setFilterRange(axis, [DEFAULT_FILTER_RANGE[0], DEFAULT_FILTER_RANGE[1]]);
       m.saveLS();
     };
     this.viewModifiers.onExternalRefit = (_id, checked) =>

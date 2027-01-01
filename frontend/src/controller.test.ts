@@ -175,6 +175,7 @@ function makeViews() {
     onDismiss: null,
     onProximityInput: null,
     onFilterRange: null,
+    onAddFilter: null,
     onExternalRefit: null,
     onExternalToggle: null,
   };
@@ -196,6 +197,7 @@ interface Harness {
     onDismiss: null;
     onProximityInput: null;
     onFilterRange: ((id: string, range: [number, number]) => void) | null;
+    onAddFilter: ((axis: string) => void) | null;
     onExternalRefit: null;
     onExternalToggle: null;
   };
@@ -927,6 +929,28 @@ describe("Controller feature filter chips", () => {
         (m) => m.kind === "filters",
       ),
     ).toHaveLength(0);
+  });
+
+  it("adds a feature-axis filter from the stack entry point", () => {
+    const h = makeHarness();
+    h.viewModifiers.onAddFilter!("energy");
+    expect(h.model.filterRanges).toEqual({ energy: [0.2, 0.8] });
+    expect(
+      JSON.parse(localStorage.getItem("trackspace")!).filterRanges,
+    ).toEqual({ energy: [0.2, 0.8] });
+    const chip = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        id: string;
+        kind: string;
+        label?: string;
+      }[]
+    ).find((m) => m.kind === "filters")!;
+    expect(chip.label).toBe("Energy");
+
+    // Adding an axis that is already filtered keeps its edited range.
+    h.viewModifiers.onFilterRange!(chip.id, [0.4, 0.9]);
+    h.viewModifiers.onAddFilter!("energy");
+    expect(h.model.filterRanges).toEqual({ energy: [0.4, 0.9] });
   });
 });
 

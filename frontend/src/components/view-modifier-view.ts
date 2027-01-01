@@ -16,9 +16,17 @@ import { chip as buildChip } from "../lib/chip";
 import { createKbd } from "../lib/dom";
 import { clamp01 } from "../lib/util";
 
+export interface FilterAxisOption {
+  id: string;
+  label: string;
+}
+
 export class ViewModifierView {
   private $el: HTMLElement;
   private _chips = new Map<string, HTMLElement>();
+  private _filterAxes: FilterAxisOption[] = [];
+  private _filterAxesKey = "";
+  private _filterAdd: HTMLElement | null = null;
 
   /** A chip's × was pressed. */
   onDismiss: ((id: string) => void) | null = null;
@@ -26,6 +34,8 @@ export class ViewModifierView {
   onProximityInput: ((id: string, percent: number) => void) | null = null;
   /** A filters chip's min/max slider moved (live, 0–1 model units). */
   onFilterRange: ((id: string, range: [number, number]) => void) | null = null;
+  /** An audio-feature axis was picked from the add-filter control. */
+  onAddFilter: ((axis: string) => void) | null = null;
   /** An external chip's refit toggle flipped. */
   onExternalRefit: ((id: string, checked: boolean) => void) | null = null;
   /** An external chip's label was pressed: toggle showing external tracks. */
@@ -82,18 +92,32 @@ export class ViewModifierView {
       if (id && range) this.onProximityInput?.(id, Number(range.value));
     });
     this.$el.addEventListener("change", (e) => {
-      const box = (e.target as HTMLElement).closest<HTMLInputElement>(
-        "[data-modifier-refit]",
+      const target = e.target as HTMLElement;
+      const axis = target.closest<HTMLSelectElement>(
+        "[data-modifier-filter-axis]",
       );
+      if (axis) {
+        const value = axis.value;
+        axis.value = "";
+        if (value) this.onAddFilter?.(value);
+        return;
+      }
+      const box = target.closest<HTMLInputElement>("[data-modifier-refit]");
       const id = box?.closest<HTMLElement>("[data-modifier-id]")?.dataset
         .modifierId;
       if (id && box) this.onExternalRefit?.(id, box.checked);
     });
   }
 
+  /** Audio-feature axes offered by the add-filter control. */
+  setFilterAxes(axes: FilterAxisOption[]): void {
+    this._filterAxes = axes;
+  }
+
   /** Render the stack, reusing each existing chip by id. */
   render(modifiers: ViewModifier[]): void {
-    this.$el.classList.toggle("hidden", modifiers.length === 0);
+    const showAdd = this._filterAxes.length > 0;
+    this.$el.classList.toggle("hidden", modifiers.length === 0 && !showAdd);
     const seen = new Set<string>();
     // Keyed diff: only insert/move a chip when it is not already in its slot, so
     // a re-render during a live slider drag or focused control never detaches it.
@@ -116,6 +140,59 @@ export class ViewModifierView {
       if (seen.has(id)) continue;
       chip.remove();
       this._chips.delete(id);
+    }
+    if (showAdd) {
+      const add = this._ensureFilterAdd();
+      if (add !== cursor) this.$el.insertBefore(add, cursor);
+    } else {
+      this._filterAdd?.remove();
+    }
+  }
+
+  /** The permanent add-filter control at the end of the stack. */
+  private _ensureFilterAdd(): HTMLElement {
+    if (this._filterAdd) {
+      this._syncFilterAxes(this._filterAdd);
+      return this._filterAdd;
+    }
+    const control = document.createElement("div");
+    control.className = "view-modifier vm-filter-add";
+    control.setAttribute("role", "listitem");
+    control.dataset.modifierKind = "filter-add";
+    const wrap = document.createElement("label");
+    wrap.className = "vm-filter-axis";
+    const label = document.createElement("span");
+    label.className = "vm-label";
+    label.textContent = "Filter";
+    const select = document.createElement("select");
+    select.dataset.modifierFilterAxis = "";
+    select.setAttribute("aria-label", "Add a feature-axis filter");
+    select.title = "Filter the map by an audio-feature range";
+    wrap.append(label, select);
+    control.appendChild(wrap);
+    this._filterAdd = control;
+    this._syncFilterAxes(control);
+    return control;
+  }
+
+  private _syncFilterAxes(control: HTMLElement): void {
+    const key = this._filterAxes.map((a) => `${a.id}:${a.label}`).join("\u0001");
+    if (key === this._filterAxesKey) return;
+    this._filterAxesKey = key;
+    const select = control.querySelector<HTMLSelectElement>(
+      "[data-modifier-filter-axis]",
+    );
+    if (!select) return;
+    select.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Add feature…";
+    select.appendChild(placeholder);
+    for (const axis of this._filterAxes) {
+      const option = document.createElement("option");
+      option.value = axis.id;
+      option.textContent = axis.label;
+      select.appendChild(option);
     }
   }
 

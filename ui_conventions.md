@@ -1030,10 +1030,13 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   chip's hover title. A second **S** stacks another entry rather than updating the first.
   When no exclusions remain (**Alt+s**, or a chip's ×) the stale chips are dropped. It
   deliberately does **not** count the distance filter's hides.
-- **Filters** — one chip per active `filterRanges` audio-feature axis. The chip
-  carries a compact inline min/max slider pair (labelled per axis, clamped to the
-  axis's 0–1 domain): dragging updates the range live, filters the map, persists it
-  and drops the chip when the range becomes full; its `×` drops that range.
+- **Filters** — one chip per active `filterRanges` audio-feature axis. A permanent
+  *Filter* chip at the end of the stack carries an axis picker; choosing an axis
+  seeds `DEFAULT_FILTER_RANGE` through `Model.setFilterRange` (an axis already
+  filtered keeps its edited range). Each filters chip carries a compact inline
+  min/max slider pair (labelled per axis, clamped to the axis's 0–1 domain):
+  dragging updates the range live, filters the map, persists it and drops the chip
+  when the range becomes full; its `×` drops that range.
 - **External** — one **permanent** chip, never dismissed: it reads *Library +
   External* while `showExternal` is on and *Library Only* while off, and clicking it
   (or **V**) toggles. It carries an inline *Refit* toggle (**R**) on a second line,

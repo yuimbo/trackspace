@@ -36,6 +36,52 @@ describe("ViewModifierView", () => {
     expect(el.querySelectorAll(".view-modifier")).toHaveLength(0);
   });
 
+  it("shows an add-filter axis picker even with no active filters", () => {
+    const { view, el } = makeView();
+    view.setFilterAxes([
+      { id: "energy", label: "Energy" },
+      { id: "tempo", label: "Tempo" },
+    ]);
+    view.render([]);
+    expect(el.classList.contains("hidden")).toBe(false);
+    const picker = el.querySelector<HTMLElement>(".vm-filter-add")!;
+    expect(picker.querySelector(".vm-label")?.textContent).toBe("Filter");
+    expect(picker.querySelector(".vm-dismiss")).toBeNull();
+    const select = picker.querySelector<HTMLSelectElement>(
+      "[data-modifier-filter-axis]",
+    )!;
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "Add feature…",
+      "Energy",
+      "Tempo",
+    ]);
+  });
+
+  it("reports the picked axis and resets the picker", () => {
+    const { view, el } = makeView();
+    const onAddFilter = vi.fn();
+    view.onAddFilter = onAddFilter;
+    view.setFilterAxes([{ id: "energy", label: "Energy" }]);
+    view.render([]);
+    const select = el.querySelector<HTMLSelectElement>(
+      "[data-modifier-filter-axis]",
+    )!;
+    select.value = "energy";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(onAddFilter).toHaveBeenCalledWith("energy");
+    expect(select.value).toBe("");
+  });
+
+  it("keeps the axis picker after active modifiers", () => {
+    const { view, el } = makeView();
+    view.setFilterAxes([{ id: "energy", label: "Energy" }]);
+    view.render([mod({ id: "vm-5", kind: "filters", label: "Energy" })]);
+    const children = [...el.children];
+    expect(children).toHaveLength(2);
+    expect(children[0].classList.contains("view-modifier")).toBe(true);
+    expect(children[1].classList.contains("vm-filter-add")).toBe(true);
+  });
+
   it("reports a chip's × with the modifier id", () => {
     const { view, el } = makeView();
     const onDismiss = vi.fn();

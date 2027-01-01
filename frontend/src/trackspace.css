@@ -2182,6 +2182,14 @@ input[type="range"] {
   background: var(--control-surface-deep);
 }
 .view-modifier .vm-refit .vm-hotkey { margin-left: 1px; }
+/* The permanent add-filter chip pairs a label with an axis picker. */
+.view-modifier.vm-filter-add { padding-right: 9px; }
+.view-modifier .vm-filter-axis {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.view-modifier .vm-filter-axis select { max-width: 110px; }
 
 /* ── View options (status-bar popout panel) ────────────────── */
 .view-options {

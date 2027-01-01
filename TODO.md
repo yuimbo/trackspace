@@ -219,12 +219,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       `frontend/src/components/canvas-view.ts`,
       `frontend/src/coordinators/inspect-coordinator.ts`,
       `frontend/src/components/view-modifier-view.ts`.
-- [ ] **No creation path for feature-axis filter ranges.** A `filters` chip now edits
-      its range inline, but `filterRanges` can only be seeded by persisted state/tests —
-      there is no UI to start filtering on an audio-feature axis. Add a small axis/range
-      entry point (e.g. from the inspector Audio features rows or View options) that
-      calls `Model.setFilterRange`. Files: `frontend/src/model.ts`,
-      `frontend/src/components/view-modifier-view.ts`, `frontend/src/controller.ts`.
 - [ ] **Large-selection centroid proximity over GET.** Multi-selection proximity now
       sends repeated `paths` to `GET /api/tracks/similar` (bounded at 2000 paths), but
       browser/proxy URL limits bite far earlier (~100–200 long paths), so a very large

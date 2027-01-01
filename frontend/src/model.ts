@@ -208,6 +208,9 @@ export function isFullFilterRange(r: [number, number]): boolean {
   return r[0] <= 0 && r[1] >= 1;
 }
 
+/** Initial 0–1 range when a feature-axis filter is added from the chip stack. */
+export const DEFAULT_FILTER_RANGE: readonly [number, number] = [0.2, 0.8];
+
 function _migrateFilterRanges(
   raw: Record<string, [number, number]> | undefined,
 ): Record<string, [number, number]> {

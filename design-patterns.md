@@ -231,6 +231,9 @@ size.
   min/max range slider pair inline (its `range` descriptor in 0–1 model units, clamped
   to the axis domain); an `external` chip exposes its refit toggle inline and its label
   is itself the show/hide control — the chip is the control, not just a status light.
+  A permanent *Filter* chip after the stack carries an axis picker that seeds a new
+  feature-axis range through `Model.setFilterRange`, so filters can be created as well
+  as edited.
 - **Esc dismisses the newest dismissible modifier.** `Controller`'s `deselect` handler cancels
   an in-flight gesture first, then calls `popNewest()`, and only clears the selection
   when the stack is empty (clearing the selection also closes the inspector).
