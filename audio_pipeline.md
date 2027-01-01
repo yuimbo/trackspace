@@ -668,8 +668,10 @@ neighbourhood-recall cost). Key facts:
   after a restart transforms instead of refitting; it no-ops when openTSNE is
   unavailable, the cache is empty, or a blob is corrupt. DB is not auto-VACUUMed; run
   `sqlite3 data/audio_features.db 'VACUUM;'` while stopped to reclaim pages.
-- In-memory fit cache holds `_OPENTSNE_FIT_CACHE_MAX = 8` entries (one per lens), so a
-  full prefetch cycle never evicts a fit it will reuse.
+- In-memory fit cache holds `_OPENTSNE_FIT_CACHE_MAX = 24` entries and the disk tier
+  keeps `_TSNE_FIT_KEEP = 20` — enough for every built-in lens in 2-D and 3-D
+  plus custom-weight variants, so a full prefetch cycle never evicts a fit it
+  will reuse.
 
 **Streaming draft layouts during analysis.** An existing map no longer freezes until
 analysis drains: as successful per-track jobs make tracks eligible (MAEST for multi-source
@@ -830,9 +832,11 @@ change, so `GAUGE_VERSION2` is unchanged; a default switch would require bumping
 Three cache levels:
 
 **Server-side (revision-keyed LRU + disk).** `_revision_layout_cache` in
-`embeddings/layout.py` is an `OrderedDict` bounded by 32 entries and a 64 MiB
+`embeddings/layout.py` is an `OrderedDict` bounded by 64 entries and a 160 MiB
 estimated-bytes budget; misses read the persisted `layout_cache` table
-(`get_layout`/`put_layout`, capped at 32 rows and 32 MiB serialized). Stored path
+(`get_layout`/`put_layout`, capped at 64 rows and 128 MiB serialized) — enough
+for the 9-lens pre-bake in 2-D and 3-D plus recent view variants without a
+prefetch sweep evicting the layout the user just opened. Stored path
 lists are zlib+base64 compressed (`zlib:` prefix; legacy raw-JSON rows still
 read), so repeated path lists no longer dwarf the float32 coordinate blobs. Key is `layout_revision` —
 deterministic SHA-256 from `compute_layout_revision()` over sorted eligible paths,
@@ -1226,11 +1230,20 @@ the first switch would otherwise wait for a fit.
   `genre_full` is warmed first only when `genre_full_enabled` (kept outside
   `PROJECTION_LENSES` as `GENRE_FULL_LENS`). Order rationale: combined, MAEST genre pair,
   musical mappings, supervised.
+- At startup, `prebake_layouts` queues the default 2-D view for **every built-in
+  lens per library** at lower priority (400) instead of waiting for the first map
+  to be opened. The layout worker gates on persisted openTSNE fits having loaded,
+  the AllMusicCaps text tower being ready or failed (so semantic folder weighting
+  is not skipped while the layout gets cached), and no outstanding per-track
+  analysis.
 - Serving a full projection request asks the queue to warm **every other built-in lens
-  for that view** — `dims=2|3`, fit scope, external flag, iteration budget — so switching
-  views is a cache hit. Variant jobs use dedupe keys (`lens|d3|ext|n100|e100`), carry
-  route options, and mirror the route's 3-D head-on reference and fit-scope split; terminal
-  jobs are revived on new revisions.
+  for that view** — `dims=2|3`, fit scope, external flag, iteration budget, tuning and
+  the request's custom source weights (`weights_lens` names the one lens they apply
+  to) — so switching views is a cache hit. Variant jobs use dedupe keys
+  (`lens|d3|ext|n100|e100|w=…`), carry route options, and mirror the route's 3-D
+  head-on reference and fit-scope split; terminal jobs are revived on new revisions.
+  A view-request enqueue at priority 300 also raises a pending startup pre-bake job
+  for the same key, so the map the user just opened is next.
 
 Each job calls the same `compute_lens_projection` service as the HTTP route, computes the
 same `layout_revision` and populates the revision cache; a cached revision is a no-op.
@@ -1239,8 +1252,10 @@ The status bar shows **Preparing views**.
 **User projection preempts prefetch.** `services/projection_priority.py` serialises
 projection fits and lets a waiting user request run before further prefetch starts: the
 prefetch yields when a user request is active/waiting, and a user request waits at most
-the one in-flight fit. Route calls `compute_lens_projection(..., user=True)`; prefetch
-passes `user=False`. The prefetch worker runs without waiting for the vector/supervision/
+the one in-flight fit. That in-flight fit is never aborted, so its result and fitted
+embedding stay in the caches and a later prefetch reuses them — preemption happens
+between lenses, so no completed progress is thrown away. Route calls
+`compute_lens_projection(..., user=True)`; prefetch passes `user=False`. The prefetch worker runs without waiting for the vector/supervision/
 cluster tail; a cluster result with <2 tracks does not enqueue prefetches. The live PCA
 preview skips semantic weighting (`prepare_projection_input(apply_semantic=False)` for
 `method="pca"`), staying instant and never blocking on the AllMusicCaps text lock.

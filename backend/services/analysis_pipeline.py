@@ -42,6 +42,8 @@ from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS, MERT_LAYER_SOURCES
 from backend.embeddings.source_normalization import resolve_source_transforms
 from backend.embeddings.projection_config import (
     DEFAULT_PROJECTION_METHOD,
+    FROZEN_SOURCE_WEIGHTS,
+    GENRE_FULL_LENS,
     SUPERVISED_INPUT_SOURCES,
     SUPERVISED_INPUT_WEIGHTS,
     recipe_for,
@@ -3129,13 +3131,48 @@ def enqueue_clustering(
     )
 
 
+def _view_source_weights(
+    lens_id: str, view: dict[str, Any] | None
+) -> dict[str, float] | None:
+    """Source weights the view carries for *lens_id*, or ``None`` for its default.
+
+    The route stamps the request's raw ``proj.source_weights`` (``None`` for the
+    unweighted combined lens) plus ``weights_lens`` naming the single lens the
+    weights describe. Only that lens may consume them: a custom genre weight
+    vector must not leak into the combined lens's prefetch (and vice versa).
+    Weights equal to the lens's canonical defaults collapse to ``None`` so the
+    default view keeps its bare dedupe key.
+    """
+    if not view or view.get("weights_lens") != lens_id:
+        return None
+    raw = view.get("source_weights")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    if lens_id == GENRE_FULL_LENS.id:
+        defaults = recipe_for("genre_full").weights
+    elif lens_id == "combined":
+        defaults = FROZEN_SOURCE_WEIGHTS
+    else:
+        return None
+    weights = {str(k): float(v) for k, v in raw.items()}
+    keys = set(defaults) | set(weights)
+    if all(
+        f"{weights.get(k, float(defaults.get(k, 0.0))):.6g}"
+        == f"{float(defaults.get(k, 0.0)):.6g}"
+        for k in keys
+    ):
+        return None
+    return weights
+
+
 def _layout_view_key(lens_id: str, view: dict[str, Any] | None) -> str:
     """Stable dedupe key for one (lens, view-variant) pair.
 
     Default 2-D library views keep the bare lens id (existing queue rows and
     status labels stay unchanged). Non-default options encode only what changes
-    the layout revision: dimensionality, fit scope, external fit scope, and an
-    iteration budget that deviates from that lens's recipe default.
+    the layout revision: dimensionality, fit scope, external fit scope, an
+    iteration budget that deviates from that lens's recipe default, tuning
+    deviations, and custom source weights for the lens they describe.
     """
     if not view:
         return lens_id
@@ -3168,6 +3205,10 @@ def _layout_view_key(lens_id: str, view: dict[str, Any] | None) -> str:
     if isinstance(tuning, dict):
         for key in sorted(tuning):
             parts.append(f"t:{key}={tuning[key]}")
+    weights = _view_source_weights(lens_id, view)
+    if weights is not None:
+        spec = ",".join(f"{k}:{weights[k]:.6g}" for k in sorted(weights))
+        parts.append(f"w={spec}")
     return lens_id if not parts else lens_id + "|" + "|".join(parts)
 
 
@@ -3179,18 +3220,23 @@ def enqueue_layouts(
     view: dict[str, Any] | None = None,
     requeue_terminal: bool = True,
     library: str | None = None,
+    priority: int = 300,
 ) -> int:
     """Request one layout-prefetch job per lens (optionally per view variant).
 
     ``(kind, dedupe_key)`` uniqueness collapses repeats, so a burst of drains
     cannot queue a burst of fits; ``requeue_terminal`` revives the completed rows
     so the next drain re-checks the revision. *view* carries optional dims /
-    fit scope / external / iteration-budget options so a 3-D or refit view has
-    its own job instead of aliasing the default 2-D lens job.
+    fit scope / external / iteration-budget / source-weight options so a 3-D,
+    refit or re-weighted view has its own job instead of aliasing another's.
+    A lower *priority* number jumps ahead; it also raises an existing pending
+    job with the same dedupe key (so a user-view request overtakes a queued
+    startup pre-bake for the same lens/view).
     """
     view_payload = dict(view) if view is not None else None
     lib = library or current_library_id()
     items = []
+    keys: list[str] = []
     for lens_id in lens_ids:
         payload: dict[str, Any] = {"lens": lens_id, "reason": reason}
         if view_payload is not None:
@@ -3200,12 +3246,17 @@ def enqueue_layouts(
             payload["library"] = lib
             key = f"{lib}:{key}"
         items.append((key, payload))
-    return queue.enqueue_many(
+        keys.append(key)
+    inserted = queue.enqueue_many(
         KIND_LAYOUT,
         items,
-        priority=300,
+        priority=priority,
         requeue_terminal=requeue_terminal,
     )
+    # ``enqueue_many`` leaves an existing pending row (and its old priority)
+    # untouched. A lower-priority-number request must still overtake it.
+    queue.prioritize(KIND_LAYOUT, keys, priority=priority)
+    return inserted
 
 
 def enqueue_supervised(

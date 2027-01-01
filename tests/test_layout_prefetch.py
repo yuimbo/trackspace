@@ -13,6 +13,7 @@ from typing import cast
 import pytest
 
 from backend.embeddings.projection_config import (
+    GENRE_FULL_RECIPE_WEIGHTS,
     PROJECTION_LENS_IDS,
     PROJECTION_LENSES,
 )
@@ -179,3 +180,49 @@ def _weights_spec(weights: dict[str, float]) -> str:
 
 def test_enqueue_layouts_returns_zero_for_no_lenses(queue):
     assert enqueue_layouts(queue, []) == 0
+
+
+def test_view_weights_encode_only_their_own_lens_and_override_defaults():
+    from backend.services.analysis_pipeline import (
+        _layout_view_key,
+        _view_source_weights,
+    )
+
+    weights = {
+        "maest_logits": 0.40,
+        "maest": 0.20,
+        "maest_layer7": 0.25,
+        "mert_l19": 0.15,
+        "mert_l23": 0.075,
+        "rhythm": 0.0,
+        "clap": 0.0,
+        "supervised": 0.0,
+        "features": 0.0,
+    }
+    view = {
+        "dims": 2,
+        "fit_scope": "library",
+        "include_external": False,
+        "source_weights": weights,
+        "weights_lens": "genre_full",
+    }
+    # Only genre_full consumes the genre weight vector.
+    assert _view_source_weights("genre_full", view) == weights
+    assert _view_source_weights("combined", view) is None
+    assert "w=" in _layout_view_key("genre_full", view)
+    assert "w=" not in _layout_view_key("combined", view)
+    # The canonical recipe weights collapse onto the bare default key.
+    default_view = {**view, "source_weights": dict(GENRE_FULL_RECIPE_WEIGHTS)}
+    assert _view_source_weights("genre_full", default_view) is None
+    assert _layout_view_key("genre_full", default_view) == _layout_view_key(
+        "genre_full", None
+    )
+
+
+def test_view_request_priority_raises_a_pending_startup_prebake(queue):
+    assert enqueue_layouts(queue, ["genre_full"], reason="startup", priority=400) == 1
+    # Same key already pending: no new row, but the user-view priority wins.
+    assert enqueue_layouts(queue, ["genre_full"], reason="view-request") == 0
+    job = queue.claim(KIND_LAYOUT, limit=1)[0]
+    assert job.priority == 300
+    assert job.payload["reason"] == "startup"

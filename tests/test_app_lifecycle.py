@@ -53,6 +53,7 @@ def test_build_app_accepts_injected_state(tmp_path):
             "backfill_mert_analysis",
             "backfill_clap_analysis",
             "preload_tsne_fits",
+            "prebake_layouts",
         }
         # The search blueprint is registered with the existing deps (no new wiring).
         assert "/api/search" in {r.rule for r in app.url_map.iter_rules()}
@@ -137,6 +138,31 @@ def test_user_libraries_registered_after_startup_are_watched(tmp_path):
         assert sync() == []
         assert observer.scheduled == [(alice_dir, True), (bob_dir, True)]
         assert len(state.root_watches) == 2
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_prebake_layouts_hook_queues_every_builtin_lens(tmp_path):
+    from backend.app import build_app
+    from backend.embeddings.projection_config import PROJECTION_LENS_IDS
+    from backend.jobs import KIND_LAYOUT
+    from backend.trackspace_state import TrackspaceState
+
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    state.roots["r"] = str(lib)
+    try:
+        app = build_app(state)
+        hook = app.extensions["trackspace_lifecycle"]["prebake_layouts"]
+        assert hook() == len(PROJECTION_LENS_IDS) + 1  # + genre_full
+        jobs = state.job_queue.claim(KIND_LAYOUT, limit=20)
+        assert {j.payload["lens"] for j in jobs} == {
+            *PROJECTION_LENS_IDS,
+            "genre_full",
+        }
+        assert all(j.priority == 400 for j in jobs)
+        assert all(j.payload["reason"] == "startup" for j in jobs)
     finally:
         state.thread_pool.shutdown(wait=False)
 

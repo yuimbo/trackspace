@@ -413,11 +413,11 @@ def _sklearn_tsne(
 # sklearn chain when unavailable, above the point cap, or on any error.
 # CPU-only, so it needs no ``inference_lock`` (unlike mlx-vis).
 
-#: Fitted embeddings kept in memory, one per vector config. Five projection
-#: lenses share one config per lens, so the cap must exceed the lens count
-#: (``projection_config.PROJECTION_LENSES``) or a full lens cycle evicts the
-#: oldest fit and refits it on the next pass.
-_OPENTSNE_FIT_CACHE_MAX = 8
+#: Fitted embeddings kept in memory, one per vector config. The cap must hold
+#: every built-in lens (``PROJECTION_LENSES`` + ``genre_full``) in both 2-D and
+#: 3-D plus custom-weight variants, or a full prefetch cycle evicts the oldest
+#: fit and refits it on the next pass.
+_OPENTSNE_FIT_CACHE_MAX = 24
 _tsne_fit_cache: OrderedDict[str, "_TsneFit"] = OrderedDict()
 _tsne_fit_stats = {"fit": 0, "transform": 0, "reuse": 0, "evict": 0}
 #: The fit cache is mutated from Flask request threads and the layout-prefetch

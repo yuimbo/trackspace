@@ -85,11 +85,13 @@ _COMPOSITE_CACHE_MAX = 24
 #: 14k tracks, so 24 entries could reach ~2.4 GB; evict by total bytes too.
 _COMPOSITE_CACHE_BYTES_MAX = 512 * 1024 * 1024
 _SEMANTIC_BASIS_CACHE_MAX = 16
-_REVISION_LAYOUT_CACHE_MAX = 32
+_REVISION_LAYOUT_CACHE_MAX = 64
 #: Byte budget for the in-memory revision-layout tier. A full-library layout
-#: (15k tracks of path + coordinate dicts) is ~3.5 MiB of Python objects, so
-#: 32 entry-capped layouts could hold ~110 MiB; evict by estimated bytes too.
-_REVISION_LAYOUT_CACHE_BYTES_MAX = 64 * 1024 * 1024
+#: (15k tracks of path + coordinate dicts) is ~3.5 MiB of Python objects; the
+#: 9-lens pre-bake in 2-D + 3-D is ~18 entries (~63 MiB), so the budget must
+#: leave room for those plus the user's recent variants or the prefetch sweep
+#: evicts the layout that was just served.
+_REVISION_LAYOUT_CACHE_BYTES_MAX = 160 * 1024 * 1024
 _composite_cache: OrderedDict[str, tuple[list[str], np.ndarray, int, int]] = (
     OrderedDict()
 )

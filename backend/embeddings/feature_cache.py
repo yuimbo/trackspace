@@ -75,19 +75,22 @@ from .mert_layers import MERT_LAYER_SOURCES
 log = logging.getLogger(__name__)
 
 #: Persisted layouts (2-D or 3-D) kept on disk, keyed by layout revision.
-_LAYOUT_KEEP = 32
+#: A full pre-bake covers 9 lenses × 2 dimensions × a few view variants; 64 rows
+#: keeps recent variants so a prefetch sweep does not evict the layout the user
+#: just opened.
+_LAYOUT_KEEP = 64
 #: Serialized byte budget for persisted layouts (compressed paths + coords).
-_LAYOUT_CACHE_BYTES_MAX = 32 * 1024 * 1024
+_LAYOUT_CACHE_BYTES_MAX = 128 * 1024 * 1024
 #: Prefix marking a zlib+base64 path list; legacy rows store raw JSON.
 _LAYOUT_PATHS_ZLIB_PREFIX = "zlib:"
 
 #: Persisted fitted t-SNE embeddings kept on disk, keyed by vector config. The
 #: in-process fit cache dies with the process, so without this a restart refits
-#: every lens even though the layout coordinates are already cached. Six matches
-#: the prefetched lenses (``PROJECTION_LENSES`` + ``genre_full``), so one prefetch
-#: sweep keeps a fit for every warmed 2-D lens without hoarding stale config keys
-#: (each row is ~68 MB uncompressed).
-_TSNE_FIT_KEEP = 6
+#: every lens even though the layout coordinates are already cached. Twenty
+#: covers the 9 warmed lenses (``PROJECTION_LENSES`` + ``genre_full``) in both
+#: 2-D and 3-D plus custom-weight variants without evicting a fit the next
+#: prefetch sweep will reuse (each row is ~68 MB uncompressed).
+_TSNE_FIT_KEEP = 20
 
 #: Blob magic + format version. An unreadable or older blob reads as a miss, so a
 #: library upgrade simply refits instead of loading an incompatible pickle.

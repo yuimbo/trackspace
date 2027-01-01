@@ -22,6 +22,8 @@ from backend.embeddings.clap_describe import (
 from backend.embeddings.mood import MOOD_AXES, mood_positions
 from backend.embeddings.layout import track_set_key as _track_set_token
 from backend.embeddings.projection_config import (
+    FROZEN_SOURCES,
+    GENRE_FULL_LENS,
     PROJECTION_MAP_METHODS,
     projection_tuning_deviations,
     projection_tuning_kwargs,
@@ -873,6 +875,21 @@ def create_api_embeddings_blueprint(
                         ),
                         "perplexity": proj.perplexity,
                         "tuning": projection_tuning_deviations(proj),
+                        # Carry the request's weight vector so the prefetched
+                        # revision matches the view the client actually asks
+                        # for; only the lens that owns it applies it.
+                        "source_weights": (
+                            dict(proj.source_weights)
+                            if proj.source_weights is not None
+                            else None
+                        ),
+                        "weights_lens": (
+                            GENRE_FULL_LENS.id
+                            if proj.recipe_id == "genre_full"
+                            else "combined"
+                            if proj.sources == FROZEN_SOURCES
+                            else None
+                        ),
                     }
                 )
             except Exception:

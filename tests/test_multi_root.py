@@ -692,6 +692,25 @@ def test_full_projection_request_triggers_other_view_prefetch(
     assert len(seen) == before
 
 
+def test_full_projection_prefetch_view_carries_custom_source_weights(
+    roots, tmp_path, fake_embeddings
+):
+    seen: list[dict] = []
+    client = _make_client(
+        roots, tmp_path, fake_embeddings, on_view_projected=seen.append
+    )
+    weights = (
+        "maest_logits:0.5,maest:0.25,rhythm:0.15,clap:0.1,"
+        "supervised:0.0,features:0"
+    )
+    r = client.get(f"/api/embeddings/projection?folder=&recursive=1&w={weights}")
+    assert r.status_code == 200, r.get_json()
+    view = seen[-1]
+    assert view["weights_lens"] == "combined"
+    assert view["source_weights"]["maest_logits"] == pytest.approx(0.5)
+    assert view["source_weights"]["supervised"] == 0.0
+
+
 def test_draft_projection_is_flagged_and_never_warms_other_views(
     roots, tmp_path, fake_embeddings
 ):

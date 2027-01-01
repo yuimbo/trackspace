@@ -70,6 +70,7 @@ from backend.embeddings.projection_config import (
 from backend.services.analysis_pipeline import (
     AnalysisDeps,
     CLUSTER_INPUT_KINDS,
+    _view_source_weights,
     enqueue_clustering,
     enqueue_layouts,
     enqueue_library_work,
@@ -389,6 +390,18 @@ def build_app(
     _lib_sig_lock = threading.Lock()
     _lib_sig_state: dict = {"epoch": 0, "cache": {}}
     _LIB_SIG_TTL = 2.0
+    #: Startup pre-bake must not fit against cold models: semantic weighting is
+    #: skipped until the AllMusicCaps text tower loads, which would bake a
+    #: different layout under the same revision. Persisted openTSNE fits are
+    #: loaded first so the pre-bake transforms instead of refitting.
+    _tsne_fits_ready = threading.Event()
+
+    def _layout_prefetch_model_gate_open() -> bool:
+        if not _tsne_fits_ready.is_set():
+            return False
+        if not clap_enabled:
+            return True
+        return clap_mod.is_model_ready() or clap_mod.load_error() is not None
 
     def _library_ids_with_roots() -> list[str]:
         """Every library that currently has at least one root, legacy first."""
@@ -1035,6 +1048,9 @@ def build_app(
         method = opts.get("method")
         if method not in PROJECTION_MAP_METHODS:
             method = DEFAULT_PROJECTION_METHOD
+        # The client's custom weight vector travels with the view and applies
+        # only to the lens that owns it; every other lens uses its default.
+        view_weights = _view_source_weights(lens_id, opts)
 
         if lens_id == GENRE_FULL_LENS.id:
             if not genre_full_enabled:
@@ -1045,6 +1061,7 @@ def build_app(
                 tsne_n_iter=n_iter,
                 tsne_early_exaggeration_iter=early,
                 perplexity=perplexity,
+                source_weights=view_weights,
                 tuning=tuning,
             )
         else:
@@ -1053,7 +1070,7 @@ def build_app(
                 raise ValueError(f"unknown lens {lens_id!r}")
             proj = projection_params_for_lens(
                 lens.sources,
-                lens.weights,
+                view_weights if lens_id == "combined" else lens.weights,
                 tsne_n_iter=n_iter,
                 tsne_early_exaggeration_iter=early,
                 perplexity=perplexity,
@@ -1496,11 +1513,40 @@ def build_app(
         except Exception:
             log.exception("layout prefetch: could not enqueue view prefetch")
 
+    def _prebake_layouts() -> int:
+        """Queue the default 2-D view for every built-in lens, per library.
+
+        Startup pre-bake is background work: it runs through the layout worker
+        (below per-track analysis and user-request priorities) so switching a
+        lens after a restart is a cache hit instead of a cold fit.
+        """
+        lens_ids = (
+            (GENRE_FULL_LENS.id,) + PROJECTION_LENS_IDS
+            if genre_full_enabled
+            else PROJECTION_LENS_IDS
+        )
+        queued = 0
+        for lib in _library_ids_with_roots():
+            queued += enqueue_layouts(
+                state.job_queue,
+                lens_ids,
+                reason="startup",
+                library=lib,
+                priority=400,
+            )
+        if queued:
+            state.workers.wake(KIND_LAYOUT)
+        return queued
+
     def _preload_tsne_fits() -> int:
         """Warm persisted openTSNE fits (lazy import keeps app import cheap)."""
         from backend.embeddings import projection_backends
 
-        return projection_backends.preload_tsne_fits(state.feature_cache)
+        try:
+            return projection_backends.preload_tsne_fits(state.feature_cache)
+        finally:
+            _tsne_fits_ready.set()
+            state.workers.wake(KIND_LAYOUT)
 
 
     def _register_workers() -> None:
@@ -1638,10 +1684,14 @@ def build_app(
                 # No drain hook: a layout drain must not re-enqueue clustering.
                 on_event=_on_job_event,
                 # Prefetch is background work: yield to any outstanding per-track
-                # analysis instead of competing for decoder/accelerator time.
-                # User-requested layouts are served by the HTTP route directly and
-                # never go through this worker.
-                gate=lambda: _layout_prefetch_gate_open(state.job_queue),
+                # analysis instead of competing for decoder/accelerator time, and
+                # wait for the models/fits that change the layout. User-requested
+                # layouts are served by the HTTP route directly and never wait on
+                # this worker.
+                gate=lambda: (
+                    _layout_prefetch_model_gate_open()
+                    and _layout_prefetch_gate_open(state.job_queue)
+                ),
             )
         )
 
@@ -1737,6 +1787,7 @@ def build_app(
         "backfill_mert_analysis": _backfill_mert_analysis,
         "backfill_clap_analysis": _backfill_clap_analysis,
         "preload_tsne_fits": _preload_tsne_fits,
+        "prebake_layouts": _prebake_layouts,
     }
     return app
 
@@ -1762,6 +1813,7 @@ def _load_clap_model(state: TrackspaceState, lifecycle: dict[str, Any]) -> None:
         print(f"AllMusicCaps not available: {clap_mod.load_error()}")
     # Workers gate on model readiness; nudge them once it flips.
     state.workers.wake(KIND_CLAP)
+    state.workers.wake(KIND_LAYOUT)
 
 
 def _start_gc_thread(state: TrackspaceState, interval: int = 600) -> None:
@@ -1995,6 +2047,18 @@ def main():
 
     if not cluster_inputs_purged and have_maest_rows:
         _enqueue_startup_clusters("startup")
+        # Pre-bake the default 2-D views while the user has not opened a map.
+        # Skip after a version purge: the backfill moves layout revisions, and
+        # the cluster drain queues the layout pass once the data is current.
+        if not any(int(n or 0) > 0 for n in startup_purges.values()):
+            try:
+                queued_layouts = lifecycle["prebake_layouts"]()
+                if queued_layouts:
+                    print(
+                        f"Layouts: queued {queued_layouts} startup pre-bake job(s)"
+                    )
+            except Exception:
+                log.exception("layout pre-bake: could not enqueue")
 
     def _bg_backfill_analysis():
         """Self-heal a source-version bump: re-queue what the purge just blanked."""
