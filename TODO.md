@@ -202,16 +202,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       median track-to-centroid cosine, which self-calibrates per folder).
 ## P2 — UX & interaction gaps
 
-- [ ] **Refresh the library while an upload is still streaming.** Analysis starts per
-  committed file, but `LibraryCoordinator._onUploadUpdate` only calls
-  `_refreshActiveLibrary()` once the upload job is terminal, so files uploaded early in a
-  long upload are absent from the track list (and the streaming draft layout has no dots
-  to draw for them) until the whole upload finishes. Add a debounced incremental track
-  refresh while `importedCount` grows (or append committed tracks from the upload
-  snapshot without a full `switchLibrary` reset). Files:
-  `frontend/src/coordinators/library-coordinator.ts`,
-  `frontend/src/coordinators/upload` / `frontend/src/lib/upload.ts`,
-  `frontend/src/controller.ts`.
 - [ ] **Measure streaming draft layouts on a real bulk ingest.** The draft path reuses
   the config fit + `.transform` and refits at the 30 % growth threshold; no numbers yet
   for first-draft latency, per-draft gather cost at 10k/20k (`prepare_projection_input`

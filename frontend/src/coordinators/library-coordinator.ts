@@ -49,6 +49,8 @@ import {
 
 const AUTH_TIMEOUT_MS = 15_000;
 const SUBMIT_TIMEOUT_MS = 15_000;
+/** Coalesce incremental track refreshes while an upload streams in. */
+const UPLOAD_TRACK_REFRESH_DEBOUNCE_MS = 800;
 
 export interface LibraryCoordinatorDeps {
   /** Test seam: reload the page (defaults to window.location.reload). */
@@ -69,6 +71,12 @@ export interface LibraryCoordinatorDeps {
   onUploadProgress?: (progress: UploadProgressView | null) => void;
   /** Open the unified Status panel (wired to Controller.showStatusPanel). */
   onShowProgress?: () => void;
+  /**
+   * Merge newly committed tracks into the active library without a full
+   * library reset. Wired to ``Controller.refreshTracks``; when omitted the
+   * terminal refresh falls back to ``onSelectLibrary`` / reload.
+   */
+  onRefreshTracks?: (opts?: { final?: boolean }) => Promise<void> | void;
 }
 
 type AuthMode = "login" | "register";
@@ -189,6 +197,11 @@ export class LibraryCoordinator {
   private _uploadCancelPending = false;
   private _uploadAuthHandled = false;
   private _uploadRefreshed = false;
+  private _uploadRefreshCount = 0;
+  private _uploadRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private _uploadRefreshPending = false;
+  private _uploadRefreshFinal = false;
+  private _uploadRefreshInFlight = false;
   private _uploadRowEls = new Map<string, HTMLElement>();
 
   private readonly _beforeUnload = (e: BeforeUnloadEvent): void => {
@@ -1272,6 +1285,7 @@ export class LibraryCoordinator {
     this._uploadCancelPending = false;
     this._uploadAuthHandled = false;
     this._uploadRefreshed = false;
+    this._resetUploadRefresh();
     this._staged = null;
     this._openSessions = [];
     this._uploadRowEls.clear();
@@ -1524,6 +1538,7 @@ export class LibraryCoordinator {
       this._uploadCancelPending = false;
       this._uploadAuthHandled = false;
       this._uploadRefreshed = false;
+      this._resetUploadRefresh();
       this._uploadRowEls.clear();
       byId<HTMLElement>("upload-file-list")?.replaceChildren();
       byId<HTMLElement>("upload-section")?.classList.remove("hidden");
@@ -1576,12 +1591,15 @@ export class LibraryCoordinator {
       snapshot.state === "failed" ||
       snapshot.state === "cancelled";
     if (terminal) this._uploadCancelPending = false;
+    if (!terminal && snapshot.importedCount > this._uploadRefreshCount) {
+      this._uploadRefreshCount = snapshot.importedCount;
+      this._maybeRefreshTracks(false);
+    }
     if (terminal && previousState !== snapshot.state) {
       if (!this._uploadRefreshed && snapshot.importedCount > 0) {
         this._uploadRefreshed = true;
-        if (this._uploadLibraryId === getActiveLibraryId()) {
-          this._refreshActiveLibrary();
-        }
+        this._uploadRefreshCount = snapshot.importedCount;
+        this._maybeRefreshTracks(true);
       }
       if (snapshot.state === "completed") {
         if (snapshot.importedCount > 0) {
@@ -1875,6 +1893,69 @@ export class LibraryCoordinator {
 
   private _onUploadClose(): void {
     this._uploadModal.close();
+  }
+
+  private _resetUploadRefresh(): void {
+    if (this._uploadRefreshTimer !== null) {
+      clearTimeout(this._uploadRefreshTimer);
+      this._uploadRefreshTimer = null;
+    }
+    this._uploadRefreshCount = 0;
+    this._uploadRefreshPending = false;
+    this._uploadRefreshFinal = false;
+  }
+
+  private _maybeRefreshTracks(final: boolean): void {
+    if (this._uploadLibraryId !== getActiveLibraryId()) return;
+    if (this._deps.onRefreshTracks) {
+      this._scheduleTrackRefresh(final);
+      return;
+    }
+    if (final) this._refreshActiveLibrary();
+  }
+
+  private _scheduleTrackRefresh(final: boolean): void {
+    this._uploadRefreshPending = true;
+    this._uploadRefreshFinal = this._uploadRefreshFinal || final;
+    if (this._uploadRefreshInFlight) return;
+    if (this._uploadRefreshTimer !== null) {
+      // Coalesce into the pending slot; a terminal refresh runs immediately.
+      if (!this._uploadRefreshFinal) return;
+      clearTimeout(this._uploadRefreshTimer);
+      this._uploadRefreshTimer = null;
+    }
+    const delay = this._uploadRefreshFinal
+      ? 0
+      : UPLOAD_TRACK_REFRESH_DEBOUNCE_MS;
+    this._uploadRefreshTimer = setTimeout(() => {
+      this._uploadRefreshTimer = null;
+      void this._runTrackRefresh();
+    }, delay);
+  }
+
+  private async _runTrackRefresh(): Promise<void> {
+    const refresh = this._deps.onRefreshTracks;
+    const libraryId = this._uploadLibraryId;
+    if (!refresh || libraryId !== getActiveLibraryId()) {
+      this._uploadRefreshPending = false;
+      this._uploadRefreshFinal = false;
+      return;
+    }
+    if (this._uploadRefreshInFlight) return;
+    const final = this._uploadRefreshFinal;
+    this._uploadRefreshPending = false;
+    this._uploadRefreshFinal = false;
+    this._uploadRefreshInFlight = true;
+    try {
+      await refresh({ final });
+    } catch (err) {
+      console.warn("Could not refresh library during upload", err);
+    } finally {
+      this._uploadRefreshInFlight = false;
+      if (this._uploadRefreshPending) {
+        this._scheduleTrackRefresh(this._uploadRefreshFinal);
+      }
+    }
   }
 
   /** Refresh the active library in place after an upload (fallback: reload). */

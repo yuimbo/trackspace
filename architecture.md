@@ -362,7 +362,10 @@ convert lossless uploads to 320 kbps CBR MP3 (libmp3lame `-b:a 320k`, tags/cover
 copied, ffprobe-verified, source deleted only after success) and leave MP3/lossy
 non-MP3 files in place; both call `_on_ingested`, which fingerprints the file and
 enqueues the normal analysis chain (`features/structure/maest/mert/clap`) plus a
-per-library re-cluster. Native non-MP3 decoding is supported by
+per-library re-cluster. While an upload streams, the frontend debounces
+`Controller.refreshTracks()` (merge new `/api/tracks` rows into the model) as
+`importedCount` grows, then refreshes folders and the projection at completion
+without a full `switchLibrary` reset. Native non-MP3 decoding is supported by
 `services/audio_formats.py` + the ffmpeg fallback in `decode_stderr.py` and
 format-aware tag reading in `metadata.py` — no cache versions were bumped for the
 legacy library.

@@ -1172,6 +1172,33 @@ describe("Controller F select hotkey", () => {
     expect(parsed.tracks.map((t) => t.path)).toEqual(["a.mp3", "b.mp3"]);
   });
 
+  it("merges freshly committed tracks without resetting selection", async () => {
+    const h = makeHarness();
+    h.model.selected.add("a.mp3");
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/tracks?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            makeTrack({ path: "a.mp3" }),
+            makeTrack({ path: "c.mp3" }),
+          ],
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    await h.ctrl.refreshTracks();
+    expect(h.model.allTracks.map((t) => t.path)).toEqual(["a.mp3", "b.mp3", "c.mp3"]);
+    expect(h.model.selected.has("a.mp3")).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining("/api/tracks?folder=&recursive=1"),
+      expect.anything(),
+    );
+  });
+
   it("opens a focused folder in the left browser", () => {
     const h = makeHarness();
     const { model, canvas } = h;

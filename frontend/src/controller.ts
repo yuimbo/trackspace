@@ -30,7 +30,7 @@ import {
 } from "./lib/toast";
 import { api, postJSON } from "./lib/api";
 import { isEvalReadOnly } from "./lib/eval-readonly";
-import { withLibraryParam } from "./lib/library";
+import { getActiveLibraryId, withLibraryParam } from "./lib/library";
 import { sectionStartSeconds } from "./lib/structure";
 import { mostCentralSelectedTrack } from "./lib/selected-tracks";
 import { nearestNeighborPaths } from "./lib/neighbors";
@@ -979,6 +979,41 @@ export class Controller {
         finish();
       };
     });
+  }
+
+  /**
+   * Merge newly committed tracks into the active library without resetting
+   * selection, layout or in-progress analysis. Used while an upload streams so
+   * committed files appear as soon as they land. `final` also refreshes the
+   * folder tree and re-ensures the projection after the upload ends.
+   */
+  async refreshTracks(opts: { final?: boolean } = {}): Promise<void> {
+    if (isEvalReadOnly() || this._evalOn) return;
+    const libraryId = getActiveLibraryId();
+    let tracks: Track[];
+    try {
+      tracks = await api<Track[]>(
+        "/api/tracks?folder=&recursive=1",
+        undefined,
+        true,
+      );
+    } catch {
+      return;
+    }
+    if (getActiveLibraryId() !== libraryId) return;
+    const m = this.model;
+    const known = new Set(m.allTracks.map((t) => t.path));
+    const added = tracks.filter((t) => !known.has(t.path));
+    if (added.length) {
+      m.appendTracks(added);
+      this.canvas.scheduleDraw();
+      this.status.update(m);
+      m.emit("change");
+    }
+    if (opts.final) {
+      void this.folders.refresh();
+      void this.embedding.ensureAndProject();
+    }
   }
 
   async init(): Promise<void> {

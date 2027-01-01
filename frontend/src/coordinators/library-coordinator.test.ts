@@ -205,6 +205,7 @@ function makeHarness(
     onSelectLibrary?: (id: string) => Promise<void> | void;
     onUploadProgress?: (progress: unknown) => void;
     onShowProgress?: () => void;
+    onRefreshTracks?: (opts?: { final?: boolean }) => Promise<void> | void;
     loadSelection?: () => Promise<LibrariesPayload>;
   } = {},
 ): Harness {
@@ -237,6 +238,7 @@ function makeHarness(
     onSelectLibrary: opts.onSelectLibrary,
     onUploadProgress: opts.onUploadProgress as never,
     onShowProgress: opts.onShowProgress,
+    onRefreshTracks: opts.onRefreshTracks,
     ...(opts.loadSelection ? { loadSelection: opts.loadSelection } : {}),
   });
   coord.bind();
@@ -886,6 +888,61 @@ describe("Non-blocking upload flow", () => {
     await vi.waitFor(() => expect($("#upload-result").textContent).toContain("analysis continues"));
     const lastProgress = onUploadProgress.mock.calls.at(-1)?.[0] as { state?: string } | null;
     expect(lastProgress?.state).toBe("completed");
+  });
+
+  it("debounces incremental track refresh while files commit and runs a final refresh at completion", async () => {
+    let releaseSecond!: () => void;
+    const transport = makeTransport({
+      putChunk: vi.fn(async (args: { relpath: string; offset: number; data: Blob }) => {
+        if (args.relpath === "b.mp3") {
+          await new Promise<void>((resolve) => {
+            releaseSecond = resolve;
+          });
+        }
+        return {
+          status: 200,
+          body: { ok: true, received: args.offset + args.data.size, complete: true, status: "committed" },
+        };
+      }) as never,
+    });
+    const onRefreshTracks = vi.fn(async () => {});
+    const onSelectLibrary = vi.fn(async () => {});
+    const { coord, reload } = makeHarness(alicePayload(), () => ({}), {
+      active: "lib-alice",
+      transport,
+      onRefreshTracks,
+      onSelectLibrary,
+    });
+    await coord.init();
+    $<HTMLElement>(".library-row[data-library-id='lib-alice'] .library-settings-btn").click();
+    $<HTMLElement>("#library-settings-popout .library-upload-btn").click();
+    const files = ["a.mp3", "b.mp3"].map((relpath) => {
+      const file = new File(["abc"], relpath);
+      Object.defineProperty(file, "webkitRelativePath", { value: relpath, configurable: true });
+      return file;
+    });
+    const input = $<HTMLInputElement>("#upload-folder-input");
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() =>
+      expect($("#upload-staged-summary").textContent).toContain("2 audio files"),
+    );
+    $("#upload-start-btn").click();
+    await vi.waitFor(() => expect(releaseSecond).toBeTypeOf("function"));
+    // The first file committed, but the debounced refresh has not fired yet.
+    expect(onRefreshTracks).not.toHaveBeenCalled();
+    await vi.waitFor(
+      () => expect(onRefreshTracks).toHaveBeenCalledWith({ final: false }),
+      { timeout: 2500 },
+    );
+    expect(onSelectLibrary).not.toHaveBeenCalled();
+    releaseSecond();
+    await vi.waitFor(
+      () => expect(onRefreshTracks).toHaveBeenLastCalledWith({ final: true }),
+      { timeout: 2000 },
+    );
+    expect(onSelectLibrary).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("requires confirmation before cancelling an active upload", async () => {

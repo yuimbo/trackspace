@@ -1226,6 +1226,10 @@ produced per track, and the way to re-run one stage.
   is destructive and confirms inline (**Confirm cancel** / **Keep uploading**).
   A 401/403 pauses for login and resumes the same job after authentication;
   expired sessions (404) and repeated 409 conflicts are bounded and retryable.
+  Committed files are merged into the track list incrementally (debounced while
+  `importedCount` grows) so new tracks and streaming draft dots appear without a
+  full library reset; the terminal refresh updates folders and re-ensures the
+  projection.
 
 ## Folder head (analysis panel)
 

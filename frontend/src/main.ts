@@ -60,6 +60,7 @@ const ctrl = new Controller(
 const flushStatus = throttle(() => status.update(model), 100);
 const library = new LibraryCoordinator({
   onSelectLibrary: (id) => ctrl.switchLibrary(id),
+  onRefreshTracks: (opts) => ctrl.refreshTracks(opts),
   onUploadProgress: (progress) => {
     model.uploadProgress = progress;
     void flushStatus.call();
