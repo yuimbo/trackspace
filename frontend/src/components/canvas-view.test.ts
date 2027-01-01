@@ -2915,10 +2915,15 @@ describe("CanvasView hovered-row info card", () => {
     expect(cv.$tip.querySelector(".tt-artist")?.textContent).toBe("Artist");
     expect(cv.$tip.querySelector(".tt-seek")).not.toBeNull();
     expect(
-      [...cv.$tip.querySelectorAll(".tt-cats .chip-value")].map(
+      [...cv.$tip.querySelectorAll(".tt-cat-col-meta .chip-value")].map(
         (v) => v.textContent,
       ),
-    ).toEqual(["House", "Techno", "128 BPM", "Am"]);
+    ).toEqual(["128 BPM", "Am"]);
+    expect(
+      [...cv.$tip.querySelectorAll(".tt-cat-col-folders .chip-value")].map(
+        (v) => v.textContent,
+      ),
+    ).toEqual(["House", "Techno"]);
     // Rich inspector content is gone from the hover preview.
     expect(cv.$tip.querySelector(".tt-genres")).toBeNull();
     expect(cv.$tip.querySelector(".tt-stat")).toBeNull();

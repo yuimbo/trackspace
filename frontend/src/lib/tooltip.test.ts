@@ -1229,25 +1229,34 @@ describe("heading meta (pinned card)", () => {
     expect(host.querySelector(".tt-placement")).toBeNull();
     expect(host.querySelector(".tt-genres")).toBeNull();
     expect(host.querySelector(".tt-loc")).toBeNull();
-    const chips = [...host.querySelectorAll<HTMLElement>(".tt-head-meta .chip")];
-    expect(chips).toHaveLength(4);
-    expect(chips[0].textContent).toContain("Techno");
-    expect(chips[0].querySelector(".chip-icon-folder")).not.toBeNull();
-    expect(chips[1].textContent).toContain(
+    expect(host.querySelector(".tt-head-meta")?.classList.contains("tt-cats")).toBe(
+      true,
+    );
+    const metaChips = [
+      ...host.querySelectorAll<HTMLElement>(".tt-cat-col-meta .chip"),
+    ];
+    const folderChips = [
+      ...host.querySelectorAll<HTMLElement>(".tt-cat-col-folders .chip"),
+    ];
+    expect(metaChips).toHaveLength(2);
+    expect(folderChips).toHaveLength(2);
+    expect(folderChips[0].textContent).toContain("Techno");
+    expect(folderChips[0].querySelector(".chip-icon-folder")).not.toBeNull();
+    expect(folderChips[1].textContent).toContain(
       "Very Long Genre Name That Would Truncate",
     );
-    expect(chips[1].querySelector(".chip-icon-tag")).not.toBeNull();
-    expect(JSON.parse(chips[0].dataset.hoverTarget!)).toEqual({
+    expect(folderChips[1].querySelector(".chip-icon-tag")).not.toBeNull();
+    expect(JSON.parse(folderChips[0].dataset.hoverTarget!)).toEqual({
       kind: "folder",
       prefix: "Techno",
     });
-    expect(JSON.parse(chips[1].dataset.hoverTarget!)).toEqual({
+    expect(JSON.parse(folderChips[1].dataset.hoverTarget!)).toEqual({
       kind: "cluster",
       id: 3,
     });
     // Key and tempo use icons, not the words "Key"/"Tempo".
-    const tempoChip = chips.find((c) => c.querySelector(".chip-icon-tempo"));
-    const keyChip = chips.find((c) => c.querySelector(".chip-icon-key-signature"));
+    const tempoChip = metaChips.find((c) => c.querySelector(".chip-icon-tempo"));
+    const keyChip = metaChips.find((c) => c.querySelector(".chip-icon-key-signature"));
     expect(tempoChip?.textContent).toBe("128 BPM");
     expect(keyChip?.textContent).toBe("Am");
     expect(tempoChip?.querySelector(".chip-label")).toBeNull();
@@ -1263,7 +1272,9 @@ describe("heading meta (pinned card)", () => {
         pinned(),
       ),
     );
-    const folderChip = host.querySelector<HTMLElement>(".tt-head-meta .chip")!;
+    const folderChip = host.querySelector<HTMLElement>(
+      ".tt-cat-col-folders .chip",
+    )!;
     expect(
       [...folderChip.querySelectorAll(".folder-path-segment")].map(
         (s) => s.textContent,
@@ -1383,10 +1394,12 @@ describe("hover preview", () => {
     expect(host.querySelector(".tt-title")?.textContent).toBe("Song");
     expect(host.querySelector(".tt-artist")?.textContent).toBe("Artist");
     expect(host.querySelector(".tt-seek")).not.toBeNull();
-    const chips = [...host.querySelectorAll(".tt-cats .chip-value")].map(
-      (v) => v.textContent,
-    );
-    expect(chips).toEqual(["House", "Techno", "128 BPM", "Am"]);
+    const columnValues = (selector: string) =>
+      [...host.querySelectorAll(`${selector} .chip-value`)].map(
+        (v) => v.textContent,
+      );
+    expect(columnValues(".tt-cat-col-meta")).toEqual(["128 BPM", "Am"]);
+    expect(columnValues(".tt-cat-col-folders")).toEqual(["House", "Techno"]);
     // Same chip styling as the inspector: icon badges instead of caption words.
     expect(host.querySelector(".tt-cats .chip-icon-folder")).not.toBeNull();
     expect(host.querySelector(".tt-cats .chip-icon-tag")).not.toBeNull();
@@ -1405,7 +1418,7 @@ describe("hover preview", () => {
     const track = makeTrack({ folder: "Root/Sub/Leaf" });
     const host = document.createElement("div");
     renderHoverPreview(host, buildHoverPreview(track, m));
-    const folder = host.querySelector<HTMLElement>(".tt-cats .chip")!;
+    const folder = host.querySelector<HTMLElement>(".tt-cat-col-folders .chip")!;
     const value = folder.querySelector(".chip-value")!;
     expect(value.classList.contains("folder-path")).toBe(true);
     // Whole parent folders are separate segments so truncation can drop them one
@@ -1420,7 +1433,7 @@ describe("hover preview", () => {
     // the trailing ellipsis in its own muted, fixed-width span.
     m.setBloomRange(0.25, "folder");
     renderHoverPreview(host, buildHoverPreview(track, m));
-    const bloomValue = host.querySelector(".tt-cats .chip-value")!;
+    const bloomValue = host.querySelector(".tt-cat-col-folders .chip-value")!;
     expect(bloomValue.textContent).toBe("Root/Sub/…");
     expect(
       [...bloomValue.querySelectorAll(".folder-path-segment")].map(
@@ -1446,13 +1459,16 @@ describe("hover preview", () => {
     });
     const host = document.createElement("div");
     renderHoverPreview(host, buildHoverPreview(track, m));
-    const texts = [...host.querySelectorAll(".tt-cats .chip")].map(
+    const metaTexts = [...host.querySelectorAll(".tt-cat-col-meta .chip")].map(
       (c) => c.textContent,
     );
-    expect(texts[0]).toContain("GENRES/Ambient/…");
-    expect(texts[0]).not.toContain("parent director");
-    expect(texts[2]).toContain("±15% BPM");
-    expect(texts[3]).toContain("±3 steps");
+    const folderTexts = [
+      ...host.querySelectorAll(".tt-cat-col-folders .chip"),
+    ].map((c) => c.textContent);
+    expect(metaTexts[0]).toContain("±15% BPM");
+    expect(metaTexts[1]).toContain("±3 steps");
+    expect(folderTexts[0]).toContain("GENRES/Ambient/…");
+    expect(folderTexts[0]).not.toContain("parent director");
   });
 
   it("falls back to a thin timeline without a cached waveform", () => {

@@ -784,7 +784,7 @@ function fitFolderPath(value: HTMLElement): void {
   ];
   const ellipsis = value.querySelector<HTMLElement>(".folder-path-ellipsis");
   const container = value.closest<HTMLElement>(
-    ".tt-cats, .tt-head-meta, .tt-stat-chips",
+    ".tt-cat-col, .tt-cats, .tt-head-meta, .tt-stat-chips",
   );
   if (!segments.length || !ellipsis || !container) return;
   const reset = (): void => {
@@ -835,7 +835,7 @@ function observeFolderPaths(root: HTMLElement): void {
   for (const value of values) {
     const fit = (): void => fitFolderPath(value);
     const container = value.closest<HTMLElement>(
-      ".tt-cats, .tt-head-meta, .tt-stat-chips",
+      ".tt-cat-col, .tt-cats, .tt-head-meta, .tt-stat-chips",
     );
     if (!container || typeof ResizeObserver === "undefined") continue;
     folderPathObservers.get(container)?.disconnect();
@@ -955,17 +955,43 @@ function categoryIcon(cat: HoverCategory): ChipIcon {
   }
 }
 
+/** One entry placed into the shared two-column category grid. */
+interface CategoryEntry {
+  column: "meta" | "folders";
+  node: HTMLElement;
+}
+
+/**
+ * Shared two-column category layout (hover card + inspector header): plain grid,
+ * no borders — Key/BPM in the narrow left column, folder/cluster in the wider right.
+ */
+function categoryGrid(entries: readonly CategoryEntry[], extraClass = ""): HTMLElement {
+  const grid = el("div", `tt-cats${extraClass ? ` ${extraClass}` : ""}`);
+  const meta = el("div", "tt-cat-col tt-cat-col-meta");
+  const folders = el("div", "tt-cat-col tt-cat-col-folders");
+  for (const { column, node } of entries) {
+    (column === "meta" ? meta : folders).appendChild(node);
+  }
+  if (meta.childElementCount) grid.appendChild(meta);
+  if (folders.childElementCount) grid.appendChild(folders);
+  return grid;
+}
+
 /** Inspector header meta: folder + cluster tags and the canonical Key/BPM chips. */
 function headerMeta(card: TooltipCard): HTMLElement {
-  const box = el("div", "tt-stat-chips tt-head-meta");
-  box.appendChild(
-    locationTag("folder", card.folder, card.folderColors, card.folderTarget),
-  );
-  if (card.genre) box.appendChild(clusterTag(card.genre));
-  for (const r of card.features) {
-    if (r.chip) box.appendChild(statChip(r));
+  const entries: CategoryEntry[] = [
+    {
+      column: "folders",
+      node: locationTag("folder", card.folder, card.folderColors, card.folderTarget),
+    },
+  ];
+  if (card.genre) {
+    entries.push({ column: "folders", node: clusterTag(card.genre) });
   }
-  return box;
+  for (const r of card.features) {
+    if (r.chip) entries.push({ column: "meta", node: statChip(r) });
+  }
+  return categoryGrid(entries, "tt-head-meta");
 }
 
 /** Render a built card into *host*, replacing any previous content. */
@@ -1359,7 +1385,7 @@ export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): v
   if (card.artist) head.appendChild(el("div", "tt-artist", card.artist));
   root.appendChild(head);
   if (card.categories.length) {
-    const cats = el("div", "tt-cats");
+    const entries: CategoryEntry[] = [];
     for (const cat of card.categories) {
       const node = chip({
         icon: categoryIcon(cat),
@@ -1372,9 +1398,12 @@ export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): v
         renderFolderValue(node, cat.value);
       }
       if (cat.range) node.appendChild(el("span", "chip-range", cat.range));
-      cats.appendChild(node);
+      entries.push({
+        column: cat.mode === "tempo" || cat.mode === "key" ? "meta" : "folders",
+        node,
+      });
     }
-    root.appendChild(cats);
+    root.appendChild(categoryGrid(entries));
   }
   root.appendChild(seekbar(card.seek, card.activeSection));
   host.replaceChildren(root);

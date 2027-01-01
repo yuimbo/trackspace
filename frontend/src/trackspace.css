@@ -3279,9 +3279,10 @@ kbd {
   line-height: 1.35;
   /* Fixed width: a shrink-to-fit card changes width with the title and folder
      path, so the same rows wrap differently from card to card and the layout
-     jumps as you move between dots. Wide enough for stacked folder paths and
-     names to read without early truncation; still shrinks on small viewports. */
-  width: min(420px, calc(100vw - 16px));
+     jumps as you move between dots. Compact width (0.7× the old 420 px) with
+     the category columns carrying the folder paths; still shrinks on small
+     viewports. */
+  width: min(294px, calc(100vw - 16px));
   z-index: 100;
   border: 1px solid var(--line);
   box-shadow: var(--shadow-panel);
@@ -3780,14 +3781,21 @@ kbd {
   margin-bottom: 2px;
 }
 
-/* Colour-mode categories on the hover card: the same stacked chip field layout
-   and badge as the inspector header. */
+/* Colour-mode categories on the hover card: two plain grid columns — key/BPM
+   stacked in the narrow left one, folders/cluster in the wider right one. */
 .tt-cats {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+.tt-cat-col {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 5px;
-  margin-bottom: 9px;
+  min-width: 0;
 }
 .chip-range {
   min-width: 0;
@@ -3817,7 +3825,8 @@ kbd {
 #inspector-section .tt-artist { font-size: 12.5px; }
 #inspector-section .tt-head-meta {
   margin-top: 6px;
-  gap: 5px;
+  margin-bottom: 0;
+  gap: 8px;
 }
 /* Competing key/tempo estimates revealed on hover over the canonical chip. */
 .tt-info-wrap {
