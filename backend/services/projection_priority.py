@@ -14,6 +14,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
 _cond = threading.Condition()
 #: Requests waiting to run (user only; a prefetch waits without counting as a request).
@@ -54,6 +55,41 @@ def prefetch_projection() -> Iterator[None]:
         with _cond:
             _prefetch_active = False
             _cond.notify_all()
+
+
+class ProjectionSlot:
+    """A lazily acquired projection slot shared by a sequence of fits.
+
+    A 3-D request fits the same lens's 2-D reference and then the 3-D layout.
+    Holding one slot across the pair keeps a prefetch from sneaking between them
+    and serialises the pair as one user action. Acquisition is lazy so a cached
+    layout still returns without waiting for the slot.
+    """
+
+    def __init__(self, *, user: bool = True) -> None:
+        self._user = user
+        self._cm: Any = None
+
+    def acquire(self) -> None:
+        if self._cm is None:
+            cm = user_projection() if self._user else prefetch_projection()
+            cm.__enter__()
+            self._cm = cm
+
+    def release(self) -> None:
+        cm, self._cm = self._cm, None
+        if cm is not None:
+            cm.__exit__(None, None, None)
+
+
+@contextmanager
+def projection_slot(*, user: bool = True) -> Iterator[ProjectionSlot]:
+    """Yield a :class:`ProjectionSlot`; release any acquired slot on exit."""
+    slot = ProjectionSlot(user=user)
+    try:
+        yield slot
+    finally:
+        slot.release()
 
 
 def user_projection_active() -> bool:

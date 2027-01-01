@@ -451,3 +451,42 @@ def test_import_refuses_a_stale_source_version(tmp_path):
     )
     assert forced.status_code == 200
     assert forced.get_json()["ok"] is True
+
+
+def test_fanout_uses_cached_track_infos(tmp_path):
+    fc, infos, centers = _library(tmp_path)
+    train_supervised(_deps(tmp_path, fc), build_track_infos=lambda _f, _r: infos)
+
+    root = tmp_path / "lib"
+    loose = root / "loose"
+    loose.mkdir(parents=True)
+    fp = "loose-0"
+    fc.put_maest(fp, centers[0], np.ones(519, np.float32), version=1)
+    (loose / "t0.mp3").write_bytes(b"ID3\x00fake")
+    fanout_infos = [{"path": "loose/t0.mp3", "fingerprint": fp}]
+    calls = {"cached": [], "walk": 0}
+
+    def cached(folder, recursive, sig):
+        calls["cached"].append((folder, recursive, sig))
+        return fanout_infos
+
+    def walk(_folder, _recursive):
+        calls["walk"] += 1
+        return fanout_infos
+
+    bp = create_api_supervised_blueprint(
+        analysis_deps=_deps(tmp_path, fc, root=root),
+        build_track_infos_fn=walk,
+        track_infos_cached=cached,
+        library_mtime_signature=lambda _f, _r: "sig-fanout",
+    )
+    app = Flask(__name__)
+    _register_error_handlers(app)
+    app.register_blueprint(bp)
+    app.testing = True
+    body = app.test_client().post(
+        "/api/supervised/fanout", json={"folder": "loose"}
+    ).get_json()
+    assert body["ok"] is True
+    assert calls["walk"] == 0
+    assert calls["cached"][-1] == ("loose", False, "sig-fanout")

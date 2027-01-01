@@ -879,3 +879,36 @@ def test_rebuild_custom_weights_still_allowed(rebuild_client):
     assert r.status_code == 200
     assert clusters.weights()["rhythm"] == 0.5
     assert len(enqueued) == 1
+
+
+def test_jobs_enqueue_uses_cached_track_infos():
+    calls = {"cached": [], "walk": 0}
+
+    def cached(folder, recursive, sig):
+        calls["cached"].append((folder, recursive, sig))
+        return [{"path": "a.mp3", "fingerprint": "fp"}]
+
+    def walk(folder, recursive, **_k):
+        calls["walk"] += 1
+        return []
+
+    bp = create_api_jobs_blueprint(
+        job_queue=_FakeQueue(),
+        workers=_FakeWorkers(),
+        clusters=_FakeClusters(),
+        build_track_infos_fn=walk,
+        track_infos_cached=cached,
+        library_mtime_signature=lambda folder, recursive: "sig-jobs",
+        enqueue_library_work=lambda *a, **k: {"maest": 1},
+        enqueue_clustering=lambda *a, **k: 0,
+        enqueue_supervised=lambda *a, **k: 0,
+        analysis_deps=None,
+        broadcaster=None,
+        sse_response=None,
+        maest_mod=_FakeMaest(),
+    )
+    client = _app(bp).test_client()
+    r = client.post("/api/jobs/enqueue", json={"folder": "a", "recursive": False})
+    assert r.status_code == 200
+    assert calls["walk"] == 0
+    assert calls["cached"][-1] == ("a", False, "sig-jobs")

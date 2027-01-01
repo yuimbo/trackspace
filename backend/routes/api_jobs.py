@@ -43,6 +43,7 @@ from backend.services.request_validation import (
     weight_map,
 )
 from backend.services.status_payload import jobs_models_payload, models_status
+from backend.services.track_infos import resolve_track_infos
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ def create_api_jobs_blueprint(
     workers: Any,
     clusters: Any,
     build_track_infos_fn: Callable[[str, bool], list[dict[str, Any]]],
+    track_infos_cached: Callable[[str, bool, str], list[dict[str, Any]]] | None = None,
+    library_mtime_signature: Callable[[str, bool], str] | None = None,
     enqueue_library_work: Callable[..., dict[str, int]],
     enqueue_clustering: Callable[..., int],
     enqueue_supervised: Callable[..., int],
@@ -140,7 +143,13 @@ def create_api_jobs_blueprint(
         for kind in kinds:
             one_of(kind, JOB_KINDS, field="kinds")
 
-        infos = build_track_infos_fn(folder, recursive)
+        infos = resolve_track_infos(
+            folder,
+            recursive,
+            build_track_infos_fn=build_track_infos_fn,
+            track_infos_cached=track_infos_cached,
+            library_mtime_signature=library_mtime_signature,
+        )
         queued = enqueue_library_work(
             job_queue,
             infos,

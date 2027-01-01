@@ -644,3 +644,47 @@ def test_worker_completes_successful_batch_with_one_bulk_call(tmp_path) -> None:
     worker._tick()
     assert calls == [3]
     assert queue.stats("maest").done == 3
+
+
+def test_empty_claim_skips_the_write_transaction(q: JobQueue) -> None:
+    """An idle worker poll must not take SQLite's write lock."""
+    statements: list[str] = []
+    real_conn = q._conn
+
+    class _Recording:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def execute(self, sql, params=()):
+            statements.append(sql.strip().upper())
+            return self._inner._conn.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._inner._conn, name)
+
+    q._conn = lambda: _Recording(real_conn())
+
+    assert q.claim("maest", limit=2) == []
+    assert any(s.startswith("SELECT 1 FROM JOBS") for s in statements)
+    assert not any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+
+    # With pending work the claim still opens the IMMEDIATE transaction.
+    _enqueue(q, "maest", 1)
+    statements.clear()
+    claimed = q.claim("maest", limit=1)
+    assert len(claimed) == 1
+    assert any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+
+
+def test_worker_default_idle_sleep_is_raised(q: JobQueue) -> None:
+    from backend.jobs.worker import DEFAULT_IDLE_SLEEP
+
+    assert DEFAULT_IDLE_SLEEP >= 2.0
+    worker = JobWorker(q, "scan", lambda jobs: {})
+    assert worker._idle_sleep == DEFAULT_IDLE_SLEEP

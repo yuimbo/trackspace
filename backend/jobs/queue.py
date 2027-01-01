@@ -405,6 +405,14 @@ class JobQueue:
         claimed: list[Job] = []
 
         with self._conn() as conn:
+            # Cheap read pre-check before taking the write lock. Idle workers
+            # poll claim() on their idle timeout; without this every idle tick
+            # issued BEGIN IMMEDIATE and contended with active writers.
+            if conn.execute(
+                "SELECT 1 FROM jobs WHERE kind=? AND state='pending' LIMIT 1",
+                (kind,),
+            ).fetchone() is None:
+                return []
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 """

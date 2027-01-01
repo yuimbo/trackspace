@@ -122,3 +122,13 @@ def test_warmed_lens_short_circuits_before_the_slot():
     )
     assert revision == "rev-1"
     assert positions == [{"path": "a.mp3", "x": 0.1, "y": 0.2}]
+
+
+def test_projection_slot_shares_one_acquisition_within_scope():
+    with pp.projection_slot(user=True) as slot:
+        assert not pp.user_projection_active()
+        slot.acquire()
+        assert pp.user_projection_active()
+        slot.acquire()  # second fit in the pair reuses the held slot
+        assert pp.user_projection_active()
+    assert not pp.user_projection_active()

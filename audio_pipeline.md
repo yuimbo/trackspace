@@ -770,10 +770,20 @@ batch; write epoch and `presence()` memo advance once per batch). Library infos 
 `TrackCache` in 500-path chunks so the 4,000-entry LRU does not evict the start; concurrent
 reads of the same `(path, mtime)` share one `_cached_read_all` future.
 `library_mtime_signature` is TTL-memoised and invalidated on watcher/folder changes, shared
-by status/projection/generate/problems. `_gather_composite_vecs` skips zero-weight optional
-sources. `get_all` is bounded by the LRU byte budget (`LIBRARY_MEMORY_BYTES` = 384 MiB,
-`LIBRARY_MEMORY_ENTRIES`); `layout.py` reads `supervised_version` once per gather and its
-prepared source-row LRU is byte-bounded (`_SOURCE_ROW_CACHE_BYTES_MAX` = 256 MiB).
+by status/projection/generate/problems (search and route fan-outs resolve their track-info
+lists through the same signature-keyed cache; the shared fallback helper lives in
+`services/track_infos.py`). `_gather_composite_vecs`
+skips zero-weight optional sources. `get_all` is bounded by the LRU byte budget
+(`LIBRARY_MEMORY_BYTES` = 384 MiB, `LIBRARY_MEMORY_ENTRIES`); `layout.py` reads
+`supervised_version` once per gather and its prepared source-row LRU is byte-bounded
+(`_SOURCE_ROW_CACHE_BYTES_MAX` = 256 MiB).
+
+**Request fits run off the request thread.** The HTTP projection route submits the fit and
+Nyström placement to the shared `state.thread_pool` and awaits the future, so the Flask
+request thread only orchestrates. A `dims=3` request holds one lazily acquired
+`user_projection()` slot across its 2-D reference + 3-D fit (`projection_slot()`), preventing
+a background prefetch from interleaving between them while still letting fully cached pairs
+short-circuit before the slot; background lens prefetch uses the separate prefetch slot.
 
 **Client-side (`_layoutCache`).** Maps `_projectionQueryString()` → `{ revision,
 positions }`, cap 8 LRU; before fetching it compares the cached `revision` with the

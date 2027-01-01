@@ -148,3 +148,13 @@ network requests, sidebar DOM updates or the user's hardware GPU.
   a full draw. Docked cards skip synchronous size reads. Playlist highlights
   intersect the smaller set of rows or matches. Structure responses only
   refresh cards for the corresponding track.
+
+## Server-side hot paths
+
+The request path behind the canvas was trimmed alongside the renderer: idle
+workers pre-check the queue with a read before opening SQLite's write transaction
+(and use a 5 s fallback sleep; enqueues wake them immediately), projection fits
+and Nyström placement run on the shared thread pool instead of the Flask request
+thread, a 3-D request holds one lazily acquired projection slot across its 2-D
+reference + 3-D fit, and route fan-outs reuse the signature-keyed track-info
+snapshot instead of re-walking the library.

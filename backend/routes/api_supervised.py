@@ -25,6 +25,7 @@ from flask import (
 
 from backend.embeddings import supervised as supervised_mod
 from backend.services import analysis_pipeline as pipeline
+from backend.services.track_infos import resolve_track_infos
 from backend.services.request_validation import (
     ApiValidationError,
     opt_bool,
@@ -61,17 +62,18 @@ def create_api_supervised_blueprint(
 ) -> Blueprint:
     bp = Blueprint("api_supervised", __name__)
 
+    def _infos_for(folder: str, recursive: bool) -> list[dict[str, Any]]:
+        """Track infos, reusing the status cache's walk when wired."""
+        return resolve_track_infos(
+            folder,
+            recursive,
+            build_track_infos_fn=build_track_infos_fn,
+            track_infos_cached=track_infos_cached,
+            library_mtime_signature=library_mtime_signature,
+        )
+
     def _whole_library_infos() -> list[dict[str, Any]]:
-        """All-roots track infos, reusing the status cache's walk when wired."""
-        if track_infos_cached is not None and library_mtime_signature is not None:
-            try:
-                lib_sig = library_mtime_signature("", True)
-                infos = track_infos_cached("", True, lib_sig)
-            except Exception:
-                infos = None
-            if infos is not None:
-                return infos
-        return build_track_infos_fn("", True)
+        return _infos_for("", True)
 
     def _library_roots() -> list[str] | None:
         """Library root ids, or ``None`` when the wiring does not supply them.
@@ -201,7 +203,7 @@ def create_api_supervised_blueprint(
         try:
             result = pipeline.fanout_supervised(
                 analysis_deps,
-                build_track_infos=build_track_infos_fn,
+                build_track_infos=_infos_for,
                 folder_vpath=folder,
                 recursive=recursive,
                 apply=apply,

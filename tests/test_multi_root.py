@@ -16,8 +16,10 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import pytest
@@ -39,6 +41,7 @@ from backend.services.embedding_status_cache import EmbeddingStatusCache
 from backend.services.layout_revision_for_status import layout_revision_for_projection
 from backend.services.lens_layout import compute_lens_projection
 from backend.services.parallel_reads import iter_parallel_reads, read_paths_parallel
+from backend.services import projection_priority as projection_priority_mod
 from backend.services.projection_request import (
     embedding_projection_query_fingerprint,
     parse_projection_params,
@@ -89,6 +92,8 @@ class _FakeEmbeddings:
             "with_jacobian": bool(_k.get("with_jacobian")),
             "method": _k.get("method"),
             "perplexity": _k.get("perplexity"),
+            "thread": threading.current_thread().name,
+            "slot_active": projection_priority_mod.user_projection_active(),
         })
         if self.fail_on_dims2 and dims == 2:
             raise RuntimeError("reference projection failed")
@@ -190,6 +195,7 @@ def _make_client(
     library_roots=None,
     job_queue=None,
     on_view_projected=None,
+    projection_executor=None,
 ):
     roots_map = roots
     library_roots = ["a"] if library_roots is None else list(library_roots)
@@ -290,6 +296,7 @@ def _make_client(
         rhythm_version=1,
         structure_version=1,
         on_view_projected=on_view_projected,
+        executor=projection_executor,
     )
 
     app = Flask(__name__)
@@ -895,3 +902,48 @@ def test_projection_2d_makes_exactly_one_call(fake_embeddings, client):
     assert call["dims"] == 2
     assert not call["has_align_ref"]
     assert call["paths"] == _library_paths()
+
+
+# ─── 3-D slot and off-request-thread fit ─────────────────────
+
+
+def test_projection_dims3_holds_one_user_slot_across_pair(
+    fake_embeddings, client, monkeypatch
+):
+    """The 2-D reference + 3-D fit share one user projection slot."""
+    real = projection_priority_mod.user_projection
+    entries: list[int] = []
+
+    @contextmanager
+    def counting():
+        entries.append(1)
+        with real():
+            yield
+
+    monkeypatch.setattr(projection_priority_mod, "user_projection", counting)
+    fake_embeddings.calls.clear()
+    r = client.get("/api/embeddings/projection?dims=3")
+    assert r.status_code == 200, r.get_json()
+    assert len(entries) == 1
+    assert len(fake_embeddings.calls) == 2
+    assert all(call["slot_active"] for call in fake_embeddings.calls)
+
+
+def test_projection_fit_runs_on_injected_executor(
+    roots, tmp_path, fake_embeddings
+):
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="proj-fit")
+    try:
+        client = _make_client(
+            roots,
+            tmp_path,
+            fake_embeddings,
+            projection_executor=executor,
+        )
+        fake_embeddings.calls.clear()
+        r = client.get("/api/embeddings/projection")
+        assert r.status_code == 200, r.get_json()
+        assert len(fake_embeddings.calls) == 1
+        assert fake_embeddings.calls[0]["thread"].startswith("proj-fit")
+    finally:
+        executor.shutdown(wait=True)

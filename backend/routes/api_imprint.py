@@ -28,6 +28,7 @@ from backend.services.request_validation import (
     require_str,
 )
 from backend.services.roots_registry import ROLE_EXTERNAL
+from backend.services.track_infos import resolve_track_infos
 
 log = logging.getLogger(__name__)
 
@@ -56,16 +57,13 @@ def create_api_imprint_blueprint(
 
     def _folder_infos(folder: str, recursive: bool) -> list[dict[str, Any]]:
         """Track infos via the shared signature-keyed cache when wired."""
-        if track_infos_cached is not None and library_mtime_signature is not None:
-            try:
-                lib_sig = library_mtime_signature(folder, recursive)
-                return track_infos_cached(folder, recursive, lib_sig)
-            except Exception:
-                log.debug(
-                    "Cached track infos unavailable for imprint; rebuilding",
-                    exc_info=True,
-                )
-        return build_track_infos_fn(folder, recursive)
+        return resolve_track_infos(
+            folder,
+            recursive,
+            build_track_infos_fn=build_track_infos_fn,
+            track_infos_cached=track_infos_cached,
+            library_mtime_signature=library_mtime_signature,
+        )
 
     def _failed_paths() -> set[str]:
         """Paths whose per-track analysis stage exhausted its retries."""

@@ -220,6 +220,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             rhythm_version=deps.rhythm_version,
             structure_version=deps.structure_version,
             on_view_projected=deps.on_view_projected,
+            executor=deps.executor,
         )
     )
     app.register_blueprint(
@@ -249,6 +250,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             clusters=deps.clusters,
             build_track_infos_fn=deps.build_track_infos_fn,
             library_mtime_signature=deps.library_mtime_signature,
+            track_infos_cached=deps.track_infos_cached,
         )
     )
     app.register_blueprint(
@@ -303,6 +305,8 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             workers=deps.workers,
             clusters=deps.clusters,
             build_track_infos_fn=deps.build_track_infos_fn,
+            track_infos_cached=deps.track_infos_cached,
+            library_mtime_signature=deps.library_mtime_signature,
             enqueue_library_work=deps.enqueue_library_work,
             enqueue_clustering=deps.enqueue_clustering,
             enqueue_supervised=deps.enqueue_supervised,

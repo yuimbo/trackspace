@@ -11,10 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from backend.services.projection_priority import (
-    prefetch_projection,
-    user_projection,
-)
+from backend.services.projection_priority import ProjectionSlot
 from backend.embeddings.projection_config import (
     PROJECTION_MAP_METHODS,
     projection_tuning_kwargs,
@@ -86,6 +83,7 @@ def compute_lens_projection(
     semantic_context_infos: list[dict[str, Any]] | None = None,
     revision_salt: str | None = None,
     local_focus: bool = False,
+    slot: ProjectionSlot | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return ``(positions, revision)`` for one projection lens.
 
@@ -94,7 +92,9 @@ def compute_lens_projection(
     wired projection stack.  ``user=False`` marks the background prefetch, which yields
     the projection slot to any waiting user request (see ``projection_priority``).
     ``align_ref`` is the same lens's 2-D layout: the 3-D gauge pins a 3-D layout's
-    head-on (x,y) onto it.
+    head-on (x,y) onto it. ``slot`` lets a caller share one projection slot across
+    several fits (the route holds one user slot around its 2-D + 3-D pair); when
+    omitted this call acquires and releases its own slot.
 
     ``library_root_ids`` is the configured "my library" root id set; it becomes the
     stable gauge scope shared by every lens and by the 2-D/3-D pair, so a lens
@@ -131,8 +131,11 @@ def compute_lens_projection(
         )
         if hit is not None:
             return hit, revision
-    slot = user_projection() if user else prefetch_projection()
-    with slot:
+    owned = slot is None
+    if slot is None:
+        slot = ProjectionSlot(user=user)
+    slot.acquire()
+    try:
         # Optional keywords are only forwarded when set: they exist for the
         # shared gauge, and the route/job fakes in the tests need not accept them.
         extra = {} if align_ref is None else {"align_ref": align_ref}
@@ -170,4 +173,7 @@ def compute_lens_projection(
             **tuning,
             **extra,
         )
+    finally:
+        if owned:
+            slot.release()
     return positions, revision

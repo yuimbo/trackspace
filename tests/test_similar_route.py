@@ -234,3 +234,33 @@ def test_selection_centroid_uses_only_selected_indexed_tracks():
     assert client.post("/api/tracks/centroid", json={"paths": ["missing"]}).get_json() == {
         "ok": True, "path": None,
     }
+
+
+def test_similar_rebuild_uses_cached_track_infos():
+    calls = {"cached": [], "walk": 0}
+
+    def cached(folder, recursive, sig):
+        calls["cached"].append((folder, recursive, sig))
+        return _INFOS
+
+    def walk(_folder, _recursive):
+        calls["walk"] += 1
+        return _INFOS
+
+    cache = _FakeCache({"maest": _VECTORS, "maest_logits": _VECTORS})
+    bp = create_api_similar_blueprint(
+        analysis_deps=_deps(cache),
+        index=SimilarityIndex(),
+        clusters=_FakeClusters(),
+        build_track_infos_fn=walk,
+        library_mtime_signature=lambda _f, _r: "sig-similar",
+        track_infos_cached=cached,
+    )
+    app = Flask(__name__)
+    _register_error_handlers(app)
+    app.register_blueprint(bp)
+    app.testing = True
+    body = app.test_client().get("/api/tracks/similar?path=t0.mp3&k=2").get_json()
+    assert body["ok"] is True
+    assert calls["walk"] == 0
+    assert calls["cached"][-1] == ("", True, "sig-similar")

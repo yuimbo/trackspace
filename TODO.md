@@ -305,14 +305,25 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       and benchmark asynchronous ordering at
       `frontend/src/coordinators/playlist-coordinator.ts:144` with cancellation
       on selection changes. Preserve immediate playback and primary focus.
-- [ ] **Remaining rendering hot-path follow-ups (from the parallel audit).**
-      (a) Server: raise idle worker sleep / pre-check before `BEGIN IMMEDIATE`
-      (`idle_sleep 1.0`), run projection fits off the request thread (currently
-      synchronous on the request), and hold one `user_projection()` slot around the
-      2-D+3-D pair (currently per call).
-      (b) `build_track_infos_fn` is still uncached at `api_jobs` / `api_similar` /
-      `api_imprint` / `api_search` / `api_supervised` fan-out (predictions now reuse
-      `track_infos_cached`).
+- [ ] **Projection route still awaits its off-thread fit.** Fits now run on
+      `state.thread_pool` and a 3-D pair shares one user slot, but the HTTP handler
+      still blocks on `future.result()` and shares the pool with library scans. A
+      dedicated projection executor (or a client-pollable layout job with
+      cancellation on query supersession) would let a superseded lens switch stop
+      waiting and stop sharing workers with scans. Files:
+      `backend/routes/api_embeddings.py`, `backend/trackspace_state.py`,
+      `backend/services/projection_priority.py`.
+- [ ] **`reclaim_expired` still takes the queue write lock on every timer tick.**
+      `claim` now pre-checks pending work before `BEGIN IMMEDIATE`, but the shared
+      reclaimer calls `reclaim_expired` every 60 s unconditionally. Add the same
+      read-only pre-check for an expired running lease so an idle server makes no
+      periodic write transaction. Files: `backend/jobs/queue.py`,
+      `backend/jobs/worker.py`, `tests/test_job_queue.py`.
+- [ ] **Single-flight the track-info cache build.** `_track_infos_cached` is a
+      read-through LRU without an in-flight map, so two routes arriving together
+      after a library change can both walk the tree and read metadata. Share one
+      future per `(folder, recursive, signature)` key. Files:
+      `backend/app.py`, `backend/services/embedding_status_cache.py`.
 - [ ] **Describe prompt encoding re-encodes the whole bank on phrase edits.**
       `PromptBankCache` (`backend/embeddings/clap_describe.py`) keys the encoded matrix
       on the exact prompt tuple, so adding/removing one custom phrase encodes the full

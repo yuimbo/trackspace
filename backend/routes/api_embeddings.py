@@ -5,6 +5,7 @@ import logging
 import queue
 import threading
 from collections.abc import Callable
+from concurrent.futures import Executor
 from dataclasses import replace
 from typing import Any, Protocol
 
@@ -33,6 +34,7 @@ from backend.services.lens_layout import (
     gauge_scope_for,
     versions_tuple,
 )
+from backend.services.projection_priority import ProjectionSlot, projection_slot
 from backend.services.projection_request import (
     effective_source_weights,
     projection_settings_payload,
@@ -116,6 +118,7 @@ def create_api_embeddings_blueprint(
     rhythm_version: int,
     structure_version: int,
     on_view_projected: Callable[[dict[str, Any]], None] | None = None,
+    executor: Executor | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_embeddings", __name__)
 
@@ -671,47 +674,56 @@ def create_api_embeddings_blueprint(
             *,
             align_ref: list[dict[str, Any]] | None = None,
             report_progress: bool = True,
+            slot: ProjectionSlot | None = None,
         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
             """Fitted positions for *proj* plus any Nyström-placed tracks.
 
             Shared by the plain 2-D path and the 3-D alignment reference, so the
             reference is exactly the layout a ``dims=2`` request with the same
-            query would return.
+            query would return. The fit runs on the injected pool thread when
+            wired, keeping the long CPU/accelerator work off the request thread.
             """
-            fit_positions, revision = compute_lens_projection(
-                fit_infos,
-                feature_cache,
-                proj,
-                embeddings_mod=embeddings_mod,
-                batch_fetch_maps=batch_fetch_maps,
-                layout_revision_for_projection=layout_revision_for_projection,
-                source_versions=pversions,
-                embedding_version=embedding_version,
-                on_progress=_layout_progress if report_progress else None,
-                align_ref=align_ref,
-                # One workspace family for every lens and every view: the
-                # configured library roots, never the requested folder's paths.
-                library_root_ids=library_root_ids(),
-                fit_key_suffix=subset_key,
-                semantic_context_infos=semantic_context_infos,
-                revision_salt=(
-                    SUBSET_CONTEXT_SALT if subset_key is not None else None
-                ),
-                local_focus=subset_key is not None,
-            )
-            placed_positions = (
-                _place_into_chart(
-                    base_infos=fit_infos,
-                    place_infos=place_infos,
-                    base_positions=fit_positions,
-                    proj=proj,
-                    revision=revision,
-                    weights0=weights0,
+
+            def _compute():
+                fit_positions, revision = compute_lens_projection(
+                    fit_infos,
+                    feature_cache,
+                    proj,
+                    embeddings_mod=embeddings_mod,
+                    batch_fetch_maps=batch_fetch_maps,
+                    layout_revision_for_projection=layout_revision_for_projection,
+                    source_versions=pversions,
+                    embedding_version=embedding_version,
+                    on_progress=_layout_progress if report_progress else None,
+                    align_ref=align_ref,
+                    # One workspace family for every lens and every view: the
+                    # configured library roots, never the requested folder's paths.
+                    library_root_ids=library_root_ids(),
+                    fit_key_suffix=subset_key,
+                    semantic_context_infos=semantic_context_infos,
+                    revision_salt=(
+                        SUBSET_CONTEXT_SALT if subset_key is not None else None
+                    ),
+                    local_focus=subset_key is not None,
+                    slot=slot,
                 )
-                if place_infos
-                else []
-            )
-            return fit_positions + placed_positions, fit_positions, revision
+                placed_positions = (
+                    _place_into_chart(
+                        base_infos=fit_infos,
+                        place_infos=place_infos,
+                        base_positions=fit_positions,
+                        proj=proj,
+                        revision=revision,
+                        weights0=weights0,
+                    )
+                    if place_infos
+                    else []
+                )
+                return fit_positions + placed_positions, fit_positions, revision
+
+            if executor is not None:
+                return executor.submit(_compute).result()
+            return _compute()
 
         # A 3-D layout's head-on (x,y) is an arbitrary rotation/reflection of the
         # same lens's 2-D layout, so pin it to that layout — computed with the
@@ -731,36 +743,48 @@ def create_api_embeddings_blueprint(
                     include_external=include_external,
                     fit_scope=raw_fit_scope,
                 )
-            try:
-                _ref_positions, _ref_fit, _ref_revision = _positions_for(
-                    ref_proj,
-                    ref_fit_infos,
-                    ref_place_infos,
-                    report_progress=False,
+            # Hold one user projection slot around the 2-D reference + 3-D fit so
+            # a background prefetch cannot slide between them. The slot acquires
+            # lazily, so a fully cached pair still returns without waiting.
+            with projection_slot(user=True) as shared_slot:
+                try:
+                    _ref_positions, _ref_fit, _ref_revision = _positions_for(
+                        ref_proj,
+                        ref_fit_infos,
+                        ref_place_infos,
+                        report_progress=False,
+                        slot=shared_slot,
+                    )
+                    # Only the *fitted* reference tracks: placed externals carry
+                    # Nyström approximation error, so aligning a 3-D fit to them
+                    # would bake that error into the head-on frame. A reference
+                    # with no fitted tracks is no reference.
+                    align_ref = (
+                        [
+                            {"path": p["path"], "x": p["x"], "y": p["y"]}
+                            for p in _ref_fit
+                        ]
+                        if _ref_fit
+                        else None
+                    )
+                except Exception:
+                    log.warning(
+                        "3-D projection: 2-D reference layout failed; leaving the 3-D "
+                        "layout ungauged",
+                        exc_info=True,
+                    )
+                    align_ref = None
+                positions, fit_positions, revision = _positions_for(
+                    proj,
+                    fit_infos,
+                    place_infos,
+                    align_ref=align_ref,
+                    slot=shared_slot,
                 )
-                # Only the *fitted* reference tracks: placed externals carry
-                # Nyström approximation error, so aligning a 3-D fit to them would
-                # bake that error into the head-on frame. A reference with no
-                # fitted tracks is no reference.
-                align_ref = (
-                    [
-                        {"path": p["path"], "x": p["x"], "y": p["y"]}
-                        for p in _ref_fit
-                    ]
-                    if _ref_fit
-                    else None
-                )
-            except Exception:
-                log.warning(
-                    "3-D projection: 2-D reference layout failed; leaving the 3-D "
-                    "layout ungauged",
-                    exc_info=True,
-                )
-                align_ref = None
-
-        positions, fit_positions, revision = _positions_for(
-            proj, fit_infos, place_infos, align_ref=align_ref,
-        )
+        else:
+            positions, fit_positions, revision = _positions_for(
+                proj, fit_infos, place_infos, align_ref=align_ref,
+            )
 
         # The current view is ready: warm every other built-in lens/view variant
         # in the background so switching views is a cache hit instead of a cold

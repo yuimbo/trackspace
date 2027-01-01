@@ -223,6 +223,21 @@ helpers, workers, and blueprints around it.
   eligible tracks), so a zero-filled genre fit refits when layer-7/MERT rows arrive while
   the frontend readiness gate waits only on the required MAEST pair. See
   `audio_pipeline.md` → *Projection caching*.
+- **Reuse the track-info snapshot across route fan-outs.** `services/track_infos.py`
+  resolves `build_track_infos_fn` through the signature-keyed `track_infos_cached`
+  status cache for jobs enqueue, similarity rebuild, imprint and supervised
+  predictions/fan-out (search already resolved its snapshot through the same cache),
+  falling back to a fresh walk when the cache callbacks are not wired (tests) or the
+  cache hook fails.
+- **Idle queue polling does not take SQLite's write lock.** `JobQueue.claim` runs a
+  read-only `SELECT 1 … LIMIT 1` pre-check before `BEGIN IMMEDIATE`, and the worker's
+  fallback idle sleep is 5 s (`wake()` still starts enqueued work immediately).
+- **Projection fits run off the request thread, with one slot per 3-D pair.** The
+  projection route submits the fit + Nyström placement to the injected shared executor
+  (`state.thread_pool`) and awaits the result, preserving the synchronous HTTP contract.
+  A `dims=3` request holds one lazily acquired `user_projection()` slot around its 2-D
+  reference + 3-D fit so a prefetch cannot slip between them; cached layouts still
+  short-circuit before the slot.
 
 ---
 

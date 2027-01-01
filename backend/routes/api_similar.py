@@ -27,6 +27,7 @@ from backend.services.request_validation import (
     require_str,
 )
 from backend.services.similarity import SimilarityIndex
+from backend.services.track_infos import resolve_track_infos
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ def create_api_similar_blueprint(
     clusters: Any,
     build_track_infos_fn: Callable[[str, bool], list[dict[str, Any]]],
     library_mtime_signature: Callable[[str, bool], str],
+    track_infos_cached: Callable[[str, bool, str], list[dict[str, Any]]] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_similar", __name__)
 
@@ -54,15 +56,22 @@ def create_api_similar_blueprint(
             if result is not None
             else clusters.weights()
         )
+        lib_sig = library_mtime_signature("", True)
         key = (
             result.revision if result is not None else None,
             tuple(sorted((weights or {}).items())),
-            library_mtime_signature("", True),
+            lib_sig,
         )
 
         hit = index.lookup(key)
         if hit is None:
-            infos = build_track_infos_fn("", True)
+            infos = resolve_track_infos(
+                "",
+                True,
+                build_track_infos_fn=build_track_infos_fn,
+                track_infos_cached=track_infos_cached,
+                signature=lib_sig,
+            )
             paths, blocks, _logits, prep = gather_source_blocks(
                 analysis_deps,
                 infos,

@@ -31,6 +31,11 @@ log = logging.getLogger(__name__)
 #: ``handler(jobs) -> {job_id: JobResult}``
 JobHandler = Callable[[Sequence[Job]], "dict[int, JobResult]"]
 
+#: Fallback idle wake interval. Enqueues call ``wake()`` immediately; this is
+#: only the safety timeout for cross-process changes and gate flips, so it can
+#: be long enough not to poll SQLite every second.
+DEFAULT_IDLE_SLEEP = 5.0
+
 
 @dataclass
 class JobResult:
@@ -62,7 +67,7 @@ class JobWorker:
         handler: JobHandler,
         *,
         batch_size: int = 1,
-        idle_sleep: float = 1.0,
+        idle_sleep: float = DEFAULT_IDLE_SLEEP,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         gate: Callable[[], bool] | None = None,
         gate_failure: Callable[[], str | None] | None = None,
