@@ -1,4 +1,4 @@
-export type { DotPosition, BoxSel } from "./canvas-view";
+export type { DotPosition, BoxSel, ScopeBoxHandle } from "./canvas-view";
 export { CanvasView } from "./canvas-view";
 export { InspectorView } from "./inspector-view";
 export type { SearchResult, SearchMeta } from "./search-view";

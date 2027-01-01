@@ -137,6 +137,38 @@ export interface BoxSel {
   y1: number;
 }
 
+/** Resize handle on a box scope: compass edge/corner names. */
+export type ScopeBoxHandle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+interface ScopeBoxRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+}
+
+const SCOPE_HANDLE_SIZE = 8;
+const SCOPE_HANDLE_HIT_PX = 7;
+
+function scopeBoxHandlePoints(
+  rect: ScopeBoxRect,
+): Array<[ScopeBoxHandle, number, number]> {
+  return [
+    ["nw", rect.left, rect.top],
+    ["ne", rect.right, rect.top],
+    ["sw", rect.left, rect.bottom],
+    ["se", rect.right, rect.bottom],
+    ["n", rect.cx, rect.top],
+    ["s", rect.cx, rect.bottom],
+    ["w", rect.left, rect.cy],
+    ["e", rect.right, rect.cy],
+  ];
+}
+
 // ─── Constants ───────────────────────────────────────────────
 const PAD = 40;
 /** Smallest zoom allowed; zoom 1 fits the unit world square in the shorter inset side. */
@@ -3409,6 +3441,46 @@ export class CanvasView {
   }
 
   /**
+   * Screen rectangle of the open box scope, or null for a circle/sphere scope.
+   * `_drawScope` and the edge/corner handle hit test share it.
+   */
+  scopeBoxScreenRect(): ScopeBoxRect | null {
+    const scope = this.model.scope;
+    if (!scope || scope.shape !== "box") return null;
+    const { hw, hh } = scopeHalfExtents(scope);
+    const [cx, cy] = this.w2s(scope.cx, scope.cy);
+    const [ex] = this.w2s(scope.cx + hw, scope.cy);
+    const [, ey] = this.w2s(scope.cx, scope.cy + hh);
+    const rx = Math.abs(ex - cx);
+    const ry = Math.abs(ey - cy);
+    return {
+      left: cx - rx,
+      top: cy - ry,
+      right: cx + rx,
+      bottom: cy + ry,
+      cx,
+      cy,
+      rx,
+      ry,
+    };
+  }
+
+  /** The box scope's edge/corner handle under *sx,sy*, else null. */
+  scopeBoxHandleAt(sx: number, sy: number): ScopeBoxHandle | null {
+    const rect = this.scopeBoxScreenRect();
+    if (!rect) return null;
+    for (const [handle, hx, hy] of scopeBoxHandlePoints(rect)) {
+      if (
+        Math.abs(sx - hx) <= SCOPE_HANDLE_HIT_PX &&
+        Math.abs(sy - hy) <= SCOPE_HANDLE_HIT_PX
+      ) {
+        return handle;
+      }
+    }
+    return null;
+  }
+
+  /**
    * The open sphere scope's screen circle (centre + radius px), or null for a
    * circle/box scope (whose screen image is not a circle). `_drawScope` and the
    * click / pointer-near tests share it, so the hit region always matches the
@@ -3507,6 +3579,7 @@ export class CanvasView {
         // keeps the region's aspect (a circle stays a circle, a box a
         // rectangle). Draw the exact membership region so an out-of-scope track
         // can never sit inside the outline.
+        const rect = this.scopeBoxScreenRect();
         const { hw, hh } = scopeHalfExtents(scope);
         const [cx, cy] = this.w2s(scope.cx, scope.cy);
         const [ex] = this.w2s(scope.cx + hw, scope.cy);
@@ -3519,6 +3592,7 @@ export class CanvasView {
         ctx.fill();
         ctx.stroke();
         ctx.setLineDash([]);
+        if (rect) this._drawScopeBoxHandles(rect);
         // The lens tabs sit just outside the region, above unless it is near the top.
         const above = cy - ry - 16 > 26;
         const tabCy = above ? cy - ry - 16 : cy + ry + 16;
@@ -3534,6 +3608,22 @@ export class CanvasView {
       }
     }
     ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  /** Small square drag handles on a box scope's four edges and four corners. */
+  private _drawScopeBoxHandles(rect: ScopeBoxRect): void {
+    const ctx = this.ctx;
+    const half = SCOPE_HANDLE_SIZE / 2;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1;
+    ctx.fillStyle = tokenAlpha("--canvas-scope", 0.9);
+    ctx.strokeStyle = tokenAlpha("--canvas-scope", 0.85);
+    for (const [, hx, hy] of scopeBoxHandlePoints(rect)) {
+      ctx.fillRect(hx - half, hy - half, SCOPE_HANDLE_SIZE, SCOPE_HANDLE_SIZE);
+      ctx.strokeRect(hx - half, hy - half, SCOPE_HANDLE_SIZE, SCOPE_HANDLE_SIZE);
+    }
     ctx.restore();
   }
 

@@ -2968,6 +2968,29 @@ describe("EmbeddingCoordinator scopes", () => {
     expect(model.scope?.ry).toBeCloseTo(0.08 * SCOPE_OPEN_SCALE, 6);
   });
 
+  it("resizes a box scope's axes independently and clamps each extent", async () => {
+    const { model, coord } = makeHarness();
+    threeTracks(model);
+    await coord.openScope(
+      { shape: "box", cx: 0.5, cy: 0.5, r: 0.1, rx: 0.08, ry: 0.04, lensId: "" },
+      "camelot",
+    );
+    await coord.resizeScopeBox({ cx: 0.4, cy: 0.6, rx: 0.2, ry: 0.03 });
+    expect(model.scope?.cx).toBeCloseTo(0.4, 6);
+    expect(model.scope?.cy).toBeCloseTo(0.6, 6);
+    expect(model.scope?.rx).toBeCloseTo(0.2, 6);
+    expect(model.scope?.ry).toBeCloseTo(0.03, 6);
+    expect(model.scope?.r).toBeCloseTo(0.2, 6);
+    // Existing positions follow the new centre and per-axis scale.
+    for (const p of model.scopePositions.values()) {
+      expect(Math.abs(p.x - 0.4)).toBeLessThanOrEqual(0.2);
+      expect(Math.abs(p.y - 0.6)).toBeLessThanOrEqual(0.03);
+    }
+    await coord.resizeScopeBox({ cx: 0.4, cy: 0.6, rx: 0.001, ry: 5 });
+    expect(model.scope?.rx).toBeCloseTo(0.02, 6);
+    expect(model.scope?.ry).toBeCloseTo(0.75, 6);
+  });
+
   it("lays out a box scope across its full width and height", async () => {
     const { model, coord } = makeHarness();
     threeTracks(model);

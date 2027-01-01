@@ -53,6 +53,7 @@ interface FakeCanvas {
   worldPosForTrack: ReturnType<typeof vi.fn>;
   outerPosForTrack: ReturnType<typeof vi.fn>;
   scopeTabAt: ReturnType<typeof vi.fn>;
+  scopeBoxHandleAt: ReturnType<typeof vi.fn>;
   topLensTabAt: ReturnType<typeof vi.fn>;
   topColorTabAt: ReturnType<typeof vi.fn>;
   topPresetTabAt: ReturnType<typeof vi.fn>;
@@ -96,6 +97,7 @@ function makeCanvas(): FakeCanvas {
     worldPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
     outerPosForTrack: vi.fn(() => ({ wx: 0.5, wy: 0.5 })),
     scopeTabAt: vi.fn(() => null),
+    scopeBoxHandleAt: vi.fn(() => null),
     topLensTabAt: vi.fn(() => null),
     topColorTabAt: vi.fn(() => null),
     topPresetTabAt: vi.fn(() => null),
@@ -145,6 +147,7 @@ function makeHarness(): Harness {
     openScope: vi.fn(),
     setScopeLens: vi.fn(),
     resizeScope: vi.fn(),
+    resizeScopeBox: vi.fn(),
     closeScope: vi.fn(),
     switchLens: vi.fn(),
     openLensPresetMenu: vi.fn(),
@@ -846,6 +849,71 @@ describe("CanvasInteractionController gesture state", () => {
     expect(deps.resizeScope).toHaveBeenCalledTimes(1);
     // A scroll up scales the scope up by a factor > 1.
     expect((deps.resizeScope as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBeGreaterThan(1);
+  });
+
+  it("resizes a box scope's width independently from an edge handle", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    model.scope = {
+      shape: "box",
+      cx: 0.5,
+      cy: 0.5,
+      r: 0.1,
+      rx: 0.1,
+      ry: 0.05,
+      lensId: "camelot",
+    };
+    canvas.scopeBoxHandleAt.mockReturnValue("e");
+    down(canvas, 600, 500); // right edge at world x 0.6
+    move(canvas, 700, 500); // drag right edge to world x 0.7
+    up(canvas, 700, 500);
+    expect(deps.closeScope).not.toHaveBeenCalled();
+    const bounds = (
+      deps.resizeScopeBox as ReturnType<typeof vi.fn>
+    ).mock.calls[0][0] as {
+      cx: number;
+      cy: number;
+      rx: number;
+      ry: number;
+    };
+    expect(bounds.cx).toBeCloseTo(0.55, 6);
+    expect(bounds.cy).toBeCloseTo(0.5, 6);
+    expect(bounds.rx).toBeCloseTo(0.15, 6);
+    expect(bounds.ry).toBeCloseTo(0.05, 6);
+  });
+
+  it("resizes a box scope's width and height independently from a corner handle", () => {
+    const { model, canvas, deps } = makeHarness();
+    model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    model.scope = {
+      shape: "box",
+      cx: 0.5,
+      cy: 0.5,
+      r: 0.1,
+      rx: 0.1,
+      ry: 0.05,
+      lensId: "camelot",
+    };
+    canvas.scopeBoxHandleAt.mockReturnValue("nw");
+    down(canvas, 400, 550);
+    move(canvas, 350, 500); // left edge 0.35, world-top edge 0.5
+    const bounds = (
+      deps.resizeScopeBox as ReturnType<typeof vi.fn>
+    ).mock.calls[0][0] as {
+      cx: number;
+      cy: number;
+      rx: number;
+      ry: number;
+    };
+    expect(bounds.cx).toBeCloseTo(0.475, 6);
+    expect(bounds.cy).toBeCloseTo(0.475, 6);
+    expect(bounds.rx).toBeCloseTo(0.125, 6);
+    expect(bounds.ry).toBeCloseTo(0.025, 6);
+    // Opposite edges stay fixed.
+    expect(bounds.cx + bounds.rx).toBeCloseTo(0.6, 6);
+    expect(bounds.cy - bounds.ry).toBeCloseTo(0.45, 6);
+    up(canvas, 350, 500);
+    expect(deps.closeScope).not.toHaveBeenCalled();
   });
 
   it("closes the scope when clicking outside it", () => {

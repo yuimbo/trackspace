@@ -418,6 +418,7 @@ export class Controller {
         ),
       setScopeLens: (lensId) => void this.embedding.setScopeLens(lensId),
       resizeScope: (factor) => void this.embedding.resizeScope(factor),
+      resizeScopeBox: (bounds) => void this.embedding.resizeScopeBox(bounds),
       closeScope: () => this.embedding.closeScope(),
       // The persistent top tabbers switch the main lens / colour mode.
       switchLens: (lensId) => void this.embedding.switchToLens(lensId),

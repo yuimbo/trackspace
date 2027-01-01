@@ -16,8 +16,10 @@ import {
   type Track,
   scopeContains,
   scopeHalfExtents,
+  SCOPE_MIN_R,
+  SCOPE_MAX_R,
 } from "../model";
-import type { CanvasView } from "../components";
+import type { CanvasView, ScopeBoxHandle } from "../components";
 import { hotkeyCode, hotkeyKey, isTextEntryTarget } from "../hotkeys";
 import {
   LENS_PRESET_SAVE_TAB,
@@ -51,6 +53,13 @@ const SCOPE_SELECTION_MIN = 0.02;
 /** Tiny numeric pad so a fitted boundary never excludes an extreme selected dot. */
 const SCOPE_SELECTION_PAD = 1e-6;
 
+/** CSS cursor matching a box-scope resize handle. */
+function scopeResizeCursor(handle: ScopeBoxHandle): string {
+  if (handle === "n" || handle === "s") return "ns-resize";
+  if (handle === "e" || handle === "w") return "ew-resize";
+  return handle === "nw" || handle === "se" ? "nwse-resize" : "nesw-resize";
+}
+
 function pointInPoly(
   px: number,
   py: number,
@@ -79,7 +88,8 @@ type MouseMode =
   | "pending"
   | "drag"
   | "scope"
-  | "scope-lasso";
+  | "scope-lasso"
+  | "scope-resize";
 
 interface MouseState {
   mode: MouseMode;
@@ -136,6 +146,13 @@ export interface CanvasInteractionDeps {
   setScopeLens(lensId: string): void;
   /** Scale the open scope by *factor* (X + scroll). */
   resizeScope(factor: number): void;
+  /** Resize a box scope to explicit bounds (edge/corner handle drag). */
+  resizeScopeBox(bounds: {
+    cx: number;
+    cy: number;
+    rx: number;
+    ry: number;
+  }): void;
   /** Close the active scope, animating its tracks back out. */
   closeScope(): void;
   /** Switch the main lens from the persistent top tabber. */
@@ -194,6 +211,14 @@ export class CanvasInteractionController {
   private _proximityArmed = false;
   /** Whether the current A hold produced a scroll. */
   private _proximityGestureUsed = false;
+  /** Initial world edges of the box-scope handle being dragged, or null. */
+  private _scopeResize: {
+    handle: ScopeBoxHandle;
+    left: number;
+    right: number;
+    bottom: number;
+    top: number;
+  } | null = null;
 
   constructor(private deps: CanvasInteractionDeps) {
     this.mouse = {
@@ -225,7 +250,8 @@ export class CanvasInteractionController {
     return (
       this.mouse.mode === "drag" ||
       this.mouse.mode === "scope" ||
-      this.mouse.mode === "scope-lasso"
+      this.mouse.mode === "scope-lasso" ||
+      this.mouse.mode === "scope-resize"
     );
   }
 
@@ -404,6 +430,25 @@ export class CanvasInteractionController {
       }
       cv.scheduleDraw();
       return;
+    }
+
+    // A box scope's edge/corner handles resize each axis independently. Checked
+    // before the scope's region click so a grab on the outline never closes it.
+    if (m.scope?.shape === "box") {
+      const handle = cv.scopeBoxHandleAt?.(sx, sy) ?? null;
+      if (handle) {
+        const { hw, hh } = scopeHalfExtents(m.scope);
+        this._scopeResize = {
+          handle,
+          left: m.scope.cx - hw,
+          right: m.scope.cx + hw,
+          bottom: m.scope.cy - hh,
+          top: m.scope.cy + hh,
+        };
+        mouse.mode = "scope-resize";
+        this._setCursor(scopeResizeCursor(handle));
+        return;
+      }
     }
 
     // A scope owns its region: a tab switches lens, a click outside closes it, and
@@ -696,6 +741,32 @@ export class CanvasInteractionController {
       return;
     }
 
+    if (mouse.mode === "scope-resize") {
+      const start = this._scopeResize;
+      if (start && m.scope?.shape === "box") {
+        const [wx, wy] = cv.s2w(sx, sy);
+        let { left, right, bottom, top } = start;
+        const minSpan = 2 * SCOPE_MIN_R;
+        const maxSpan = 2 * SCOPE_MAX_R;
+        if (start.handle.includes("w"))
+          left = clamp(wx, right - maxSpan, right - minSpan);
+        else if (start.handle.includes("e"))
+          right = clamp(wx, left + minSpan, left + maxSpan);
+        if (start.handle.includes("n"))
+          top = clamp(wy, bottom + minSpan, bottom + maxSpan);
+        else if (start.handle.includes("s"))
+          bottom = clamp(wy, top - maxSpan, top - minSpan);
+        this.deps.resizeScopeBox({
+          cx: (left + right) / 2,
+          cy: (bottom + top) / 2,
+          rx: (right - left) / 2,
+          ry: (top - bottom) / 2,
+        });
+      }
+      cv.scheduleDraw();
+      return;
+    }
+
     if (mouse.mode === "pending") {
       if (Math.hypot(sx - mouse.sx, sy - mouse.sy) > DRAG_THRESH) {
         if (mouse.pendingDrag === "box") {
@@ -739,6 +810,12 @@ export class CanvasInteractionController {
     if (tabTitle) {
       this._setCursor("pointer");
       this._setCanvasTitle(tabTitle);
+      return;
+    }
+    const handle = cv.scopeBoxHandleAt?.(sx, sy) ?? null;
+    if (handle) {
+      this._setCanvasTitle("");
+      this._setCursor(scopeResizeCursor(handle));
       return;
     }
     this._setCanvasTitle("");
@@ -801,6 +878,14 @@ export class CanvasInteractionController {
           }
         }
       }
+      return;
+    }
+
+    if (mouse.mode === "scope-resize") {
+      mouse.mode = "idle";
+      this._scopeResize = null;
+      this._setCursor("");
+      cv.scheduleDraw();
       return;
     }
 
@@ -1501,6 +1586,13 @@ export class CanvasInteractionController {
     if (mouse.mode === "scope") {
       cv.scopeDrag = null;
       mouse.mode = "idle";
+      cv.scheduleDraw();
+      return true;
+    }
+    if (mouse.mode === "scope-resize") {
+      this._scopeResize = null;
+      mouse.mode = "idle";
+      this._setCursor("");
       cv.scheduleDraw();
       return true;
     }

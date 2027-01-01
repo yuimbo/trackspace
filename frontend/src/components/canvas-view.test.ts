@@ -778,6 +778,37 @@ describe("CanvasView scope positions", () => {
     expect(box!.h).toBeCloseTo(2 * 0.1 * side, 3);
     expect(ellipses.some((e) => e.rx > 1)).toBe(false);
   });
+
+  it("hit-tests box scope edge and corner drag handles", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+    m.embeddingPositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
+    m.scope = {
+      shape: "box",
+      cx: 0.5,
+      cy: 0.5,
+      r: 0.2,
+      rx: 0.2,
+      ry: 0.1,
+      lensId: "camelot",
+    };
+    m.scopePositions = new Map([["a.mp3", { x: 0.5, y: 0.5 }]]);
+    const rect = cv.scopeBoxScreenRect()!;
+    expect(rect).not.toBeNull();
+    expect(cv.scopeBoxHandleAt(rect.right, rect.cy)).toBe("e");
+    expect(cv.scopeBoxHandleAt(rect.left, rect.top)).toBe("nw");
+    expect(cv.scopeBoxHandleAt(rect.cx, rect.bottom)).toBe("s");
+    expect(cv.scopeBoxHandleAt(rect.cx, rect.cy)).toBeNull();
+    expect(cv.scopeBoxHandleAt(rect.right + 20, rect.cy)).toBeNull();
+
+    // Circle scopes have no box handles.
+    m.scope = { shape: "circle", cx: 0.5, cy: 0.5, r: 0.2, lensId: "camelot" };
+    expect(cv.scopeBoxScreenRect()).toBeNull();
+    expect(cv.scopeBoxHandleAt(rect.right, rect.cy)).toBeNull();
+  });
 });
 
 // ─── Glow dot sizing (hover) ──────────────────────────────────

@@ -19,7 +19,7 @@
 // Deps are minimal structural interfaces (not the concrete views) so the
 // coordinator is unit-testable without the DOM-heavy component classes.
 
-import { Model, type Billboard, type MapPos, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents } from "../model";
+import { Model, type Billboard, type MapPos, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents, SCOPE_MIN_R, SCOPE_MAX_R } from "../model";
 import { type Lens, type MoodAxisOption, type SpreadAnchor, type SpreadOffsets, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, moodAxisLabel, musicalLensId, lensWaitSources, lensWeights, embeddingSpreadOffsets } from "../lib/lenses";
 import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
@@ -324,10 +324,6 @@ export interface EmbeddingDeps {
   onFeaturesRecipeChanged?(): void;
 }
 
-/** Smallest scope half-extent, in world units. */
-const SCOPE_MIN_R = 0.02;
-/** Largest scope half-extent, in world units (roughly the whole unit square). */
-const SCOPE_MAX_R = 0.75;
 /** Newly created scopes open 1.5× larger than the drawn/fitted region. */
 export const SCOPE_OPEN_SCALE = 1.5;
 /**
@@ -3124,12 +3120,34 @@ export class EmbeddingCoordinator {
    * server refinement after the gesture settles.
    */
   resizeScope(factor: number): Promise<void> {
-    if (this._evalInert) return Promise.resolve();
     const m = this.deps.model;
     const scope = m.scope;
     if (!scope) return Promise.resolve();
-    const previous = scope;
-    const next = this._scaleScope(scope, factor);
+    return this._applyScopeResize(this._scaleScope(scope, factor));
+  }
+
+  /**
+   * Resize a box scope to explicit bounds (dragging an edge/corner handle).
+   * Each axis is clamped independently; the flow matches a scroll resize so a
+   * drag gets the same immediate preview and debounced refinement.
+   */
+  resizeScopeBox(bounds: {
+    cx: number;
+    cy: number;
+    rx: number;
+    ry: number;
+  }): Promise<void> {
+    const scope = this.deps.model.scope;
+    if (!scope || scope.shape !== "box") return Promise.resolve();
+    return this._applyScopeResize(this._resizeBoxScope(scope, bounds));
+  }
+
+  /** Shared apply/preview/refine pipeline for every scope resize. */
+  private _applyScopeResize(next: Scope): Promise<void> {
+    if (this._evalInert) return Promise.resolve();
+    const m = this.deps.model;
+    const previous = m.scope;
+    if (!previous) return Promise.resolve();
     m.scope = next;
     // Supersede any in-flight scope work; a stale response must never overwrite
     // the immediate preview.
@@ -3503,6 +3521,25 @@ export class EmbeddingCoordinator {
       return { ...scope, r: clampR(scope.r * factor) };
     }
     return { ...scope, r: clampR(hw * factor) };
+  }
+
+  /** Set a box scope's centre and half-extents, clamped per axis. */
+  private _resizeBoxScope(
+    scope: Scope,
+    bounds: { cx: number; cy: number; rx: number; ry: number },
+  ): Scope {
+    const clampR = (v: number) => clamp(v, SCOPE_MIN_R, SCOPE_MAX_R);
+    const rx = clampR(bounds.rx);
+    const ry = clampR(bounds.ry);
+    return {
+      ...scope,
+      shape: "box",
+      cx: bounds.cx,
+      cy: bounds.cy,
+      rx,
+      ry,
+      r: Math.max(rx, ry),
+    };
   }
 
   /**

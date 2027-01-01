@@ -803,9 +803,12 @@ so a cluster can be read in a different space without leaving the map.
   their bounds (box in 2-D, sphere in 3-D). Selection/lasso scopes carry an explicit
   `Scope.members` set, so only the selected/lassoed tracks enter the scope even when
   unselected tracks sit inside the fitted bounding region. **X + scroll** opens a
-  **circle** scope at the cursor or scales the open one (it starts small in *screen* space
-  and grows outwards, so it reads the same at any zoom; growth is exponential in the wheel
-  delta so a trackpad's burst of events accumulates). The scope starts on the last-used
+  **circle** scope at the cursor or scales the open one uniformly (it starts small in *screen*
+  space and grows outwards, so it reads the same at any zoom; growth is exponential in the
+  wheel delta so a trackpad's burst of events accumulates). A **box** scope draws small
+  edge and corner drag handles on its outline; dragging one resizes that axis independently
+  while keeping the opposite edge anchored (the same preview/debounced-refine flow as
+  X+scroll). The scope starts on the last-used
   scope lens immediately. A bare **X** tap with **selected tracks and no open scope** turns
   the selection into a scope fitted to their outer bounds — a box in 2-D, a sphere in 3-D
   (smallest extent clamped to `SCOPE_SELECTION_MIN`, with a tiny boundary pad). Promoting a

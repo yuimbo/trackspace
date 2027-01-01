@@ -215,11 +215,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       a small JSON export/import in the saved-views menu would let a tuned view move
       between machines. Files: `frontend/src/coordinators/embedding-coordinator.ts`
       (`openLensPresetMenu`), `frontend/src/model.ts` (`lensPresets`).
-- [ ] **Box scope resize is uniform.** X + scroll scales a box scope's half-width and
-  half-height by the same factor, so a wide box can only be grown proportionally.
-  Edge/corner drag handles on the box outline would resize each axis independently.
-  Files: `frontend/src/coordinators/embedding-coordinator.ts` (`_scaleScope`),
-  `frontend/src/coordinators/canvas-interaction.ts`.
 - [ ] **Multiple scopes.** Only one scope is open at a time; a second X + drag
   replaces it. Multiple non-overlapping scopes (and a per-scope close) would let a
   user compare two clusters in two lenses at once. `Model.scope` / `scopePositions`

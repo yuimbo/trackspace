@@ -588,6 +588,11 @@ export interface Scope {
   members?: ReadonlySet<string>;
 }
 
+/** Smallest scope half-extent, in world units. */
+export const SCOPE_MIN_R = 0.02;
+/** Largest scope half-extent, in world units (roughly the whole unit square). */
+export const SCOPE_MAX_R = 0.75;
+
 /** Half-width / half-height of a scope's region, in world units. */
 export function scopeHalfExtents(scope: Scope): { hw: number; hh: number } {
   if (scope.shape === "box")
