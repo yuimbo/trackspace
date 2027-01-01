@@ -86,6 +86,10 @@ _COMPOSITE_CACHE_MAX = 24
 _COMPOSITE_CACHE_BYTES_MAX = 512 * 1024 * 1024
 _SEMANTIC_BASIS_CACHE_MAX = 16
 _REVISION_LAYOUT_CACHE_MAX = 32
+#: Byte budget for the in-memory revision-layout tier. A full-library layout
+#: (15k tracks of path + coordinate dicts) is ~3.5 MiB of Python objects, so
+#: 32 entry-capped layouts could hold ~110 MiB; evict by estimated bytes too.
+_REVISION_LAYOUT_CACHE_BYTES_MAX = 64 * 1024 * 1024
 _composite_cache: OrderedDict[str, tuple[list[str], np.ndarray, int, int]] = (
     OrderedDict()
 )
@@ -93,6 +97,8 @@ _semantic_basis_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray]] = (
     OrderedDict()
 )
 _revision_layout_cache: OrderedDict[str, list[dict]] = OrderedDict()
+_revision_layout_cache_sizes: dict[str, int] = {}
+_revision_layout_cache_bytes = 0
 _composite_cache_bytes = 0
 
 #: Byte budget for the prepared source-row LRU. The working set is ~42k rows
@@ -159,6 +165,50 @@ def _tier_cache_put(cache: OrderedDict, key: str, value, max_size: int) -> None:
         cache.move_to_end(key)
         while len(cache) > max_size:
             cache.popitem(last=False)
+
+
+def _layout_positions_bytes(positions: list[dict]) -> int:
+    """Approximate resident bytes of one served layout list."""
+    return sum(
+        len(str(p.get("path", "")).encode("utf-8")) + 280 for p in positions
+    )
+
+
+def _revision_layout_cache_put(key: str, positions: list[dict]) -> None:
+    """Entry- and byte-budgeted put for the revision layout LRU."""
+    global _revision_layout_cache_bytes
+    size = _layout_positions_bytes(positions)
+    with _cache_lock:
+        cache = _revision_layout_cache
+        sizes = _revision_layout_cache_sizes
+        # Reconcile sizes with the dict itself: resets/tests may clear or assign
+        # entries directly instead of going through this helper.
+        total = 0
+        for k, v in cache.items():
+            bytes_for = sizes.get(k)
+            if bytes_for is None:
+                bytes_for = _layout_positions_bytes(v)
+                sizes[k] = bytes_for
+            total += bytes_for
+        for k in list(sizes):
+            if k not in cache:
+                del sizes[k]
+        old_size = sizes.get(key)
+        if old_size is not None:
+            total -= old_size
+        cache[key] = positions
+        cache.move_to_end(key)
+        sizes[key] = size
+        total += size
+        while len(cache) > _REVISION_LAYOUT_CACHE_MAX or (
+            total > _REVISION_LAYOUT_CACHE_BYTES_MAX and len(cache) > 1
+        ):
+            evicted_key, evicted = cache.popitem(last=False)
+            bytes_for = sizes.pop(evicted_key, None)
+            if bytes_for is None:
+                bytes_for = _layout_positions_bytes(evicted)
+            total -= bytes_for
+        _revision_layout_cache_bytes = total
 
 
 def _composite_cache_put(key: str, value) -> None:
@@ -370,9 +420,7 @@ def revision_layout_cached(
         hit = getter(revision)
         if not hit:
             return None
-        _tier_cache_put(
-            _revision_layout_cache, revision, hit, _REVISION_LAYOUT_CACHE_MAX
-        )
+        _revision_layout_cache_put(revision, hit)
     paths = [str(p["path"]) for p in hit]
     family = _gauge_family(gauge_scope, paths, feature_cache, dims)
     _ensure_gauge_reference(
@@ -1580,9 +1628,7 @@ def compute_projection(
     result, _normed, _spans = _project_at(weights0)
 
     if layout_revision and method in PROJECTION_MAP_METHODS and not draft:
-        _tier_cache_put(
-            _revision_layout_cache, layout_revision, result, _REVISION_LAYOUT_CACHE_MAX,
-        )
+        _revision_layout_cache_put(layout_revision, result)
         putter = getattr(feature_cache, "put_layout", None)
         if putter is not None:
             putter(layout_revision, result)

@@ -828,8 +828,11 @@ change, so `GAUGE_VERSION2` is unchanged; a default switch would require bumping
 Three cache levels:
 
 **Server-side (revision-keyed LRU + disk).** `_revision_layout_cache` in
-`embeddings/layout.py` is an `OrderedDict` (cap 32); misses read the persisted
-`layout_cache` table (`get_layout`/`put_layout`, cap 32). Key is `layout_revision` —
+`embeddings/layout.py` is an `OrderedDict` bounded by 32 entries and a 64 MiB
+estimated-bytes budget; misses read the persisted `layout_cache` table
+(`get_layout`/`put_layout`, capped at 32 rows and 32 MiB serialized). Stored path
+lists are zlib+base64 compressed (`zlib:` prefix; legacy raw-JSON rows still
+read), so repeated path lists no longer dwarf the float32 coordinate blobs. Key is `layout_revision` —
 deterministic SHA-256 from `compute_layout_revision()` over sorted eligible paths,
 configured gauge scope, sources, effective weights, recipe/budget deviations, cache
 version constants, and an optional-coverage digest

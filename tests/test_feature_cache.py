@@ -5,7 +5,9 @@ import json
 import numpy as np
 import pytest
 
+from backend.embeddings import feature_cache as feature_cache_module
 from backend.embeddings.feature_cache import (
+    _LAYOUT_PATHS_ZLIB_PREFIX,
     _SOURCES,
     _TSNE_FIT_KEEP,
     _TSNE_FIT_MAGIC,
@@ -865,6 +867,78 @@ def test_layout_roundtrip_3d(tmp_path):
     got = fc.get_layout("rev-3d")
     assert got == positions
     assert all("z" in p for p in got)
+
+
+def test_layout_paths_are_compressed_with_legacy_json_fallback(tmp_path):
+    fc = _mk(tmp_path)
+    paths = [f"lib/genre/track-{i:05d}.mp3" for i in range(200)]
+    positions = [
+        {"path": p, "x": float(i), "y": float(i)} for i, p in enumerate(paths)
+    ]
+    fc.put_layout("rev-new", positions)
+    with fc._conn() as conn:
+        stored = conn.execute(
+            "SELECT paths FROM layout_cache WHERE revision='rev-new'"
+        ).fetchone()[0]
+    assert stored.startswith(_LAYOUT_PATHS_ZLIB_PREFIX)
+    assert len(stored.encode("utf-8")) < len(json.dumps(paths).encode("utf-8"))
+    assert fc.get_layout("rev-new") == positions
+
+    # A legacy raw-JSON row written before compression still reads.
+    xy = np.asarray([[float(i), float(i)] for i in range(len(paths))], dtype=np.float32)
+    with fc._conn() as conn:
+        conn.execute(
+            "INSERT INTO layout_cache (revision, paths, xy, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            ("rev-legacy", json.dumps(paths), xy.tobytes(), 1.0),
+        )
+    assert fc.get_layout("rev-legacy") == positions
+
+
+def test_layout_byte_budget_prunes_oldest(tmp_path, monkeypatch):
+    import hashlib
+
+    fc = _mk(tmp_path)
+    monkeypatch.setattr(feature_cache_module, "_LAYOUT_CACHE_BYTES_MAX", 1200)
+
+    def _positions(rev: str, n: int = 20):
+        paths = [
+            f"lib/{hashlib.sha256(f'{rev}-{i}'.encode()).hexdigest()}.mp3"
+            for i in range(n)
+        ]
+        return [{"path": p, "x": 0.5, "y": 0.5} for p in paths]
+
+    fc.put_layout("rev-1", _positions("rev-1"))
+    fc.put_layout("rev-2", _positions("rev-2"))
+    fc.put_layout("rev-3", _positions("rev-3"))
+    assert fc.get_layout("rev-1") is None
+    assert fc.get_layout("rev-2") is None
+    assert fc.get_layout("rev-3") == _positions("rev-3")
+
+    # A single entry larger than the budget still survives (newest kept).
+    big = _positions("big", n=200)
+    fc.put_layout("rev-big", big)
+    assert fc.get_layout("rev-big") == big
+    with fc._conn() as conn:
+        (n,) = conn.execute("SELECT COUNT(*) FROM layout_cache").fetchone()
+    assert n == 1
+
+
+def test_decoded_blob_is_writable_and_does_not_mutate_stored_row(tmp_path):
+    fc = _mk(tmp_path)
+    vec = np.arange(6, dtype=np.float32) + 1.0
+    for source in ("features", "clap"):
+        fc.put(source, "fp", vec, version=1)
+        fc.clear_memory()
+        got = fc.get(source, "fp", version=1)
+        assert got is not None and got.flags.writeable
+        got[:] = -1.0
+        fc.clear_memory()
+        again = fc.get(source, "fp", version=1)
+        expected = (
+            vec if source == "features" else vec.astype(np.float16).astype(np.float32)
+        )
+        np.testing.assert_array_equal(again, expected)
 
 
 def test_layout_rejects_mismatched_blob(tmp_path):

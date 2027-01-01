@@ -54,6 +54,7 @@ each converted source carries a bumped version constant. Small or shared-version
 sources stay float32 — see ``audio_pipeline.md`` → *Independent versioning*.
 """
 
+import base64
 import hashlib
 import json
 import logging
@@ -75,6 +76,10 @@ log = logging.getLogger(__name__)
 
 #: Persisted layouts (2-D or 3-D) kept on disk, keyed by layout revision.
 _LAYOUT_KEEP = 32
+#: Serialized byte budget for persisted layouts (compressed paths + coords).
+_LAYOUT_CACHE_BYTES_MAX = 32 * 1024 * 1024
+#: Prefix marking a zlib+base64 path list; legacy rows store raw JSON.
+_LAYOUT_PATHS_ZLIB_PREFIX = "zlib:"
 
 #: Persisted fitted t-SNE embeddings kept on disk, keyed by vector config. The
 #: in-process fit cache dies with the process, so without this a restart refits
@@ -235,10 +240,33 @@ def _encode_blob(spec: _SourceSpec, arr: np.ndarray) -> bytes:
 
 
 def _decode_blob(spec: _SourceSpec, blob: bytes) -> np.ndarray:
-    """Decode a stored blob back to a writable float32 array."""
+    """Decode a stored blob back to a fresh writable float32 array.
+
+    Both branches must allocate: ``np.frombuffer`` over a SQLite bytes object
+    is a read-only view and LRU/callers may mutate the decoded array in place
+    (the float16→float32 widening necessarily allocates too).
+    """
     if spec.storage_dtype == "float32":
         return np.frombuffer(blob, dtype=np.float32).copy()
     return np.frombuffer(blob, dtype=spec.storage_dtype).astype(np.float32)
+
+
+def _encode_layout_paths(paths: list[str]) -> str:
+    """Compress a layout path list for storage (``zlib:`` + base64)."""
+    raw = json.dumps(paths).encode("utf-8")
+    return _LAYOUT_PATHS_ZLIB_PREFIX + base64.b64encode(
+        zlib.compress(raw, 6)
+    ).decode("ascii")
+
+
+def _decode_layout_paths(payload: str) -> list:
+    """Decode a stored path list; legacy raw-JSON rows remain readable."""
+    if payload.startswith(_LAYOUT_PATHS_ZLIB_PREFIX):
+        raw = zlib.decompress(
+            base64.b64decode(payload[len(_LAYOUT_PATHS_ZLIB_PREFIX) :])
+        )
+        return json.loads(raw.decode("utf-8"))
+    return json.loads(payload)
 
 
 class FeatureCache:
@@ -591,7 +619,7 @@ class FeatureCache:
         if row is None:
             return None
         try:
-            paths = json.loads(row[0])
+            paths = _decode_layout_paths(row[0])
             blob = np.frombuffer(row[1], dtype=np.float32)
         except Exception:
             return None
@@ -629,10 +657,15 @@ class FeatureCache:
         cols: tuple[str, ...],
         values: tuple,
         keep: int,
+        *,
+        max_bytes: int | None = None,
     ) -> None:
         """Upsert one keyed cache row and prune *table* to the newest *keep* rows.
 
-        Best-effort: a cache write must never fail the request that produced it.
+        When *max_bytes* is given, also drop the oldest rows while their total
+        serialized size (sum of all *cols*) exceeds the budget, always keeping
+        the newest row even if it alone is larger. Best-effort: a cache write
+        must never fail the request that produced it.
         """
         assignments = ", ".join(f"{c}=excluded.{c}" for c in cols)
         placeholders = ",".join("?" for _ in cols)
@@ -648,9 +681,27 @@ class FeatureCache:
                 conn.execute(
                     f"DELETE FROM {table} WHERE {key_col} NOT IN ("
                     f"SELECT {key_col} FROM {table} "
-                    f"ORDER BY created_at DESC LIMIT ?)",
+                    f"ORDER BY created_at DESC, rowid DESC LIMIT ?)",
                     (keep,),
                 )
+                if max_bytes is not None:
+                    size_expr = " + ".join(
+                        f"length(CAST({c} AS BLOB))" for c in cols
+                    )
+                    rows = conn.execute(
+                        f"SELECT {key_col}, {size_expr} FROM {table} "
+                        f"ORDER BY created_at DESC, rowid DESC"
+                    ).fetchall()
+                    total = 0
+                    drop: list = []
+                    for i, (row_key, size) in enumerate(rows):
+                        total += int(size or 0)
+                        if i > 0 and total > max_bytes:
+                            drop.append(row_key)
+                    for row_key in drop:
+                        conn.execute(
+                            f"DELETE FROM {table} WHERE {key_col}=?", (row_key,)
+                        )
         except Exception:
             return
 
@@ -678,8 +729,9 @@ class FeatureCache:
             "revision",
             revision,
             ("paths", "xy"),
-            (json.dumps(paths), xy.tobytes()),
+            (_encode_layout_paths(paths), xy.tobytes()),
             _LAYOUT_KEEP,
+            max_bytes=_LAYOUT_CACHE_BYTES_MAX,
         )
 
     # ── Vector-config-keyed fitted t-SNE persistence ─────────────

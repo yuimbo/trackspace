@@ -295,15 +295,6 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       (`audio_pipeline.md`); decide whether to thread the production budget through or
       accept and keep documenting the difference. Files:
       `backend/embeddings/projection_backends.py`.
-- [ ] **Storage/RAM follow-ups from the round-2 audit.** `layout_cache` is entry- not
-      byte-capped (32 entries) and stores fat JSON path lists (~30 MB of path JSON vs
-      3.9 MB coords on the real DB); feature/blob reads may do avoidable
-      `.copy()`/`astype(copy=True)` allocations — verify whether they guard LRU
-      aliasing before removing. (`tsne_fit_cache` pruning/compression is done: keep 6,
-      `TSF2` deflate. Float16 blob storage is done for `clap`, `clap_segments`,
-      `maest_layer7`, `maest_excerpts_layer7`, `mert_excerpts` and all `mert_l*`
-      layers; numbers in `audio_pipeline.md` → *Independent versioning per source*.)
-      Files: `feature_cache.py`, `layout.py`.
 - [ ] **Rename the legacy `clap` source key and columns to model-neutral names.**
       Production is AllMusicCaps behind the old `clap` cache source id/columns
       (`clap_embedding`, `clap_segments`, `clap_segment_pos`) and weight key; a
