@@ -454,7 +454,7 @@ def test_name_clusters_flips_weakest_confidence_double_name_to_contrastive() -> 
     assert names[1] == "Deep House / Tech House"
 
 
-def test_name_clusters_suffixes_duplicate_names_within_a_level() -> None:
+def test_name_clusters_keeps_duplicate_names_plain_without_evidence() -> None:
     rows = [[0]] * 20
     labels = np.array([0] * 10 + [1] * 5 + [2] * 5, dtype=np.int32)
     names, evidence = cl.name_clusters(
@@ -462,8 +462,8 @@ def test_name_clusters_suffixes_duplicate_names_within_a_level() -> None:
         _logits_from_top_styles(rows, n_styles=1),
         ["Electronic---Dubstep"],
     )
-    assert names == {0: "Dubstep", 1: "Dubstep (2)", 2: "Dubstep (3)"}
-    # Evidence stays un-suffixed style data.
+    assert names == {0: "Dubstep", 1: "Dubstep", 2: "Dubstep"}
+    # Evidence stays plain style data.
     assert evidence[1] == [("Electronic---Dubstep", 1.0)]
 
 

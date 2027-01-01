@@ -816,16 +816,6 @@ def _ranked_contrastive_labels(
     return [leaf for _s, _sh, _key, leaf in scored]
 
 
-def _unique_fallback_name(base: str, used: set[str]) -> str:
-    name = base
-    n = 2
-    while name.lower() in used:
-        name = f"{base} ({n})"
-        n += 1
-    used.add(name.lower())
-    return name
-
-
 def _disambiguate_cluster_names(
     names: dict[int, str],
     sizes: dict[int, int],
@@ -835,8 +825,8 @@ def _disambiguate_cluster_names(
 
     Single-label duplicates gain `` / <contrastive term>`` each. Double-label
     duplicates keep the most-confident cluster's name and flip the second label
-    of the weaker ones to contrastive terms. The old deterministic ``(2)``
-    suffix remains only when no alternative style exists.
+    of the weaker ones to contrastive terms. When no alternative style exists
+    the original name is left untouched (duplicates stay plain).
     """
     groups: dict[str, list[int]] = {}
     for cid, raw in names.items():
@@ -893,9 +883,8 @@ def _disambiguate_cluster_names(
                     chosen = candidate
                     break
             if chosen is None:
-                chosen = _unique_fallback_name(original, used)
-            else:
-                used.add(chosen.lower())
+                continue
+            used.add(chosen.lower())
             names[cid] = chosen
 
 

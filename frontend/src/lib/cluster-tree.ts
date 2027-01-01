@@ -2,8 +2,7 @@
 //
 // Shared view model for the sidebar cluster panel and the selected-tracks
 // overlay's Clusters tab: cut at the active granularity, skip lopsided
-// intermediate levels, flatten pass-through/repeated nesting, and keep visible
-// sibling labels unique.
+// intermediate levels, and flatten pass-through/repeated nesting.
 
 import type { ClusterTreeNode, Model } from "../model";
 
@@ -48,27 +47,6 @@ function flattenRepetitiveClusterTree(
     out.push({ ...node, children });
   }
   return out;
-}
-
-function disambiguateSiblingLabels(
-  nodes: ClusterTreeNode[],
-): ClusterTreeNode[] {
-  const withChildren = nodes.map((node) => ({
-    ...node,
-    children: disambiguateSiblingLabels(node.children),
-  }));
-  const counts = new Map<string, number>();
-  for (const node of withChildren) {
-    const key = (node.display_name || node.name).trim().toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return withChildren.map((node) => {
-    const base = node.display_name || node.name;
-    if ((counts.get(base.trim().toLowerCase()) ?? 0) > 1) {
-      return { ...node, display_name: `${base} · ${node.resolution}` };
-    }
-    return node;
-  });
 }
 
 function trimVisibleClusterTree(
@@ -135,5 +113,5 @@ export function visibleClusterTree(
     activeResolution,
     skip,
   });
-  return disambiguateSiblingLabels(flattenRepetitiveClusterTree(trimmed));
+  return flattenRepetitiveClusterTree(trimmed);
 }

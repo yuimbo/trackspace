@@ -62,7 +62,7 @@
     </div>
     <div id="folder-tree"></div>
   </section>
-  <!-- component: cluster-panel (microgenre list + granularity/rebuild controls) -->
+  <!-- component: cluster-panel (microgenre list + granularity controls) -->
   <section id="cluster-section" data-sidebar-panel="clusters" role="tabpanel" x-data>
     <label class="folder-tune">
       <span>Granularity</span>
@@ -78,9 +78,6 @@
     </label>
     <div id="cluster-meta" class="cluster-meta"></div>
     <ul id="cluster-list" class="cluster-list"></ul>
-    <button id="btn-rebuild-clusters" type="button" title="Recompute clusters">
-      Rebuild clusters
-    </button>
   </section>
 </aside>
 
@@ -609,6 +606,9 @@
       <div id="analysis-colors"></div>
       <div id="analysis-selection" class="ds-actions"></div>
       <div id="analysis-retrigger" class="analysis-retrigger"></div>
+      <button id="btn-rebuild-clusters" type="button" title="Recompute clusters">
+        Rebuild clusters
+      </button>
       <div id="analysis-problems"></div>
     </section>
 

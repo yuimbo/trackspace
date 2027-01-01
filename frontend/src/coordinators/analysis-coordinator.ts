@@ -317,7 +317,7 @@ export class AnalysisCoordinator {
     }
   }
 
-  /** Wire the cluster panel controls (colour toggle, resolution slider, rebuild). */
+  /** Wire the cluster panel controls (colour toggle, resolution slider) and rebuild. */
   bindPanel(): void {
     const m = this.deps.model;
 

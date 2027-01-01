@@ -1529,8 +1529,8 @@ and the name takes the leading style plus a secondary one only if it clears both
 and style phrases are atomic (`Deep House` is never truncated to `Deep`). Duplicate
 names within a level are disambiguated with contrastive sibling terms: single-name
 duplicates get ` / <term>`, while double-name duplicates keep the strongest name and
-flip the second label of the weaker ones; the `(2)` suffix is only the no-evidence
-fallback.
+flip the second label of the weaker ones; when no alternative style exists the
+original name is left plain (no `(2)` suffixes).
 
 Hierarchy display is separate from naming: `build_cluster_tree` keeps each node's
 intrinsic, level-unique `name` and adds `display_name`, which omits whole labels already
