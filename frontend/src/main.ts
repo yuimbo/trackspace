@@ -88,8 +88,27 @@ if (searchInput) {
 const shortcuts = new Modal("shortcuts-overlay");
 const shortcutsEl = shortcuts.el;
 if (shortcutsEl) {
-  shortcuts.bind(() => shortcuts.close());
+  const shortcutsToggle = document.getElementById("shortcuts-toggle");
   const layout = () => layoutShortcutOverlay(shortcutList);
+  const syncToggle = () => {
+    const open = shortcuts.isOpen();
+    shortcutsToggle?.classList.toggle("active", open);
+    shortcutsToggle?.setAttribute("aria-expanded", String(open));
+  };
+  const toggleShortcuts = () => {
+    if (shortcuts.isOpen()) {
+      shortcuts.close();
+    } else {
+      shortcuts.open();
+      layout();
+    }
+    syncToggle();
+  };
+  shortcuts.bind(() => {
+    shortcuts.close();
+    syncToggle();
+  });
+  shortcutsToggle?.addEventListener("click", toggleShortcuts);
   window.addEventListener("resize", () => {
     if (shortcuts.isOpen()) layout();
   });
@@ -107,12 +126,7 @@ if (shortcutsEl) {
         )
           return;
         e.preventDefault();
-        if (shortcuts.isOpen()) {
-          shortcuts.close();
-        } else {
-          shortcuts.open();
-          layout();
-        }
+        toggleShortcuts();
       },
       true,
     );

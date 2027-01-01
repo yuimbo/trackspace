@@ -1466,6 +1466,26 @@ describe("AnalysisCoordinator cluster fetch", () => {
     model.selected.clear();
     coord.updateClusterHighlights();
     expect(branch().hidden).toBe(true);
+
+    // Totals count only tracks currently visible under the active filters.
+    model.viewRules = [
+      {
+        id: "vm-1",
+        kind: "filters",
+        label: "Hide b",
+        matches: (t) => t.path !== "b.mp3",
+      },
+    ];
+    model.selected.add("b.mp3");
+    coord.updateClusterHighlights();
+    expect(count(0.4, 1)).toBe("1/2");
+    expect(count(1.5, 7)).toBe("1/1");
+    expect(count(1.5, 3)).toBe("1");
+    model.hidePaths(["c.mp3"]);
+    coord.updateClusterHighlights();
+    expect(count(0.4, 1)).toBe("1/1");
+    expect(count(1.5, 7)).toBe("1/1");
+    expect(count(1.5, 3)).toBe("");
   });
 
   it("glows the hovered track's clusters without auto-expanding branches", async () => {

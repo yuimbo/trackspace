@@ -81,8 +81,8 @@ export const HOTKEY_MAP: HotkeyBinding[] = [
   { action: "focus-folder",    key: "f",      mod: false, shift: false, alt: false, label: "F",                      title: "Focus folder",    description: "Select the hovered element's tracks, or the hovered dot's bloom class at the current range; again to clear" },
   { action: "focus-folder-append", key: "f", mod: false, shift: true,  alt: false, label: "Shift+F",                title: "Append selection", description: "Add the tracks of the hovered element or bloom class to the current selection" },
   { action: "isolate-selection", key: "s",  mod: false, shift: false, alt: false, label: "s",                      title: "Isolate",         description: "Isolate the hovered class, element or selection; again to show all" },
-  { action: "exclude-selection", key: "s",  mod: false, shift: true, alt: false, label: `Shift+s`,                title: "Exclude",         description: "Exclude the hovered element or selection; again to restore it" },
-  { action: "show-all-tracks",   key: "s",  mod: false, shift: false, alt: true,  label: "Alt+s",                 title: "Show all tracks", description: "Clear all exclusions" },
+  { action: "add-to-solo",       key: "s",  mod: false, shift: true,  alt: false, label: `Shift+s`,                title: "Add to solo",     description: "Add the hovered class, element or selection to the current solo filter" },
+  { action: "exclude-selection", key: "s",  mod: false, shift: false, alt: true,  label: "Alt+s",                 title: "Exclude",         description: "Exclude the hovered element or selection; again to restore it" },
   { action: "cycle-preview-section", key: "w", mod: false, shift: false, alt: false, label: "W",                  title: "Next section",    description: "Cycle the hover preview between drop, break and intro" },
   { action: "cycle-preview-section-prev", key: "w", mod: false, shift: true, alt: false, label: "Shift+W",          title: "Previous section", description: "Cycle the hover preview backward" },
   { action: "cycle-selection-bloom", key: "d", mod: false, shift: false, alt: false, label: "D",                    title: "Next bloom tab",  description: "Move the selection-bloom cursor across the colour tabs", dispatch: false },
@@ -93,6 +93,7 @@ export const HOTKEY_MAP: HotkeyBinding[] = [
   { action: "scope-circle",    key: "x",      mod: false, shift: false, alt: false, gesture: "scroll", label: "X+scroll", title: "Circle scope", description: "Scope a circle at the cursor", dispatch: false },
   { action: "scope-lens",      key: "x",      mod: false, shift: false, alt: false, label: "X",                      title: "Next scope lens", description: "Cycle the lens of the scope the cursor is near", dispatch: false },
   { action: "scope-lens-prev", key: "x",      mod: false, shift: true,  alt: false, label: "Shift+X",              title: "Previous scope lens", description: "Cycle the scope lens backward", dispatch: false },
+  { action: "reveal-in-finder", key: "o",     mod: false, shift: false, alt: false, label: "O",                    title: "Reveal in Finder", description: "Reveal the hovered element's folder or focused track in Finder" },
   { action: "toggle-external", key: "v", mod: false, shift: false, alt: false, label: "V",                    title: "External tracks", description: "Show/hide external-root tracks" },
   { action: "toggle-3d",        key: "3",      mod: false, shift: false, alt: false, label: "3",               title: "3-D view",        description: "Toggle the 3-D orbit view of the map" },
   { action: "select-all",      key: "a",      mod: true,  shift: false, alt: false, label: `${MOD_SYMBOL}A`,         title: "Select all",      description: "Select all tracks" },
@@ -219,6 +220,7 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
         items: [
           act("focus-folder"),
           act("focus-folder-append"),
+          act("reveal-in-finder"),
           mouse("click-folder"),
           mouse("mod-click-folder"),
           mouse("shift-click-folder"),
@@ -239,8 +241,8 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
       {
         items: [
           act("isolate-selection"),
+          act("add-to-solo"),
           act("exclude-selection"),
-          act("show-all-tracks"),
           act("adjust-proximity"),
           act("toggle-external"),
         ],

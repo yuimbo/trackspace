@@ -394,7 +394,7 @@ export type PreviewSection = "intro" | "drop" | "break";
  * A list-like navigation element under the pointer: a folder row, a cluster row, a
  * card chip (key / BPM), or an overlay row whose class is a set of tracks (a bloom
  * cluster of BPMs / keys). One concept so the glow, **s**, **h**, **f** (select) and
- * **Shift+s** (exclude) affordances behave the same wherever the element is rendered.
+ * **Alt+s** (exclude) affordances behave the same wherever the element is rendered.
  * See `design-patterns.md` → *Navigation targets*.
  */
 export type HoverTarget =
@@ -1216,8 +1216,15 @@ export class Model extends EventBus {
    * once per row; scanning every track per row is O(rows × tracks) on each hover.
    */
   private _visibleTreePrefixes: Set<string> | null = null;
+  /** Cache for `visibleTracks`, keyed on the inputs that can change it. */
+  private _visibleTracksCache: {
+    tracks: Track[];
+    rules: ViewRule[];
+    filterKey: string;
+    list: Track[];
+  } | null = null;
 
-  /** Explicitly excluded by path (session-only; Alt+click / Shift+S). */
+  /** Explicitly excluded by path (session-only; Alt+click / Alt+S). */
   hiddenPaths = new Set<string>();
   /**
    * Hidden by the distance-filter slider, tracked apart from ``hiddenPaths`` so
@@ -1330,6 +1337,29 @@ export class Model extends EventBus {
     });
     this._cache = result;
     return result;
+  }
+
+  /**
+   * Tracks currently drawn: `tracks` narrowed by every active filter rule.
+   * The returned array keeps its identity until a visibility input changes, so
+   * views can use it as a change token.
+   */
+  get visibleTracks(): Track[] {
+    const tracks = this.tracks;
+    const rules = this.viewRules;
+    const filterKey = JSON.stringify(this.filterRanges);
+    const cache = this._visibleTracksCache;
+    if (
+      cache &&
+      cache.tracks === tracks &&
+      cache.rules === rules &&
+      cache.filterKey === filterKey
+    ) {
+      return cache.list;
+    }
+    const list = tracks.filter((t) => this.passesViewRules(t));
+    this._visibleTracksCache = { tracks, rules, filterKey, list };
+    return list;
   }
 
   axisDisplayName(axis: string): string {
@@ -1586,7 +1616,7 @@ export class Model extends EventBus {
   /**
    * Replace every current exclusion with "hide everything outside *keep*" in one
    * update. Solo (**S**) is a fresh isolate, so it supersedes whatever solo or
-   * exclusion filter was active before.
+   * exclusion filter was active before (**Shift+S** instead adds to it).
    */
   focusPathsOnly(keep: ReadonlySet<string>): void {
     const hidden = new Set<string>();
@@ -2069,6 +2099,17 @@ export class Model extends EventBus {
   revealFolderSubtree(prefixNorm: string): void {
     this._mutateRevealFolderSubtree(prefixNorm);
     this._invalidateView();
+    this.emit("change");
+  }
+
+  /**
+   * Remove only this folder's own prefix exclusion, leaving per-track path hides
+   * (solo, explicit track exclusions) intact.
+   */
+  clearFolderPrefixExclusion(prefixNorm: string): void {
+    if (!this.hiddenFolderPrefixes.delete(prefixNorm)) return;
+    this._invalidateView();
+    this._clearExclusionsIfNoneVisible();
     this.emit("change");
   }
 

@@ -87,7 +87,7 @@ export class ViewModifierCoordinator {
 
   /**
    * Remove an entry whose state was already cleared directly (a scope dropped by a
-   * lens switch, an exclusion cleared by **Alt+s**). No callback runs.
+   * lens switch, an exclusion cleared directly). No callback runs.
    */
   remove(id: string | null): void {
     if (!id) return;

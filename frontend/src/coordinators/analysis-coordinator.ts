@@ -274,18 +274,20 @@ export class AnalysisCoordinator {
     columnCount: number;
     counts: Map<string, number>;
   } | null = null;
-  /** Visible cluster-key cache, invalidated by view/cluster changes. */
-  private _visibleClusterKeysCache: {
+  /** Visible cluster-track counts (and thus visible keys), cached per view/cluster state. */
+  private _visibleClusterCountsCache: {
     tracks: Track[];
     levelRef: Map<number, Map<string, number>>;
     resolution: number;
     columnCount: number;
     activeRef: Map<string, number>;
     levelCount: number;
-    keys: Set<string>;
+    counts: Map<string, number>;
   } | null = null;
   /** Last selection/cluster state reflected on cluster rows. */
   private _highlightKey = "";
+  /** Visible track list reflected by the last full cluster highlight update. */
+  private _highlightVisible: Track[] | null = null;
   /** Last hovered-track state (for delta hover-row updates). */
   private _highlightHoverKey = "";
   private _hoveredClusterKeys = new Set<string>();
@@ -2630,7 +2632,7 @@ export class AnalysisCoordinator {
       count.dataset.sig = sig;
       renderSelectedTotalCount(count, selected, total);
     }
-    const title = `${selected} selected of ${total} tracks`;
+    const title = total > 0 ? `${selected} selected of ${total} tracks` : "";
     if (count.title !== title) count.title = title;
   }
 
@@ -2674,11 +2676,11 @@ export class AnalysisCoordinator {
     return keys;
   }
 
-  /** Cluster keys (`resolution:id`) with at least one visible track, per view. */
-  private _visibleClusterKeys(): Set<string> {
+  /** Visible track counts per cluster key (`resolution:id`), per view. */
+  private _visibleClusterCounts(): Map<string, number> {
     const m = this.deps.model;
-    const tracks = m.tracks;
-    const cache = this._visibleClusterKeysCache;
+    const tracks = m.visibleTracks;
+    const cache = this._visibleClusterCountsCache;
     if (
       cache &&
       cache.tracks === tracks &&
@@ -2688,29 +2690,31 @@ export class AnalysisCoordinator {
       cache.activeRef === m.clusterAssignments &&
       cache.levelCount === m.clusterLevelAssignments.size
     ) {
-      return cache.keys;
+      return cache.counts;
     }
     const levels = [...m.clusterLevelAssignments.entries()];
     if (!m.clusterLevelAssignments.has(m.clusterResolution)) {
       levels.push([m.clusterResolution, m.clusterAssignments]);
     }
-    const keys = new Set<string>();
+    const counts = new Map<string, number>();
     for (const t of tracks) {
       for (const [res, assignments] of levels) {
         const id = assignments.get(t.path);
-        if (id !== undefined) keys.add(`${res}:${id}`);
+        if (id === undefined) continue;
+        const key = `${res}:${id}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     }
-    this._visibleClusterKeysCache = {
+    this._visibleClusterCountsCache = {
       tracks,
       levelRef: m.clusterLevelAssignments,
       resolution: m.clusterResolution,
       columnCount: m.clusterAssignments.size,
       activeRef: m.clusterAssignments,
       levelCount: m.clusterLevelAssignments.size,
-      keys,
+      counts,
     };
-    return keys;
+    return counts;
   }
 
   /** Apply the folder-tree selection glow, counts and exclusion dimming to cluster rows. */
@@ -2723,18 +2727,18 @@ export class AnalysisCoordinator {
     const hovered = hoveredIdx >= 0 ? m.tracks[hoveredIdx] : undefined;
     this._hoveredClusterKeys = this._clusterKeysForHovered(hovered);
     for (const key of this._hoveredClusterKeys) keys.add(key);
-    const visibleKeys = this._visibleClusterKeys();
+    const visibleCounts = this._visibleClusterCounts();
     for (const [key, { row, count }] of this._clusterRows) {
       const on = keys.has(key);
       if (row.classList.contains("folder-sel") !== on) {
         row.classList.toggle("folder-sel", on);
       }
-      const fullyExcluded = m.hasExclusions && !visibleKeys.has(key);
+      const fullyExcluded = m.hasExclusions && !visibleCounts.has(key);
       if (row.classList.contains("folder-fully-excluded") !== fullyExcluded) {
         row.classList.toggle("folder-fully-excluded", fullyExcluded);
       }
       const selected = selectedCounts.get(key) ?? 0;
-      const total = Number(count.dataset.total ?? 0);
+      const total = visibleCounts.get(key) ?? 0;
       this._syncClusterRowCount(count, selected, total);
     }
   }
@@ -2748,8 +2752,6 @@ export class AnalysisCoordinator {
       if (children?.classList.contains("cluster-children")) {
         children.hidden = collapsed;
       }
-      const glyph = collapsed ? "▸" : "▾";
-      if (toggle.textContent !== glyph) toggle.textContent = glyph;
       toggle.setAttribute("aria-expanded", String(!collapsed));
       toggle.setAttribute(
         "aria-label",
@@ -2765,6 +2767,7 @@ export class AnalysisCoordinator {
    */
   updateClusterHighlights(): void {
     const m = this.deps.model;
+    const visible = m.visibleTracks;
     const key = [
       m.selectionVersion,
       m.viewVersion,
@@ -2777,10 +2780,11 @@ export class AnalysisCoordinator {
     const hoveredIdx = this.deps.canvas.hoveredIdx ?? -1;
     const hovered = hoveredIdx >= 0 ? m.tracks[hoveredIdx] : undefined;
     const hoverKey = hovered?.path ?? "";
-    if (key === this._highlightKey && hoverKey === this._highlightHoverKey) {
+    const same = key === this._highlightKey && visible === this._highlightVisible;
+    if (same && hoverKey === this._highlightHoverKey) {
       return;
     }
-    if (key === this._highlightKey) {
+    if (same) {
       // Hover-only change: patch only the rows whose hovered membership flipped.
       this._highlightHoverKey = hoverKey;
       const selectedCounts = this._selectedClusterCounts();
@@ -2798,6 +2802,7 @@ export class AnalysisCoordinator {
       return;
     }
     this._highlightKey = key;
+    this._highlightVisible = visible;
     this._highlightHoverKey = hoverKey;
     const selectedCounts = this._selectedClusterCounts();
     const selectedKeys = new Set(selectedCounts.keys());
@@ -2847,7 +2852,6 @@ export class AnalysisCoordinator {
         const toggle = document.createElement("button");
         toggle.type = "button";
         toggle.className = "folder-arrow cluster-toggle";
-        toggle.textContent = collapsed ? "▸" : "▾";
         toggle.setAttribute("aria-expanded", String(!collapsed));
         toggle.setAttribute(
           "aria-label",
@@ -2900,9 +2904,9 @@ export class AnalysisCoordinator {
 
       const count = document.createElement("span");
       count.className = "selected-row-count cluster-count";
-      count.dataset.total = String(node.size);
-      count.dataset.sig = `0/${node.size}`;
-      renderSelectedTotalCount(count, 0, node.size);
+      const total = this._visibleClusterCounts().get(key) ?? 0;
+      count.dataset.sig = `0/${total}`;
+      renderSelectedTotalCount(count, 0, total);
 
       row.append(label, count);
       this._clusterRows.set(key, {

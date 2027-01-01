@@ -8,6 +8,7 @@ import {
   describeKeyword,
   renderHoverPreview,
   renderTooltip,
+  updateResultWaveProgress,
   updateSeekbar,
   updateSeekProgress,
   type InspectState,
@@ -247,7 +248,6 @@ describe("buildTooltip", () => {
       message: null,
       mode: "far",
       results: [{ path: "b.mp3", score: -0.42 }],
-      proximity: 100,
       describe: {
           path: "a.mp3",
           busy: false,
@@ -264,6 +264,8 @@ describe("buildTooltip", () => {
         folder: "House",
         folderPath: "House",
         score: -0.42,
+        waveform: [],
+        duration: 0,
       },
     ]);
   });
@@ -275,7 +277,6 @@ describe("buildTooltip", () => {
       message: null,
       mode: "near",
       results: [{ path: "new.mp3", score: 0.5 }],
-      proximity: 100,
       describe: {
           path: "a.mp3",
           busy: false,
@@ -440,14 +441,14 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-seek-time")?.textContent).toBe("0:00 / 4:16");
     // The hotkey hint floats beside the seekbar.
     const hint = host.querySelector<HTMLElement>(".tt-seek-hint");
-    expect(hint?.textContent).toBe("W section · M mute");
-    // The markers stay visible, but nothing is auditioning so none is labelled.
+    expect(hint?.textContent).toBe("W section · M mute · A+scroll distance");
+    // Markers stay visible and carry hover-revealed bookmark titles.
     expect(host.querySelectorAll(".tt-seek-marker")).toHaveLength(2);
     expect(host.querySelector(".tt-seek-marker.active")).toBeNull();
-    expect(host.querySelector(".tt-seek-label")).toBeNull();
+    expect(host.querySelectorAll(".tt-seek-label")).toHaveLength(2);
   });
 
-  it("renders a seekbar with markers, labelling only the auditioned section", () => {
+  it("renders a seekbar with markers and bookmark titles", () => {
     const m = new Model();
     m.trackStructure = new Map([
       ["a.mp3", structure({ peak_start: 64, break_start: 192, duration: 256 })],
@@ -466,12 +467,15 @@ describe("renderTooltip", () => {
     expect(markers).toHaveLength(2);
     expect((markers[0] as HTMLElement).style.left).toBe("25%");
     expect((markers[1] as HTMLElement).style.left).toBe("75%");
-    // Only the auditioned section expands to a label.
-    const label = host.querySelector<HTMLElement>(".tt-seek-label");
-    expect(label?.textContent).toBe("drop 1:04");
-    expect(label?.style.left).toBe("25%");
+    // Every bookmark has a label; CSS reveals them on waveform hover.
+    const labels = [
+      ...host.querySelectorAll<HTMLElement>(".tt-seek-label"),
+    ];
+    expect(labels).toHaveLength(2);
+    expect(labels.map((l) => l.dataset.section)).toEqual(["drop", "break"]);
+    expect(labels[0].textContent).toBe("drop 1:04");
+    expect(labels[0].style.left).toBe("25%");
     expect(markers[0].classList.contains("active")).toBe(true);
-    expect(host.querySelectorAll(".tt-seek-label")).toHaveLength(1);
   });
 
   it("anchors a late section's label on the right so it stays in the card", () => {
@@ -484,7 +488,9 @@ describe("renderTooltip", () => {
     const host = document.createElement("div");
     renderTooltip(host, buildTooltip(makeTrack(), m));
 
-    const label = host.querySelector<HTMLElement>(".tt-seek-label");
+    const label = host.querySelector<HTMLElement>(
+      ".tt-seek-label[data-section='break']",
+    );
     expect(label?.textContent).toBe("break 3:12");
     expect(label?.style.right).toBe("25%");
     expect(label?.style.left).toBe("");
@@ -619,7 +625,6 @@ describe("renderTooltip", () => {
       message: null,
       mode: null,
       results: [],
-      proximity: 100,
       describe: { path: "a.mp3", busy: false, message: null, results: [], coordinates: [] },
     };
     renderTooltip(host, buildTooltip(makeTrack(), new Model(), state));
@@ -660,7 +665,6 @@ describe("renderTooltip", () => {
         message: null,
         mode: "far",
         results: [{ path: "b.mp3", score: -0.42 }],
-        proximity: 100,
         describe: {
           path: "a.mp3",
           busy: false,
@@ -774,7 +778,6 @@ describe("renderTooltip", () => {
         message: null,
         mode: "far",
         results: [{ path: "b.mp3", score: -0.42 }],
-        proximity: 100,
         describe: {
           path: "a.mp3",
           busy: false,
@@ -793,18 +796,11 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-rank-btn.active")?.textContent).toBe(
       "Farthest",
     );
-    // The distance filter is a slider, not a discrete top-N "solo" button.
-    const range = host.querySelector<HTMLInputElement>(
-      "[data-inspect-proximity]",
-    );
-    expect(range).not.toBeNull();
-    expect(range?.value).toBe("100");
-    expect(
-      host.querySelector("[data-inspect-proximity-value]")?.textContent,
-    ).toBe("100%");
-    expect(
-      host.querySelector<HTMLElement>(".tt-proximity-head")?.dataset.tip,
-    ).toBe("A+scroll to adjust");
+    // The distance filter lives on A+scroll, not an inspector slider.
+    expect(host.querySelector("[data-inspect-proximity]")).toBeNull();
+    expect(host.querySelector(".tt-proximity")).toBeNull();
+    // "Similar tracks" is the only list heading.
+    expect(host.querySelector(".tt-results-head")).toBeNull();
     // The anti-track ranking is shown directly, with no expand button.
     expect(
       host.querySelector<HTMLElement>("[data-inspect-action='anti-more']"),
@@ -819,7 +815,7 @@ describe("renderTooltip", () => {
     const row = host.querySelector("[data-inspect-focus]") as HTMLElement;
     expect(row.dataset.inspectFocus).toBe("b.mp3");
     expect(row.textContent).toContain("A — B");
-    expect(row.querySelector(".tt-result-score")?.textContent).toBe("-0.42");
+    expect(row.querySelector(".tt-result-score")).toBeNull();
     // Hovering the row glows the track in the map.
     expect(JSON.parse(row.dataset.hoverTarget!)).toEqual({
       kind: "track",
@@ -871,6 +867,57 @@ describe("renderTooltip", () => {
       id: 2,
     });
     expect(cluster.getAttribute("aria-label")).toContain("same cluster");
+    // Both jumps render as the inspector header's chips.
+    expect(folder.classList.contains("chip")).toBe(true);
+    expect(folder.querySelector(".chip-icon-folder")).not.toBeNull();
+    expect(cluster.classList.contains("chip")).toBe(true);
+    expect(cluster.querySelector(".chip-icon-tag")).not.toBeNull();
+    expect(cluster.textContent).toBe("House");
+  });
+
+  it("renders a small waveform between the title and category chips", () => {
+    const m = new Model();
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3", title: "B" }),
+    ]);
+    m.trackStructure = new Map([
+      ["b.mp3", { ...structure(), waveform: [0.2, 0.8, 0.4] }],
+    ]);
+    const host = document.createElement("div");
+    renderTooltip(
+      host,
+      buildTooltip(makeTrack(), m, {
+        ...pinned(),
+        results: [{ path: "b.mp3", score: 0.8 }],
+      }),
+    );
+    const text = host.querySelector(".tt-result-text")!;
+    expect([...text.children].map((n) => n.className)).toEqual([
+      "tt-result-title",
+      "tt-result-wavebox",
+      "tt-result-chips",
+    ]);
+    const wave = text.querySelector(".tt-result-wave")!;
+    expect(wave.getAttribute("viewBox")).toBe("0 0 3 1");
+    const box = text.querySelector<HTMLElement>("[data-result-wave]")!;
+    expect(box.dataset.resultSeek).toBe("b.mp3");
+    expect(box.querySelector(".tt-result-wave-played")).not.toBeNull();
+    expect(box.querySelector(".tt-result-wave-head")).not.toBeNull();
+    // The playhead follows the shared preview player while this row is active.
+    updateResultWaveProgress(host, "b.mp3", 100, 200);
+    expect(box.classList.contains("active")).toBe(true);
+    expect(box.querySelector<HTMLElement>(".tt-result-wave-head")!.style.left).toBe(
+      "50%",
+    );
+    expect(
+      box.querySelector<HTMLElement>(".tt-result-wave-played")!.style.clipPath,
+    ).toBe("inset(0 50% 0 0)");
+    updateResultWaveProgress(host, "a.mp3", 100, 200);
+    expect(box.classList.contains("active")).toBe(false);
+    expect(box.querySelector<HTMLElement>(".tt-result-wave-head")!.style.left).toBe(
+      "0%",
+    );
   });
 
   it("virtualizes the similar-results list without a k picker", () => {
@@ -887,10 +934,10 @@ describe("renderTooltip", () => {
     expect(host.querySelector("[data-inspect-k]")).toBeNull();
     const scroll = host.querySelector<HTMLElement>("[data-results-scroll]")!;
     const virtual = scroll.querySelector<HTMLElement>("[data-results-virtual]")!;
-    expect(virtual.style.height).toBe(`${40 * 38}px`);
+    expect(virtual.style.height).toBe(`${40 * 62}px`);
     // Only the viewport window (plus overscan) is in the DOM.
     expect(virtual.querySelectorAll("[data-inspect-focus]").length).toBe(12);
-    expect(scroll.style.maxHeight).toBe(`${8 * 38}px`);
+    expect(scroll.style.maxHeight).toBe(`${8 * 62}px`);
   });
 
   it("renders audio features inside the coordinates block", () => {
@@ -982,7 +1029,6 @@ describe("renderTooltip", () => {
         message: null,
         mode: null,
         results: [],
-        proximity: 100,
         describe: {
           path: "a.mp3",
           busy: false,
@@ -1010,7 +1056,6 @@ describe("renderTooltip", () => {
         message: "No analysed tracks yet",
         mode: null,
         results: [],
-        proximity: 100,
         describe: {
           path: "a.mp3",
           busy: false,
@@ -1035,7 +1080,6 @@ describe("renderTooltip", () => {
         message: null,
         mode: null,
         results: [],
-        proximity: 100,
         describe: {
           path: "a.mp3",
           busy: false,
@@ -1082,7 +1126,6 @@ describe("renderTooltip", () => {
         message: null,
         mode: null,
         results: [],
-        proximity: 100,
         describe: {
           path: "a.mp3",
           busy: false,
@@ -1131,7 +1174,6 @@ describe("renderTooltip", () => {
         message: null,
         mode: null,
         results: [],
-        proximity: 100,
         describe: {
           path: "a.mp3",
           busy: false,
@@ -1157,7 +1199,6 @@ function pinned(path = "a.mp3"): InspectState {
     message: null,
     mode: null,
     results: [],
-    proximity: 100,
     describe: { path, busy: false, message: null, results: [], coordinates: [] },
   };
 }

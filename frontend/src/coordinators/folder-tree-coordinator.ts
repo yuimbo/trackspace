@@ -31,7 +31,7 @@ import { clearOnNewTimer, latestSeq } from "../lib/async";
 import type { DescribeResult } from "../lib/tooltip";
 import { Modal, buildTabStrip, createKbd, placeAt, renderClusterName, renderSelectedTotalCount } from "../lib/dom";
 import { displayFolderLeaf, displayFolderPath } from "../lib/path-presenter";
-import { hotkeyLabel } from "../hotkeys";
+import { hotkeyLabel, isTextEntryTarget } from "../hotkeys";
 import { withLibraryParam } from "../lib/library";
 import htmx from "htmx.org";
 
@@ -39,6 +39,7 @@ import htmx from "htmx.org";
 export type FolderCanvasAction =
   | "focus-folder"
   | "isolate-selection"
+  | "add-to-solo"
   | "fit-view"
   | "exclude-selection";
 
@@ -198,6 +199,8 @@ export class FolderTreeCoordinator {
   private _folderHoverSource: "tree" | "overlay" | null = null;
   /** Non-folder overlay row hover target this coordinator currently owns. */
   private _overlayHoverTarget: HoverTarget | null = null;
+  /** Folder-tree row under the pointer, for ArrowLeft/ArrowRight open/close. */
+  private _hoveredTreeRow: HTMLElement | null = null;
 
   /** Active tab of the selected-tracks overlay; falls back to folders when empty. */
   private _overlayTab: OverlayTab = "folders";
@@ -216,12 +219,14 @@ export class FolderTreeCoordinator {
   private _highlightKey = "";
   /** Last hovered-track state; lets hover updates patch only changed rows. */
   private _highlightHoverKey = "";
+  /** Visible track list reflected by the last full highlight update. */
+  private _highlightVisible: Track[] | null = null;
   /** Hover-only highlighted folder paths from the last update. */
   private _hoverHighlightFolders = new Set<string>();
   private _hoverLeafPath: string | null = null;
-  /** Folder totals, including streamed batches and in-place moves. */
+  /** Visible track totals per folder, cached until the visible set changes. */
   private _folderTotalsCache: {
-    version: number;
+    tracks: Track[];
     totals: Map<string, number>;
   } | null = null;
   /** Selected-folder counts, cached until the selection mutates. */
@@ -502,7 +507,7 @@ export class FolderTreeCoordinator {
       { action: "exclude-selection", glyph: "⊘", label: "Exclude", hotkey: hotkeyLabel("exclude-selection") },
     ];
     if (canManage) {
-      base.push({ action: "reveal", glyph: "↗", label: "Reveal in Finder" });
+      base.push({ action: "reveal", glyph: "↗", label: "Reveal in Finder", hotkey: hotkeyLabel("reveal-in-finder") });
       if (path !== ".") base.push({ action: "rename", glyph: "✎", label: "Rename" });
       base.push({ action: "add-subfolder", glyph: "+", label: "New subfolder" });
       if (isRoot) {
@@ -542,6 +547,13 @@ export class FolderTreeCoordinator {
     return !this.deps.model.readOnly;
   }
 
+  /** Open a folder (the library root as `""`) in the OS file manager. */
+  revealInFinder(folderPath: string): void {
+    if (!this._canManageFolders()) return;
+    const path = folderPath === "." ? "" : folderPath;
+    void postJSON("/api/folders/reveal", { path });
+  }
+
   /** Reflect read-only parity on the tree controls (create rows, root drags). */
   syncWritability(): void {
     const writable = this._canManageFolders();
@@ -579,12 +591,13 @@ export class FolderTreeCoordinator {
     switch (action) {
       case "focus-folder":
       case "isolate-selection":
+      case "add-to-solo":
       case "fit-view":
       case "exclude-selection":
         this.deps.runCanvasAction?.(btn.dataset.folderAction as FolderCanvasAction);
         break;
       case "reveal":
-        void postJSON("/api/folders/reveal", { path: path === "." ? "" : path });
+        this.revealInFinder(path);
         break;
       case "rename": {
         const label = row.querySelector(".folder-label") as HTMLElement | null;
@@ -646,6 +659,7 @@ export class FolderTreeCoordinator {
     this._hoverClear.set(() => {
       this._folderHoverTarget = null;
       this._folderHoverSource = null;
+      this._hoveredTreeRow = null;
       if (this.deps.isPointerBusy()) return;
       const cv = this.deps.canvas;
       if (owned === null || cv.hoverTarget !== owned) return;
@@ -667,6 +681,8 @@ export class FolderTreeCoordinator {
     this.deps.canvas.hoveredBloomTrack = null;
     this._overlayHoverTarget = null;
     if (source) this._folderHoverSource = source;
+    if (source === "tree") this._hoveredTreeRow = row;
+    else if (source === "overlay") this._hoveredTreeRow = null;
     if (current?.kind === "folder" && current.prefix === prefix) {
       this._folderHoverTarget = current;
       return;
@@ -725,6 +741,74 @@ export class FolderTreeCoordinator {
       if (this.deps.isPointerBusy()) return;
       this._scheduleHoverClear();
     });
+    document.addEventListener("keydown", (e) => this._onFolderKeydown(e));
+  }
+
+  /**
+   * Keyboard tree navigation from the hovered/selected row: ArrowUp/ArrowDown
+   * move a cursor across the visible rows (hover target + focus) without
+   * selecting anything; Space/Enter on the focused row selects it.
+   * ArrowLeft/ArrowRight close/open the current row.
+   */
+  private _onFolderKeydown(e: KeyboardEvent): void {
+    if (
+      e.key !== "ArrowLeft" &&
+      e.key !== "ArrowRight" &&
+      e.key !== "ArrowUp" &&
+      e.key !== "ArrowDown"
+    ) {
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (isTextEntryTarget(e.target)) return;
+    const row = this._hoveredTreeRow;
+    if (!row || !this.$folderTree.contains(row)) return;
+    if (
+      this._folderHoverSource !== "tree" ||
+      this.deps.canvas.hoverTarget !== this._folderHoverTarget
+    ) {
+      return;
+    }
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      const rows = [
+        ...this.$folderTree.querySelectorAll<HTMLElement>(
+          ".folder-row[data-folder-path]",
+        ),
+      ].filter(
+        (r) =>
+          !r.classList.contains("folder-row-create") &&
+          !this._isInCollapsedChildren(r),
+      );
+      const idx = rows.indexOf(row);
+      if (idx < 0) return;
+      const next = rows[idx + (e.key === "ArrowDown" ? 1 : -1)];
+      if (!next) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this._setHoveredRow(next, "tree");
+      const label = next.querySelector<HTMLElement>(".folder-label[data-path]");
+      if (!label) return;
+      label.focus({ preventScroll: true });
+      next.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const sib = row.nextElementSibling;
+    if (!sib?.classList.contains("folder-children")) return;
+    const open = sib instanceof HTMLElement && sib.style.display !== "none";
+    if (e.key === "ArrowLeft" && !open) return;
+    if (e.key === "ArrowRight" && open) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const folderPath = row.dataset.folderPath ?? "";
+    if (e.key === "ArrowRight") {
+      this._setFolderOpen(folderPath, true);
+      this._manuallyOpenedFolders.add(folderPath);
+      this._autoOpenedFolders.delete(folderPath);
+    } else {
+      this._setFolderOpen(folderPath, false);
+      this._manuallyOpenedFolders.delete(folderPath);
+      this._autoOpenedFolders.delete(folderPath);
+    }
   }
 
   /** Shift+F10 and the dedicated ContextMenu key open the row action menu. */
@@ -790,6 +874,10 @@ export class FolderTreeCoordinator {
 
   private _afterFolderTreeSwap(): void {
     this._hideActions();
+    // The inline "+ New folder" rows were removed; strip them from cached partials too.
+    for (const create of this.$folderTree.querySelectorAll(".folder-row-create")) {
+      create.remove();
+    }
     // The swapped-in tree replaces every row: drop a tree-row hover target
     // instead of letting it outlive the pointer's element. Overlay-owned
     // targets are untouched because only the tree DOM was replaced.
@@ -804,8 +892,27 @@ export class FolderTreeCoordinator {
       }
       this._folderHoverTarget = null;
       this._folderHoverSource = null;
+      this._hoveredTreeRow = null;
     }
     for (const row of this.$folderTree.querySelectorAll(".folder-row")) {
+      if (row.classList.contains("folder-row-create")) continue;
+      const toggle = row.querySelector<HTMLElement>("[data-folder-toggle]");
+      if (toggle) {
+        const sib = row.nextElementSibling;
+        const open =
+          !!sib?.classList.contains("folder-children") &&
+          (sib as HTMLElement).style.display !== "none";
+        toggle.setAttribute("aria-expanded", String(open));
+        row.querySelector(".folder-swatch")?.remove();
+      } else if (!row.querySelector(".folder-dot")) {
+        const swatch = row.querySelector(".folder-swatch");
+        if (swatch) {
+          const dot = document.createElement("span");
+          dot.className = "folder-dot";
+          swatch.replaceWith(dot);
+          row.querySelector(".folder-arrow")?.remove();
+        }
+      }
       row.addEventListener("mouseenter", () => {
         this._setHoveredRow(row as HTMLElement, "tree");
         this._showFolderActions(row as HTMLElement);
@@ -1140,7 +1247,7 @@ export class FolderTreeCoordinator {
       if (sib?.classList.contains("folder-children")) {
         const open = sib instanceof HTMLElement && sib.style.display !== "none";
         (sib as HTMLElement).style.display = open ? "none" : "block";
-        toggle.textContent = open ? "▸" : "▾";
+        toggle.setAttribute("aria-expanded", String(!open));
         if (open) {
           this._manuallyOpenedFolders.delete(folderPath);
           this._autoOpenedFolders.delete(folderPath);
@@ -1149,15 +1256,6 @@ export class FolderTreeCoordinator {
           this._autoOpenedFolders.delete(folderPath);
         }
       }
-      return;
-    }
-
-    if (t.closest(".folder-add-btn")) {
-      e.stopPropagation();
-      if (!this._canManageFolders()) return;
-      const btn = t.closest(".folder-add-btn") as HTMLElement;
-      const parent = btn.dataset.parent ?? "";
-      void this._createSubfolder(parent);
       return;
     }
 
@@ -1411,7 +1509,7 @@ export class FolderTreeCoordinator {
     const arrow = row?.querySelector<HTMLElement>(
       "[data-folder-toggle]",
     );
-    if (arrow) arrow.textContent = open ? "▾" : "▸";
+    if (arrow) arrow.setAttribute("aria-expanded", String(open));
   }
 
   /**
@@ -1516,16 +1614,17 @@ export class FolderTreeCoordinator {
     }
   }
 
-  /** Show selected/total track counts on every folder row. */
+  /** Show selected/visible track counts on every folder row. */
   private _updateTreeCounts(): void {
     const m = this.deps.model;
+    const visible = m.visibleTracks;
     let totals: Map<string, number>;
-    if (this._folderTotalsCache?.version === m.libraryVersion) {
+    if (this._folderTotalsCache?.tracks === visible) {
       totals = this._folderTotalsCache.totals;
     } else {
       totals = new Map<string, number>();
-      for (const t of m.allTracks) this._addFolderCounts(totals, t.folder ?? "");
-      this._folderTotalsCache = { version: m.libraryVersion, totals };
+      for (const t of visible) this._addFolderCounts(totals, t.folder ?? "");
+      this._folderTotalsCache = { tracks: visible, totals };
     }
     const { selected } = this._selectionSummary();
     this._sortSubfolders(selected);
@@ -1549,7 +1648,7 @@ export class FolderTreeCoordinator {
         count.dataset.sig = sig;
         renderSelectedTotalCount(count, sel, total);
       }
-      const title = `${sel} selected of ${total} tracks`;
+      const title = total > 0 ? `${sel} selected of ${total} tracks` : "";
       if (count.title !== title) count.title = title;
     }
   }
@@ -1560,6 +1659,7 @@ export class FolderTreeCoordinator {
    *  the pointer crosses tracks in different folders). */
   updateHighlights(force = false): void {
     const m = this.deps.model;
+    const visible = m.visibleTracks;
     const key = [
       m.selectionVersion,
       m.hasExclusions ? 1 : 0,
@@ -1573,7 +1673,8 @@ export class FolderTreeCoordinator {
         ? m.tracks[this.deps.canvas.hoveredIdx]
         : null;
     const hoverKey = hoveredTrack?.path ?? "";
-    if (!force && key === this._highlightKey && hoverKey === this._highlightHoverKey) {
+    const same = key === this._highlightKey && visible === this._highlightVisible;
+    if (!force && same && hoverKey === this._highlightHoverKey) {
       return;
     }
     const setClass = (el: HTMLElement, name: string, on: boolean): void => {
@@ -1594,7 +1695,7 @@ export class FolderTreeCoordinator {
       }
     };
 
-    if (!force && key === this._highlightKey) {
+    if (!force && same) {
       // Hover-only change: patch the symmetric difference of the old/new
       // hovered folder chains instead of sweeping every row in the DOM.
       this._highlightHoverKey = hoverKey;
@@ -1641,6 +1742,7 @@ export class FolderTreeCoordinator {
     }
 
     this._highlightKey = key;
+    this._highlightVisible = visible;
     this._highlightHoverKey = hoverKey;
     this._updateTreeCounts();
     const foldersWithSel = this._getFoldersWithSelection();

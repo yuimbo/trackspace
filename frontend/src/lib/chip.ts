@@ -118,6 +118,8 @@ export interface ChipParts {
   title?: string | null;
   /** Render a slash-separated cluster term in a weaker font weight. */
   splitValue?: boolean;
+  /** Host element: a clickable chip is a `button` (default `span`). */
+  tag?: "span" | "button";
 }
 
 /** Folder, tag, tempo, energy, dance or key-signature glyph (24×24 box). */
@@ -191,7 +193,7 @@ function badgeTint(colors: string[]): string | null {
 
 /** Build one chip. */
 export function chip(parts: ChipParts): HTMLElement {
-  const node = el("span", "chip");
+  const node = el(parts.tag ?? "span", "chip");
   const colors = parts.colors ?? [];
   if (parts.icon) {
     const icon = chipIcon(parts.icon);

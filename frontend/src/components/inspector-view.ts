@@ -1,7 +1,7 @@
 // ─── InspectorView ───────────────────────────────────────────
 //
 // Right-panel inspector for the single selected track. It owns the exploration
-// state (nearest/anti-track ranking, proximity, Describe/coordinates) and renders
+// state (nearest/anti-track ranking, Describe/coordinates) and renders
 // the rich card via `lib/tooltip.ts`. Hover previews stay on the canvas; this view
 // is interactive and selection-driven.
 
@@ -12,6 +12,7 @@ import {
   emptySteer,
   renderSimilarWindow,
   renderTooltip,
+  updateResultWaveProgress,
   updateSeekProgress,
   updateSeekbar,
   SIMILAR_RESULT_ROW_HEIGHT,
@@ -23,8 +24,14 @@ import { clamp01 } from "../lib/util";
 
 export class InspectorView {
   state: InspectState | null = null;
-  onInspectAction: ((action: string, path: string, value?: number) => void) | null =
-    null;
+  onInspectAction:
+    | ((
+        action: string,
+        path: string,
+        value?: number,
+        target?: HoverTarget,
+      ) => void)
+    | null = null;
   onHoverTarget: ((target: HoverTarget | null) => void) | null = null;
   onSeek: ((path: string, fraction: number) => void) | null = null;
   onSearchTerm: ((term: string) => void) | null = null;
@@ -42,6 +49,8 @@ export class InspectorView {
   private _previewRow: HTMLElement | null = null;
   private _hoveredTarget: HTMLElement | null = null;
   private _seekDragging = false;
+  private _seekEl: HTMLElement | null = null;
+  private _seekPath = "";
   private _card: TooltipCard | null = null;
   private _resultsScrollKey = "";
   private _resultsScrollTop = 0;
@@ -71,7 +80,6 @@ export class InspectorView {
       message: null,
       mode: null,
       results: [],
-      proximity: 100,
       describe: emptyDescribe(path),
       steer: emptySteer(path),
     };
@@ -103,13 +111,25 @@ export class InspectorView {
    */
   refreshPreviewProgress(): void {
     const state = this.state;
-    if (!state || this.model.previewTrackPath !== state.path) return;
+    if (!state) return;
+    this._syncResultWaves();
+    if (this.model.previewTrackPath !== state.path) return;
     const structure = this.model.trackStructure.get(state.path);
     const structureDuration = structure?.duration ?? 0;
     const timeline =
       structureDuration > 0 ? structureDuration : this.model.previewDuration;
     if (!(timeline > 0)) return;
     updateSeekProgress(this.$el, this.model.previewTime, timeline);
+  }
+
+  /** Sync result-row mini waveform playheads from the shared preview player. */
+  private _syncResultWaves(): void {
+    updateResultWaveProgress(
+      this.$el,
+      this.model.previewTrackPath,
+      this.model.previewTime,
+      this.model.previewDuration,
+    );
   }
 
   /** Hide and clear the inspector (no single selected track). */
@@ -156,6 +176,7 @@ export class InspectorView {
         card.seek.duration,
       );
     }
+    this._syncResultWaves();
   }
 
   private _renderCard(card: TooltipCard): void {
@@ -213,6 +234,8 @@ export class InspectorView {
       );
       return;
     }
+    // Seeking a result-row waveform must not also focus/select the row.
+    if (t.closest("[data-result-seek]")) return;
     const focus = t.closest<HTMLElement>("[data-inspect-focus]");
     if (focus) {
       this.onInspectAction?.("focus", focus.dataset.inspectFocus!);
@@ -236,6 +259,17 @@ export class InspectorView {
     const action = t.closest<HTMLElement>("[data-inspect-action]");
     if (action) {
       this.onInspectAction?.(action.dataset.inspectAction!, this._path());
+      return;
+    }
+    // Category chips in the inspector header select their matching tracks.
+    const target = t.closest<HTMLElement>("[data-hover-target]");
+    if (target) {
+      try {
+        const parsed = JSON.parse(target.dataset.hoverTarget!) as HoverTarget;
+        this.onInspectAction?.("select-target", this._path(), undefined, parsed);
+      } catch {
+        /* malformed attribute; ignore */
+      }
     }
   }
 
@@ -263,16 +297,6 @@ export class InspectorView {
       }
       return;
     }
-    const range = t.closest<HTMLInputElement>("[data-inspect-proximity]");
-    if (!range) return;
-    const value = Number(range.value);
-    if (!Number.isFinite(value)) return;
-    const readout = this.$el.querySelector<HTMLElement>(
-      "[data-inspect-proximity-value]",
-    );
-    if (readout) readout.textContent = `${Math.round(value)}%`;
-    this.state.proximity = value;
-    this.onInspectAction?.("proximity", this._path(), value);
   }
 
   private _onChange(e: Event): void {
@@ -290,6 +314,7 @@ export class InspectorView {
     if (!state || !results) return;
     this._resultsScrollTop = scroll.scrollTop;
     renderSimilarWindow(scroll, results);
+    this._syncResultWaves();
     if (
       state.loadingMore ||
       state.busy ||
@@ -334,24 +359,30 @@ export class InspectorView {
   }
 
   private _onSeekDown(e: MouseEvent): void {
-    const track = (e.target as HTMLElement).closest<HTMLElement>("[data-seek]");
+    const target = e.target as HTMLElement;
+    const resultWave = target.closest<HTMLElement>("[data-result-seek]");
+    const track = resultWave ?? target.closest<HTMLElement>("[data-seek]");
     if (!track || !this.state) return;
     e.preventDefault();
     this._seekDragging = true;
+    this._seekEl = track;
+    this._seekPath = resultWave?.dataset.resultSeek ?? this._path();
     document.addEventListener("mousemove", this._onDocSeekMove);
     document.addEventListener("mouseup", this._onDocSeekUp);
-    this.onSeek?.(this._path(), this._seekFraction(track, e.clientX));
+    this.onSeek?.(this._seekPath, this._seekFraction(track, e.clientX));
   }
 
   private _onDocSeekMove = (e: MouseEvent): void => {
     if (!this._seekDragging) return;
-    const track = this.$el.querySelector<HTMLElement>("[data-seek]");
-    if (!track) return;
-    this.onSeek?.(this._path(), this._seekFraction(track, e.clientX));
+    const track = this._seekEl;
+    if (!track?.isConnected) return;
+    this.onSeek?.(this._seekPath, this._seekFraction(track, e.clientX));
   };
 
   private _onDocSeekUp = (): void => {
     this._seekDragging = false;
+    this._seekEl = null;
+    this._seekPath = "";
     document.removeEventListener("mousemove", this._onDocSeekMove);
     document.removeEventListener("mouseup", this._onDocSeekUp);
   };

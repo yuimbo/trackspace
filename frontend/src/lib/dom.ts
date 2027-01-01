@@ -25,6 +25,8 @@ export function renderSelectedTotalCount(
   total?: number,
 ): void {
   node.replaceChildren();
+  // A zero total means nothing is in view for this row: render no number.
+  if (total === 0) return;
   if (selected > 0) {
     node.append(el("span", "count-selected", String(selected)));
     if (total != null) {

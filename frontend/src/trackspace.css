@@ -1523,12 +1523,15 @@ input[type="range"] {
   min-height: 0;
   padding: 0 4px;
 }
+/* Old cached partials still carry a separate swatch; the tree uses the
+   chevron/dot marker slot instead. (Overlay rows keep their swatch.) */
+#folder-tree .folder-swatch { display: none; }
 
 .folder-row {
   display: flex;
   align-items: center;
   gap: 3px;
-  min-height: 22px;
+  min-height: 26px;
   padding: 2px 0;
   user-select: none;
 }
@@ -1564,31 +1567,52 @@ input[type="range"] {
 .folder-label { user-select: none; }
 
 /* One leading slot per tree row: a coloured chevron on expandable rows, a
-   coloured dot on leaves. The chevron uses the folder/cluster colour. */
+   coloured dot on leaves. The chevron is drawn as a CSS stroke so it stays
+   vertically centred at any size/thickness. */
 .folder-arrow {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   padding: 0;
-  font-size: 12px;
-  line-height: 1;
+  font-size: 0;
+  line-height: 0;
   color: var(--folder-color, var(--fg-dim));
   flex-shrink: 0;
   border-radius: 4px;
 }
+.folder-arrow::before {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+  clip-path: polygon(
+    1.5px 1px,
+    4.8px 1px,
+    10.5px 6px,
+    4.8px 11px,
+    1.5px 11px,
+    7.2px 6px
+  );
+  transform-origin: center;
+  transition: transform 120ms ease;
+}
+.folder-arrow[aria-expanded="true"]::before {
+  transform: rotate(90deg);
+}
 .folder-arrow[data-folder-toggle],
 .folder-arrow.cluster-toggle { cursor: pointer; }
 .folder-arrow:hover { filter: brightness(1.3); background: var(--surface-tint); }
-.folder-arrow-empty:hover { background: transparent; filter: none; }
 
 .folder-dot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
 }
 .folder-dot::before {
@@ -1659,17 +1683,6 @@ input[type="range"] {
 .folder-row.folder-hover-track .folder-label.active {
   color: var(--text-bright);
 }
-
-/* "New folder" row inside an expanded folder; the row's other actions live in
-   the hover popout (`#folder-actions`). */
-.folder-add-btn {
-  font-size: 10px;
-  color: var(--fg-dim);
-  cursor: pointer;
-  padding: 0 2px;
-  flex-shrink: 0;
-}
-.folder-add-btn:hover { color: var(--accent-hi); }
 
 /* Action popout: a toolbar that floats to the right of the hovered folder row,
    replacing the per-row inline icons. Hotkeyed actions carry a `<kbd>` badge. */
@@ -1807,18 +1820,6 @@ input[type="range"] {
 }
 .folder-action-hotkey { margin-left: auto; }
 
-.folder-create-label {
-  flex: 1;
-  min-width: 0;
-  opacity: 0.75;
-  color: var(--accent-text);
-  padding: 2px 6px;
-  border-radius: 6px;
-}
-.folder-create-label:hover {
-  opacity: 1;
-  background: var(--surface-tint);
-}
 .folder-rename-input {
   flex: 1;
   min-width: 0;
@@ -2166,6 +2167,10 @@ input[type="range"] {
   color: var(--fg-dim);
   font-size: 11px;
   line-height: 1;
+}
+.view-modifier .vm-mark-not {
+  font-size: 15px;
+  color: var(--danger);
 }
 /* Combined exclusions chip: individual rule rows stacked inside one chip. */
 .view-modifier.vm-exclusions {
@@ -2964,6 +2969,7 @@ kbd {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.selected-row-count:empty { display: none; }
 .selected-row-count .count-selected {
   color: var(--accent-strong);
   font-weight: 700;
@@ -3490,10 +3496,7 @@ kbd {
   background: var(--fg);
   box-shadow: 0 0 5px var(--accent-hi);
 }
-.tt-seek.tt-seek-no-wave .tt-seek-head::before { display: none; }
-.tt-seek.tt-seek-no-wave .tt-seek-marker { height: 9px; }
-
-/* One playhead: a thin accent line with a small cap dot, not a white knob. */
+/* One playhead: a thin accent line, no cap dot. */
 .tt-seek-head {
   position: absolute;
   top: 4px;
@@ -3503,49 +3506,50 @@ kbd {
   border-radius: 2px;
   background: var(--accent-hi);
 }
-.tt-seek-head::before {
-  content: "";
-  position: absolute;
-  top: -2px;
-  left: -2.5px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent-hi);
-}
 
+/* Section markers are tiny top-edge bookmarks, not lines through the waveform. */
 .tt-seek-marker {
   position: absolute;
-  top: 50%;
-  width: 1px;
-  height: 16px;
-  margin-left: -0.5px;
-  transform: translateY(-50%);
-  background: color-mix(in oklch, var(--text-secondary) 38%, transparent);
+  top: 0;
+  width: 5px;
+  height: 7px;
+  margin-left: -2.5px;
+  --section-color: var(--text-secondary);
+  background: color-mix(in oklch, var(--section-color) 72%, transparent);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
 }
+.tt-seek-marker.active { background: var(--section-color); }
+.tt-seek-marker[data-section="intro"] { --section-color: var(--success); }
+.tt-seek-marker[data-section="drop"] { --section-color: var(--danger); }
+.tt-seek-marker[data-section="break"] { --section-color: oklch(76% 0.12 250); }
 
-.tt-seek-marker.active {
-  background: color-mix(in oklch, var(--success) 75%, transparent);
-}
-
-/* The active section label is tethered to its tick and muted, so it never
-   competes with the title or the playhead. */
+/* Bookmark titles are revealed on waveform hover, not during playback. */
 .tt-seek-label {
   position: absolute;
   bottom: calc(100% + 5px);
   padding: 0 2px;
-  color: var(--text-muted);
+  color: var(--section-color, var(--text-secondary));
   font-size: 9px;
   letter-spacing: 0.03em;
   white-space: nowrap;
   transform: translateX(-50%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.tt-seek-track:hover .tt-seek-label {
+  opacity: 1;
+  visibility: visible;
 }
 .tt-seek-label[data-side="right"] { transform: translateX(50%); }
-/* A thin connector tethers the label to its tick. */
+.tt-seek-label[data-section="intro"] { --section-color: var(--success-text); }
+.tt-seek-label[data-section="drop"] { --section-color: var(--danger-text-strong); }
+.tt-seek-label[data-section="break"] { --section-color: oklch(88% 0.06 250); }
+/* A thin connector tethers the label to its bookmark position. */
 .tt-seek-label::after {
   content: "";
   position: absolute;
-  left: 50%;
+  left: var(--anchor-x, 50%);
   top: 100%;
   width: 1px;
   height: 5px;
@@ -3958,7 +3962,6 @@ kbd {
   font-size: 10px;
 }
 .tt-inspector .tt-stat-label { text-transform: capitalize; }
-.tt-inspector .tt-proximity-label { color: var(--text-secondary); font-size: 10px; }
 
 /* Zero-shot AllMusicCaps descriptions: flat clickable search-term rows. */
 .tt-desc-col {
@@ -4054,8 +4057,7 @@ kbd {
 .tt-coord { position: relative; }
 .tt-coord:hover { z-index: 2; }
 .tt-coord-track[data-tip]::after,
-.tt-describe-item[data-tip]::after,
-.tt-proximity-head[data-tip]::after {
+.tt-describe-item[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
   top: calc(100% + 5px);
@@ -4081,8 +4083,7 @@ kbd {
   transform: translateX(-50%);
 }
 .tt-coord-track[data-tip]:hover::after,
-.tt-describe-item[data-tip]:hover::after,
-.tt-proximity-head[data-tip]:hover::after {
+.tt-describe-item[data-tip]:hover::after {
   opacity: 1;
   visibility: visible;
 }
@@ -4129,7 +4130,6 @@ kbd {
   box-shadow: 0 0 0 1px var(--line);
 }
 .tt-rank-btn:disabled { opacity: 0.45; cursor: default; }
-.tt-proximity { margin: 2px 0 8px; }
 .tt-steer-suggestions {
   display: flex;
   flex-wrap: wrap;
@@ -4208,12 +4208,6 @@ kbd {
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
-.tt-steer-note {
-  margin-top: 5px;
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 1.4;
-}
 .tt-steer .tt-note { margin-top: 4px; }
 
 .tt-results-head {
@@ -4230,28 +4224,7 @@ kbd {
   text-transform: uppercase;
 }
 .tt-results-title { color: var(--text-secondary); }
-.tt-results-col { color: var(--text-muted); }
-.tt-proximity-head {
-  position: relative;
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  font-size: 10px;
-  color: var(--fg-dim);
-  margin-bottom: 1px;
-}
-.tt-proximity-value {
-  font-variant-numeric: tabular-nums;
-  color: var(--fg);
-}
-.tt-proximity-range {
-  width: 100%;
-  margin: 0;
-  accent-color: var(--success);
-  cursor: ew-resize;
-}
-.tt-proximity-range:disabled { opacity: 0.4; cursor: default; }
-.tt-results { display: flex; flex-direction: column; gap: 1px; }
+.tt-results { display: flex; flex-direction: column; gap: 0; }
 .tt-results-scroll {
   display: block;
   position: relative;
@@ -4270,75 +4243,117 @@ kbd {
 
 .tt-note-error { color: var(--danger-text); }
 
-/* Expand the anti-track list to the most-distant ranking. */
+/* Plain rows separated by a thin divider; the row groups title + category chips. */
 .tt-result {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 2px;
-  border-radius: 5px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--line-soft);
   cursor: pointer;
 }
+.tt-result-last { border-bottom-color: transparent; }
 .tt-result:hover { background: var(--surface-hover); }
+/* Hovering a chip highlights only the chip, not the row's track focus. */
+.tt-result:hover:has(.tt-result-chip:hover) { background: transparent; }
 
-.tt-result-text { flex: 1 1 auto; min-width: 0; }
+.tt-result-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 
 .tt-result-title {
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.tt-result-folder {
-  color: var(--fg-dim);
-  font-size: 9px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.tt-result-wavebox {
+  position: relative;
+  height: 10px;
+  min-width: 0;
+  display: block;
 }
+.tt-result-wavebox[data-result-seek] { cursor: ew-resize; }
+.tt-result-wave {
+  display: block;
+  width: 100%;
+  height: 10px;
+  fill: var(--text-muted);
+  opacity: 0.6;
+  pointer-events: none;
+}
+.tt-result-wave-played {
+  position: absolute;
+  inset: 0;
+  fill: var(--accent-hi);
+  opacity: 0.95;
+}
+.tt-result-wavebox:hover .tt-result-wave:not(.tt-result-wave-played) {
+  fill: var(--text-secondary);
+  opacity: 0.8;
+}
+.tt-result-wave-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--accent-hi);
+  opacity: 0;
+  pointer-events: none;
+}
+.tt-result-wavebox.active .tt-result-wave-head { opacity: 1; }
 
-.tt-result-actions {
-  display: flex;
+/* Result tags use the inspector header's chips, clickable to jump to the set,
+   in fixed grid columns under the artist/title line so rows align. */
+.tt-result-chips {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   align-items: center;
-  gap: 2px;
-  flex: 0 0 auto;
+  column-gap: 4px;
+  /* Pull the chip padding into the row padding so content lines up with the title
+     without the hover pill or icon badge clipping at the left edge. */
+  margin-left: -4px;
+  min-width: 0;
+  overflow: hidden;
 }
-.tt-result-jump,
-.tt-result-jump.tt-target {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
+.tt-result-chip {
+  border: 0;
+  background: none;
   margin: 0;
-  padding: 2px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
+  width: 100%;
+  padding: 1px 4px;
+  border-radius: 5px;
+  font: inherit;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
 }
-.tt-result-jump .chip-icon {
-  width: 11px;
-  height: 11px;
+.tt-result-chip:hover,
+.tt-result-chip.tt-target:hover {
+  background: var(--accent-surface-soft);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-border-soft);
 }
-.tt-result-jump:hover {
-  color: var(--text-primary);
-  background: var(--surface-hover);
+.tt-result-chip .chip-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.tt-result-jump:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
+.tt-result-chip .chip-value.folder-path {
+  flex: 0 1 auto;
+  min-width: 0;
 }
-.tt-result-score {
-  flex: 0 0 auto;
-  padding-top: 1px;
-  align-self: flex-start;
-  color: var(--text-muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
+.tt-result-chip:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 /* ── Toasts ───────────────────────────────────────────────── */
@@ -4783,14 +4798,7 @@ kbd {
   overflow-wrap: anywhere;
 }
 
-#shortcuts-hint {
-  margin-left: auto;
-  font-size: 10px;
-  color: var(--text-muted);
-  user-select: none;
-}
-
-/* Tiny analysis trigger in the status bar + its floating popout. */
+/* Status-bar buttons (Shortcuts, View, Status + their floating popouts). */
 .status-btn {
   display: inline-flex;
   align-items: center;

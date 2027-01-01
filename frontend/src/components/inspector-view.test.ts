@@ -38,7 +38,7 @@ describe("InspectorView", () => {
     expect(host.classList.contains("hidden")).toBe(false);
     expect(host.querySelector(".tt-title")?.textContent).toBe("Song");
     expect(host.querySelector(".tt-head-meta .chip")).not.toBeNull();
-    expect(host.querySelector("[data-inspect-proximity]")).not.toBeNull();
+    expect(host.querySelector("[data-inspect-proximity]")).toBeNull();
 
     view.clearInspect();
     expect(host.classList.contains("hidden")).toBe(true);
@@ -56,7 +56,7 @@ describe("InspectorView", () => {
       },
     });
     expect(host.querySelector(".tt-tabs")).toBeNull();
-    expect(host.querySelector("[data-inspect-proximity]")).not.toBeNull();
+    expect(host.querySelector(".tt-proximity")).toBeNull();
     expect(host.querySelector(".tt-describe-row")?.textContent).toBe("techno");
     expect(host.querySelector("[data-describe-phrase-input]")).toBeNull();
   });
@@ -81,6 +81,16 @@ describe("InspectorView", () => {
     });
     host.querySelector<HTMLElement>(".tt-describe-row")!.click();
     expect(onTerm).toHaveBeenCalledWith("a techno track");
+  });
+
+  it("selects the target of a clicked header category chip", () => {
+    const onAction = vi.fn();
+    view.onInspectAction = onAction;
+    host.querySelector<HTMLElement>(".tt-head-meta .chip")!.click();
+    expect(onAction).toHaveBeenCalledWith("select-target", "a.mp3", undefined, {
+      kind: "folder",
+      prefix: "House",
+    });
   });
 
   it("shows ranked rows and routes focus, preview hover and hover targets", () => {
@@ -111,20 +121,6 @@ describe("InspectorView", () => {
     expect(onHoverTarget).toHaveBeenLastCalledWith(null);
   });
 
-  it("updates the proximity readout live and delegates the slider value", () => {
-    const onAction = vi.fn();
-    view.onInspectAction = onAction;
-    const range = host.querySelector<HTMLInputElement>(
-      "[data-inspect-proximity]",
-    )!;
-    range.value = "40";
-    range.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(
-      host.querySelector("[data-inspect-proximity-value]")?.textContent,
-    ).toBe("40%");
-    expect(onAction).toHaveBeenCalledWith("proximity", "a.mp3", 40);
-  });
-
   it("seeks on the inspector seekbar and resumes on drag", () => {
     const onSeek = vi.fn();
     view.onSeek = onSeek;
@@ -150,12 +146,58 @@ describe("InspectorView", () => {
     const virtual = scroll.querySelector<HTMLElement>("[data-results-virtual]")!;
     expect(virtual.querySelectorAll("[data-inspect-focus]").length).toBe(12);
 
-    Object.defineProperty(scroll, "clientHeight", { value: 304, configurable: true });
-    Object.defineProperty(scroll, "scrollHeight", { value: 40 * 38, configurable: true });
-    scroll.scrollTop = 1300;
+    Object.defineProperty(scroll, "clientHeight", { value: 8 * 62, configurable: true });
+    Object.defineProperty(scroll, "scrollHeight", { value: 40 * 62, configurable: true });
+    scroll.scrollTop = 1850;
     scroll.dispatchEvent(new Event("scroll"));
     expect(onAction).toHaveBeenCalledWith("load-more", "a.mp3");
     expect(virtual.querySelector<HTMLElement>("[data-inspect-focus]")?.dataset.inspectFocus).not.toBe("r0.mp3");
+  });
+
+  it("seeks a result row's mini waveform without focusing the row", () => {
+    const onSeek = vi.fn();
+    const onAction = vi.fn();
+    view.onSeek = onSeek;
+    view.onInspectAction = onAction;
+    model.trackStructure = new Map([
+      [
+        "b.mp3",
+        {
+          intro_start: null,
+          intro_end: null,
+          peak_start: null,
+          peak_end: null,
+          break_start: null,
+          break_end: null,
+          duration: 200,
+          waveform: [0.2, 0.8, 0.4],
+        },
+      ],
+    ]);
+    view.setInspect({
+      busy: false,
+      mode: "near",
+      results: [{ path: "b.mp3", score: 0.81 }],
+    });
+    const wave = host.querySelector<HTMLElement>("[data-result-seek]")!;
+    wave.getBoundingClientRect = () => ({ left: 100, width: 200 }) as DOMRect;
+    wave.dispatchEvent(
+      new MouseEvent("mousedown", { clientX: 150, bubbles: true }),
+    );
+    expect(onSeek).toHaveBeenCalledWith("b.mp3", 0.25);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    wave.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(onAction).not.toHaveBeenCalledWith("focus", "b.mp3");
+
+    // Progress ticks follow the preview path into the row playhead.
+    model.previewTrackPath = "b.mp3";
+    model.previewTime = 50;
+    model.previewDuration = 200;
+    view.refreshPreviewProgress();
+    expect(wave.classList.contains("active")).toBe(true);
+    expect(wave.querySelector<HTMLElement>(".tt-result-wave-head")!.style.left).toBe(
+      "25%",
+    );
   });
 
   it("delegates result jump clicks", () => {

@@ -477,7 +477,7 @@ describe("FolderTreeCoordinator read-only user port", () => {
     expect(ids).toContain("focus-folder");
   });
 
-  it("hides New folder rows and disables root drags when read-only", async () => {
+  it("strips cached New folder rows and disables root drags when read-only", async () => {
     const { model, coord } = makeHarness();
     $tree().innerHTML = `
       <div class="folder-row" data-folder-path="r1" data-root-id="r1"
@@ -490,18 +490,16 @@ describe("FolderTreeCoordinator read-only user port", () => {
         </div>
       </div>`;
     await coord.refresh();
-    const create = $tree().querySelector<HTMLElement>(".folder-row-create")!;
+    expect($tree().querySelector(".folder-row-create")).toBeNull();
     const rootRow = row("r1");
-    expect(create.classList.contains("hidden")).toBe(false);
     expect(rootRow.draggable).toBe(true);
 
     model.readOnly = true;
     coord.syncWritability();
-    expect(create.classList.contains("hidden")).toBe(true);
     expect(rootRow.draggable).toBe(false);
   });
 
-  it("ignores rename, new-folder and root-removal gestures when read-only", async () => {
+  it("ignores rename and root-removal gestures when read-only", async () => {
     const { model, coord, renameFolder, onRootsChanged, fetchSpy } =
       makeHarness(() => ({ ok: true }));
     const confirm = vi.fn(() => true);
@@ -512,17 +510,11 @@ describe("FolderTreeCoordinator read-only user port", () => {
            data-root-abs="/music/lib" data-root-role="library">
         <span class="folder-label" data-path="r1">lib</span>
       </div>
-      <div class="folder-children" style="display:block">
-        <div class="folder-row folder-row-create">
-          <span class="folder-add-btn" data-parent="">+ New folder</span>
-        </div>
-      </div>`;
+      <div class="folder-children" style="display:block"></div>`;
     await coord.refresh();
 
     label("r1").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect($tree().querySelector("input.folder-rename-input")).toBeNull();
-
-    click($tree().querySelector(".folder-add-btn")!);
 
     const rootRow = row("r1");
     rootRow.dispatchEvent(new Event("dragstart", { bubbles: true }));
@@ -587,7 +579,7 @@ describe("FolderTreeCoordinator inline rename", () => {
 describe("FolderTreeCoordinator subfolder creation", () => {
   it("retries on a name collision and opens a rename", async () => {
     let creates = 0;
-    const { fetchSpy } = makeHarness((url) => {
+    const { fetchSpy, coord } = makeHarness((url) => {
       if (url.startsWith("/api/folders/create")) {
         creates++;
         return creates === 1
@@ -596,11 +588,13 @@ describe("FolderTreeCoordinator subfolder creation", () => {
       }
       return {};
     });
-    const btn = document.createElement("span");
-    btn.className = "folder-add-btn";
-    btn.dataset.parent = "House";
-    row("House").appendChild(btn);
-    click(btn);
+    await coord.refresh();
+    mouseenter(row("House"));
+    const action = document.querySelector<HTMLElement>(
+      "#folder-actions [data-folder-action='add-subfolder']",
+    )!;
+    expect(action).toBeTruthy();
+    click(action);
     await vi.waitFor(() => expect(creates).toBe(2));
     const urls = fetchSpy.mock.calls.map(([u]) => String(u));
     expect(urls.filter((u) => u.startsWith("/api/folders/create"))).toHaveLength(2);
@@ -695,7 +689,7 @@ describe("FolderTreeCoordinator highlights", () => {
     model.setAllTracks([]);
     coord.updateHighlights();
     const count = () => row("House").querySelector(".selected-row-count")?.textContent;
-    expect(count()).toBe("0");
+    expect(count()).toBe("");
     model.appendTracks([makeTrack({ path: "House/Deep/a.mp3", folder: "House/Deep" })]);
     coord.updateHighlights();
     expect(count()).toBe("1");
@@ -726,6 +720,36 @@ describe("FolderTreeCoordinator highlights", () => {
     ).toBe("1");
     expect(row("House").querySelector(".count-sep")?.textContent).toBe("/");
     expect(row("Techno").querySelector(".count-selected")).toBeNull();
+  });
+
+  it("counts only currently visible tracks in row totals", () => {
+    const { model, coord } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "House/b.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/c.mp3", folder: "Techno" }),
+    ]);
+    model.selected.add("House/a.mp3");
+    model.viewRules = [
+      {
+        id: "vm-1",
+        kind: "filters",
+        label: "Hide House/b",
+        matches: (t) => t.path !== "House/b.mp3",
+      },
+    ];
+    coord.updateHighlights();
+    const count = (path: string) =>
+      row(path).querySelector(".selected-row-count")?.textContent;
+    expect(count(".")).toBe("1/2");
+    expect(count("House")).toBe("1/1");
+    expect(count("Techno")).toBe("1");
+
+    model.hideFolderTree("Techno");
+    coord.updateHighlights();
+    expect(count(".")).toBe("1/1");
+    expect(count("House")).toBe("1/1");
+    expect(count("Techno")).toBe("");
   });
 
   it("marks a fully excluded folder", () => {
@@ -1152,6 +1176,50 @@ describe("FolderTreeCoordinator hover", () => {
     vi.useRealTimers();
   });
 
+  it("opens and closes the hovered folder with ArrowRight and ArrowLeft", async () => {
+    vi.useFakeTimers();
+    const { canvas, coord } = makeHarness();
+    await coord.refresh();
+    mouseenter(row("House"));
+    expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "House" });
+    expect(childrenOf("House").style.display).toBe("none");
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    expect(childrenOf("House").style.display).toBe("block");
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+    expect(childrenOf("House").style.display).toBe("none");
+    vi.useRealTimers();
+  });
+
+  it("moves a cursor over the visible tree rows without selecting, and selects on Space", async () => {
+    const { model, coord, canvas } = makeHarness();
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    await coord.refresh();
+    mouseenter(row("House"));
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    expect(model.selected).toEqual(new Set());
+    expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "Techno" });
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+    );
+    expect(model.selected).toEqual(new Set());
+    expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "House" });
+
+    label("House").dispatchEvent(
+      new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }),
+    );
+    expect(model.selected).toEqual(new Set(["House/a.mp3"]));
+    expect(canvas.hoverTarget).toEqual({ kind: "folder", prefix: "House" });
+  });
+
   it("keeps the hover while a canvas drag is active", async () => {
     const { canvas, coord, isPointerBusy } = makeHarness();
     await coord.refresh();
@@ -1181,6 +1249,10 @@ describe("FolderTreeCoordinator action popout", () => {
       "[data-folder-action='isolate-selection']",
     ) as HTMLElement;
     expect(isolate.querySelector("kbd")!.textContent).toBe("s");
+    const reveal = actions.querySelector(
+      "[data-folder-action='reveal']",
+    ) as HTMLElement;
+    expect(reveal.querySelector("kbd")!.textContent).toBe("O");
   });
 
   it("runs a canvas action from the popout", async () => {

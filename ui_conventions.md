@@ -300,17 +300,21 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
   (`#folder-actions`, `.folder-actions`) to its right; `FolderTreeCoordinator` builds the
   buttons from the row's data attributes and hides the popout on leave, scroll, or resize.
   Cluster rows use the same toolbar (`#cluster-actions`) with the shared canvas actions
-  (**F** Select tracks, **S** Isolate, **H** Fit view, **Shift+S** Exclude).
+  (**F** Select tracks, **S** Isolate, **H** Fit view, **Alt+S** Exclude).
   Each button shows a glyph, a label, and — where the action has a global hotkey — a `<kbd>`
   badge (`focus-folder` **F**, `isolate-selection` **S**, `fit-view` **H**,
-  `exclude-selection` **Shift+S**). The buttons dispatch through `runCanvasAction` (the same
-  `Controller._runCanvasAction` the hotkeys call), `POST /api/folders/reveal`,
+  `exclude-selection` **Alt+S**, reveal **O**). The buttons dispatch through `runCanvasAction` (the same
+  `Controller._runCanvasAction` the hotkeys call), `FolderTreeCoordinator.revealInFinder`,
   `POST /api/roots/role`, `POST /api/roots/remove` (after a `confirm`), `POST /api/folders/create`,
   or the head panel's imprint prefill via `onImprintRoot`.
-- **One leading marker per row.** Expandable rows show a larger coloured chevron in the
-  folder/cluster's own colour; leaf rows show a matching dot in the same slot (no separate
-  swatch), with tighter root padding and depth indentation (`10px` per level). The active
-  folder label highlight follows the selection and clears when the selection empties. On the read-only user
+- **One leading marker per row.** Expandable rows show only a large coloured chevron in
+  the folder/cluster's own colour; leaf rows show a matching dot in the same slot (no
+  separate swatch), with tighter root padding and depth indentation (`10px` per level).
+  The active folder label highlight follows the selection and clears when the selection
+  empties. With a folder row hovered, **ArrowUp**/**ArrowDown** move a cursor across the
+  visible rows from the pointer's row (hover target + focus, without selecting), **Space**
+  or **Enter** selects the focused row, and **ArrowRight**/**ArrowLeft** open/close the
+  current row. On the read-only user
   port (`model.readOnly`) only the canvas/view actions remain in the popout:
   reveal, rename, New subfolder, root role/remove, imprint/project-here, the
   inline `+ New folder` rows, double-click rename, and root-row drags are all
@@ -447,17 +451,19 @@ its top-tabber reserve when the inspector toggles:
   track only, handing the inspector to the next selected track (or collapsing the
   right panel when the selection empties). The rich content is **flattened** (no tabs/folds):
   header with title/artist, folder + cluster tags and canonical Key/BPM chips
-  (competing estimates in a hover tip) and close; a transport seekbar (play/pause
+  (competing estimates in a hover tip; hovering glows the matching tracks and
+  clicking selects and fits them) and close; a transport seekbar (play/pause
   + progress/time); a full-width **Describe** strip of clickable AllMusicCaps phrases
   (with a *click a phrase to search* hint); then the full-width **Coordinates** grid
   (audio-feature bars and semantic axes together); then a full-width **Similar tracks**
   group holding the quiet segmented
-  `Nearest | Farthest` ranking control, the `Show nearest/farthest` slider and a
-  virtualized, scroll-paged ranked result list (`Nearest/Farthest` + `similarity`
-  column; each scroll near the end fetches the next 20-row page from
-  `GET /api/tracks/similar?offset=…`). Each
-  result row also carries compact folder/tag jump targets that hover-glow and, on
-  click, select and fit every visible track in that result's folder or cluster. A
+  `Nearest | Farthest` ranking control and a virtualized, scroll-paged ranked result
+  list (no separate list heading or similarity score; each scroll near the end
+  fetches the next 20-row page from `GET /api/tracks/similar?offset=…`). Each
+  result row also carries folder/cluster chips in the same style as the inspector
+  header; they hover-glow and, on click, select and fit every visible track in that
+  result's folder or cluster. The distance filter is not in the card: it lives on
+  **A + scroll** (map-native widget and the proximity view-modifier chip). A
   full-width **Steer** block closes
   the panel. When the library finishes loading (not in read-only eval mode) the app
   fires a non-blocking `GET /api/tracks/similar/warm` so the server's whole-library
@@ -604,8 +610,9 @@ linear, capped at 50 entries. Undo is blocked while a `commit()` is in flight.
   substitutes `{key}` into a prose `title`. Called once at startup in `main.ts`.
 
 Canvas visibility filtering is described to users as **isolate** (only the bloom class, hovered
-element, or selection remains; action `"isolate-selection"`, **s**) and **exclude** (remove from view,
-often repeated; action `"exclude-selection"`, **Shift+s**), with **Alt+s** as `"show-all-tracks"`.
+element, or selection remains; action `"isolate-selection"`, **s**), **add to solo** (add the target
+to the current solo filter; action `"add-to-solo"`, **Shift+s**) and **exclude** (remove from view,
+often repeated; action `"exclude-selection"`, **Alt+s**).
 Implementation still uses `hiddenPaths` and `hiddenFolderPrefixes` on the model.
 
 **S** first solos the **hovered dot's bloom class** (`Model.bloomPaths`) — for folder colour that is the
@@ -674,6 +681,11 @@ the head places — a prediction equal to the track's current folder still takes
 panel, shown only while the *Predicted folder* tab is active. Checked (`model.headColorConfident`, the
 default) is the same rule the fan-out uses: a projection too weak to clear its class's match floor is also
 grey. Unchecked is *All nearest*: every track with a projected folder takes its nearest folder's colour.
+
+**Reveal in Finder** (action `"reveal-in-finder"`, **O**) opens the folder of the hovered
+element (or the focused selection's track) in the OS file manager; the same
+`FolderTreeCoordinator.revealInFinder` serves the folder-row action menu and skips the
+read-only user port.
 
 **Show external tracks** (action `"toggle-external"`, **V**) toggles `model.showExternal`; the
 permanent **Showing External / Hiding External** chip mirrors it and is the click target. Hiding externals
@@ -918,8 +930,9 @@ the right panel):
   glow, and selected branches auto-open and close again when deselected. Folder
   and cluster rows both use the shared count pill: the selected count alone
   (emphasis on the number), revealing `/total` on hover; classes with no
-  selected tracks show the total alone. The selected-tracks overlay uses the
-  same row and count component. Cluster colors follow the tree like folder colours: each
+  selected tracks show the total alone. Totals count the tracks currently
+  visible under the active filters, not the whole library. The selected-tracks
+  overlay uses the same row and count component. Cluster colors follow the tree like folder colours: each
   parent's hue band is subdivided among its children, so related clusters share a
   nearby hue region while siblings stay distinct. Subfolders get a matching hue
   deviation inside their anchor family; folder anchor hues keep their original
@@ -1012,7 +1025,8 @@ sends no override, so the fit runs the production multilevel chain's 50 normal /
 early final fit with late exaggeration 1.25; the numeric floor is 50 and an
 explicit 50 is a legal override, shown as **Custom** because it is an explicit
 deviation. The status-bar **View** button opens the panel (and appears whenever at
-least one `.view-option` row is relevant).
+least one `.view-option` row is relevant). The status bar's **Shortcuts** button opens
+and closes the F1 shortcut overlay, matching the **View** and **Status** buttons.
 
 **All influences** is driven by `GET /api/embeddings/projection-settings`, fetched
 with the same query as the layout and cached per query. It lists every source the
@@ -1042,7 +1056,7 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
 `design-patterns.md` → *Active view modifiers*; each owner pushes/updates its own chip:
 
 - **Search** — `SearchCoordinator` (one chip, refreshed in place per query).
-- **Proximity** — `InspectCoordinator`: the distance slider pushes a chip whose inline
+- **Proximity** — `InspectCoordinator`: the distance filter (A+scroll / map widget) pushes a chip whose inline
   slider still works after the card closes, and whose clear reveals every track it hid.
   The map-native A+scroll widget (cursor slider + track-anchored pill) mirrors the same
   filter while it is open and hides when the chip is cleared.
@@ -1055,8 +1069,8 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   selecting different/fewer/more tracks re-homes the ranking around the new selection
   query (no refetch when the centroid query is unchanged); closing the inspector or
   emptying the selection keeps the filter anchored to its last query (and a failed
-  re-home keeps the previous anchor). Reopening the inspector restores the filter's
-  percent and ranking direction onto its slider and mode toggle. Only dismissing the
+  re-home keeps the previous anchor). Reopening the inspector restores the ranking
+  direction onto its mode toggle. Only dismissing the
   chip (or switching libraries) clears the filter and reveals every track. Proximity hides are tracked in
   `proximityHiddenPaths`, **apart** from the explicit `hiddenPaths`, so the two chips
   never mask each other and each is dismissed independently.
@@ -1064,15 +1078,18 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   closing it (a lens switch, a click away, **X**, or the chip) removes it.
 - **Exclusions** — **one combined chip** whose body stacks the individual rules
   (`ViewModifier.entries`) as coloured rule pills behind their action glyphs (◉ solo /
-  ⊘ excluded). **S** is a fresh isolate: soloing another folder/cluster replaces the
-  whole exclusion filter (the previous solo chip is dropped, never left stale), and
-  **Shift+S** adds an exclusion that combines with the current filter using AND. Each
-  stacked rule carries its own row ×: removing a solo clears the exclusions, removing an
-  exclusion reveals just that target. Each rule pill names the class it filtered with — a
+  ⊘ excluded, with the NOT glyph larger and red). **S** is a fresh isolate: soloing
+  another folder/cluster replaces the whole exclusion filter (the previous solo chip is
+  dropped, never left stale), **Shift+S** adds the target to the current solo filter, and
+  **Alt+S** adds an exclusion that combines with the current filter using AND — even when
+  the target is already hidden by the solo. Each stacked rule carries its own row ×:
+  removing the last solo rule clears the exclusions, removing an added solo rule re-unions
+  the rest, and removing an exclusion reveals just that target. Each rule pill names the
+  class it filtered with — a
   folder in its colour family, a cluster/key/BPM in its lens colour — and the readout is
   the keep/exclude set size (`Model.hoverTargetRule` / `bloomRule` / `selectionRule`);
   a long path or a multi-folder selection (capped at two names, `+N more`) lives in the
-  chip's hover title. When no exclusions remain (**Alt+s**, or the chip's clear) the
+  chip's hover title. When no exclusions remain (the chip's clear or **Esc**) the
   chip is dropped. It deliberately does **not** count the distance filter's hides.
 - **Filters** — one chip per active filter group. A permanent
   **+** button at the end of the stack opens a popup filter list showing every
@@ -1352,7 +1369,7 @@ preview, and canvas hover is never paused by the inspector.
 
 In the inspector the folder tag, cluster tag and the key/BPM feature rows are
 **navigation targets** (`data-hover-target`, `.tt-target`): hovering one glows the matching
-dots and makes **S**/**H**/**F**/**Shift+S** act on that set, exactly like a sidebar row.
+dots and makes **S**/**H**/**F**/**Shift+S**/**Alt+S** act on that set, exactly like a sidebar row.
 `InspectorView` delegates its `mouseover`/`mouseout` onto
 `InspectorView.onHoverTarget` → `controller` → `canvas.hoverTarget`; see
 `design-patterns.md` → *Navigation targets*.
@@ -1381,17 +1398,15 @@ same seam as `SearchCoordinator`:
   selection keeps the filter anchored to its last query. **A + scroll** (`adjust-proximity`)
   adjusts the filter percent (starting one from 100 %), anchored to the hovered track
   when one is under the pointer and otherwise to the active filter or selection; its
-  shortcut is shown in the hover tooltip on the Show nearest/farthest label and on the
-  proximity chip's slider title. Over the map it is the **map-native proximity search**:
+  shortcut is shown in the hover tooltip's seekbar hint and on the proximity chip's
+  slider title. Over the map it is the **map-native proximity search**:
   the first scroll immediately runs the ranking around the hovered track and opens two
   pieces of chrome — an interactive slider beside the cursor (`#proximity-hud`, with a
   Nearest / Anti-track toggle) and a small pill anchored above the reference track's dot
   (`#proximity-anchor`), re-anchored each frame through pan/zoom/motion. Both read the
   same `InspectCoordinator` proximity state and disappear with the filter (100 %,
   chip `×`, Esc, or library switch); the `proximity` view-modifier chip stays the
-  persistent readout/dismiss affordance. The slider is
-  excluded from the card's re-render key, so dragging does not rebuild the input
-  under the pointer. Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst
+  persistent readout/dismiss affordance. Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst
   applies the first step at once and the last on the trailing edge, so the filter
   still tracks the drag without the re-hide/"change" cascade running on every pointer
   move. A superseded step's async ranking result is dropped (`_proximitySeq`), and any
@@ -1462,8 +1477,9 @@ same seam as `SearchCoordinator`:
   percentile increases toward it, so the marker is placed at `100 − percentile`%. The
   marker position is relative to the reference library, not an absolute cosine.
 
-Results are shown as title/artist/folder + similarity score, resolved against the
-loaded library (the endpoint returns only `path` + `score`). The inspector shows a
+Results are shown as title/artist plus clickable folder and cluster chips, resolved
+against the loaded library (the endpoint returns only `path` + `score`; the score is
+not displayed). The inspector shows a
 "Searching…" note while a ranking is in flight and an inline error note when the
 endpoint fails (e.g. no analysed tracks yet).
 - **Steer** — directional search seeded by the selected track:

@@ -405,7 +405,7 @@ describe("InspectCoordinator", () => {
 
     await h.coord.action("open", "b.mp3");
     await flush();
-    expect(lastInspect(h.view)).toMatchObject({ mode: "near", proximity: 10 });
+    expect(lastInspect(h.view)).toMatchObject({ mode: "near" });
   });
 
   it("keeps the proximity chip when the inspector closes with a selection", async () => {
@@ -848,6 +848,21 @@ describe("InspectCoordinator", () => {
       "House/sub/b.mp3",
       "House/sub/d.mp3",
     ]);
+    expect(h.fitToPaths).toHaveBeenCalledWith(h.model.selected);
+  });
+
+  it("selects and fits a clicked header target", async () => {
+    const h = makeHarness();
+    h.model.setAllTracks([
+      makeTrack({ path: "a.mp3", folder: "House", bpm: 128 }),
+      makeTrack({ path: "b.mp3", folder: "House", bpm: 90 }),
+      makeTrack({ path: "c.mp3", folder: "Techno", bpm: 128 }),
+    ]);
+    await h.coord.action("select-target", "a.mp3", undefined, {
+      kind: "bpm",
+      value: 128,
+    });
+    expect([...h.model.selected].sort()).toEqual(["a.mp3", "c.mp3"]);
     expect(h.fitToPaths).toHaveBeenCalledWith(h.model.selected);
   });
 

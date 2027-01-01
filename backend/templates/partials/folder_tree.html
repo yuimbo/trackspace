@@ -7,14 +7,14 @@
   {%- set is_active = node.path in active_folders -%}
   {%- set has_kids = node.children and node.children | length > 0 -%}
   {%- set expanded = depth < 1 -%}
-  {%- set parent_for_create = '' if node.path == '.' else node.path -%}
 <div class="folder-row{% if depth == 0 and node.role == 'external' %} folder-row-external{% endif %}" style="padding-left: {{ depth * 10 }}px; --folder-color: {{ dir_color(norm_path) }}" data-folder-path="{{ node.path }}"{% if depth == 0 %} data-root-id="{{ node.root_id }}" data-root-role="{{ node.role }}"{% if node.abs_path %} data-root-abs="{{ node.abs_path }}"{% endif %}{% endif %}>
   {%- if has_kids %}
   <span
     class="folder-arrow"
     data-folder-toggle="1"
+    aria-expanded="{{ 'true' if expanded else 'false' }}"
     style="cursor:pointer"
-  >{% if expanded %}▾{% else %}▸{% endif %}</span>
+  ></span>
   {%- else %}
   <span class="folder-dot"></span>
   {%- endif %}
@@ -22,10 +22,6 @@
 </div>
 {%- if has_kids %}
 <div class="folder-children" style="display: {% if expanded %}block{% else %}none{% endif %}">
-  <div class="folder-row folder-row-create" style="padding-left: {{ (depth + 1) * 10 }}px">
-    <span class="folder-arrow folder-arrow-empty"></span>
-    <span class="folder-add-btn folder-create-label" data-parent="{{ parent_for_create }}">+ New folder</span>
-  </div>
   {%- for child in node.children %}
   {{ branch(child, depth + 1, active_folders, pending_rename) }}
   {%- endfor %}

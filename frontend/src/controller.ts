@@ -3,6 +3,7 @@ import {
   type HoverTarget,
   type Model,
   type PreviewSection,
+  type RuleChip,
   type Track,
   type TrackStructure,
   DEFAULT_EXTERNAL_OPACITY,
@@ -159,6 +160,8 @@ export class Controller {
   /** The single combined exclusions chip and the rules stacked inside it. */
   private _exclusionModifierId: string | null = null;
   private _exclusionEntries = new Map<string, ExclusionEntryState>();
+  /** Keep-set per active solo rule, so removing one additive rule can re-union. */
+  private _soloKeeps = new Map<string, Set<string>>();
   private cmdMgr: CommandManager;
   readonly hotkeyMgr = new HotkeyManager();
 
@@ -554,8 +557,11 @@ export class Controller {
         this._clearHoverCard();
         this._stopPreview();
       },
+      warmStructures: (paths) => {
+        for (const path of paths) this._fetchStructure(path);
+      },
     });
-    inspectorView.onInspectAction = (action, path, value) => {
+    inspectorView.onInspectAction = (action, path, value, target) => {
       if (action === "close") {
         // Deselect the primary track; another selected track becomes primary,
         // or the inspector collapses when nothing remains selected.
@@ -573,7 +579,7 @@ export class Controller {
         this._togglePreviewPlayback(path);
         return;
       }
-      void this.inspect.action(action, path, value);
+      void this.inspect.action(action, path, value, target);
     };
     // Navigation targets in the inspector glow matching dots exactly like a
     // sidebar row.
@@ -860,10 +866,12 @@ export class Controller {
   private _syncExclusionsModifier(): void {
     const m = this.model;
     // Drop rules whose target was revealed or whose exclusions were cleared
-    // directly (Alt+S, a chip's ×, a replaced solo).
+    // directly (a chip's ×, a replaced solo).
+    if (!m.hasExclusions) this._soloKeeps.clear();
     for (const [key, state] of [...this._exclusionEntries]) {
       if (!m.hasExclusions || !state.active()) {
         this._exclusionEntries.delete(key);
+        this._soloKeeps.delete(key);
       }
     }
     if (!this._exclusionEntries.size) {
@@ -915,6 +923,56 @@ export class Controller {
       active,
     });
     this._syncExclusionsModifier();
+  }
+
+  /** Register a solo rule and its combined-chip row. */
+  private _setSoloEntry(
+    key: string,
+    keep: Set<string>,
+    rule: RuleChip | null,
+    keepCount: number,
+  ): void {
+    this._soloKeeps.set(key, keep);
+    this._exclusionEntries.set(key, {
+      entry: {
+        key,
+        glyph: "◉",
+        label: "Solo",
+        rule: rule ?? undefined,
+        detail: this._countDetail(keepCount),
+      },
+      clear: () => this._removeSoloRule(key),
+      active: () => this._soloKeeps.has(key) && this.model.hasExclusions,
+    });
+  }
+
+  private _nextSoloKey(): string {
+    let n = 2;
+    while (this._exclusionEntries.has(`solo:${n}`)) n++;
+    return `solo:${n}`;
+  }
+
+  /** Drop one solo rule: re-union the rest, or clear the filter when none remain. */
+  private _removeSoloRule(key: string): void {
+    this._soloKeeps.delete(key);
+    const m = this.model;
+    if (this._soloKeeps.size === 0) {
+      m.clearExclusions();
+      return;
+    }
+    const keep = new Set<string>();
+    for (const paths of this._soloKeeps.values()) {
+      for (const p of paths) keep.add(p);
+    }
+    m.focusPaths(keep);
+    let count = 0;
+    for (const t of m.allTracks) {
+      if (m.trackInViewUnion(t) && !m.isTrackHidden(t)) count++;
+    }
+    for (const k of this._soloKeeps.keys()) {
+      const state = this._exclusionEntries.get(k);
+      if (state) state.entry.detail = this._countDetail(count);
+    }
   }
 
   /** Remove one rule from the combined exclusions chip (after revealing it). */
@@ -1416,6 +1474,7 @@ export class Controller {
     this._hoveredFilterChipId = null;
     this._exclusionModifierId = null;
     this._exclusionEntries.clear();
+    this._soloKeeps.clear();
     this.viewMods.resetForLibrary();
     this.inspect.resetForLibrary();
     this.model.resetLibraryState();
@@ -1713,6 +1772,7 @@ export class Controller {
       }
       const now = Date.now();
       const missing: string[] = [];
+      let refreshInspector = false;
       for (const path of queued) {
         if (!returned.has(path)) {
           this._structureMissing.set(path, now);
@@ -1721,7 +1781,9 @@ export class Controller {
           this._structureRetries.delete(path);
         }
         this._applyStructureEffect(path);
+        if (this._inspectorShowsPath(path)) refreshInspector = true;
       }
+      if (refreshInspector) this.inspector.render();
       if (missing.length) this._prioritizeStructure(missing);
     } catch {
       /* A missing row is the normal "not analysed yet" case; keep the fallback. */
@@ -1764,7 +1826,17 @@ export class Controller {
     const hovered = this.canvas.hoveredPath ??
       this.model.tracks[this.canvas.hoveredIdx]?.path;
     if (hovered === path) this.canvas.refreshTooltip();
-    if (this._inspectorPath === path) this.inspector.render();
+  }
+
+  /** Whether the inspector currently shows *path* (main track or a result row). */
+  private _inspectorShowsPath(path: string): boolean {
+    const state = this.inspector.state;
+    if (!state) return false;
+    return (
+      state.path === path ||
+      state.results.some((r) => r.path === path) ||
+      (state.steer?.results.some((r) => r.path === path) ?? false)
+    );
   }
 
   private _stopPreview(): void {
@@ -1974,6 +2046,45 @@ export class Controller {
     this.folders.syncActiveLabels();
   }
 
+  /** Folder to reveal in Finder for a hover target, or `null` when it has no tracks. */
+  private _hoverTargetFolder(target: HoverTarget | null): string | null {
+    if (!target) return null;
+    if (target.kind === "folder") return target.prefix;
+    if (target.kind === "track") {
+      const t = this.model.trackByPath(target.path);
+      return t ? (t.folder ?? "") : null;
+    }
+    const counts = new Map<string, number>();
+    for (const path of this.model.hoverTargetPaths(target)) {
+      const t = this.model.trackByPath(path);
+      if (!t) continue;
+      const folder = t.folder ?? "";
+      counts.set(folder, (counts.get(folder) ?? 0) + 1);
+    }
+    let best: string | null = null;
+    let bestCount = 0;
+    for (const [folder, count] of counts) {
+      if (count > bestCount) {
+        best = folder;
+        bestCount = count;
+      }
+    }
+    return best;
+  }
+
+  /** **O**: reveal the hovered target's folder, else the focused selection's. */
+  private _revealInFinder(): void {
+    if (this.model.readOnly || isEvalReadOnly()) return;
+    const target = this.interaction.effectiveHoverTarget();
+    let folder = this._hoverTargetFolder(target);
+    if (folder === null) {
+      const track =
+        this._selectedPreviewTrack() ?? mostCentralSelectedTrack(this.model);
+      folder = track ? (track.folder ?? "") : null;
+    }
+    if (folder !== null) this.folders.revealInFinder(folder);
+  }
+
   private _runCanvasAction(action: FolderCanvasAction): void {
     const m = this.model;
     if (action === "fit-view") {
@@ -1981,29 +2092,34 @@ export class Controller {
       return;
     }
     const target = this.interaction.effectiveHoverTarget();
-    if (action === "isolate-selection") {
-      // Solo replaces the whole exclusion filter: the previous solo (or any
-      // combined filter) is invalidated, so its chip is replaced rather than
-      // left behind as a stale entry. The detail counts the keep-set the press
-      // actually isolated, not the hovered element's own size.
-      const outcome = this.interaction.solo();
+    if (action === "isolate-selection" || action === "add-to-solo") {
+      // S is a fresh isolate: soloing replaces the whole exclusion filter, so
+      // the previous solo (or any combined filter) is invalidated and its chip
+      // replaced rather than left stale. Shift+S adds to the current solo
+      // filter instead; with no solo active it starts one like S.
+      const additive =
+        action === "add-to-solo" && this._soloKeeps.size > 0;
+      const outcome = this.interaction.solo(additive);
       if (outcome && m.hasExclusions) {
-        this._exclusionEntries.clear();
-        this._exclusionEntries.set("solo", {
-          entry: {
-            key: "solo",
-            glyph: "◉",
-            label: "Solo",
-            rule: outcome.rule ?? undefined,
-            detail: this._countDetail(outcome.keep.size),
-          },
-          clear: () => m.clearExclusions(),
-          active: () => m.hasExclusions,
-        });
-        this._syncExclusionsModifier();
-      } else {
-        this._syncExclusionsModifier();
+        const keep = outcome.ruleKeep ?? outcome.keep;
+        if (!additive) {
+          this._exclusionEntries.clear();
+          this._soloKeeps.clear();
+          this._setSoloEntry("solo", keep, outcome.rule, outcome.keep.size);
+        } else {
+          this._setSoloEntry(
+            this._nextSoloKey(),
+            keep,
+            outcome.rule,
+            outcome.keep.size,
+          );
+          for (const key of this._soloKeeps.keys()) {
+            const state = this._exclusionEntries.get(key);
+            if (state) state.entry.detail = this._countDetail(outcome.keep.size);
+          }
+        }
       }
+      this._syncExclusionsModifier();
       return;
     }
     if (action === "focus-folder") {
@@ -2018,18 +2134,26 @@ export class Controller {
     if (!target) return;
     // exclude-selection
     // A folder keeps its prefix-based exclusion so newly discovered files
-    // under it are hidden too; the other kinds are path sets.
+    // under it are hidden too; the other kinds are path sets. Excluding is an
+    // explicit rule toggle (not "is anything hidden"): adding an AND exclusion
+    // to a category already hidden by a solo still stacks its rule in the chip.
     if (target.kind === "folder") {
       this._toggleFolderExclusion(target.prefix);
     } else {
       const paths = m.hoverTargetPaths(target);
       if (paths.size === 0) return;
       const key = this._exclusionTargetKey(target);
-      if (m.pathsFullyHidden(paths)) {
-        m.revealPaths(paths);
-        this._removeExclusionEntry(key);
+      const existing = this._exclusionEntries.get(key);
+      if (existing) {
+        this._exclusionEntries.delete(key);
+        existing.clear();
+        this._syncExclusionsModifier();
       } else {
         const wanted = [...paths];
+        const newlyHidden = wanted.filter((p) => {
+          const t = m.trackByPath(p);
+          return !!t && !m.isExcludedTrack(t);
+        });
         m.hidePaths(wanted);
         this._setExclusionEntry(
           key,
@@ -2039,8 +2163,14 @@ export class Controller {
             rule: m.hoverTargetRule(target) ?? undefined,
             detail: this._countDetail(wanted.length),
           },
-          () => m.revealPaths(wanted),
-          () => m.pathsFullyHidden(wanted),
+          () => {
+            if (newlyHidden.length) m.revealPaths(newlyHidden);
+          },
+          () =>
+            newlyHidden.every((p) => {
+              const t = m.trackByPath(p);
+              return !!t && m.isExcludedTrack(t);
+            }),
         );
       }
     }
@@ -2052,8 +2182,8 @@ export class Controller {
     const m = this.model;
     const target = { kind: "folder" as const, prefix };
     const key = `folder:${prefix}`;
-    if (m.folderSubtreeFullyExcluded(prefix)) {
-      m.revealFolderSubtree(prefix);
+    if (m.hiddenFolderPrefixes.has(prefix)) {
+      m.clearFolderPrefixExclusion(prefix);
       this._removeExclusionEntry(key);
     } else {
       m.hideFolderTree(prefix);
@@ -2065,8 +2195,8 @@ export class Controller {
           rule: m.hoverTargetRule(target) ?? undefined,
           detail: this._countDetail(m.hoverTargetPaths(target).size),
         },
-        () => m.revealFolderSubtree(prefix),
-        () => m.folderSubtreeFullyExcluded(prefix),
+        () => m.clearFolderPrefixExclusion(prefix),
+        () => m.hiddenFolderPrefixes.has(prefix),
       );
     }
     m.saveLS();
@@ -2133,14 +2263,13 @@ export class Controller {
       this.model.saveLS();
     });
 
+    hk.on("reveal-in-finder", () => this._revealInFinder());
+
     hk.on("exclude-selection", () => this._runCanvasAction("exclude-selection"));
 
     hk.on("isolate-selection", () => this._runCanvasAction("isolate-selection"));
 
-    hk.on("show-all-tracks", () => {
-      m.clearExclusions();
-      m.saveLS();
-    });
+    hk.on("add-to-solo", () => this._runCanvasAction("add-to-solo"));
 
     hk.on("cycle-preview-section", () => this._cyclePreviewSection(1));
 

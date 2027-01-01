@@ -30,6 +30,8 @@ import { bloomFolderLevels, folderAncestor } from "../lib/bloom";
 export interface SoloOutcome {
   rule: RuleChip | null;
   keep: Set<string>;
+  /** The target's own keep-set (differs from ``keep`` when added to a solo). */
+  ruleKeep?: Set<string>;
 }
 
 /** Physical keys for the gesture bindings, sourced from the hotkey config. */
@@ -1404,12 +1406,16 @@ export class CanvasInteractionController {
    * subtree for folder colour), else the hovered navigation element, else the
    * selection, else everything. A second press on an already-isolated target
    * clears the exclusions (show all); with nothing hovered and no selection it
-   * also shows all. Returns the rule it isolated with and its keep-set, so the
-   * caller can push a chip that names what filtered the view; ``null`` when the
-   * press revealed or cleared instead.
+   * also shows all. With ``additive`` (Shift+S) the target is added to the
+   * current solo filter instead of replacing it. Returns the rule it isolated
+   * with and its keep-set, so the caller can push a chip that names what
+   * filtered the view; ``null`` when the press revealed, cleared or added
+   * nothing.
    */
-  solo(): SoloOutcome | null {
+  solo(additive = false): SoloOutcome | null {
     const m = this.deps.model;
+    const apply = (keep: Set<string>, rule: RuleChip | null): SoloOutcome | null =>
+      additive ? this._addToSolo(keep, rule) : this._isolate(keep, rule);
 
     // A hovered dot blooms a class: S isolates exactly that class. The live
     // canvas hover wins over any lingering off-canvas target.
@@ -1417,7 +1423,7 @@ export class CanvasInteractionController {
     if (hoveredDot) {
       const keep = m.bloomPaths(hoveredDot);
       if (keep.size === 0) return null;
-      const outcome = this._isolate(keep, m.bloomRule(hoveredDot));
+      const outcome = apply(keep, m.bloomRule(hoveredDot));
       m.saveLS();
       return outcome;
     }
@@ -1426,22 +1432,29 @@ export class CanvasInteractionController {
     if (target) {
       const keep = m.hoverTargetPaths(target);
       if (keep.size === 0) return null;
-      const outcome = this._isolate(keep, m.hoverTargetRule(target));
+      const outcome = apply(keep, m.hoverTargetRule(target));
       m.saveLS();
       return outcome;
     }
 
     if (m.selected.size) {
-      if (m.hasVisibleTracksOutside(m.selected)) {
+      const keep = new Set(m.selected);
+      if (additive) {
+        const outcome = this._addToSolo(keep, m.selectionRule());
+        m.saveLS();
+        return outcome;
+      }
+      if (m.hasVisibleTracksOutside(keep)) {
         m.focusSelection();
         m.saveLS();
-        return { rule: m.selectionRule(), keep: new Set(m.selected) };
+        return { rule: m.selectionRule(), keep, ruleKeep: keep };
       }
       m.clearExclusions();
       m.saveLS();
       return null;
     }
 
+    if (additive) return null;
     m.clearExclusions();
     m.saveLS();
     return null;
@@ -1493,10 +1506,30 @@ export class CanvasInteractionController {
     const m = this.deps.model;
     if (m.pathsFullyHidden(keep) || m.hasVisibleTracksOutside(keep)) {
       m.focusPathsOnly(keep);
-      return { rule, keep };
+      return { rule, keep, ruleKeep: keep };
     }
     m.clearExclusions();
     return null;
+  }
+
+  /** Add *keep* to the current solo filter (revealing it); start a solo if none. */
+  private _addToSolo(
+    keep: Set<string>,
+    rule: RuleChip | null,
+  ): SoloOutcome | null {
+    const m = this.deps.model;
+    if (!m.hasExclusions) return this._isolate(keep, rule);
+    const hidden = [...keep].filter((p) => {
+      const t = m.trackByPath(p);
+      return !!t && m.trackInViewUnion(t) && m.isExcludedTrack(t);
+    });
+    if (hidden.length === 0) return null;
+    m.revealPaths(hidden);
+    const result = new Set<string>();
+    for (const t of m.allTracks) {
+      if (m.trackInViewUnion(t) && !m.isTrackHidden(t)) result.add(t.path);
+    }
+    return { rule, keep: result, ruleKeep: keep };
   }
 
   /**

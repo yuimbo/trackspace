@@ -1689,10 +1689,50 @@ describe("Controller F select hotkey", () => {
   });
 });
 
-describe("Controller exclusion filter chips", () => {
-  const press = (key: string, shiftKey = false) =>
+describe("Controller O reveal hotkey", () => {
+  const revealPaths = (spy: ReturnType<typeof vi.fn>) =>
+    spy.mock.calls
+      .filter(([url]) => String(url).startsWith("/api/folders/reveal"))
+      .map(([, init]) => JSON.parse(String(init?.body)).path);
+
+  it("reveals the hovered folder and falls back to the focused selection", () => {
+    const h = makeHarness();
+    const { model, canvas } = h;
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+    ]);
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: async () => ({ ok: true }),
+    }) as Response);
+    vi.stubGlobal("fetch", fetchSpy);
+
+    canvas.hoverTarget = { kind: "folder", prefix: "House" };
     document.dispatchEvent(
-      new KeyboardEvent("keydown", { key, shiftKey, bubbles: true }),
+      new KeyboardEvent("keydown", { key: "o", bubbles: true }),
+    );
+    expect(revealPaths(fetchSpy)).toContain("House");
+
+    fetchSpy.mockClear();
+    canvas.hoverTarget = null;
+    model.selected.add("Techno/b.mp3");
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "o", bubbles: true }),
+    );
+    expect(revealPaths(fetchSpy)).toContain("Techno");
+  });
+});
+
+describe("Controller exclusion filter chips", () => {
+  const press = (
+    key: string,
+    opts: { shiftKey?: boolean; altKey?: boolean } = {},
+  ) =>
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key, ...opts, bubbles: true }),
     );
   const exclusionMods = (h: Harness) =>
     (h.viewModifiers.render.mock.lastCall?.[0] as {
@@ -1727,6 +1767,65 @@ describe("Controller exclusion filter chips", () => {
     ).toEqual(["Techno/b.mp3"]);
   });
 
+  it("adds to the current solo filter with Shift+S", () => {
+    const h = makeHarness();
+    const { model, canvas } = h;
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+      makeTrack({ path: "Disco/c.mp3", folder: "Disco" }),
+    ]);
+    canvas.hoverTarget = { kind: "folder", prefix: "House" };
+    press("s");
+    canvas.hoverTarget = { kind: "folder", prefix: "Techno" };
+    press("s", { shiftKey: true });
+    const [mod] = exclusionMods(h);
+    expect(mod.entries?.map((e) => [e.key, e.glyph])).toEqual([
+      ["solo", "◉"],
+      ["solo:2", "◉"],
+    ]);
+    expect(
+      model.allTracks.filter((t) => model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["House/a.mp3", "Techno/b.mp3"]);
+
+    // Removing one added rule leaves the other solo intact.
+    h.viewModifiers.onDismissEntry!(mod.id, "solo:2");
+    expect(
+      model.allTracks.filter((t) => model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["House/a.mp3"]);
+    expect(exclusionMods(h)[0].entries?.map((e) => e.key)).toEqual(["solo"]);
+  });
+
+  it("stacks an exclusion for a category already hidden by a solo without revealing it", () => {
+    const h = makeHarness();
+    const { model, canvas } = h;
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+      makeTrack({ path: "Disco/c.mp3", folder: "Disco" }),
+    ]);
+    canvas.hoverTarget = { kind: "folder", prefix: "House" };
+    press("s");
+    // Techno is hidden by the solo, but Alt+S still adds its NOT rule (AND).
+    canvas.hoverTarget = { kind: "folder", prefix: "Techno" };
+    press("s", { altKey: true });
+    const [mod] = exclusionMods(h);
+    expect(mod.entries?.map((e) => [e.key, e.glyph])).toEqual([
+      ["solo", "◉"],
+      ["folder:Techno", "⊘"],
+    ]);
+    expect(
+      model.allTracks.filter((t) => model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["House/a.mp3"]);
+
+    // Toggling the exclusion off keeps the solo's hides intact.
+    press("s", { altKey: true });
+    expect(exclusionMods(h)[0].entries?.map((e) => e.key)).toEqual(["solo"]);
+    expect(
+      model.allTracks.filter((t) => model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["House/a.mp3"]);
+  });
+
   it("stacks combined exclusions inside one chip and removes one row at a time", () => {
     const h = makeHarness();
     const { model, canvas } = h;
@@ -1739,9 +1838,9 @@ describe("Controller exclusion filter chips", () => {
     canvas.hoverTarget = { kind: "folder", prefix: "House" };
     press("s");
     canvas.hoverTarget = { kind: "track", path: "House/a.mp3" };
-    press("s", true);
+    press("s", { altKey: true });
     canvas.hoverTarget = { kind: "folder", prefix: "House/Sub" };
-    press("s", true);
+    press("s", { altKey: true });
 
     const [mod] = exclusionMods(h);
     expect(exclusionMods(h)).toHaveLength(1);

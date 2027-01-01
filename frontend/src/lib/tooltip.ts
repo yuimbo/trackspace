@@ -22,7 +22,6 @@ import {
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
 import {
   chip as buildChip,
-  chipIcon,
   type ChipIcon,
   type ChipParts,
 } from "./chip";
@@ -53,7 +52,7 @@ import {
 } from "./structure";
 
 /** Height of one similar-track row in the virtual list (matches CSS). */
-export const SIMILAR_RESULT_ROW_HEIGHT = 38;
+export const SIMILAR_RESULT_ROW_HEIGHT = 62;
 /** Rows rendered around the similar-results viewport. */
 const SIMILAR_RESULT_OVERSCAN = 4;
 /** Similar-results viewport height in rows (matches the CSS max-height). */
@@ -220,13 +219,6 @@ export interface InspectState {
   /** Which ranking produced ``results`` (``far`` = anti-track). */
   mode: "near" | "far" | null;
   results: TooltipResult[];
-  /**
-   * Neighbourhood slider, 0–100 %. 100 = the whole library is visible; lowering
-   * it hides everything but the closest *proximity*% of the ranked library and
-   * re-homes the view as it narrows. Excluded from the re-render key so a drag
-   * does not rebuild the slider under the pointer.
-   */
-  proximity: number;
   /** Zero-shot descriptions + semantic coordinates, loaded on selection. */
   describe: DescribeState;
   /** True while the next page of similar results is loading. */
@@ -279,6 +271,10 @@ export interface ResultRow {
   /** Raw folder path (for the "same folder" jump target). */
   folderPath: string;
   score: number;
+  /** Cached RMS amplitude waveform for the row's mini timeline. */
+  waveform: number[];
+  /** Cached structure duration (seconds) for the mini timeline. */
+  duration: number;
   /** Current cluster assignment, when the track has one. */
   clusterId?: number;
   clusterName?: string;
@@ -629,6 +625,10 @@ export function buildTooltip(
     m.clusterRevision ?? "",
     effectiveInspect ? inspectKey(effectiveInspect) : "",
     effectiveInspect?.steer ? steerKey(effectiveInspect.steer) : "",
+    results.map((r) => `${waveformKey(r.waveform)}:${r.duration}`).join("|"),
+    steerResults
+      .map((r) => `${waveformKey(r.waveform)}:${r.duration}`)
+      .join("|"),
     previewPlaying ? "playing" : "paused",
   ].join("\u0001");
   // Preview metadata and structure land after the card first appears; keep them
@@ -672,6 +672,8 @@ function resolveResult(result: TooltipResult, m: Model): ResultRow {
     folder: displayFolderPath(t?.folder ?? ""),
     folderPath: t?.folder ?? "",
     score: result.score,
+    waveform: m.trackStructure.get(result.path)?.waveform ?? [],
+    duration: m.trackStructure.get(result.path)?.duration ?? 0,
     ...(cid !== undefined
       ? {
           clusterId: cid,
@@ -682,11 +684,7 @@ function resolveResult(result: TooltipResult, m: Model): ResultRow {
   };
 }
 
-/** Identity of the inspect state, so the card re-renders when a ranking lands.
- *
- * ``proximity`` is deliberately absent: the slider updates it live, and rebuilding
- * the card mid-drag would replace the input under the pointer.
- */
+/** Identity of the inspect state, so the card re-renders when a ranking lands. */
 function inspectKey(inspect: InspectState): string {
   return [
     inspect.path,
@@ -784,7 +782,7 @@ function fitFolderPath(value: HTMLElement): void {
   ];
   const ellipsis = value.querySelector<HTMLElement>(".folder-path-ellipsis");
   const container = value.closest<HTMLElement>(
-    ".tt-cat-col, .tt-cats, .tt-head-meta, .tt-stat-chips",
+    ".tt-cat-col, .tt-cats, .tt-head-meta, .tt-stat-chips, .tt-result-chips",
   );
   if (!segments.length || !ellipsis || !container) return;
   const reset = (): void => {
@@ -804,8 +802,17 @@ function fitFolderPath(value: HTMLElement): void {
     const style = getComputedStyle(chip);
     const gap = parseFloat(style.columnGap || style.gap || "0") || 0;
     overhead = badge.getBoundingClientRect().width + gap;
+    if (chip.classList.contains("tt-result-chip")) {
+      overhead +=
+        (parseFloat(style.paddingLeft) || 0) +
+        (parseFloat(style.paddingRight) || 0);
+    }
   }
-  const maxWidth = Math.max(1, available - overhead - 1);
+  // Result-row chips live in fixed grid columns, so fit to the chip, not the row.
+  const field = chip?.classList.contains("tt-result-chip")
+    ? chip.clientWidth || available
+    : available;
+  const maxWidth = Math.max(1, field - overhead - 1);
   reset();
   value.classList.remove("folder-path-overflow");
   if (value.getBoundingClientRect().width <= maxWidth) return;
@@ -835,7 +842,7 @@ function observeFolderPaths(root: HTMLElement): void {
   for (const value of values) {
     const fit = (): void => fitFolderPath(value);
     const container = value.closest<HTMLElement>(
-      ".tt-cat-col, .tt-cats, .tt-head-meta, .tt-stat-chips",
+      ".tt-cat-col, .tt-cats, .tt-head-meta, .tt-stat-chips, .tt-result-chips",
     );
     if (!container || typeof ResizeObserver === "undefined") continue;
     folderPathObservers.get(container)?.disconnect();
@@ -1022,6 +1029,8 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
     root.appendChild(inspectorBody(card, card.inspect));
     host.replaceChildren(root);
     observeFolderPaths(root);
+    layoutSeekLabels(root);
+    observeSeekLabels(root);
     return;
   }
 
@@ -1037,6 +1046,8 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
     root.appendChild(statSection("Features", card.features, "tt-features"));
   host.replaceChildren(root);
   observeFolderPaths(root);
+  layoutSeekLabels(root);
+  observeSeekLabels(root);
 }
 
 /** Inspector body: related-tracks work and steering. */
@@ -1081,50 +1092,11 @@ function similarTracksBlock(
   }
   block.appendChild(rank);
 
-  // Distance filter: 100 % = whole library, narrower = closer/farther.
-  const proximity = el("div", "tt-proximity");
-  const proxHead = el("div", "tt-proximity-head");
-  const proxKey = hotkeyLabel("adjust-proximity");
-  if (proxKey) proxHead.dataset.tip = `${proxKey} to adjust`;
-  proxHead.appendChild(
-    el(
-      "span",
-      "tt-proximity-label",
-      mode === "far" ? "Show farthest" : "Show nearest",
-    ),
-  );
-  const proxValue = el(
-    "span",
-    "tt-proximity-value",
-    `${Math.round(inspect.proximity)}%`,
-  );
-  proxValue.dataset.inspectProximityValue = "";
-  proxHead.appendChild(proxValue);
-  proximity.appendChild(proxHead);
-  const range = document.createElement("input");
-  range.type = "range";
-  range.className = "tt-proximity-range";
-  range.min = "0";
-  range.max = "100";
-  range.step = "1";
-  range.value = String(Math.round(inspect.proximity));
-  range.dataset.inspectProximity = "";
-  range.setAttribute("aria-label", "Show nearest share");
-  range.disabled = inspect.busy;
-  proximity.appendChild(range);
-  block.appendChild(proximity);
-
   if (inspect.busy) {
     block.appendChild(el("div", "tt-note", "Searching the embedding space…"));
   } else if (inspect.message) {
     block.appendChild(el("div", "tt-note tt-note-error", inspect.message));
   } else if (results.length) {
-    const listHead = el("div", "tt-results-head");
-    listHead.appendChild(
-      el("div", "tt-results-title", mode === "far" ? "Farthest" : "Nearest"),
-    );
-    listHead.appendChild(el("div", "tt-results-col", "similarity"));
-    block.appendChild(listHead);
     const list = el("div", "tt-results tt-results-scroll");
     list.dataset.resultsScroll = "";
     list.style.maxHeight = `${SIMILAR_RESULT_VIEWPORT_ROWS * SIMILAR_RESULT_ROW_HEIGHT}px`;
@@ -1175,7 +1147,7 @@ export function renderSimilarWindow(
   virtual.dataset.range = range;
   virtual.replaceChildren();
   for (let i = first; i < last; i++) {
-    const row = resultRow(results[i]);
+    const row = resultRow(results[i], i === n - 1);
     row.style.position = "absolute";
     row.style.left = "0";
     row.style.right = "0";
@@ -1287,10 +1259,7 @@ function featureRow(f: TooltipBar): HTMLElement {
 /** Directional semantic search: suggestions, free-text direction, strength, results. */
 function steeringBlock(steer: SteerState, results: ResultRow[]): HTMLElement {
   const block = el("div", "tt-block tt-steer");
-  const head = el("div", "tt-block-head");
-  head.appendChild(el("div", "tt-section-title", "Steer"));
-  head.appendChild(el("span", "tt-section-hint", "like this track, but…"));
-  block.appendChild(head);
+  block.appendChild(el("div", "tt-section-title", "Steer"));
 
   if (steer.suggestions.length) {
     const row = el("div", "tt-steer-suggestions");
@@ -1358,21 +1327,14 @@ function steeringBlock(steer: SteerState, results: ResultRow[]): HTMLElement {
     listHead.appendChild(
       el("span", "tt-results-title", `Steered · top ${results.length}`),
     );
-    listHead.appendChild(el("span", "tt-results-col", "similarity"));
     block.appendChild(listHead);
     const list = el("div", "tt-results");
-    for (const r of results) list.appendChild(resultRow(r));
+    results.forEach((r, i) =>
+      list.appendChild(resultRow(r, i === results.length - 1)),
+    );
     block.appendChild(list);
   } else if (steer.toward.trim()) {
     block.appendChild(el("div", "tt-note", "No steered matches yet."));
-  } else {
-    block.appendChild(
-      el(
-        "div",
-        "tt-steer-note",
-        "Take this track as the starting point and nudge the ranking toward a sound.",
-      ),
-    );
   }
   return block;
 }
@@ -1408,6 +1370,8 @@ export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): v
   root.appendChild(seekbar(card.seek, card.activeSection));
   host.replaceChildren(root);
   observeFolderPaths(root);
+  layoutSeekLabels(root);
+  observeSeekLabels(root);
   seekNodesCache.delete(host);
 }
 
@@ -1474,18 +1438,18 @@ function seekbar(
     track.appendChild(node);
     // The label is a track child, not a marker child, so its `%` is the track
     // width. Anchoring it on the marker's side keeps it inside the card at either
-    // end without measuring it.
-    if (marker.section === active) {
-      const label = el("span", "tt-seek-label", marker.text);
-      if (marker.fraction <= 0.5) {
-        label.style.left = `${marker.fraction * 100}%`;
-        label.dataset.side = "left";
-      } else {
-        label.style.right = `${(1 - marker.fraction) * 100}%`;
-        label.dataset.side = "right";
-      }
-      track.appendChild(label);
+    // end without measuring it. Labels stay hidden until the waveform is hovered.
+    const label = el("span", "tt-seek-label", marker.text);
+    label.dataset.section = marker.section;
+    label.dataset.fraction = String(marker.fraction);
+    if (marker.fraction <= 0.5) {
+      label.style.left = `${marker.fraction * 100}%`;
+      label.dataset.side = "left";
+    } else {
+      label.style.right = `${(1 - marker.fraction) * 100}%`;
+      label.dataset.side = "right";
     }
+    track.appendChild(label);
   }
   // The playhead is added last so it sits above the fill and the section markers.
   const head = el("i", "tt-seek-head");
@@ -1504,7 +1468,8 @@ function seekbar(
 /** Compact seekbar hotkey hint. */
 const SEEK_W = hotkeyLabel("cycle-preview-section");
 const SEEK_M = hotkeyLabel("toggle-preview");
-const SEEK_HINT = `${SEEK_W} section · ${SEEK_M} mute`;
+const SEEK_A = hotkeyLabel("adjust-proximity");
+const SEEK_HINT = `${SEEK_W} section · ${SEEK_M} mute · ${SEEK_A} distance`;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -1539,6 +1504,7 @@ function waveformSamples(
 function waveformEl(
   samples: readonly number[],
   played = false,
+  className?: string,
 ): SVGSVGElement | null {
   if (!samples.length) return null;
   const values = waveformSamples(samples);
@@ -1546,7 +1512,8 @@ function waveformEl(
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute(
     "class",
-    played ? "tt-seek-wave tt-seek-wave-played" : "tt-seek-wave",
+    className ??
+      (played ? "tt-seek-wave tt-seek-wave-played" : "tt-seek-wave"),
   );
   svg.setAttribute("viewBox", `0 0 ${n} 1`);
   svg.setAttribute("preserveAspectRatio", "none");
@@ -1630,20 +1597,115 @@ export function updateSeekbar(
       node.style.left = `${marker.fraction * 100}%`;
       if (marker.section === active) node.classList.add("active");
       track.insertBefore(node, head);
-      if (marker.section === active) {
-        const label = el("span", "tt-seek-label", marker.text);
-        if (marker.fraction <= 0.5) {
-          label.style.left = `${marker.fraction * 100}%`;
-          label.dataset.side = "left";
-        } else {
-          label.style.right = `${(1 - marker.fraction) * 100}%`;
-          label.dataset.side = "right";
-        }
-        track.insertBefore(label, head);
+      const label = el("span", "tt-seek-label", marker.text);
+      label.dataset.section = marker.section;
+      label.dataset.fraction = String(marker.fraction);
+      if (marker.fraction <= 0.5) {
+        label.style.left = `${marker.fraction * 100}%`;
+        label.dataset.side = "left";
+      } else {
+        label.style.right = `${(1 - marker.fraction) * 100}%`;
+        label.dataset.side = "right";
       }
+      track.insertBefore(label, head);
     }
+    layoutSeekLabels(track);
   }
   updateSeekProgress(host, seek.time, seek.duration);
+}
+
+/** Minimum horizontal clearance between neighbouring bookmark labels. */
+const SEEK_LABEL_GAP = 6;
+
+/**
+ * Spread bookmark labels horizontally around their marker positions so close
+ * bookmarks never stack their titles on top of each other. Keeps every label
+ * inside the seekbar track and as close to its bookmark as space allows.
+ */
+function layoutSeekLabels(root: HTMLElement): void {
+  const track = root.matches?.(".tt-seek-track")
+    ? root
+    : root.querySelector<HTMLElement>(".tt-seek-track");
+  if (!track) return;
+  const labels = [
+    ...track.querySelectorAll<HTMLElement>(".tt-seek-label"),
+  ].sort(
+    (a, b) =>
+      Number(a.dataset.fraction ?? 0) - Number(b.dataset.fraction ?? 0),
+  );
+  if (!labels.length) return;
+  const trackWidth =
+    track.clientWidth || track.getBoundingClientRect().width || 0;
+  if (trackWidth <= 0) return;
+  const items = labels
+    .map((label) => {
+      const width = label.offsetWidth || label.getBoundingClientRect().width;
+      return {
+        label,
+        width,
+        center: Number(label.dataset.fraction ?? 0) * trackWidth,
+      };
+    })
+    .filter((item) => item.width > 0);
+  if (items.length !== labels.length) return;
+  // Forward pass: push each label right of the previous one.
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    let center = item.center;
+    if (i === 0) {
+      center = Math.max(center, item.width / 2);
+    } else {
+      const prev = items[i - 1];
+      const minCenter = prev.center + prev.width / 2 + SEEK_LABEL_GAP + item.width / 2;
+      center = Math.max(center, minCenter);
+    }
+    item.center = center;
+  }
+  // Backward pass: pull the rightmost labels back inside the track.
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (i === items.length - 1) {
+      item.center = Math.min(item.center, trackWidth - item.width / 2);
+    } else {
+      const next = items[i + 1];
+      const maxCenter = next.center - next.width / 2 - SEEK_LABEL_GAP - item.width / 2;
+      item.center = Math.min(item.center, maxCenter);
+    }
+    if (i === 0) item.center = Math.max(item.center, item.width / 2);
+  }
+  for (const item of items) {
+    const left = item.center - item.width / 2;
+    item.label.style.left = `${left}px`;
+    item.label.style.right = "";
+    item.label.style.transform = "none";
+    // Keep the downward connector aligned with the bookmark, not label centre.
+    const anchor =
+      Number(item.label.dataset.fraction ?? 0) * trackWidth - left;
+    item.label.style.setProperty("--anchor-x", `${anchor}px`);
+  }
+}
+
+const seekLabelObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
+/** Relayout bookmark labels when the seekbar track resizes or webfonts load. */
+function observeSeekLabels(root: HTMLElement): void {
+  const track = root.querySelector<HTMLElement>(".tt-seek-track");
+  if (!track) return;
+  const relayout = (): void => {
+    if (!track.isConnected) {
+      seekLabelObservers.get(track)?.disconnect();
+      return;
+    }
+    layoutSeekLabels(track);
+  };
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(relayout);
+    observer.observe(track);
+    seekLabelObservers.set(track, observer);
+  }
+  document.fonts?.ready?.then(() => {
+    if (track.isConnected) layoutSeekLabels(track);
+  });
 }
 
 /** Cached seekbar child nodes per card host, refreshed if the card is replaced. */
@@ -1684,6 +1746,32 @@ export function updateSeekProgress(
   if (head && head.style.left !== width) head.style.left = width;
   const text = seekReadout(time, duration);
   if (readout && readout.textContent !== text) readout.textContent = text;
+}
+
+/** Advance every result-row mini waveform playhead from the shared preview player. */
+export function updateResultWaveProgress(
+  host: HTMLElement,
+  activePath: string | null,
+  time: number,
+  duration: number,
+): void {
+  for (const box of host.querySelectorAll<HTMLElement>("[data-result-wave]")) {
+    const path = box.dataset.resultWave;
+    const active = !!path && path === activePath;
+    box.classList.toggle("active", active);
+    if (!box.dataset.resultSeek) continue;
+    const rowDuration = Number(box.dataset.waveDuration) || 0;
+    const timeline = rowDuration > 0 ? rowDuration : duration;
+    const pct = active && timeline > 0 ? progressPct(time, timeline) : 0;
+    const played = box.querySelector<HTMLElement>(".tt-result-wave-played");
+    const clip = `inset(0 ${100 - pct}% 0 0)`;
+    if (played && played.style.clipPath !== clip) {
+      played.style.clipPath = clip;
+    }
+    const head = box.querySelector<HTMLElement>(".tt-result-wave-head");
+    const left = `${pct}%`;
+    if (head && head.style.left !== left) head.style.left = left;
+  }
 }
 
 /** A section fraction as a compact percentage, or null when absent/invalid. */
@@ -1738,38 +1826,44 @@ function axisRow(
   return row;
 }
 
-/** Compact icon button that jumps to the result's folder or cluster set. */
+/** Same folder/cluster chip as the inspector header, clickable to jump to the set. */
 function resultJump(
   result: ResultRow,
   kind: "folder" | "cluster",
 ): HTMLButtonElement | null {
   if (kind === "cluster" && result.clusterId === undefined) return null;
-  const btn = el(
-    "button",
-    `tt-result-jump tt-result-jump-${kind}`,
-  ) as HTMLButtonElement;
+  const folder = kind === "folder";
+  const btn = chip({
+    tag: "button",
+    icon: folder ? "folder" : "tag",
+    value: folder ? result.folder : result.clusterName ?? "",
+    colors: folder
+      ? dirTagColors(result.folderPath)
+      : result.clusterColor
+        ? [result.clusterColor]
+        : [],
+    target: folder
+      ? { kind: "folder", prefix: result.folderPath }
+      : { kind: "cluster", id: result.clusterId! },
+    splitValue: !folder,
+  }) as HTMLButtonElement;
+  if (folder) renderFolderValue(btn, result.folder);
   btn.type = "button";
-  btn.appendChild(chipIcon(kind === "folder" ? "folder" : "tag"));
-  btn.dataset.inspectJump =
-    kind === "folder" ? "select-folder" : "select-cluster";
+  btn.classList.add("tt-result-chip", `tt-result-chip-${kind}`);
+  btn.dataset.inspectJump = folder ? "select-folder" : "select-cluster";
   btn.dataset.inspectJumpPath = result.path;
   btn.setAttribute(
     "aria-label",
-    kind === "folder"
+    folder
       ? `Show all tracks in the same folder as ${result.title}`
       : `Show all tracks in the same cluster as ${result.title}`,
-  );
-  markTarget(
-    btn,
-    kind === "folder"
-      ? { kind: "folder", prefix: result.folderPath }
-      : { kind: "cluster", id: result.clusterId! },
   );
   return btn;
 }
 
-function resultRow(result: ResultRow): HTMLElement {
+function resultRow(result: ResultRow, last = false): HTMLElement {
   const row = el("div", "tt-result");
+  if (last) row.classList.add("tt-result-last");
   row.dataset.inspectFocus = result.path;
   // Hovering a row glows it in the map and auditions it immediately, like
   // hovering a canvas dot.
@@ -1778,18 +1872,33 @@ function resultRow(result: ResultRow): HTMLElement {
 
   const text = el("div", "tt-result-text");
   text.appendChild(el("div", "tt-result-title", result.title));
-  text.appendChild(el("div", "tt-result-folder", result.folder));
-  row.appendChild(text);
-
-  const actions = el("div", "tt-result-actions");
+  const waveBox = el("div", "tt-result-wavebox");
+  waveBox.dataset.resultWave = result.path;
+  if (result.duration > 0) {
+    waveBox.dataset.waveDuration = String(result.duration);
+  }
+  const wave = waveformEl(result.waveform, false, "tt-result-wave");
+  if (wave) {
+    waveBox.dataset.resultSeek = result.path;
+    waveBox.appendChild(wave);
+    const played = waveformEl(
+      result.waveform,
+      true,
+      "tt-result-wave tt-result-wave-played",
+    )!;
+    played.style.clipPath = "inset(0 100% 0 0)";
+    waveBox.appendChild(played);
+    const head = el("i", "tt-result-wave-head");
+    head.style.left = "0%";
+    waveBox.appendChild(head);
+  }
+  text.appendChild(waveBox);
+  const tags = el("div", "tt-result-chips");
   const folderBtn = resultJump(result, "folder");
   const clusterBtn = resultJump(result, "cluster");
-  if (folderBtn) actions.appendChild(folderBtn);
-  if (clusterBtn) actions.appendChild(clusterBtn);
-  if (actions.childElementCount) row.appendChild(actions);
-
-  const score = el("span", "tt-result-score", result.score.toFixed(2));
-  score.title = "Cosine similarity";
-  row.appendChild(score);
+  if (folderBtn) tags.appendChild(folderBtn);
+  if (clusterBtn) tags.appendChild(clusterBtn);
+  if (tags.childElementCount) text.appendChild(tags);
+  row.appendChild(text);
   return row;
 }

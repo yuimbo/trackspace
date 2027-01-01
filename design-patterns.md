@@ -49,7 +49,9 @@ type HoverTarget =
 | **S** solo | `CanvasInteractionController.solo()` → `Model.focusPaths` / `Model.bloomPaths` | over a bloomed dot: isolate its bloom class (folder subtree for folder colour); else the target's tracks; press again to show all |
 | **H** fit | `CanvasInteractionController.fitView()` | 80th-percentile disc around the target's visible tracks |
 | **F** select | `CanvasInteractionController.selectFromHover()` → `Model.selectPaths` | over a bloomed dot: select its bloom class (folder subtree for folder colour), else the target's tracks; again on the same selection clears; **Shift+F** appends; a folder resolution opens in the left browser |
-| **Shift+S** exclude | folder: `hideFolderTree`; others: `hidePaths` | hide the target; press again on a fully hidden target to reveal it |
+| **O** reveal | `Controller._revealInFinder()` → `FolderTreeCoordinator.revealInFinder` | open the hovered target's folder (most common folder for a class) in Finder |
+| **Shift+S** additive solo | `CanvasInteractionController.solo(true)` → `Model.revealPaths` | add the target's tracks to the current solo filter |
+| **Alt+S** exclude | folder: `hideFolderTree`; others: `hidePaths` | hide the target; press again on a fully hidden target to reveal it |
 
 `solo()` and `selectFromHover()` resolve a live hovered **bloomed dot** first
 (`Model.bloomPaths`), then the target through `CanvasInteractionController.effectiveHoverTarget()`:
@@ -95,7 +97,7 @@ Hover never mutates the model. `hoverTarget`, `hoveredPath`
 Properties/playlist rows, ranked inspector rows, cluster-tree rows) and `hoveredIdx`
 live on `CanvasView` and repaint via `scheduleDraw()`; they do not emit
 `"change"`. The model owns only the *pure matcher* and the mutations an explicit
-action (S/H/F/Shift+S) performs. This keeps a mousemove from re-rendering every
+action (S/Shift+S/H/F/Alt+S) performs. This keeps a mousemove from re-rendering every
 sidebar panel.
 
 ---
@@ -188,7 +190,7 @@ flash disappears exactly when the user wants to confirm the state.
 **The problem.** Several affordances change *what the canvas shows* without being a
 mode: a semantic search, a neighbourhood-proximity filter, a scope, the exclusions,
 a feature-axis filter, the shown externals. Each was surfaced differently — search lived in the
-right panel, "Show all" was a lone button, the proximity slider only existed inside
+right panel, "Show all" was a lone button, the proximity filter only lived inside
 the inspector, a scope only had its on-canvas region — so there was no one
 place that answered "what is currently constraining my view?", and no one key that
 undid the most recent one.
@@ -209,8 +211,9 @@ An exclusions chip carries either a single `rule` (`RuleChip`) or `entries`
 (`ExclusionEntry[]`) rendered as stacked coloured rule pills inside one chip, each behind
 its action `glyph` (◉ solo / ⊘ excluded) with its own row ×. The pills use the shared
 `lib/chip` geometry, so the stack and the hover card match. **S** replaces the whole
-exclusion filter (a new solo drops the previous solo/entries); **Shift+S** appends an
-exclusion combined with AND. `Model.hoverTargetRule` / `bloomRule` / `selectionRule`
+exclusion filter (a new solo drops the previous solo/entries); **Shift+S** adds the
+target to the current solo filter; **Alt+S** appends an exclusion combined with AND.
+`Model.hoverTargetRule` / `bloomRule` / `selectionRule`
 build the readouts, and `CanvasInteractionController.solo` returns the `{ rule, keep }`
 it isolated so `Controller` can push the new entry with its keep-set size.
 
@@ -254,8 +257,8 @@ it isolated so `Controller` can push the new entry with its keep-set size.
   when the stack is empty (clearing the selection also closes the inspector).
 
 **Clear callbacks must be idempotent, and direct closes must remove their entry.**
-A modifier can be cleared from outside the chip (a lens switch drops a scope, **Alt+s**
-clears the exclusions, a library switch drops library-scoped modifiers including the
+A modifier can be cleared from outside the chip (a lens switch drops a scope, the
+chip's × or **Esc** clears the exclusions, a library switch drops library-scoped modifiers including the
 proximity filter), so each owner
 calls `viewMods.remove(id)` on its own direct-close path *as well as* registering the
 callback. `dismiss` removes the entry first and then runs the callback; `remove` removes

@@ -398,6 +398,12 @@ describe("ViewModifierView", () => {
       ["◉", "House", "10 tracks"],
       ["⊘", "Techno", "4 tracks"],
     ]);
+    expect(rows[1].querySelector(".vm-mark")?.classList.contains("vm-mark-not")).toBe(
+      true,
+    );
+    expect(rows[0].querySelector(".vm-mark")?.classList.contains("vm-mark-not")).toBe(
+      false,
+    );
     rows[1].querySelector<HTMLElement>("[data-modifier-dismiss-entry]")!.click();
     expect(onDismissEntry).toHaveBeenCalledWith("vm-9", "folder:Techno");
   });

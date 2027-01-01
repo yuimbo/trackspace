@@ -51,8 +51,8 @@ describe("renderShortcutOverlay", () => {
     const rows = [...sKeys!.querySelectorAll(".shortcut-row")];
     expect(rows.map((r) => r.querySelector(".shortcut-title")?.textContent)).toEqual([
       "Isolate",
+      "Add to solo",
       "Exclude",
-      "Show all tracks",
     ]);
     // Every row reserves the same slots (alt, shift) so the caps line up.
     for (const r of rows) {
@@ -60,6 +60,7 @@ describe("renderShortcutOverlay", () => {
     }
     expect(rows[1].querySelectorAll(".cap.mod").length).toBe(1);
     expect(rows[1].querySelector(".cap.mod")?.textContent).toBe("⇧");
+    expect(rows[2].querySelectorAll(".cap.mod").length).toBe(1);
     expect(rows[2].querySelector(".cap.mod")?.textContent).toBe(IS_MAC_LABEL.alt);
   });
 

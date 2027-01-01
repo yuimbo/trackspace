@@ -2,7 +2,7 @@
 //
 // Owns the selected-track inspector's navigation actions: the "anti-track" (furthest
 // neighbour in the embedding space), nearest neighbours, and the neighbourhood
-// proximity slider. The card itself is rendered by the right-panel inspector
+// proximity filter. The card itself is rendered by the right-panel inspector
 // (`lib/tooltip.ts`); this coordinator turns an interaction into one fetch plus model
 // mutations, so the view stays free of API calls — same seam as `SearchCoordinator`.
 
@@ -128,6 +128,8 @@ export interface InspectCoordinatorDeps {
   preview(path: string): void;
   /** Stop the hover preview (the pointer left the previewing element). */
   stopPreview(path: string): void;
+  /** Warm structure rows (waveforms) for visible result tracks. */
+  warmStructures?(paths: readonly string[]): void;
 }
 
 /** The proximity filter's ranking query: one track, or a selection centroid. */
@@ -228,7 +230,12 @@ export class InspectCoordinator {
   };
 
   /** Run one inspect-card action (`data-inspect-action` or a result focus). */
-  async action(action: string, path: string, value?: number): Promise<void> {
+  async action(
+    action: string,
+    path: string,
+    value?: number,
+    hoverTarget?: HoverTarget,
+  ): Promise<void> {
     // Any other action supersedes a pending slider step, so a trailing apply
     // cannot re-hide the library after e.g. a focus or close.
     if (action !== "proximity") this._cancelProximity();
@@ -261,10 +268,7 @@ export class InspectCoordinator {
       if (!this._proximityModifierId) this._rankMode = "near";
       const mode = this._rankMode;
       this.deps.view.startInspect(path);
-      this.deps.view.setInspect({
-        mode,
-        proximity: this._proximityKeepPercent(),
-      });
+      this.deps.view.setInspect({ mode });
       void this.ensureDescribe(path);
       void this.rankedFor(this._queryForSelection(path));
       void this.rank(path, mode);
@@ -302,17 +306,24 @@ export class InspectCoordinator {
       this.focus(path);
       return;
     }
-    if (action === "select-folder" || action === "select-cluster") {
-      const track = this.deps.model.trackByPath(path);
-      if (!track) return;
-      let target: HoverTarget;
-      if (action === "select-folder") {
-        target = { kind: "folder", prefix: track.folder ?? "" };
-      } else {
-        const cid = this.deps.model.clusterAssignments.get(path);
-        if (cid === undefined) return;
-        target = { kind: "cluster", id: cid };
+    if (
+      action === "select-folder" ||
+      action === "select-cluster" ||
+      action === "select-target"
+    ) {
+      let target: HoverTarget | null = hoverTarget ?? null;
+      if (action !== "select-target") {
+        const track = this.deps.model.trackByPath(path);
+        if (!track) return;
+        if (action === "select-folder") {
+          target = { kind: "folder", prefix: track.folder ?? "" };
+        } else {
+          const cid = this.deps.model.clusterAssignments.get(path);
+          if (cid === undefined) return;
+          target = { kind: "cluster", id: cid };
+        }
       }
+      if (!target) return;
       this.deps.model.selectOnlyHoverTarget(target);
       if (this.deps.model.selected.size) {
         this.deps.fitToPaths(this.deps.model.selected);
@@ -424,13 +435,15 @@ export class InspectCoordinator {
       });
       return;
     }
+    const results = res.results ?? [];
     const patch: Partial<SteerState> = {
       busy: false,
       message: null,
-      results: res.results ?? [],
+      results,
     };
     if (res.suggestions) patch.suggestions = res.suggestions;
     this.deps.view.patchSteer(path, patch);
+    this.deps.warmStructures?.(results.map((r) => r.path));
   }
 
   /** Select one result alone, fit the view to it, and audition it. */
@@ -527,6 +540,7 @@ export class InspectCoordinator {
       hasMore: this._similarHasMore,
       loadingMore: false,
     });
+    this.deps.warmStructures?.(results.map((r) => r.path));
   }
 
   /** Append the next page of similar results (called when the list nears its end). */
@@ -562,6 +576,7 @@ export class InspectCoordinator {
       results,
       hasMore: this._similarHasMore,
     });
+    this.deps.warmStructures?.(page.map((r) => r.path));
   }
 
   /**
@@ -870,7 +885,6 @@ export class InspectCoordinator {
       all,
       this._proximityHidden,
     );
-    this.deps.view.setInspect({ proximity: 100 });
   }
 
   /** Drop library-scoped proximity state when switching libraries in place. */

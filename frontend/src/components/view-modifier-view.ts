@@ -1045,6 +1045,8 @@ export class ViewModifierView {
       row.dataset.exclusionEntry = entry.key;
       const glyph = document.createElement("span");
       glyph.className = "vm-mark";
+      if (entry.glyph === "⊘") glyph.classList.add("vm-mark-not");
+      // NOT rules read as exclusion (red), AND/solo rules stay neutral.
       glyph.textContent = entry.glyph;
       glyph.title = entry.label;
       row.appendChild(glyph);
