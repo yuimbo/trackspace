@@ -1000,12 +1000,34 @@ def build_app(
 
         Clusters follow the default 2-D layout's fit scope (see ``audio_pipeline.md``
         → *Microgenre clustering*). External roots are still analysed and placed onto
-        the library chart by Nyström extension for display, but they stay out of the
-        cluster fit and therefore remain unclustered.
+        the library chart by Nyström extension for display; they stay out of the
+        cluster fit but are assigned to their nearest library cluster.
         """
         if folder_vpath == "" and recursive:
             return _prefetch_infos(include_external=False)
         return _build_track_infos(folder_vpath, recursive, include_external=False)
+
+
+    def _clustering_external_track_infos(
+        folder_vpath: str, recursive: bool
+    ) -> list[dict]:
+        """Track infos for the selected library's external roots."""
+        library_ids = set(_library_root_ids())
+        external_ids = {
+            rid
+            for rid in registry.root_ids_for(
+                current_library_id(), include_external=True
+            )
+            if rid not in library_ids
+        }
+        if not external_ids:
+            return []
+        infos = _prefetch_infos(include_external=True)
+        return [
+            t
+            for t in infos
+            if str(t.get("path", "")).split("/", 1)[0] in external_ids
+        ]
 
 
     def _prefetch_source_versions() -> SourceVersions:
@@ -1664,6 +1686,7 @@ def build_app(
                     ANALYSIS_DEPS,
                     state.clusters,
                     build_track_infos=_clustering_track_infos,
+                    build_external_track_infos=_clustering_external_track_infos,
                     emit=_stage_emit(KIND_CLUSTER),
                 ),
                 batch_size=1,

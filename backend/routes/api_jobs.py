@@ -319,11 +319,17 @@ def create_api_jobs_blueprint(
             "modularity": level.modularity,
             "levels": [lv.as_dict() for lv in result.levels],
             "tree": result.tree(),
-            "paths": result.paths,
+            # External tracks carry nearest-library-cluster labels alongside the
+            # fitted library rows; sizes/names/tree/centroids stay library-only.
+            "paths": list(result.paths) + list(result.external_paths),
             "level_labels": [
                 {
                     "resolution": lv.resolution,
-                    "labels": lv.labels.tolist(),
+                    "labels": lv.labels.tolist()
+                    + [
+                        int(v)
+                        for v in result.external_labels.get(lv.resolution, [])
+                    ],
                 }
                 for lv in result.levels
             ],
@@ -456,20 +462,31 @@ def create_api_jobs_blueprint(
         result = clusters.get()
         if not path or result is None:
             return jsonify({"available": False})
-        try:
+        labels_at: list[tuple[Any, int]] | None = None
+        if path in result.paths:
             idx = result.paths.index(path)
-        except ValueError:
+            labels_at = [
+                (lv, int(lv.labels[idx])) for lv in result.levels
+            ]
+        elif path in result.external_paths:
+            idx = result.external_paths.index(path)
+            labels_at = []
+            for lv in result.levels:
+                ext = result.external_labels.get(lv.resolution, [])
+                if idx < len(ext):
+                    labels_at.append((lv, int(ext[idx])))
+        if labels_at is None:
             return jsonify({"available": False})
 
-        levels = []
-        for lv in result.levels:
-            cid = int(lv.labels[idx])
-            levels.append({
+        levels = [
+            {
                 "resolution": lv.resolution,
                 "cluster": cid,
                 "name": lv.names.get(cid, ""),
                 "size": lv.sizes.get(cid, 0),
-            })
+            }
+            for lv, cid in labels_at
+        ]
         return jsonify({"available": True, "path": path, "levels": levels})
 
     return bp

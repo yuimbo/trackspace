@@ -320,8 +320,17 @@ def test_cluster_handler_uses_cached_library_only_track_infos(tmp_path, monkeypa
 
     captured: dict = {}
 
-    def fake_run_clustering(deps, *, build_track_infos, weights=None, on_progress=None, previous_result=None):
+    def fake_run_clustering(
+        deps,
+        *,
+        build_track_infos,
+        build_external_track_infos=None,
+        weights=None,
+        on_progress=None,
+        previous_result=None,
+    ):
         captured["build"] = build_track_infos
+        captured["build_external"] = build_external_track_infos
         return None
 
     monkeypatch.setattr(ap, "run_clustering", fake_run_clustering)
@@ -350,5 +359,8 @@ def test_cluster_handler_uses_cached_library_only_track_infos(tmp_path, monkeypa
         assert first is second
         # Clustering follows the default library-only projection scope.
         assert [t["path"] for t in first] == ["lib/a.mp3"]
+        ext_builder = captured["build_external"]
+        assert ext_builder is not None
+        assert [t["path"] for t in ext_builder("", True)] == ["ext/b.mp3"]
     finally:
         state.thread_pool.shutdown(wait=False)

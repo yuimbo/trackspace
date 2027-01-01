@@ -966,3 +966,77 @@ def test_jobs_enqueue_uses_cached_track_infos():
     assert r.status_code == 200
     assert calls["walk"] == 0
     assert calls["cached"][-1] == ("a", False, "sig-jobs")
+
+
+# ─── clusters payload: external nearest-cluster assignments ──
+
+
+class _ExternalClustersStore:
+    def __init__(self, result):
+        self._result = result
+
+    def get(self):
+        return self._result
+
+    def weights(self):
+        return None
+
+    def revision(self):
+        return self._result.revision
+
+    def summary(self):
+        return {"available": True}
+
+
+def test_clusters_payload_exposes_external_assignments():
+    import numpy as np
+
+    from backend.embeddings.clustering import ClusterLevel, ClusterResult
+
+    level = ClusterLevel(
+        resolution=0.4,
+        labels=np.array([0, 0, 1, 1], dtype=np.int32),
+        n_clusters=2,
+        sizes={0: 2, 1: 2},
+        names={0: "A", 1: "B"},
+    )
+    result = ClusterResult(
+        paths=["lib/a.mp3", "lib/b.mp3", "lib/c.mp3", "lib/d.mp3"],
+        levels=[level],
+        revision="rev",
+        weights={"maest_logits": 1.0},
+        sources_used=["maest_logits"],
+        n_tracks=4,
+        pca_dim=8,
+        knn_k=2,
+        external_paths=["ext/x.mp3"],
+        external_labels={0.4: [1]},
+    )
+    store = _ExternalClustersStore(result)
+    bp = create_api_jobs_blueprint(
+        job_queue=_FakeQueue(),
+        workers=_FakeWorkers(),
+        clusters=store,
+        build_track_infos_fn=lambda folder, recursive, **_k: [],
+        enqueue_library_work=lambda *a, **k: {},
+        enqueue_clustering=lambda *a, **k: 0,
+        enqueue_supervised=lambda *a, **k: 0,
+        analysis_deps=None,
+        broadcaster=None,
+        sse_response=None,
+        maest_mod=_FakeMaest(),
+    )
+    client = _app(bp).test_client()
+    d = client.get("/api/clusters").get_json()
+    assert d["available"] is True
+    assert d["paths"] == result.paths + ["ext/x.mp3"]
+    assert d["level_labels"][0]["labels"] == [0, 0, 1, 1, 1]
+    # Sizes remain library-only.
+    assert d["sizes"] == {"0": 2, "1": 2}
+
+    track = client.get("/api/clusters/track?path=ext/x.mp3").get_json()
+    assert track["available"] is True
+    assert track["levels"][0]["cluster"] == 1
+    assert track["levels"][0]["size"] == 2
+    missing = client.get("/api/clusters/track?path=ext/unknown.mp3").get_json()
+    assert missing["available"] is False

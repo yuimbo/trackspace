@@ -282,3 +282,48 @@ def test_gather_parallel_preserves_progress_and_block_order() -> None:
     assert [p[0] for p in progress] == list(range(1, len(_DEFAULT_SOURCES) + 1))
     assert {p[1] for p in progress} == {len(_DEFAULT_SOURCES)}
     assert list(blocks) == [s for s in _DEFAULT_SOURCES if s in blocks]
+
+
+def test_run_clustering_gathers_external_tracks_and_forwards_them(monkeypatch) -> None:
+    captured: dict = {}
+    ext_infos = [{"path": "ext/x.mp3", "fingerprint": "fx"}]
+
+    def _fake_gather(deps, infos, *, clap_version, on_progress=None,
+                     include_genre_full=False, weights=None, with_source_prep=False):
+        from backend.services.analysis_pipeline import SourcePrep
+
+        n = len(infos)
+        rows = {
+            s: np.ones((n, 4), np.float32)
+            for s in ("maest", "maest_logits", "rhythm", "clap", "supervised", "features")
+        }
+        if with_source_prep:
+            present = {s: np.ones(n, dtype=bool) for s in rows}
+            return [t["path"] for t in infos], rows, rows["maest_logits"], SourcePrep({}, present)
+        return [t["path"] for t in infos], rows, rows["maest_logits"]
+
+    def _fake_cluster_tracks(paths, blocks, *, weights=None, style_logits=None,
+                             style_label_names=None, cache_versions=(), on_progress=None,
+                             previous_result=None, source_transforms=None,
+                             source_present=None, external_paths=None,
+                             external_blocks=None, external_source_present=None):
+        captured["external_paths"] = external_paths
+        captured["external_blocks"] = external_blocks
+        captured["external_source_present"] = external_source_present
+        return None
+
+    from backend.services import analysis_pipeline as ap
+
+    monkeypatch.setattr(ap, "gather_source_blocks", _fake_gather)
+    monkeypatch.setattr(ap.clustering_mod, "cluster_tracks", _fake_cluster_tracks)
+    deps = _deps(_FakeCache({}))
+    deps.maest_mod = type("M", (), {"discogs_style_labels": lambda self: []})()
+    run_clustering(
+        deps,
+        build_track_infos=lambda folder, recursive: _infos(),
+        build_external_track_infos=lambda folder, recursive: ext_infos,
+        weights=None,
+    )
+    assert captured["external_paths"] == ["ext/x.mp3"]
+    assert captured["external_blocks"]["maest_logits"].shape == (1, 4)
+    assert captured["external_source_present"]["maest_logits"].tolist() == [True]

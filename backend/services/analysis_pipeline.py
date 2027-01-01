@@ -1183,6 +1183,9 @@ def make_cluster_handler(
     store: Any,
     *,
     build_track_infos: Callable[[str, bool], list[dict[str, Any]]],
+    build_external_track_infos: Callable[
+        [str, bool], list[dict[str, Any]]
+    ] | None = None,
     weights: dict[str, float] | None = None,
     emit: ProgressFn | None = None,
 ) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
@@ -1223,14 +1226,18 @@ def make_cluster_handler(
                         "features_blend"
                     ] = feature_recipe
                 try:
-                    result = run_clustering(
-                        deps,
-                        build_track_infos=build_track_infos,
-                        weights=effective_weights,
-                        on_progress=emit,
-                        previous_result=lib_store.get(),
+                    run_kwargs: dict[str, Any] = {
+                        "build_track_infos": build_track_infos,
+                        "weights": effective_weights,
+                        "on_progress": emit,
+                        "previous_result": lib_store.get(),
                         **cluster_kwargs,
-                    )
+                    }
+                    if build_external_track_infos is not None:
+                        run_kwargs["build_external_track_infos"] = (
+                            build_external_track_infos
+                        )
+                    result = run_clustering(deps, **run_kwargs)
                 except Exception as e:
                     log.exception("Clustering failed for library %s", lib)
                     out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
@@ -1533,9 +1540,13 @@ def run_clustering(
     features_blend: float = FROZEN_FEATURES_BLEND,
     on_progress: ProgressFn | None = None,
     previous_result: ClusterResult | None = None,
+    build_external_track_infos: Callable[[str, bool], list[dict[str, Any]]] | None = None,
 ) -> ClusterResult | None:
     """Gather cached vectors for the scoped track set (library roots in production)
-    and run the clustering pipeline."""
+    and run the clustering pipeline.
+
+    *build_external_track_infos* (when wired) supplies excluded-root tracks, which
+    are assigned to the nearest library cluster after the fit."""
 
     def _progress(phase: str, done: int = 0, total: int = 0) -> None:
         if on_progress is not None:
@@ -1600,6 +1611,36 @@ def run_clustering(
         except Exception:
             log.exception("Supervised projection failed; clustering without new rows")
 
+    external_paths: list[str] = []
+    external_blocks: dict[str, np.ndarray] = {}
+    external_present: dict[str, np.ndarray] = {}
+    if build_external_track_infos is not None:
+        try:
+            ext_infos = build_external_track_infos("", True)
+        except Exception:
+            log.exception("Clustering: external track walk failed")
+            ext_infos = []
+        if ext_infos:
+            try:
+                (
+                    external_paths,
+                    external_blocks,
+                    _ext_logits,
+                    ext_prep,
+                ) = gather_source_blocks(
+                    deps,
+                    ext_infos,
+                    clap_version=deps.clap_version,
+                    include_genre_full=_needs_genre_full(weights)
+                    or proj_ctx is not None,
+                    weights=gather_weights,
+                    with_source_prep=True,
+                )
+                external_present = ext_prep.present
+            except Exception:
+                log.exception("Clustering: external vector gather failed")
+                external_paths, external_blocks, external_present = [], {}, {}
+
     cluster_kwargs: dict[str, Any] = {}
     recipe_mask, recipe_blend = normalize_feature_recipe(
         feature_mask, features_blend
@@ -1611,6 +1652,10 @@ def run_clustering(
             "feature_mask": recipe_mask,
             "features_blend": recipe_blend,
         }
+    if external_paths:
+        cluster_kwargs["external_paths"] = external_paths
+        cluster_kwargs["external_blocks"] = external_blocks
+        cluster_kwargs["external_source_present"] = external_present
     return clustering_mod.cluster_tracks(
         paths,
         blocks,

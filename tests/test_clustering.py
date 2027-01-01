@@ -643,3 +643,117 @@ def test_cluster_revision_tracks_features_recipe_when_block_is_used() -> None:
     )
     assert other is not None and other_tuned is not None
     assert other.revision == other_tuned.revision
+
+
+# ─── external-track nearest-cluster assignment ──────────────
+
+
+def _genre_centroids(mat: np.ndarray, truth: np.ndarray) -> dict[int, np.ndarray]:
+    return {
+        int(g): mat[truth == g].mean(axis=0).astype(np.float32)
+        for g in sorted(set(truth.tolist()))
+    }
+
+
+def _majority_cluster(labels: np.ndarray, truth: np.ndarray, genre: int) -> int:
+    vals, counts = np.unique(labels[truth == genre], return_counts=True)
+    return int(vals[int(np.argmax(counts))])
+
+
+def test_external_tracks_are_assigned_to_nearest_library_cluster() -> None:
+    paths, mat, truth = _synthetic_library(n_genres=4, per_genre=30, dim=32, spread=0.4, seed=5)
+    centroids = _genre_centroids(mat, truth)
+    genres = sorted(centroids)
+    ext_mat = np.stack([centroids[g] for g in genres], axis=0)
+    ext_paths = [f"ext/g{g}.mp3" for g in genres]
+    result = cl.cluster_tracks(
+        paths,
+        {"maest_logits": mat},
+        weights={"maest_logits": 1.0},
+        resolutions=(0.15, 0.4),
+        external_paths=ext_paths,
+        external_blocks={"maest_logits": ext_mat},
+    )
+    assert result is not None
+    # Externals never enter the fitted track set, sizes or tree membership.
+    assert result.paths == paths
+    assert result.n_tracks == len(paths)
+    assert result.external_paths == ext_paths
+    for lv in result.levels:
+        assigned = result.external_labels[lv.resolution]
+        assert len(assigned) == len(ext_paths)
+        assert sum(lv.sizes.values()) == len(paths)
+        for g, cid in zip(genres, assigned):
+            assert cid == _majority_cluster(lv.labels, truth, g)
+
+
+def test_external_assignment_tolerates_missing_optional_blocks() -> None:
+    paths, mat, truth = _synthetic_library(n_genres=3, per_genre=25, dim=24, spread=0.4, seed=8)
+    centroids = _genre_centroids(mat, truth)
+    genres = sorted(centroids)
+    ext_mat = np.stack([centroids[g] for g in genres], axis=0)
+    ext_paths = [f"ext/g{g}.mp3" for g in genres]
+    result = cl.cluster_tracks(
+        paths,
+        {"maest_logits": mat, "maest": mat * 0.5},
+        weights={"maest_logits": 0.6, "maest": 0.4},
+        resolutions=(0.15, 0.4),
+        external_paths=ext_paths,
+        # Only logits supplied; the missing maest block must stay zero.
+        external_blocks={"maest_logits": ext_mat},
+    )
+    assert result is not None
+    for lv in result.levels:
+        assigned = result.external_labels[lv.resolution]
+        assert len(assigned) == len(genres)
+        for g, cid in zip(genres, assigned):
+            assert cid == _majority_cluster(lv.labels, truth, g)
+
+
+def test_external_assignment_ignores_bad_block_shapes() -> None:
+    paths, mat, _ = _synthetic_library(n_genres=3, per_genre=20, dim=16, seed=2)
+    result = cl.cluster_tracks(
+        paths,
+        {"maest_logits": mat},
+        weights={"maest_logits": 1.0},
+        external_paths=["ext/x.mp3"],
+        external_blocks={"maest_logits": np.ones((2, 99), dtype=np.float32)},
+    )
+    assert result is not None
+    # Bad rows are zeroed rather than crashing or misassigning from garbage.
+    assert result.external_labels == {}
+
+
+def test_revision_includes_external_track_set() -> None:
+    paths, mat, truth = _synthetic_library(n_genres=3, per_genre=15, dim=16, seed=3)
+    centroids = _genre_centroids(mat, truth)
+    ext = np.stack([centroids[0]], axis=0)
+    base = cl.cluster_tracks(
+        paths,
+        {"maest_logits": mat},
+        weights={"maest_logits": 1.0},
+        external_paths=["ext/a.mp3"],
+        external_blocks={"maest_logits": ext},
+    )
+    assert base is not None
+    library_only = cl.cluster_tracks(
+        paths, {"maest_logits": mat}, weights={"maest_logits": 1.0}
+    )
+    assert library_only is not None and library_only.revision != base.revision
+    more = cl.cluster_tracks(
+        paths,
+        {"maest_logits": mat},
+        weights={"maest_logits": 1.0},
+        external_paths=["ext/a.mp3", "ext/b.mp3"],
+        external_blocks={"maest_logits": np.repeat(ext, 2, axis=0)},
+    )
+    assert more is not None and more.revision != base.revision
+    reused = cl.cluster_tracks(
+        paths,
+        {"maest_logits": mat},
+        weights={"maest_logits": 1.0},
+        external_paths=["ext/a.mp3"],
+        external_blocks={"maest_logits": ext},
+        previous_result=base,
+    )
+    assert reused is base

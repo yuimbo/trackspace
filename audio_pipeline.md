@@ -1437,16 +1437,20 @@ maest .20 / maest_layer7 .25 / mert_l19 .075 / mert_l23 .075, rhythm/clap/superv
 zero. MERT layer gathering is available, and the legacy `clap` block is AllMusicCaps over
 those columns.
 
-**Scope: library roots only.** Clustering fits the same track scope as the default
-2-D layout and the supervised head's labels: the configured **library** roots. External
-roots are still scanned, embedded and projected (Nyström-placed onto the library chart
-by default), but they do not enter the weighted matrix, kNN graph or Leiden fit.
-External tracks therefore have no cluster assignment; the UI already treats a missing
-assignment as unclustered — cluster colour mode falls back to the folder colour, hover
-tooltips and the selection overlay omit cluster membership, and cluster bloom skips
-them. This keeps cluster names, centroids and sizes describing the library rather than
-a mixed collection. App wiring: `_clustering_track_infos` in `backend/app.py` builds
-infos through the library-only prefetch cache (`include_external=False`).
+**Scope: library roots only + nearest-cluster assignment for externals.** Clustering
+fits the same track scope as the default 2-D layout and the supervised head's labels:
+the configured **library** roots. External roots are still scanned, embedded and
+projected (Nyström-placed onto the library chart by default), and they do not enter the
+weighted matrix, kNN graph or Leiden fit. After the fit, each external track with
+MAEST + logits rows is built in the same weighted space, projected through the
+library PCA fit, and assigned to the nearest library cluster centroid (Euclidean) at
+every resolution. Cluster names, sizes, centroids and the tree remain library-only;
+`/api/clusters` merges the external paths and their nearest-cluster labels into
+`paths` / `level_labels` so colour, tooltip and bloom work unchanged. Externals
+without MAEST data (or with unusable blocks) stay unclustered and the UI falls back
+to folder colour as before. App wiring: `_clustering_track_infos` and
+`_clustering_external_track_infos` in `backend/app.py` share the prefetch cache
+(`include_external=False` / external-root slice of `include_external=True`).
 
 **When it runs.** Re-cluster is queued whenever a per-track stage drains
 (`_after_cluster_inputs_changed`, dirty-tracked per library), on

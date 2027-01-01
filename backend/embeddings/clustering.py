@@ -151,6 +151,12 @@ class ClusterResult:
     feature_mask: list[float] = field(
         default_factory=lambda: [float(v) for v in FROZEN_FEATURE_MASK]
     )
+    #: External-root tracks placed onto the library clusters (never part of the
+    #: fit: sizes, names, tree and centroids stay library-only).
+    external_paths: list[str] = field(default_factory=list)
+    #: resolution → nearest library cluster id per external track (aligned with
+    #: :attr:`external_paths`).
+    external_labels: dict[float, list[int]] = field(default_factory=dict)
     _tree: list[dict[str, Any]] | None = field(
         default=None, init=False, repr=False
     )
@@ -438,17 +444,26 @@ def reduce_dimensions(
     n_components: int = DEFAULT_PCA_DIM,
     *,
     random_state: int = SVD_RANDOM_STATE,
-) -> np.ndarray:
+    return_fit: bool = False,
+):
     """PCA via randomized SVD to at most *n_components* dims (plan §5).
 
     ``randomized_svd`` avoids the full ``n_features × n_features`` SVD cost at
     library scale while keeping the leading components and a deterministic seed.
+    With *return_fit* also return the ``(mean, components)`` projector so new
+    rows (external tracks) can be placed in the same reduced space.
     """
     n_samples, n_features = mat.shape
     k = int(min(n_components, n_features, max(1, n_samples - 1)))
     if k >= n_features:
-        return mat.astype(np.float32)
-    centred = mat - mat.mean(axis=0, keepdims=True)
+        out = mat.astype(np.float32)
+        if return_fit:
+            mean = np.zeros(n_features, dtype=np.float32)
+            components = np.eye(n_features, dtype=np.float32)
+            return out, mean, components
+        return out
+    mean = mat.mean(axis=0, keepdims=True)
+    centred = mat - mean
     try:
         from sklearn.utils.extmath import randomized_svd  # lazy — heavy import
 
@@ -457,8 +472,40 @@ def reduce_dimensions(
         )
     except (np.linalg.LinAlgError, ValueError):
         log.warning("PCA SVD did not converge; clustering on raw weighted matrix")
-        return mat.astype(np.float32)
-    return (centred @ vt[:k].T).astype(np.float32)
+        out = mat.astype(np.float32)
+        if return_fit:
+            return out, np.zeros(n_features, dtype=np.float32), np.eye(
+                n_features, dtype=np.float32
+            )
+        return out
+    components = vt[:k].astype(np.float32)
+    out = (centred @ components.T).astype(np.float32)
+    if return_fit:
+        return out, mean.reshape(-1).astype(np.float32), components
+    return out
+
+
+def assign_nearest_clusters(
+    embedding: np.ndarray,
+    labels: np.ndarray,
+    queries: np.ndarray,
+) -> list[int]:
+    """Nearest cluster id (Euclidean to the member centroid) for each query row.
+
+    *embedding* is the library rows in the same reduced space as *queries*.
+    """
+    coords = np.asarray(embedding, dtype=np.float32)
+    q = np.asarray(queries, dtype=np.float32)
+    if q.ndim != 2 or q.shape[0] == 0 or q.shape[1] != coords.shape[1]:
+        return []
+    cids = sorted({int(c) for c in labels.tolist()})
+    if not cids:
+        return []
+    centroids = np.stack(
+        [coords[labels == cid].mean(axis=0) for cid in cids], axis=0
+    )
+    dist2 = ((q[:, None, :] - centroids[None, :, :]) ** 2).sum(axis=2)
+    return [int(cids[int(i)]) for i in np.argmin(dist2, axis=1)]
 
 
 # ──────────────────────────────────────────────────────────────
@@ -903,6 +950,7 @@ def compute_clustering_revision(
     cache_versions: Sequence[int] = (),
     transform_tokens: Sequence[str] = (),
     feature_recipe_token: str = "",
+    external_paths: Sequence[str] = (),
 ) -> str:
     """Deterministic id for one clustering configuration + track set."""
     h = hashlib.sha256()
@@ -910,6 +958,11 @@ def compute_clustering_revision(
     for p in sorted(paths):
         h.update(p.encode("utf-8", errors="replace"))
         h.update(b"\0")
+    if external_paths:
+        h.update(b"\x01ext\x01")
+        for p in sorted(external_paths):
+            h.update(p.encode("utf-8", errors="replace"))
+            h.update(b"\0")
     for s in sorted(sources):
         h.update(f"{s}={weights.get(s, 0.0):.6g};".encode())
     h.update(",".join(f"{r:.4g}" for r in resolutions).encode())
@@ -939,8 +992,16 @@ def cluster_tracks(
     features_blend: float = FROZEN_FEATURES_BLEND,
     on_progress: ProgressFn | None = None,
     previous_result: ClusterResult | None = None,
+    external_paths: Sequence[str] | None = None,
+    external_blocks: Mapping[str, np.ndarray] | None = None,
+    external_source_present: Mapping[str, np.ndarray] | None = None,
 ) -> ClusterResult | None:
     """Run the full pipeline: weight → PCA → cosine kNN → multi-resolution Leiden.
+
+    *external_paths* / *external_blocks* are excluded-root tracks (never part of
+    the fit). When given, their rows are built in the same weighted space, pushed
+    through the library PCA fit and assigned to the nearest library cluster
+    centroid at every resolution.
 
     *on_progress* is called as ``(phase, done, total)`` at each stage boundary so
     a status UI can show what a whole-library run is doing; ``total`` is 0 for
@@ -999,6 +1060,7 @@ def cluster_tracks(
         cache_versions,
         transform_tokens,
         features_token,
+        list(external_paths or ()),
     )
     if (
         previous_result is not None
@@ -1009,7 +1071,9 @@ def cluster_tracks(
         return previous_result
 
     _progress("pca")
-    reduced = reduce_dimensions(mat, pca_dim)
+    reduced, pca_mean, pca_components = reduce_dimensions(
+        mat, pca_dim, return_fit=True
+    )
     _progress("graph")
     edges, edge_weights = build_knn_graph(reduced, knn_k)
 
@@ -1060,11 +1124,62 @@ def cluster_tracks(
     if not levels:
         return None
 
+    ext_paths = list(external_paths or ())
+    ext_labels: dict[float, list[int]] = {}
+    if ext_paths and external_blocks:
+        try:
+            ep = len(ext_paths)
+            ext_raw: dict[str, np.ndarray] = {}
+            ext_present: dict[str, np.ndarray] = {}
+            for name, ref in source_blocks.items():
+                dim = int(np.asarray(ref).shape[1])
+                supplied = external_blocks.get(name)
+                ok = supplied is not None and np.asarray(supplied).ndim == 2
+                if ok:
+                    arr = np.asarray(supplied, dtype=np.float32)
+                    ok = arr.shape == (ep, dim)
+                if ok:
+                    ext_raw[name] = arr
+                    mask_src = (external_source_present or {}).get(name)
+                    if mask_src is not None and np.asarray(mask_src).size == ep:
+                        ext_present[name] = np.asarray(mask_src, dtype=bool)
+                    else:
+                        ext_present[name] = np.any(arr != 0.0, axis=1)
+                else:
+                    ext_raw[name] = np.zeros((ep, dim), dtype=np.float32)
+                    ext_present[name] = np.zeros(ep, dtype=bool)
+            ext_mat, _, _ = build_weighted_matrix(
+                ext_raw,
+                weights,
+                source_transforms=source_transforms,
+                source_present=ext_present,
+                feature_mask=mask,
+                features_blend=blend,
+            )
+            if (
+                ext_mat.size
+                and ext_mat.shape[0] == ep
+                and np.any(ext_mat != 0.0)
+            ):
+                ext_reduced = ((ext_mat - pca_mean) @ pca_components.T).astype(
+                    np.float32
+                )
+                for lv in levels:
+                    assigned = assign_nearest_clusters(
+                        reduced, lv.labels, ext_reduced
+                    )
+                    if assigned:
+                        ext_labels[lv.resolution] = assigned
+        except Exception:
+            log.exception("External-track cluster assignment failed")
+            ext_labels = {}
+
     log.info(
-        "Clustered %d tracks over %d resolution(s): %s",
+        "Clustered %d tracks over %d resolution(s): %s%s",
         n,
         len(levels),
         ", ".join(f"{lv.resolution:g}→{lv.n_clusters}" for lv in levels),
+        f" (+{len(ext_paths)} external assigned)" if ext_labels else "",
     )
 
     return ClusterResult(
@@ -1078,4 +1193,6 @@ def cluster_tracks(
         knn_k=int(knn_k),
         features_blend=blend,
         feature_mask=[float(v) for v in mask],
+        external_paths=ext_paths,
+        external_labels=ext_labels,
     )
