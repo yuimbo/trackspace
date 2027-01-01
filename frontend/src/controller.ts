@@ -282,6 +282,10 @@ export class Controller {
     // The focused track's BPM pulse follows the live audio clock, so it stays
     // beat-locked to the playing preview (including seeks and section jumps).
     canvasView.previewClock = () => this.audio.currentTime;
+    // The audible halo's ripples and flare follow the bass onsets of the
+    // realtime preview audio, read once per glow frame (shared timestamp).
+    canvasView.previewFlux = (nowMs) => this.audio.bassFlux(nowMs);
+    canvasView.previewImpulse = (nowMs) => this.audio.bassImpulse(nowMs);
 
     this.head = new HeadCoordinator({
       model,

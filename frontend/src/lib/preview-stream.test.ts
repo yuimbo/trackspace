@@ -10,12 +10,68 @@ function harness() {
   };
   vi.stubGlobal("Worker", class { constructor() { return worker; } });
   const nodes: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; onended: (() => void) | null }[] = [];
+  const connections: string[] = [];
+  interface FakeGain {
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: () => void;
+    gain: { value: number };
+  }
+  const gains: FakeGain[] = [];
+  const analyser = {
+    fftSize: 0,
+    smoothingTimeConstant: 0,
+    minDecibels: 0,
+    maxDecibels: 0,
+    connect: vi.fn((dest: unknown) => {
+      connections.push(dest === gains[1] ? "analyser->sink" : "analyser->other");
+    }),
+    disconnect: vi.fn(),
+  };
+  const highpass = {
+    type: "",
+    frequency: { value: 0 },
+    Q: { value: 0 },
+    connect: vi.fn((dest: unknown) => {
+      connections.push(dest === analyser ? "highpass->analyser" : "highpass->other");
+    }),
+    disconnect: vi.fn(),
+  };
   const ctx = {
     state: "running",
     currentTime: 10,
-    createGain: () => ({ connect() {}, disconnect() {}, gain: { value: 1 } }),
+    destination: {},
+    createAnalyser: vi.fn(() => analyser),
+    createBiquadFilter: vi.fn(() => highpass),
+    createGain: () => {
+      const index = gains.length;
+      const node: FakeGain = {
+        connect: vi.fn((dest: unknown) => {
+          if (dest !== ctx.destination) connections.push(`gain${index}->other`);
+          else connections.push(index === 0 ? "volume->destination" : "sink->destination");
+        }),
+        disconnect() {},
+        gain: { value: 1 },
+      };
+      gains.push(node);
+      return node;
+    },
     createBufferSource: () => {
-      const node = { start: vi.fn(), stop: vi.fn(), connect() {}, onended: null };
+      const node = {
+        start: vi.fn(),
+        stop: vi.fn(),
+        connect: vi.fn((dest: unknown) => {
+          connections.push(
+            dest === analyser
+              ? "source->analyser"
+              : dest === highpass
+                ? "source->highpass"
+                : dest === gains[0]
+                  ? "source->volume"
+                  : "source->other",
+          );
+        }),
+        onended: null,
+      };
       nodes.push(node);
       return node;
     },
@@ -35,7 +91,7 @@ function harness() {
   stream.src = "/api/audio/one.mp3";
   stream.play();
   emit("metadata");
-  return { stream, ctx, nodes, worker, emit, last, error };
+  return { stream, ctx, nodes, worker, emit, last, error, analyser, highpass, connections };
 }
 
 afterEach(() => {
@@ -44,6 +100,28 @@ afterEach(() => {
 });
 
 describe("streaming hover audio", () => {
+  it("taps 60 Hz high-passed, pre-volume audio with an unsmoothed analyser", () => {
+    const { analyser, highpass, connections, stream, emit } = harness();
+    expect(highpass.type).toBe("highpass");
+    expect(highpass.frequency.value).toBe(60);
+    expect(highpass.Q.value).toBeCloseTo(0.707);
+    expect(analyser.fftSize).toBe(1024);
+    expect(analyser.smoothingTimeConstant).toBe(0);
+    expect(analyser.minDecibels).toBe(-80);
+    expect(analyser.maxDecibels).toBe(0);
+    // Audible: volume → destination. Analysis: highpass → analyser → silent sink.
+    expect(connections).toEqual([
+      "volume->destination",
+      "highpass->analyser",
+      "analyser->sink",
+      "sink->destination",
+    ]);
+    emit("pcm");
+    expect(connections).toContain("source->volume");
+    expect(connections).toContain("source->highpass");
+    expect(stream.analyser).toBe(analyser);
+  });
+
   it("schedules continuous buffers, freezes the clock on pause and resumes at that position", () => {
     const { ctx, stream, emit, last, nodes } = harness();
     expect(last()).toMatchObject({ kind: "seek", start: 30 });

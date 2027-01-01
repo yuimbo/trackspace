@@ -295,10 +295,10 @@ const SELECTION_GLOW_ALPHA = 0.3;
  * The focused (inspected) selected track and the currently audible track get a
  * much stronger, track-coloured halo; the audible track pulses it at its BPM.
  */
-const FOCUSED_GLOW_R = (DOT_R_SEL + 22) * 3;
+const FOCUSED_GLOW_R = (DOT_R_SEL + 22) * 9;
 const FOCUSED_GLOW_CORE = 0.11;
 const FOCUSED_GLOW_ALPHA = 0.36;
-const FOCUSED_PULSE_R = 10;
+const FOCUSED_PULSE_R = 30;
 const FOCUSED_PULSE_ALPHA = 0.08;
 const FOCUSED_DOT_R = DOT_R_SEL + 1;
 /** Gap outside a focused selected dot before its accent ring, in screen px. */
@@ -535,6 +535,16 @@ export class CanvasView {
    * context. The pulse is evaluated against the music's clock, not wall time.
    */
   previewClock: (() => number) | null = null;
+  /**
+   * Realtime bass spectral-flux level (0..1) of the playing preview, wired by
+   * Controller to the audio context's analyser. Drives halo flare.
+   */
+  previewFlux: ((nowMs?: number) => number) | null = null;
+  /**
+   * Actual normalized bass onset value (0..1) for the frame, wired by
+   * Controller. Recorded continuously in the glow layer's ring history.
+   */
+  previewImpulse: ((nowMs?: number) => number) | null = null;
   /** Fires when the map's hover highlight state changes (connected row lists). */
   onHoverHighlightChange: (() => void) | null = null;
   /** Last hover state broadcast to connected lists, to dedupe draw frames. */
@@ -1026,7 +1036,9 @@ export class CanvasView {
       if (!this._scatterCtx) {
         const layer = document.createElement("canvas");
         layer.setAttribute("aria-hidden", "true");
-        layer.style.cssText = "position:absolute;pointer-events:none;z-index:0";
+        // Stacking order: glow (z 0) < scatter dots (z 1) < interaction canvas
+        // (z 2), so the glow always reads as light behind the dots.
+        layer.style.cssText = "position:absolute;pointer-events:none;z-index:1";
         this._scatterCtx = layer.getContext("2d");
         if (this._scatterCtx) this.$canvas.before(layer);
       }
@@ -1645,8 +1657,9 @@ export class CanvasView {
    * focused selected track keeps its halo; whichever track is currently heard
    * (normally the focused one, or a transient hover/playlist preview) carries the
    * BPM pulse at its own position. The pulse is evaluated by the glow shader
-   * (static geometry + audio-time uniform) and a lightweight glow-only rAF loop,
-   * not a full-scene redraw. Reduced motion keeps a brighter static halo instead.
+   * (static geometry + audio-time and bass-flux uniforms) and a lightweight
+   * glow-only rAF loop, not a full-scene redraw. Reduced motion keeps a brighter
+   * static halo instead.
    */
   collectFocusedGlowPoints(tracks: Track[]): GlowPoint[] {
     this._beatPulsing = false;
@@ -1675,17 +1688,19 @@ export class CanvasView {
       let pulse: { radius: number; alpha: number; rate: number } | null = null;
       if (pulsing) {
         const bpm = this._trackBpm(track);
-        if (bpm != null) {
-          if (reducedMotionPreferred()) {
+        if (reducedMotionPreferred()) {
+          if (bpm != null) {
             radius += FOCUSED_PULSE_R * 0.5;
             alpha += FOCUSED_PULSE_ALPHA * 0.5;
-          } else {
-            pulse = {
-              radius: FOCUSED_PULSE_R,
-              alpha: FOCUSED_PULSE_ALPHA,
-              rate: (Math.PI * 2 * bpm) / 60,
-            };
           }
+        } else {
+          // A BPM-less track still gets the audio-reactive pulse: rate 0 means
+          // no beat oscillation, leaving bass flux and ripples to drive it.
+          pulse = {
+            radius: FOCUSED_PULSE_R,
+            alpha: FOCUSED_PULSE_ALPHA,
+            rate: bpm != null ? (Math.PI * 2 * bpm) / 60 : 0,
+          };
         }
       }
       const rgb = parseColor(this.trackColor(track));
@@ -1793,12 +1808,20 @@ export class CanvasView {
     // Moving inside one bloom family changes the crisp dot and the card,
     // but even a library-wide bloom can stay resident on the GPU. The audible
     // track's position is part of the key so a hover preview moves the pulse.
-    const playbackKey = `${this.focusedPath ?? ""}\u0000${
-      this.model.previewPlaying ? this.model.previewTrackPath ?? "" : ""
-    }`;
+    const playingPath = this.model.previewPlaying
+      ? (this.model.previewTrackPath ?? "")
+      : "";
+    const playbackKey = `${this.focusedPath ?? ""}\u0000${playingPath}`;
+    if (!playingPath || playbackKey !== this._drawnPlaybackKey) {
+      this.glow.clearImpulses?.();
+    }
     if (reuse && this._frameBloomPaths && this._frameBloomPaths === this._drawnBloom &&
         playbackKey === this._drawnPlaybackKey) {
       if (this._beatPulsing) {
+        const nowMs = performance.now();
+        const pulse = this._samplePulse(nowMs);
+        if (pulse.impulse > 0) this.glow.pushImpulse?.(pulse.impulse, nowMs);
+        this.glow.setBassFlux?.(pulse.flux);
         this.glow.advanceTime(this.previewClock?.() ?? this.model.previewTime);
       }
       return;
@@ -1816,8 +1839,23 @@ export class CanvasView {
       ...this.collectFocusedGlowPoints(tracks),
       ...this.collectHoverGlowPoints(tracks),
     ];
+    const nowMs = performance.now();
+    const pulse = this._samplePulse(nowMs);
+    if (pulse.impulse > 0) this.glow.pushImpulse?.(pulse.impulse, nowMs);
+    this.glow.setBassFlux?.(pulse.flux);
     this.glow.setAudioTime?.(this.previewClock?.() ?? this.model.previewTime);
     this.glow.render(points);
+  }
+
+  /** Clamped realtime bass onset level + impulse value; reduced motion stills it. */
+  private _samplePulse(nowMs: number): { flux: number; impulse: number } {
+    if (reducedMotionPreferred()) return { flux: 0, impulse: 0 };
+    const rawFlux = this.previewFlux?.(nowMs) ?? 0;
+    const rawImpulse = this.previewImpulse?.(nowMs) ?? 0;
+    return {
+      flux: Number.isFinite(rawFlux) ? clamp01(rawFlux) : 0,
+      impulse: Number.isFinite(rawImpulse) ? clamp01(rawImpulse) : 0,
+    };
   }
 
   /** Run a glow-only animation frame while the audible halo is beat-pulsing. */
@@ -1845,6 +1883,10 @@ export class CanvasView {
       return;
     }
     const seconds = this.previewClock?.() ?? m.previewTime;
+    const nowMs = performance.now();
+    const pulse = this._samplePulse(nowMs);
+    if (pulse.impulse > 0) this.glow.pushImpulse?.(pulse.impulse, nowMs);
+    this.glow.setBassFlux?.(pulse.flux);
     this.glow.advanceTime(seconds);
     this._pulseRafId = requestAnimationFrame(this._pulseFrame);
   };

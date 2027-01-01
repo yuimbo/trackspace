@@ -1,10 +1,15 @@
 import type { Request, Reply } from "./preview-worker";
 import type { AudioElementLike } from "../coordinators/audio-preview-context";
+import { BASS_FFT_SIZE } from "./bass-flux";
 
 /** One transport for hover, selection and playlist playback. Playback ownership stays in AudioPreviewContext. */
 export class PreviewStream extends EventTarget implements AudioElementLike {
   private worker: Worker;
   private gain: GainNode;
+  /** Analysis-branch high-pass: removes sub-bass rumble below 60 Hz. */
+  private highpass: BiquadFilterNode;
+  /** Realtime tap on the stream's output for the pulse's bass-flux meter. */
+  readonly analyser: AnalyserNode;
   private id = 0;
   private offset = 0;
   private origin = Infinity;
@@ -23,7 +28,28 @@ export class PreviewStream extends EventTarget implements AudioElementLike {
       type: "module",
     });
     this.gain = context.createGain();
+    this.highpass = context.createBiquadFilter();
+    this.highpass.type = "highpass";
+    this.highpass.frequency.value = 60;
+    this.highpass.Q.value = 0.707;
+    this.analyser = context.createAnalyser();
+    this.analyser.fftSize = BASS_FFT_SIZE;
+    // Flux is a frame-to-frame difference; analyser smoothing would hide it.
+    this.analyser.smoothingTimeConstant = 0;
+    // Wide enough dB window that loud, mastered bass never clips at 255 (which
+    // would flatten consecutive spectra to zero flux), yet sensitive in the bass.
+    this.analyser.minDecibels = -80;
+    this.analyser.maxDecibels = 0;
+    // The audible path (gain → destination) is untouched. A parallel analysis
+    // branch runs source → 60 Hz high-pass → analyser → silent sink, so sub-bass
+    // rumble is filtered out of detection but never out of playback, and the
+    // pulse reacts at any preview volume.
+    const sink = context.createGain();
+    sink.gain.value = 0;
     this.gain.connect(context.destination);
+    this.highpass.connect(this.analyser);
+    this.analyser.connect(sink);
+    sink.connect(context.destination);
     this.worker.onmessage = ({ data }: MessageEvent<Reply & { id: number }>) => {
       if (data.id !== this.id) return;
       try {
@@ -118,6 +144,7 @@ export class PreviewStream extends EventTarget implements AudioElementLike {
       const source = this.context.createBufferSource();
       source.buffer = buffer;
       source.connect(this.gain);
+      source.connect(this.highpass);
       const now = this.context.currentTime;
       if (!this.scheduled || now > this.scheduled) {
         this.offset = this.currentTime;

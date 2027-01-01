@@ -89,7 +89,7 @@ frontend/src/
     library.ts / upload.ts   active-library URL scoping + resumable folder-upload state machine
     icons.ts                shared inline stroke SVG icons
     colors.ts / tokens.ts / chip.ts / tooltip.ts              shared visual primitives (simple hover preview + rich inspector card)
-    camera3d.ts / point-layer.ts / glow-layer.ts / webgl-layer.ts / screen-motion.ts / bloom.ts
+    camera3d.ts / point-layer.ts / glow-layer.ts / webgl-layer.ts / screen-motion.ts / bloom.ts / bass-flux.ts
     layout-eval.ts / eval-ratings.ts / eval-readonly.ts       eval gallery parsing, ratings, read-only gate
     pipeline.ts / structure.ts / track-search.ts / path-presenter.ts / selected-tracks.ts / procrustes.ts
     cluster-weights.json / feature-geometry.json / dir-color-vectors.json   shared FE/BE data, guarded from both languages

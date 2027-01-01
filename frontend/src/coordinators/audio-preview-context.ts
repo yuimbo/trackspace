@@ -13,6 +13,7 @@
 // Promoting a hover audition into playlist playback keeps the same audio
 // position, so hovering a playlist row and clicking it continues seamlessly.
 
+import { BassFluxMeter, type AnalyserLike } from "../lib/bass-flux";
 import { BufferingNoise } from "../lib/buffering-noise";
 import { PreviewStream } from "../lib/preview-stream";
 import type { PreviewSection, TrackStructure } from "../model";
@@ -153,6 +154,11 @@ export class AudioPreviewContext {
   private _gestureRetry: (() => void) | null = null;
   /** The blocked hint was reported and not yet cleared by a working play. */
   private _blockedHint = false;
+  /** Bass-flux meter over the streaming transport's analyser (lazy, one per tap). */
+  private _flux: BassFluxMeter | null = null;
+  private _fluxSource: AnalyserLike | null = null;
+  /** Same-frame cache so flux + impulse callers share one meter read. */
+  private _fluxFrame: { at: number; level: number; impulse: number } | null = null;
 
   constructor(private deps: AudioPreviewDeps) {
     this._audio = deps.audio;
@@ -255,6 +261,47 @@ export class AudioPreviewContext {
   get currentTime(): number {
     const raw = this._audio.currentTime;
     return Number.isFinite(raw) ? raw : this._time;
+  }
+
+  /**
+   * Real-time bass spectral-flux level (0..1) of the audio actually playing.
+   * Read once per animation frame by the pulse loop; returns 0 while paused or
+   * on the native fallback transport (which has no analyser tap).
+   */
+  bassFlux(nowMs?: number): number {
+    return this._sampleBass(nowMs).level;
+  }
+
+  /**
+   * Actual normalized bass onset value (0..1) for the frame at *nowMs*.
+   * Shared with bassFlux so both read the analyser once.
+   */
+  bassImpulse(nowMs?: number): number {
+    return this._sampleBass(nowMs).impulse;
+  }
+
+  private _sampleBass(nowMs?: number): { level: number; impulse: number } {
+    const zero = { level: 0, impulse: 0 };
+    if (!this._playing) return zero;
+    const stream = this._stream;
+    const analyser = stream && this._audio === stream ? stream.analyser : null;
+    if (!analyser) return zero;
+    if (this._fluxSource !== analyser || !this._flux) {
+      this._fluxSource = analyser;
+      this._flux = new BassFluxMeter(analyser);
+      this._fluxFrame = null;
+    }
+    const at = nowMs ?? performance.now();
+    if (this._fluxFrame?.at === at) return this._fluxFrame;
+    const frame = this._flux.readFrame(at);
+    this._fluxFrame = { at, level: frame.level, impulse: frame.impulse };
+    return this._fluxFrame;
+  }
+
+  /** Forget past flux so playback transport cuts fade in instead of pulsing. */
+  private _resetBassFlux(): void {
+    this._flux?.reset();
+    this._fluxFrame = null;
   }
 
   /**
@@ -452,6 +499,7 @@ export class AudioPreviewContext {
     if (!this._path || !this._playing) return;
     this._audio.pause();
     this._playing = false;
+    this._resetBassFlux();
     this._updateBuffering(false);
     this._emit();
   }
@@ -508,6 +556,7 @@ export class AudioPreviewContext {
       this._audio.currentTime = t;
       this._time = t;
       this._section = null;
+      this._resetBassFlux();
       if (!this._playing) this._resume();
       else this._emit();
       return;
@@ -531,6 +580,7 @@ export class AudioPreviewContext {
       this._audio.currentTime = seconds;
       this._time = seconds;
     }
+    this._resetBassFlux();
     this._emit();
   }
 
@@ -685,6 +735,7 @@ export class AudioPreviewContext {
     this._owner = owner;
     this._autoDrop = opts.autoDrop;
     this._playing = opts.play;
+    this._resetBassFlux();
     this._updateBuffering(opts.play);
     this._time = opts.resume?.time ?? 0;
     this._duration = 0;
@@ -723,6 +774,7 @@ export class AudioPreviewContext {
       return;
     }
     this._playing = true;
+    this._resetBassFlux();
     this._updateBuffering(true);
     this._emit();
     this._playAudio(this._generation);
@@ -828,6 +880,7 @@ export class AudioPreviewContext {
     this._path = null;
     this._owner = null;
     this._playing = false;
+    this._resetBassFlux();
     this._updateBuffering(false);
     this._time = 0;
     this._duration = 0;
@@ -924,6 +977,7 @@ export class AudioPreviewContext {
     if (!this._path) return;
     this._pending = null;
     this._playing = false;
+    this._resetBassFlux();
     this._updateBuffering(false);
     if (this._duration > 0) this._time = this._duration;
     const state = this.state;

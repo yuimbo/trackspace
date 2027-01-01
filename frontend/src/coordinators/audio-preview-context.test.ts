@@ -112,6 +112,43 @@ describe("AudioPreviewContext", () => {
     expect(audio.play).not.toHaveBeenCalled();
   });
 
+  it("reads realtime bass flux from the streaming analyser only while playing", () => {
+    const { ctx } = makeContext();
+    const analyser = {
+      fftSize: 4096,
+      frequencyBinCount: 2048,
+      smoothingTimeConstant: 0,
+      context: { sampleRate: 48000 },
+      data: new Uint8Array(2048),
+      getByteFrequencyData(array: Uint8Array) {
+        array.set(this.data);
+      },
+    };
+    const stream = Object.assign(new FakeAudio(), {
+      ready: true,
+      wake: vi.fn(),
+      analyser,
+    });
+    Object.assign(ctx, { _stream: stream });
+    ctx.playSelection("a.mp3");
+    stream.loadMetadata(100);
+    expect(ctx.bassFlux(0)).toBe(0); // first frame primes the meter
+    analyser.data.fill(140);
+    expect(ctx.bassFlux(20)).toBeLessThan(0.02); // still fading in after start
+    // Both readers share one meter read in the frame.
+    expect(ctx.bassImpulse(20)).toBeGreaterThan(0);
+    analyser.data.fill(20);
+    ctx.bassFlux(800);
+    analyser.data.fill(160);
+    const hit = ctx.bassFlux(1400);
+    expect(hit).toBeGreaterThan(0.3);
+    ctx.pause();
+    expect(ctx.bassFlux(1500)).toBe(0);
+    ctx.resume();
+    analyser.data.fill(150);
+    expect(ctx.bassFlux(1600)).toBe(0); // re-primed after pause/resume
+  });
+
   it("reports buffering until playback starts and during a mid-track wait", () => {
     const { audio, ctx } = makeContext();
     ctx.playSelection("a.mp3");

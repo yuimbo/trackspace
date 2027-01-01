@@ -1007,11 +1007,16 @@ describe("CanvasView glow dot", () => {
     m.embeddingPositions = new Map([["a.mp3", { x: 0.3, y: 0.4 }]]);
     const cv = new CanvasView(m);
     const advance = vi.fn();
+    const setBassFlux = vi.fn();
+    const pushImpulse = vi.fn();
     (cv as unknown as { glow: unknown }).glow = {
       supported: true,
       setAudioTime: vi.fn(),
       render: vi.fn(),
       advanceTime: advance,
+      setBassFlux,
+      pushImpulse,
+      clearImpulses: vi.fn(),
       canvas: { style: { visibility: "" } },
     };
     m.selected.add("a.mp3");
@@ -1019,13 +1024,34 @@ describe("CanvasView glow dot", () => {
     m.previewTrackPath = "a.mp3";
     m.previewPlaying = true;
     cv.previewClock = () => 0.25;
+    cv.previewFlux = () => 0.7;
+    cv.previewImpulse = () => 0.8;
     const schedule = vi.spyOn(cv, "scheduleDraw").mockImplementation(() => {});
     cv.draw();
     // Draw itself does not re-arm a full scene redraw; it starts a glow-only rAF.
     expect(schedule).not.toHaveBeenCalled();
     expect(raf).toHaveLength(1);
     raf[0](0);
+    expect(setBassFlux).toHaveBeenLastCalledWith(0.7);
+    expect(pushImpulse).toHaveBeenLastCalledWith(0.8, expect.any(Number));
     expect(advance).toHaveBeenCalledWith(0.25);
+  });
+
+  it("gives a BPM-less audible track the audio-reactive pulse (rate 0)", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    m.lensId = "combined";
+    m.embeddingPositions = new Map([["a.mp3", { x: 0.3, y: 0.4 }]]);
+    const cv = new CanvasView(m);
+    m.selected.add("a.mp3");
+    cv.focusedPath = "a.mp3";
+    cv.draw();
+    m.previewTrackPath = "a.mp3";
+    m.previewPlaying = true;
+    const [point] = cv.collectFocusedGlowPoints(m.tracks);
+    expect(point.pulse).toBeDefined();
+    expect(point.pulse?.rate).toBe(0);
+    expect(point.pulse?.radius).toBeGreaterThan(0);
   });
 
   it("matches hover highlight for hovered dots and category targets", () => {

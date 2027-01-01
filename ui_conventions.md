@@ -165,8 +165,25 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   is currently audible (`previewTrackPath` / `previewPlaying`) carries a pulsing halo at its own
   position and in its own colour — including a transient hover preview that moves with the
   cursor — pulsing at the track's BPM (driven by the live audio clock via
-  `CanvasView.previewClock`, kept animating by a glow-only canvas frame); reduced motion uses
-  the stronger static halo only.
+  `CanvasView.previewClock`, kept animating by a glow-only canvas frame). The same pulse
+  reacts to the realtime playing audio: `PreviewStream` splits off a silent analysis branch
+  (source → 60 Hz high-pass → analyser → zero-gain sink) before the preview volume gain, so
+  sub-bass rumble is filtered from detection without colouring playback; the analyser uses a
+  wide −80..0 dB window and is unsmoothed at 1024 points (~21 ms). `lib/bass-flux.ts` reads the 60–180 Hz
+  intensity and temporally high-passes it (fast EMA minus slow EMA), normalizing the
+  positive onset by its rolling 4 s p80 so that p80 maps to amplitude 1. It emits a
+  smoothed 0..1 onset level (`AudioPreviewContext.bassFlux`, wired to
+  `CanvasView.previewFlux`) and the actual normalized onset value (`bassImpulse` /
+  `previewImpulse`), all fading in over 0.3 s after playback starts, resumes or
+  seeks so the silence-to-audio cut never pulses. `u_bassFlux` drives the halo's
+  radius/alpha as a quick attack/decay envelope; the continuous impulse value is
+  sampled into `GlowLayer`'s bounded ring history every 16 ms (peak-held, cleared on
+  track switch/stop) and uploaded as `u_impulses[24]` of `(progress, strength)`. The
+  fragment shader draws one expanding wavefront per recorded sample — sharp leading
+  edge, short inward tail, fading with progress, completing in 1.15/4 s — so rings
+  are emergent from the actual heard onset history, not generated from a clock.
+  BPM-less audible tracks get the pulse with rate 0 (no beat accent, flux/rings still
+  react); reduced motion uses the stronger static halo only with no flux reactivity.
   A glowing **non-selected** dot grows by `GLOW_DOT_GROW`
   **screen** px (halo and dot stay one unit at any perspective scale) and rings itself in its own
   colour mixed 50 % toward black (`_glowRingColor`). Selection keeps `DOT_R_SEL`, but its fill is
@@ -933,7 +950,7 @@ both sources is deduplicated and keeps the better relevance score.
 
 - All canvas glow — the search-result halos and the hover halo — is one WebGL pass in
   `lib/glow-layer.ts` on a transparent canvas layered **under** the scatter
-  (which is transparent, so the page background shows through). Each point
+  (which is transparent, so the page background shows through); explicit stacking is glow z 0, scatter layer z 1, interaction `#viewport` z 2, so the glow always renders behind the dots. Each point
   is an SDF quad, so N glowing points cost one draw call instead of N radial
   gradients or a full-screen blur. Overlaps take the brightest coverage (a `MAX`
   blend, not additive) with a gradual Gaussian falloff, so a dense region reads as
