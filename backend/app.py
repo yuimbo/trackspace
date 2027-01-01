@@ -74,6 +74,7 @@ from backend.services.analysis_pipeline import (
     enqueue_library_work,
     enqueue_supervised,
     should_enqueue_cluster,
+    should_enqueue_cluster_after_ingest,
     should_enqueue_supervised,
     make_clap_handler,
     make_cluster_handler,
@@ -1300,12 +1301,14 @@ def build_app(
             with library_context(library_id):
                 abs_path = _resolve(dest_vpath)
                 infos = _track_infos_from_paths([abs_path])
-                if infos:
-                    _enqueue_analysis(infos=infos)
-                enqueue_clustering(
-                    state.job_queue, reason="ingest", library=library_id
-                )
-                state.workers.wake(KIND_CLUSTER)
+                queued = _enqueue_analysis(infos=infos) if infos else {}
+                if should_enqueue_cluster_after_ingest(
+                    queued, state.job_queue.stats_by_kind()
+                ):
+                    enqueue_clustering(
+                        state.job_queue, reason="ingest", library=library_id
+                    )
+                    state.workers.wake(KIND_CLUSTER)
         except Exception:
             log.exception("ingest: could not enqueue analysis for %s", dest_vpath)
 

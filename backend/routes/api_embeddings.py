@@ -265,7 +265,7 @@ def create_api_embeddings_blueprint(
                     return
                 while True:
                     try:
-                        event = q.get(timeout=30)
+                        event = q.get(timeout=10)
                     except queue.Empty:
                         yield ": keepalive\n\n"
                         continue
@@ -649,7 +649,11 @@ def create_api_embeddings_blueprint(
             if not paths_filter:
                 raise ApiValidationError("field 'paths' must not be empty")
 
-        with_jacobian = request.args.get("jacobian", "") == "1"
+        # Streaming preview while analysis still fills the library: compute the
+        # layout for the tracks eligible right now but do not persist it or warm
+        # the other lenses (see ``compute_projection``'s ``draft`` contract).
+        draft = request.args.get("draft") == "1"
+        with_jacobian = request.args.get("jacobian", "") == "1" and not draft
 
         # 3-D is a single always-fit-all chart: there is no per-lens switching to
         # stabilise and no Nyström placement, so fit_scope is forced to "all"
@@ -752,6 +756,7 @@ def create_api_embeddings_blueprint(
                     ),
                     local_focus=subset_key is not None,
                     slot=slot,
+                    **({"draft": True} if draft else {}),
                 )
                 placed_positions = (
                     _place_into_chart(
@@ -839,6 +844,7 @@ def create_api_embeddings_blueprint(
         if (
             on_view_projected is not None
             and not with_jacobian
+            and not draft
             and paths_filter is None
             and proj.method in PROJECTION_MAP_METHODS
             and rel == ""

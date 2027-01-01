@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src file:; connect-src 'none'">
+<title>Trackspace · Blind key review</title>
+<style>
+*{box-sizing:border-box}body{background:#12171f;color:#f5f6fa;font:16px/1.5 system-ui;margin:0 auto;padding:clamp(16px,5vw,64px);max-width:780px}
+h1{font-size:clamp(24px,5vw,36px);margin:8px 0} header,nav{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header{color:#8edfc6;font-size:13px;font-weight:650;letter-spacing:.08em}p{color:#b4c1ce}
+audio,progress{width:100%;margin:16px 0;accent-color:#8edfc6}
+progress{height:6px}button{color:inherit;background:#243342;border:1px solid #425467;border-radius:8px;font:inherit;padding:9px 14px;cursor:pointer}
+button:hover,button:focus-visible{outline:2px solid #8edfc6}button[aria-pressed=true],#save{background:#8edfc6;color:#102017;font-weight:600}
+button:disabled{opacity:.42;cursor:default}
+section{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin:12px 0}section button{padding:9px 0}
+footer{margin-top:32px;padding-top:18px;border-top:1px solid #394957}footer p{font-size:14px}
+@media(max-width:440px){section{grid-template-columns:repeat(4,1fr)}}
+</style>
+<header><span>TRACKSPACE / KEY REVIEW</span><span id="count"></span></header>
+<progress id="progress"></progress>
+<h1 id="track"></h1>
+<p>Listen for the note that feels like home. Check several sections before choosing a key. If the centre shifts or the mode is unclear, choose “Uncertain”.</p>
+<audio id="player" controls preload="metadata"></audio>
+<nav id="jump"><button>20%</button><button>50%</button><button>80%</button></nav>
+<h2>Major</h2><section id="major"></section>
+<h2>Minor</h2><section id="minor"></section>
+<nav><button id="prev">Previous</button><button id="skip">Uncertain</button><button id="next">Next</button></nav>
+<footer>
+<nav><button id="save">Export reviews</button><button id="restore">Import reviews</button></nav>
+<input hidden id="importer" type="file" accept=".json">
+<p role="status" id="status">Export before closing to keep your progress. Keep this page private because it links to local files. The exported JSON includes only recording fingerprints and your answers.</p>
+</footer>
+<script>
+const tracks=__TRACK_LIST__;
+const el=id=>document.getElementById(id);
+const player=el("player"), answers=new Map(), buttons=new Map();
+let index=0;
+function update(){
+  const choice=answers.get(tracks[index].id);
+  for(const [key,button] of buttons)button.setAttribute("aria-pressed",String(choice===key));
+  el("progress").max=tracks.length;
+  el("progress").value=answers.size;
+  el("count").textContent=answers.size+" / "+tracks.length+" reviewed";
+  el("save").disabled=answers.size===0;
+}
+function show(i){
+  index=i;player.pause();player.src=tracks[i].url;
+  el("track").textContent="Recording "+(i+1)+" of "+tracks.length;
+  el("prev").disabled=i===0;el("next").disabled=i===tracks.length-1;
+  update();
+}
+function bind(key,b){
+  buttons.set(key,b);
+  b.onclick=()=>{answers.set(tracks[index].id,key);update()};
+}
+for(const mode of ["major","minor"]){
+  for(const tonic of "C Db D Eb E F F# G Ab A Bb B".split(" ")){
+    const b=document.createElement("button");
+    b.textContent=tonic+(mode==="minor"?"m":"");
+    bind(b.textContent,b);el(mode).append(b);
+  }
+}
+bind("?",el("skip"));
+el("prev").onclick=()=>show(index-1);
+el("next").onclick=()=>show(index+1);
+for(const button of el("jump").children)button.onclick=()=>{
+  if(Number.isFinite(player.duration)){
+    player.currentTime=Math.max(0,player.duration*parseInt(button.textContent)/100-5);
+    player.play().catch(()=>{el("status").textContent="Use the playback controls to start listening."});
+  }
+};
+el("save").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(Object.fromEntries(answers))],{type:"application/json"}));
+  a.download="key_reviews.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+el("restore").onclick=()=>el("importer").click();
+el("importer").onchange=async e=>{
+  try{
+    const rows=Object.entries(JSON.parse(await e.target.files[0].text()));
+    if(!rows.length||rows.some(([fp,key])=>!tracks.some(t=>t.id===fp)||!buttons.has(key)))throw Error();
+    answers.clear();for(const [fp,key] of rows)answers.set(fp,key);
+    show(Math.max(0,tracks.findIndex(t=>!answers.has(t.id))));
+    el("status").textContent="Reviews imported. Export again before closing.";
+  }catch{el("status").textContent="Choose a review export from this listening set."}
+};
+show(0);
+</script>
+</html>

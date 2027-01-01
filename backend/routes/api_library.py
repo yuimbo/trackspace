@@ -91,7 +91,7 @@ def create_api_library_blueprint(
         def generate():
             while True:
                 try:
-                    event = q.get(timeout=60)
+                    event = q.get(timeout=10)
                 except queue.Empty:
                     yield ": keepalive\n\n"
                     continue

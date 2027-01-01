@@ -4,8 +4,11 @@ The text-audio encoder has no text decoder, so it cannot *generate* a caption to
 by token. Two readings are produced instead, both from the same cached embedding:
 
 * **Descriptions** — zero-shot retrieval: encode a flat bank of DJ/electronic phrases
-  with the text tower and rank them by cosine to the track. The result is the bank
-  phrase the model considers closest, not free text.
+  with the text tower and rank them by cosine to the track. For single-track reads the
+  ranking also contrasts phrases against the track's nearest composite neighbours and
+  selects greedily for phrase-direction/facet diversity, so the list favours what is
+  specific to this track over generic neighbourhood terms. The result is still bank
+  phrases, not free text.
 * **Coordinates** — project the track onto contrastive axes (``sparse <-> dense``, …).
   Each axis is a difference of the two pole text embeddings; the track's position is
   z-scored against the reference distribution captured below, so the readout is
@@ -49,6 +52,7 @@ FACET_LOW_END = "Low-end"
 FACET_INSTRUMENT = "Instruments"
 FACET_VOCAL = "Vocals"
 FACET_USE = "Use"
+FACET_PRODUCTION = "Production"
 FACET_LIBRARY = "Library"
 FACET_CUSTOM = "Custom"
 
@@ -75,39 +79,77 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "an acid techno track",
         "a hardgroove techno track",
         "a melodic techno track",
-        "a progressive house track",
+        "a hard techno track",
+        "a raw techno track",
+        "an industrial techno track",
+        "an ambient techno track",
+        "a minimal house track",
         "a deep house track",
         "a tech house track",
-        "a minimal house track",
+        "a progressive house track",
+        "a classic progressive house track",
         "a melodic house track",
         "an afro house track",
         "an organic house track",
         "a jazzy house track",
         "a loungy house track",
+        "an acid house track",
+        "a Chicago house track",
+        "a lo-fi house track",
+        "a bass house track",
+        "an electro house track",
+        "a future house track",
+        "a tribal house track",
+        "a latin house track",
         "a trance track",
         "a psytrance track",
         "a progressive trance track",
+        "a neo trance track",
+        "a hard trance track",
+        "a goa trance track",
         "a breakbeat track",
         "a drum and bass track",
         "a liquid drum and bass track",
+        "a neurofunk track",
+        "a jump-up drum and bass track",
         "a jungle track",
+        "a breakcore track",
         "a dubstep track",
+        "a riddim track",
+        "a future garage track",
         "a garage track",
         "a UK garage track",
+        "a speed garage track",
+        "a 2-step garage track",
         "an ambient track",
+        "a drone track",
         "a downtempo track",
+        "a trip hop track",
         "an IDM track",
+        "a glitch track",
         "an electro track",
         "a breaks track",
         "a disco track",
+        "an italo disco track",
+        "a nu disco track",
         "a funk track",
         "a soul track",
         "a house track",
         "a dub track",
         "a future bass track",
+        "a synthwave track",
+        "a darkwave track",
+        "an EBM track",
+        "an industrial track",
+        "a noise track",
+        "a footwork track",
+        "a baile funk track",
+        "an amapiano track",
+        "a hardstyle track",
+        "a happy hardcore track",
+        "a trip hop beat track",
         "an instrumental hip hop beats track",
-        "a neo trance track",
-        "a classic progressive house track",
+        "a downtempo electronica track",
     ),
     FACET_MOOD: (
         "a hypnotic track",
@@ -136,6 +178,54 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a soulful track",
         "a warm track",
         "a cold track",
+        "a nostalgic track",
+        "a wistful track",
+        "a bittersweet track",
+        "a serene track",
+        "a tranquil track",
+        "a blissful track",
+        "an anxious track",
+        "an ominous track",
+        "an eerie track",
+        "a sinister track",
+        "a menacing track",
+        "an aggressive track",
+        "a defiant track",
+        "a heroic track",
+        "a cinematic track",
+        "a romantic track",
+        "a seductive track",
+        "a cheeky track",
+        "a mischievous track",
+        "a quirky track",
+        "a carefree track",
+        "a joyful track",
+        "a mournful track",
+        "a desolate track",
+        "a bleak track",
+        "a detached track",
+        "a robotic track",
+        "a spiritual track",
+        "a cosmic track",
+        "a psychedelic track",
+        "a surreal track",
+        "an enigmatic track",
+        "a suspenseful track",
+        "a nervous track",
+        "a cathartic track",
+        "a comforting track",
+        "a soothing track",
+        "a cozy track",
+        "a cool track",
+        "a groovy track",
+        "a sexy track",
+        "an ethereal track",
+        "a nocturnal track",
+        "a summery track",
+        "a tropical track",
+        "a wintry track",
+        "a gritty track",
+        "a rebellious track",
     ),
     FACET_DENSITY: (
         "a sparse track",
@@ -150,6 +240,31 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "an uncluttered track",
         "a maximal track",
         "a cavernous track",
+        "a bare-bones track",
+        "a skeletal track",
+        "a thin track",
+        "an airy track",
+        "a transparent track",
+        "a roomy track",
+        "a wide track",
+        "a deep track",
+        "a reverberant track",
+        "a lush track",
+        "a crowded track",
+        "a packed track",
+        "a thick track",
+        "a heavy track",
+        "a saturated track",
+        "a cluttered track",
+        "a chaotic track",
+        "an intricate track",
+        "a complex track",
+        "a detailed track",
+        "an ornate track",
+        "an embellished track",
+        "a pared-down track",
+        "a rich track",
+        "an opulent track",
     ),
     FACET_MOTION: (
         "a rolling track",
@@ -166,6 +281,34 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a trance-inducing track",
         "a repetitive track",
         "a shuffling track",
+        "a straight track",
+        "a propulsive track",
+        "a relentless track",
+        "a flowing track",
+        "a looping track",
+        "a building track",
+        "a gradual track",
+        "an abrupt track",
+        "a stop-start track",
+        "a chopped-up track",
+        "a filtered track",
+        "a bouncy track",
+        "a skipping track",
+        "a tumbling track",
+        "a pummelling track",
+        "a pounding track",
+        "a stomping track",
+        "a marching track",
+        "a triplet track",
+        "a polyrhythmic track",
+        "an offbeat track",
+        "a half-time track",
+        "a double-time track",
+        "a galloping track",
+        "a staccato track",
+        "a glitchy track",
+        "a swaying track",
+        "a waltz track",
     ),
     FACET_TEXTURE: (
         "a dubby track",
@@ -183,6 +326,44 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a polished track",
         "a hazy track",
         "a crisp track",
+        "a fuzzy track",
+        "a noisy track",
+        "a distorted track",
+        "a crushed track",
+        "a hi-fi track",
+        "a sharp track",
+        "a bright track",
+        "a dark track",
+        "a muffled track",
+        "a glassy track",
+        "a shimmering track",
+        "a glossy track",
+        "a silky track",
+        "a smooth track",
+        "a rough track",
+        "a harsh track",
+        "a jagged track",
+        "a woody track",
+        "an earthy track",
+        "a dusty track",
+        "a murky track",
+        "a misty track",
+        "a crystalline track",
+        "a liquid track",
+        "a squelchy track",
+        "a rubbery track",
+        "a synthetic track",
+        "a digital track",
+        "an analog track",
+        "a tape-saturated track",
+        "a crackly track",
+        "a hissy track",
+        "an underwater track",
+        "a submerged track",
+        "an echoey track",
+        "a close-miked track",
+        "a mono track",
+        "a wide-stereo track",
     ),
     FACET_LOW_END: (
         "a track with a sub-heavy low-end",
@@ -197,6 +378,24 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a track with a distorted bass",
         "a track with a prominent bassline",
         "a track with no bass",
+        "a track with a booming kick",
+        "a track with a tight kick",
+        "a track with a soft kick",
+        "a track with a distorted kick",
+        "a track with an acidic bassline",
+        "a track with a squelchy 303 bass",
+        "a track with a driving bassline",
+        "a track with a funky bassline",
+        "a track with a sliding bass",
+        "a track with an upright bass",
+        "a track with a fretless bass",
+        "a track with an 808 bass",
+        "a track with a wobbling sub",
+        "a track with a thunderous kick",
+        "a track with a synth bass",
+        "a track with a rumbling sub",
+        "a track with a mid-bass growl",
+        "a track with an organic bass",
     ),
     FACET_INSTRUMENT: (
         "a track with saxophone",
@@ -219,6 +418,35 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a track with a harp",
         "a track with a marimba",
         "a track with a bell melody",
+        "a track with a wurlitzer",
+        "a track with a hammond organ",
+        "a track with violins",
+        "a track with a cello",
+        "a track with a trombone",
+        "a track with a horn section",
+        "a track with a clarinet",
+        "a track with an oboe",
+        "a track with a xylophone",
+        "a track with a vibraphone",
+        "a track with a kalimba",
+        "a track with tubular bells",
+        "a track with chimes",
+        "a track with steel drums",
+        "a track with a harmonica",
+        "a track with an accordion",
+        "a track with a sitar",
+        "a track with tabla",
+        "a track with congas",
+        "a track with bongos",
+        "a track with a shaker",
+        "a track with a tambourine",
+        "a track with a cowbell",
+        "a track with an analog synth",
+        "a track with an FM synth",
+        "a track with supersaw chords",
+        "a track with a plucked synth",
+        "a track with a wobble bass",
+        "a track with a 909 kit",
     ),
     FACET_VOCAL: (
         "an instrumental track",
@@ -233,6 +461,21 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a track with chopped vocals",
         "a track with wordless vocals",
         "a track with a choir",
+        "a track with soulful vocals",
+        "a track with gospel vocals",
+        "a track with whispered vocals",
+        "a track with shouted vocals",
+        "a track with robotic vocals",
+        "a track with a vocoder",
+        "a track with autotuned vocals",
+        "a track with rapped vocals",
+        "a track with humming",
+        "a track with backing vocals",
+        "a track with group vocals",
+        "a track with breathy vocals",
+        "a track with a falsetto",
+        "a track with a deep voice",
+        "a track with call-and-response vocals",
     ),
     FACET_USE: (
         "a warm-up track",
@@ -249,6 +492,44 @@ FACET_BANK: dict[str, tuple[str, ...]] = {
         "a set closer",
         "a lounge track",
         "a background track",
+        "a club anthem",
+        "a festival track",
+        "a dancefloor filler",
+        "a sunset track",
+        "a sunrise track",
+        "a basement track",
+        "a bedroom track",
+        "a radio-friendly track",
+        "a workout track",
+        "a transition tool",
+        "a loop-based track",
+    ),
+    FACET_PRODUCTION: (
+        "a raw recording",
+        "a live recording",
+        "a bedroom production",
+        "a studio production",
+        "a vintage-sounding track",
+        "a modern club production",
+        "a sample-based track",
+        "a tape-recorded track",
+        "a vinyl-sounding track",
+        "a heavily compressed track",
+        "a dynamic track",
+        "a densely mixed track",
+        "a wide stereo mix",
+        "a mono mix",
+        "a dry mix",
+        "a wet mix",
+        "a spacious mix",
+        "a close-miked recording",
+        "a clean mix",
+        "a distorted mix",
+        "a minimal production",
+        "a maximal production",
+        "an edited track",
+        "a DJ-friendly track",
+        "a demo-quality recording",
     ),
 }
 
@@ -963,6 +1244,37 @@ def usable_segments(
     return l2_normalize(mat[keep]), pos[keep]
 
 
+#: Weight of the local-contrast term when nearest neighbours are available:
+#: ``score = cosine(track, phrase) + CONTRAST_WEIGHT * (cosine(track, phrase) -
+#: mean cosine(neighbours, phrase))``. A phrase shared by the neighbourhood keeps
+#: its fit score; a phrase specific to this track gets a boost.
+CONTRAST_WEIGHT = 0.75
+#: Greedy max-marginal-relevance penalty for reusing a phrase direction already
+#: selected, so synonyms and overlapping captions do not fill the list.
+DIVERSITY_WEIGHT = 0.4
+#: Small extra penalty per already-used facet, keeping the readout varied across
+#: Genre / Mood / Texture / Instruments instead of eight genre variants.
+FACET_PENALTY = 0.02
+
+
+def _neighbor_rows(neighbors: Any, dim: int) -> np.ndarray | None:
+    """Unit rows for usable neighbour vectors, or ``None`` when absent/mismatched."""
+    if neighbors is None:
+        return None
+    try:
+        rows = np.asarray(neighbors, dtype=np.float32)
+    except (TypeError, ValueError):
+        return None
+    if rows.ndim == 1:
+        rows = rows.reshape(1, -1)
+    if rows.ndim != 2 or rows.shape[0] == 0 or rows.shape[1] != dim:
+        return None
+    keep = np.isfinite(rows).all(axis=1) & (np.linalg.norm(rows, axis=1) > 0)
+    if not keep.any():
+        return None
+    return l2_normalize(rows[keep])
+
+
 def rank_descriptions(
     audio_vec: np.ndarray,
     matrix: np.ndarray,
@@ -970,15 +1282,28 @@ def rank_descriptions(
     limit: int = 8,
     segments: Any = None,
     positions: Any = None,
+    *,
+    neighbors: Any = None,
+    min_similarity: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Rank *prompts* by cosine similarity, descending.
+    """Rank *prompts* for a track with local contrast and diversity selection.
 
     With cached *segments* (and optional *positions*) each phrase scores on the
     track's best-matching segment and carries that segment's centre fraction as
     ``section``; without usable segments it falls back to *audio_vec* (the pooled
     three-segment mean) with ``section`` ``None``. Both sides are L2-normalised, so
-    the dot product is the cosine. The sort is stable, so equal scores keep their
-    bank order.
+    the dot product is the cosine.
+
+    When *neighbors* (unit or raw vectors of the track's nearest neighbours) are
+    supplied, each phrase's ``contrast`` is its track cosine minus its mean cosine
+    to those neighbours, and the ranking score includes that local contrast: terms
+    that merely describe the neighbourhood stay common, while terms specific to
+    this track rise. ``min_similarity`` drops weak absolute matches (the single
+    best-matching phrase is always kept, mirroring the old top-phrase rule).
+
+    The final list is chosen greedily: highest rank score first, then each next
+    phrase maximises rank score minus a penalty for phrase-vector similarity to
+    already-selected phrases and for reusing a facet. Ties keep bank order.
     """
     prompts = tuple(prompts)
     a = l2_normalize(np.asarray(audio_vec, dtype=np.float32).reshape(1, -1))[0]
@@ -998,16 +1323,55 @@ def rank_descriptions(
     else:
         sims = mat @ a
         sections = [None] * len(prompts)
-    order = np.argsort(-sims, kind="stable")
+
+    nmat = _neighbor_rows(neighbors, a.size)
+    if nmat is not None:
+        neighbor_sims = (mat @ nmat.T).mean(axis=1)
+        contrast = sims - neighbor_sims
+        rank_score = sims + CONTRAST_WEIGHT * contrast
+    else:
+        contrast = None
+        rank_score = sims
+
+    if not len(prompts) or limit <= 0:
+        return []
+    if min_similarity is not None:
+        eligible = sims >= float(min_similarity)
+        eligible[int(np.argmax(sims))] = True
+    else:
+        eligible = np.ones(len(prompts), dtype=bool)
+
+    remaining = [int(i) for i in np.flatnonzero(eligible)]
+    selected: list[int] = []
+    facet_counts: dict[str, int] = {}
+    while remaining and len(selected) < limit:
+        best_pos = -1
+        best_value = -math.inf
+        for pos, i in enumerate(remaining):
+            value = float(rank_score[i])
+            if selected:
+                max_sim = float(np.max(mat[i] @ mat[selected].T))
+                value -= DIVERSITY_WEIGHT * max_sim
+                value -= FACET_PENALTY * facet_counts.get(prompts[i].facet, 0)
+            if value > best_value + 1e-12:
+                best_value = value
+                best_pos = pos
+        if best_pos < 0:
+            break
+        idx = remaining.pop(best_pos)
+        selected.append(idx)
+        facet = prompts[idx].facet
+        facet_counts[facet] = facet_counts.get(facet, 0) + 1
+
     out: list[dict[str, Any]] = []
-    for i in order[: max(0, limit)]:
-        idx = int(i)
+    for idx in selected:
         out.append(
             {
                 "text": prompts[idx].text,
                 "facet": prompts[idx].facet,
                 "score": float(sims[idx]),
                 "section": sections[idx],
+                "contrast": float(contrast[idx]) if contrast is not None else None,
             }
         )
     return out

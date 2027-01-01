@@ -548,8 +548,21 @@ export function bpmSpiralXY(tempoNorm: number): { x: number; y: number } {
   return { x: 0.5 + 0.5 * radius * Math.cos(angle), y: 0.5 + 0.5 * radius * Math.sin(angle) };
 }
 
-/** [0,1] tempo for a track: cached features first, else its raw BPM chip. */
+/** Keep the estimate at full precision for map placement, colour and playback. */
+export function resolvedBpm(t: Track): number | null {
+  const bpm = t.resolved_bpm;
+  return bpm != null && bpm >= BPM_LO && bpm <= BPM_HI ? bpm : null;
+}
+
+/** BPM shown in chips and used by selection. Older rows still carry the DSP chip. */
+export function trackBpm(t: Track): number | null {
+  return resolvedBpm(t) ?? (t.bpm != null && Number.isFinite(t.bpm) && t.bpm > 0 ? t.bpm : null);
+}
+
+/** Legacy payloads retain the finer precision of their normalised feature. */
 export function trackTempoNorm(t: Track): number | null {
+  const resolved = resolvedBpm(t);
+  if (resolved != null) return (resolved - BPM_LO) / (BPM_HI - BPM_LO);
   const af = t.audio_features;
   const tnorm = af
     ? af.tempo
@@ -631,7 +644,10 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   { id: "maest", label: "MAEST genre", kind: "projection", sources: ["maest_logits", "maest"] },
   { id: "supervised", label: "Folder head", kind: "projection", sources: ["supervised"] },
   { id: "timbre", label: "Timbre", kind: "projection", musical: true },
-  { id: "rhythm", label: "Rhythm", kind: "projection", musical: true },
+  {
+    id: "rhythm", label: "Rhythm", kind: "projection", musical: true,
+    description: "Blends beat similarity with rhythmic patterns learned from your library. Use Tempo to explore BPM.",
+  },
   { id: "mood", label: "Mood", kind: "projection", musical: true },
   { id: "mood_axes", label: "Character", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
   {
@@ -651,6 +667,7 @@ export const BUILTIN_LENSES: readonly Lens[] = [
     spreadSource: "rhythm", spreadRadius: TEMPO_SPREAD_RADIUS,
     spreadInterpolation: NEIGHBOR_SPREAD_INTERPOLATION,
     spreadAnchor: tempoSpreadAnchor,
+    description: "One turn per doubling of tempo. Select a track to see which BPM estimate places it on the spiral.",
   },
 ];
 

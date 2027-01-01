@@ -21,6 +21,15 @@ separate reference before treating localized percentiles as calibrated. Multi-tr
 selection centroids, the Mood axes map, and the structural repetitive/static axes remain
 whole-track pooled.
 
+**Contrastive, diverse descriptions.** Single-track describe ranking adds a local
+contrast term against the pooled AllMusicCaps vectors of the track's nearest composite
+map neighbours and selects greedily with an MMR penalty on phrase-vector similarity and
+a small facet-reuse penalty (`clap_describe.rank_descriptions`). The built-in bank is
+expanded to ten facets (adding `Production`) with ~430 captions, all still encoded in
+one cached text batch. No LLM is involved: the text tower still only ranks candidates;
+contrastive selection is a post-scoring heuristic, and phrase paraphrasing via a small
+LLM remains an optional future experiment.
+
 **Semantic-axis validation and reference drift.** `AXES` is gated by
 `backend/embeddings/axis_validation.py` (pure, no import-time model/cache side
 effects):

@@ -28,6 +28,7 @@ from .allmusiccaps import (
     _load_audio_segments,
 )
 from .feature_encoding import FEATURE_ENCODING_VERSION, encode_feature_vector
+from . import rhythm_head
 from .harmony import HARMONY_SOURCES, HARMONY_VERSION, harmony_block
 from .layout_revision import GAUGE_3D_VERSION
 from .mert_layers import MERT_LAYER_SOURCES
@@ -727,13 +728,17 @@ def _gather_composite_vecs(
     if transform_tokens:
         versions_token = f"{versions_token}|{','.join(transform_tokens)}"
 
-    tonal = None
+    extra = None
     if harmony_infos is not None:
-        tonal = harmony_block(
+        extra = harmony_block(
             harmony_infos,
             lambda missing: _fetch_source_map("features", feature_cache, missing),
         )
         versions_token += f"|{HARMONY_VERSION}"
+    elif sources == rhythm_head.SOURCES:
+        extra, token = rhythm_head.block(fp_order)
+        if extra is not None:
+            versions_token += f"|groove:{token}"
 
     comp_key = _composite_param_key(
         paths, sources, mask, blend, weights, versions_token
@@ -741,9 +746,9 @@ def _gather_composite_vecs(
     comp_config = _composite_config_token(
         sources, mask, blend, weights, versions_token
     )
-    if tonal is not None:
+    if extra is not None:
         # Tags belong to paths, never to the shared per-fingerprint row cache.
-        digest = hashlib.sha256(tonal.tobytes())
+        digest = hashlib.sha256(extra.tobytes())
         digest.update("\0".join(fp_order).encode())
         comp_key += f"|{digest.hexdigest()}"
     cached = _tier_cache_get(_composite_cache, comp_key)
@@ -787,8 +792,8 @@ def _gather_composite_vecs(
                     )
                 )
         block = np.stack(rows, axis=0)
-        if tonal is not None:
-            block = np.column_stack((block, tonal))
+        if extra is not None:
+            block = np.column_stack((block, extra))
         if weight != 1.0:
             block = (block * float(np.sqrt(weight))).astype(np.float32)
 
@@ -1267,7 +1272,16 @@ def compute_projection(
     fit_key_suffix: str | None = None,
     semantic_context_infos: list[dict] | None = None,
     local_focus: bool = False,
+    draft: bool = False,
 ) -> list[dict] | tuple[list[dict], dict[str, np.ndarray]]:
+    """Project the cached embeddings to 2-D/3-D.
+
+    *draft* is the streaming preview flag used while analysis is still filling the
+    library: the layout is computed and returned but is not written to the
+    revision caches or registered as the family's gauge anchor, so a transient
+    partial layout never masquerades as the complete one. (The vector-config fit
+    cache is still reused/updated — it is the real chart the draft places into.)
+    """
     if method != "pca" and method not in PROJECTION_MAP_METHODS:
         log.debug(
             "unknown projection method %r; using %s",
@@ -1432,6 +1446,10 @@ def compute_projection(
                     f"{p}\0{fps[p]}\0{row.tobytes().hex()}"
                     for p, row in zip(inp.paths, inp.mat[:, -3:])
                 ]
+            elif sources == rhythm_head.SOURCES and rhythm_head.snapshot():
+                # A rescan can replace audio at the same path between fits.
+                fps = {t["path"]: t.get("fingerprint") for t in track_infos}
+                fit_paths = [f"{p}\0{fps[p]}" for p in inp.paths]
             coords = _project_tsne(
                 inp.mat_proj,
                 paths=fit_paths,
@@ -1520,7 +1538,7 @@ def compute_projection(
         on_progress("layout", 0, 0)
     result, _normed, _spans = _project_at(weights0)
 
-    if layout_revision and method in PROJECTION_MAP_METHODS:
+    if layout_revision and method in PROJECTION_MAP_METHODS and not draft:
         _tier_cache_put(
             _revision_layout_cache, layout_revision, result, _REVISION_LAYOUT_CACHE_MAX,
         )

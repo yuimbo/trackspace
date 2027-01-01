@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import io
 import json
 import os
@@ -240,6 +241,24 @@ def test_concurrency_limiter_releases_on_exception(monkeypatch):
     # Slot was released: the next call reaches the app (raises) instead of 429.
     with pytest.raises(RuntimeError):
         _call_wsgi(mw, "/api/tracks", remote="8.8.8.8")
+
+
+def test_concurrency_limiter_releases_when_iterable_is_abandoned(monkeypatch):
+    monkeypatch.setattr(read_only, "HEAVY_CONCURRENCY_LIMIT", 1)
+
+    def holding_app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return _FakeResponseIterable([b"a"])
+
+    mw = ReadOnlyMiddleware(holding_app)
+    first, cap1 = _call_wsgi(mw, "/api/tracks", remote="7.7.7.7")
+    assert cap1["status"].startswith("200")
+    # Simulate Werkzeug dropping the response iterable without calling close().
+    del first
+    gc.collect()
+    second, cap2 = _call_wsgi(mw, "/api/tracks", remote="7.7.7.7")
+    assert cap2["status"].startswith("200")
+    _read_body(second)
 
 
 def test_sse_concurrency_limit_uses_its_own_cap(monkeypatch):

@@ -24,6 +24,7 @@ from backend.services.analysis_pipeline import (
     enqueue_library_work,
     make_features_handler,
     should_enqueue_cluster,
+    should_enqueue_cluster_after_ingest,
     should_enqueue_supervised,
 )
 
@@ -44,6 +45,17 @@ def test_cluster_waits_for_every_vector_producer() -> None:
     assert should_enqueue_cluster(KIND_STRUCTURE, idle) is False
     # A supervise drain is a clustering input.
     assert should_enqueue_cluster(KIND_SUPERVISED, pending_maest) is True
+
+
+def test_ingest_clusters_only_when_no_vector_work_is_pending() -> None:
+    idle = _stats(maest=0, features=0, clap=0, mert=0)
+    # Per-track work was queued by this ingest: the stage-drain hook owns the
+    # one coalesced cluster pass, never one per committed file mid-ingest.
+    assert should_enqueue_cluster_after_ingest({"maest": 3}, idle) is False
+    # Work already queued/running from an earlier file also waits for its drain.
+    assert should_enqueue_cluster_after_ingest({}, _stats(maest=2)) is False
+    # A file that needed no analysis at all (caches already present) clusters now.
+    assert should_enqueue_cluster_after_ingest({}, idle) is True
 
 
 def test_supervised_waits_for_all_of_its_inputs() -> None:

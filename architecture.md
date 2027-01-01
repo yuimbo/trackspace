@@ -394,7 +394,7 @@ legacy library.
   for shared-port semantics (path redaction, cached-only reads, admin-only route
   gates) and applies rate limits (300 req/min; the upload API has its own
   3000 req/min bucket because each 8 MiB chunk is a request), heavy-request caps (8, only genuinely
-  expensive endpoints — see `HEAVY_PATHS`) and SSE caps (24, all long-lived streams
+  expensive endpoints — see `HEAVY_PATHS`) and SSE caps (64, all long-lived streams
   including `/api/library/stream`). Its `before_request` guard rejects mutating requests with JSON 403 except
   the data-only POST allowlist (describe, centroid, subset projection, similarity
   warm-up) plus owner-scoped writes that enforce their own auth/ownership checks:
@@ -417,7 +417,9 @@ legacy library.
   without embeddings; its candidate bank combines the built-in `FACET_BANK`, atomic
   style labels from the current cluster levels (`Library` facet), and optional user
   phrases sent as repeated GET `phrases` args or a POST `phrases` list (`Custom` facet);
-  duplicate texts are dropped case-insensitively),
+  duplicate texts are dropped case-insensitively; single-track ranking uses the same
+  composite nearest-neighbour index as `/api/tracks/similar` to add a local-contrast
+  term and greedily selects diverse facets/phrase directions instead of raw top-cosine),
 
   `/api/tracks/structure` (cached intro/drop/break + genre-spanning flag, plus the
   header-probed duration), `/api/tracks/steer` (directional `unit(seed + alpha *

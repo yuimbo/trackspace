@@ -7,6 +7,8 @@ from typing import Any
 
 from backend import catalogue, key_predictions
 from backend.metadata import key_fifths_mode
+from backend.tempo_resolver import resolve_tempo
+from backend.tuning import BPM_HI, BPM_LO
 
 
 def track_dict_from_read(
@@ -79,6 +81,16 @@ def track_dict_from_read(
         tempo = reference.get("bpm")
         if type(tempo) in (float, int) and 0 < tempo <= 400:
             track["catalogue_bpm"] = tempo
+    # Preserve the cached float for spiral geometry. The legacy bpm field
+    # rounds to whole beats for display and can collapse neighbouring tracks.
+    audio_bpm = bpm
+    if audio_features_payload is not None:
+        audio_bpm = BPM_LO + audio_features_payload["tempo"] * (BPM_HI - BPM_LO)
+    resolved = resolve_tempo(audio=audio_bpm, sections=track.get("fused_bpm"),
+                             catalogue=track.get("catalogue_bpm"), tag=track.get("embedded_bpm"))
+    if resolved is not None:
+        track["resolved_bpm"] = resolved.bpm
+        track["tempo_source"] = resolved.source
     parsed = key_fifths_mode(key)
     if parsed is not None:
         track[source] = key

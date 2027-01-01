@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -30,6 +31,103 @@ log = logging.getLogger(__name__)
 MAX_CACHED_ELEMENTS = 120_000_000  # ~480 MB
 #: Row batch size for centroid accumulation / distance reads.
 _CENTROID_BATCH = 512
+#: Default neighbour count for local-contrast descriptions.
+DEFAULT_NEIGHBOR_K = 12
+
+
+def resolve_similarity_index(
+    *,
+    analysis_deps: Any,
+    index: "SimilarityIndex",
+    clusters: Any,
+    build_track_infos_fn: Callable[[str, bool], list[dict[str, Any]]],
+    library_mtime_signature: Callable[[str, bool], str],
+    track_infos_cached: Callable[[str, bool, str], list[dict[str, Any]]] | None = None,
+) -> tuple[list[str], np.ndarray, dict[str, int]] | None:
+    """Return the cached similarity index, building it from the same recipe as the map.
+
+    Shared by ``/api/tracks/similar`` and the describe route's local-neighbour
+    lookup so "nearest neighbours" means the same thing in both places.
+    """
+    from backend.services.analysis_pipeline import gather_source_blocks
+    from backend.services.track_infos import resolve_track_infos
+
+    feature_cache = getattr(analysis_deps, "feature_cache", None)
+    write_epoch_fn = getattr(feature_cache, "write_epoch", None)
+    write_epoch = 0
+    if callable(write_epoch_fn):
+        try:
+            write_epoch = int(write_epoch_fn())
+        except Exception:
+            write_epoch = 0
+    result = clusters.get()
+    weights = result.weights if result is not None else clusters.weights()
+    lib_sig = library_mtime_signature("", True)
+    key = (
+        result.revision if result is not None else None,
+        tuple(sorted((weights or {}).items())),
+        lib_sig,
+        write_epoch,
+    )
+    hit = index.lookup(key)
+    if hit is not None:
+        return hit
+    infos = resolve_track_infos(
+        "",
+        True,
+        build_track_infos_fn=build_track_infos_fn,
+        track_infos_cached=track_infos_cached,
+        signature=lib_sig,
+    )
+    paths, blocks, _logits, prep = gather_source_blocks(
+        analysis_deps,
+        infos,
+        clap_version=analysis_deps.clap_version,
+        with_source_prep=True,
+    )
+    if not paths:
+        return None
+    return index.build(
+        key,
+        paths,
+        blocks,
+        weights,
+        source_transforms=prep.transforms,
+        source_present=prep.present,
+    )
+
+
+def neighbor_paths(
+    path: str,
+    *,
+    analysis_deps: Any,
+    index: "SimilarityIndex",
+    clusters: Any,
+    build_track_infos_fn: Callable[[str, bool], list[dict[str, Any]]],
+    library_mtime_signature: Callable[[str, bool], str],
+    track_infos_cached: Callable[[str, bool, str], list[dict[str, Any]]] | None = None,
+    k: int = DEFAULT_NEIGHBOR_K,
+) -> list[str]:
+    """Paths of *path*'s *k* nearest neighbours in the map's composite space."""
+    hit = resolve_similarity_index(
+        analysis_deps=analysis_deps,
+        index=index,
+        clusters=clusters,
+        build_track_infos_fn=build_track_infos_fn,
+        library_mtime_signature=library_mtime_signature,
+        track_infos_cached=track_infos_cached,
+    )
+    if hit is None:
+        return []
+    paths, matrix, row = hit
+    idx = row.get(path)
+    if idx is None:
+        return []
+    return [
+        r["path"]
+        for r in index.rank(paths, matrix, idx, k, "near")
+        if r["path"] and r["path"] != path
+    ]
 
 
 def centroid_vector(matrix: np.ndarray, indices: list[int]) -> np.ndarray:

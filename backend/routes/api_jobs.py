@@ -243,7 +243,7 @@ def create_api_jobs_blueprint(
                 yield f"event: snapshot\ndata: {snapshot}\n\n"
                 while True:
                     try:
-                        event = q.get(timeout=25)
+                        event = q.get(timeout=10)
                     except _queue.Empty:
                         yield ": keepalive\n\n"
                         continue

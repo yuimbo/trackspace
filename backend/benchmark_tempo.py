@@ -86,7 +86,7 @@ def analyse(path: str) -> dict | None:
     return consensus(excerpts)
 
 
-def sample(root: Path, limit: int, seed: int, include_untagged: bool):
+def sample(root: Path, limit: int | None, seed: int, include_untagged: bool):
     """Shuffle distinct local fingerprints before reading tags. Skip online-only files."""
     roots = tuple(os.path.join(p, "") for p in json.loads((root / "roots.json").read_text())["roots"] if p)
     with closing(sqlite3.connect((root / "audio_features.db").resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -99,9 +99,12 @@ def sample(root: Path, limit: int, seed: int, include_untagged: bool):
             if 0 <= tempo <= 1:
                 cached[fp] = BPM_LO + tempo * (BPM_HI - BPM_LO)
     paths = {}
+    cached_tags = {}
     with closing(sqlite3.connect((root / "track_cache.db").resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        for path, mtime, fp in db.execute(
-            "SELECT path, mtime, json_extract(data, '$.fingerprint') FROM track_cache ORDER BY path"
+        for path, mtime, fp, version, tag in db.execute(
+            """SELECT path, mtime, json_extract(data, '$.fingerprint'),
+                      json_extract(data, '$.metadata_version'), json_extract(data, '$.embedded_bpm')
+               FROM track_cache ORDER BY path"""
         ):
             if fp not in cached or fp in paths or not path.startswith(roots):
                 continue
@@ -111,13 +114,17 @@ def sample(root: Path, limit: int, seed: int, include_untagged: bool):
                 continue
             if getattr(st, "st_blocks", 1) and abs(st.st_mtime - mtime) < .01:
                 paths[fp] = path
+                # A current row also records a missing tag. Avoid reopening
+                # thousands of music files just to score a local snapshot.
+                if version == metadata.METADATA_VERSION and st.st_mtime == mtime:
+                    cached_tags[fp] = tag
 
     order = sorted(paths)
     np.random.default_rng(seed).shuffle(order)
     selected = []
     for fp in order:
         path = paths[fp]
-        tag = metadata.read_all(path).get("embedded_bpm")
+        tag = cached_tags[fp] if fp in cached_tags else metadata.read_all(path).get("embedded_bpm")
         if tag or include_untagged:
             selected.append((fp, path, tag, cached[fp]))
             if len(selected) == limit:

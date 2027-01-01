@@ -40,6 +40,7 @@ from backend.services.access import (
 from backend.services.library_context import set_current_library_id
 from backend.services.read_only import register_read_only_guard
 from backend.services.request_validation import ApiValidationError
+from backend.services.similarity import neighbor_paths
 
 log = logging.getLogger(__name__)
 
@@ -324,6 +325,15 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             cached_read_all=deps.cached_read_all,
             clusters=deps.clusters,
             caption_cache=caption_cache,
+            neighbor_paths_fn=lambda path: neighbor_paths(
+                path,
+                analysis_deps=deps.analysis_deps,
+                index=deps.similarity_index,
+                clusters=deps.clusters,
+                build_track_infos_fn=deps.build_track_infos_fn,
+                library_mtime_signature=deps.library_mtime_signature,
+                track_infos_cached=deps.track_infos_cached,
+            ),
         )
     )
     app.register_blueprint(

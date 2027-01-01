@@ -6,7 +6,9 @@ cached before the pooled row existed fall back to the mean of their ``clap_segme
 rows. A track with neither is a 404, not a re-encode. Single-track phrases and
 non-structural axes score the cached per-segment vectors and keep the best segment
 (with its ``section`` fraction); the pooled vector is the fallback when segments are
-missing, and multi-track selection centroids stay pooled.
+missing, and multi-track selection centroids stay pooled. Single-track phrase ranking
+also contrasts against the pooled vectors of the track's nearest map neighbours (same
+``SimilarityIndex`` as ``/api/tracks/similar``) and picks diverse facets/directions.
 
 The candidate bank is the built-in ``PROMPT_BANK`` plus the library's cluster style
 labels (``Library`` facet) and optional user-supplied ``phrases`` (``Custom`` facet,
@@ -130,6 +132,7 @@ def create_api_describe_blueprint(
     clusters: Any = None,
     prompt_cache: PromptBankCache | None = None,
     caption_cache: CaptionEmbeddingCache | None = None,
+    neighbor_paths_fn: Callable[[str], list[str]] | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_describe", __name__)
     prompt_bank = bank or PromptBank()
@@ -143,6 +146,43 @@ def create_api_describe_blueprint(
         prompt_bank, caption_cache=caption_cache
     )
     axes = axis_directions or AxisDirections(caption_cache=caption_cache)
+
+    def _neighbor_vectors(
+        path: str, own_fp: str, dim: int
+    ) -> np.ndarray | None:
+        """Pooled CLAP vectors for the track's nearest map neighbours, or ``None``."""
+        if neighbor_paths_fn is None or not path:
+            return None
+        try:
+            paths = neighbor_paths_fn(path)
+        except Exception:
+            log.debug("Describe neighbour lookup failed for %s", path, exc_info=True)
+            return None
+        fps: list[str] = []
+        for neighbor in paths:
+            if not isinstance(neighbor, str) or not neighbor:
+                continue
+            try:
+                abs_path = resolve_virtual_path(neighbor)
+                info = cached_read_all(abs_path) if abs_path else {}
+            except Exception:
+                info = {}
+            fp = info.get("fingerprint")
+            if isinstance(fp, str) and fp and fp != own_fp:
+                fps.append(fp)
+        if not fps:
+            return None
+        vectors = _audio_vectors(feature_cache, fps, embedding_version)
+        rows = [
+            vec
+            for vec in vectors.values()
+            if vec.size == dim
+            and np.all(np.isfinite(vec))
+            and float(np.linalg.norm(vec)) > 0
+        ]
+        if not rows:
+            return None
+        return np.stack(rows)
 
     @bp.route("/api/tracks/describe", methods=["GET", "POST"])
     def api_describe():
@@ -254,20 +294,21 @@ def create_api_describe_blueprint(
         if matrix is None:
             return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
 
-        results = [
-            r
-            for i, r in enumerate(
-                rank_descriptions(
-                    audio,
-                    matrix,
-                    prompts,
-                    limit,
-                    segments=seg_vecs,
-                    positions=seg_pos,
-                )
-            )
-            if i == 0 or r["score"] >= MIN_SIMILARITY
-        ]
+        neighbor_vecs = (
+            None
+            if selection
+            else _neighbor_vectors(path, fp or "", int(np.asarray(audio).size))
+        )
+        results = rank_descriptions(
+            audio,
+            matrix,
+            prompts,
+            limit,
+            segments=seg_vecs,
+            positions=seg_pos,
+            neighbors=neighbor_vecs,
+            min_similarity=MIN_SIMILARITY,
+        )
         dirs = axes.directions(clap_mod.generate_text_embeddings)
         stability = None
         if dirs is not None and any(axis.pos in TEMPORAL_POLES for axis in axes.axes):

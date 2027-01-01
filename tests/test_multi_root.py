@@ -92,6 +92,7 @@ class _FakeEmbeddings:
             "with_jacobian": bool(_k.get("with_jacobian")),
             "method": _k.get("method"),
             "perplexity": _k.get("perplexity"),
+            "draft": bool(_k.get("draft")),
             "thread": threading.current_thread().name,
             "slot_active": projection_priority_mod.user_projection_active(),
         })
@@ -689,6 +690,24 @@ def test_full_projection_request_triggers_other_view_prefetch(
     )
     assert r.status_code == 200
     assert len(seen) == before
+
+
+def test_draft_projection_is_flagged_and_never_warms_other_views(
+    roots, tmp_path, fake_embeddings
+):
+    seen: list[dict] = []
+    client = _make_client(
+        roots, tmp_path, fake_embeddings, on_view_projected=seen.append
+    )
+    r = client.get("/api/embeddings/projection?folder=&recursive=1&draft=1")
+    assert r.status_code == 200, r.get_json()
+    assert fake_embeddings.calls[-1]["draft"] is True
+    assert seen == []
+    # Without the draft flag the request behaves as before: full layout + warm.
+    r = client.get("/api/embeddings/projection?folder=&recursive=1")
+    assert r.status_code == 200
+    assert fake_embeddings.calls[-1]["draft"] is False
+    assert seen
 
 
 def test_list_mp3s_root_ids_limits_all_roots_walk(roots):

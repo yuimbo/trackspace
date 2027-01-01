@@ -84,6 +84,7 @@ def compute_lens_projection(
     revision_salt: str | None = None,
     local_focus: bool = False,
     slot: ProjectionSlot | None = None,
+    draft: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return ``(positions, revision)`` for one projection lens.
 
@@ -94,7 +95,10 @@ def compute_lens_projection(
     ``align_ref`` is the same lens's 2-D layout: the 3-D gauge pins a 3-D layout's
     head-on (x,y) onto it. ``slot`` lets a caller share one projection slot across
     several fits (the route holds one user slot around its 2-D + 3-D pair); when
-    omitted this call acquires and releases its own slot.
+    omitted this call acquires and releases its own slot. ``draft=True`` computes
+    the streaming preview while analysis still fills the library: it may read an
+    existing revision cache entry but never writes one (or the persisted gauge
+    anchor), so a partial layout cannot leak into the complete-layout caches.
 
     ``library_root_ids`` is the configured "my library" root id set; it becomes the
     stable gauge scope shared by every lens and by the 2-D/3-D pair, so a lens
@@ -147,6 +151,8 @@ def compute_lens_projection(
             extra["semantic_context_infos"] = semantic_context_infos
         if local_focus:
             extra["local_focus"] = True
+        if draft:
+            extra["draft"] = True
         tuning = projection_tuning_kwargs(proj)
         positions = embeddings_mod.compute_projection(
             infos,

@@ -10,6 +10,7 @@ import {
   prevLensId,
   stepColorMode,
   trackKey,
+  trackBpm,
   trackTempoNorm,
   type ColorMode,
   type Lens,
@@ -165,6 +166,9 @@ export interface Track {
   fingerprint?: string | null;
   /** From cached librosa features when available (after embedding/analysis pass). */
   bpm?: number | null;
+  /** Backend-selected tempo, separate from the original audio measurement. */
+  resolved_bpm?: number | null;
+  tempo_source?: "catalogue" | "sections" | "audio" | "tag";
   musical_key?: string | null;
   /** Canonical file tags and optional model fallback, kept separate from analysis. */
   embedded_key?: string | null;
@@ -1415,6 +1419,7 @@ export class Model extends EventBus {
 
   private _audioFeatureScalar(track: Track, axis: string): number | undefined {
     if (!isAudioFeatureAxisId(axis)) return undefined;
+    if (axis === "tempo") return trackTempoNorm(track) ?? undefined;
     if (axis === "key" || axis === "mode") return trackKey(track).geometry?.[axis];
     const row = track.audio_features;
     if (!row) return undefined;
@@ -1786,12 +1791,10 @@ export class Model extends EventBus {
       }
       case "key":
         return target.value !== "" && trackKey(track).name === target.value;
-      case "bpm":
-        return (
-          track.bpm != null &&
-          Number.isFinite(track.bpm) &&
-          Math.abs(track.bpm - target.value) <= BPM_MATCH_TOLERANCE
-        );
+      case "bpm": {
+        const bpm = trackBpm(track);
+        return bpm != null && Math.abs(bpm - target.value) <= BPM_MATCH_TOLERANCE;
+      }
       case "track":
         return track.path === target.path;
       case "paths":
@@ -1829,11 +1832,12 @@ export class Model extends EventBus {
         return a !== undefined && a === b;
       }
       case "tempo": {
-        if (track.bpm == null || hovered.bpm == null) return false;
-        if (!Number.isFinite(track.bpm) || !Number.isFinite(hovered.bpm))
-          return false;
-        const tol = (Math.abs(hovered.bpm) * bloomTempoPct(this.bloomRange())) / 100;
-        return Math.abs(track.bpm - hovered.bpm) <= tol + 1e-9;
+        const bpm = trackBpm(track);
+        const center = trackBpm(hovered);
+        if (bpm == null || center == null) return false;
+        // The selection overlay groups tracks by their displayed whole BPM.
+        const tol = (Math.round(center) * bloomTempoPct(this.bloomRange())) / 100;
+        return Math.abs(Math.round(bpm) - Math.round(center)) <= tol + 1e-9;
       }
       case "key": {
         const steps = camelotSteps(track, hovered);
@@ -1921,10 +1925,7 @@ export class Model extends EventBus {
       }
       case "bpm": {
         const t = this.allTracks.find(
-          (tr) =>
-            tr.bpm != null &&
-            Math.abs(tr.bpm - target.value) < 1e-6 &&
-            trackTempoNorm(tr) != null,
+          (tr) => trackBpm(tr) === target.value && trackTempoNorm(tr) != null,
         );
         const tnorm = t ? trackTempoNorm(t) : null;
         return {
@@ -1992,7 +1993,7 @@ export class Model extends EventBus {
         };
       }
       case "tempo": {
-        const bpm = hovered.bpm;
+        const bpm = trackBpm(hovered);
         const pct = bloomTempoPct(range);
         const tnorm = trackTempoNorm(hovered);
         return {

@@ -497,6 +497,20 @@ describe("Model selection bloom", () => {
     expect(m.trackBloomsWith(a, makeTrack({ path: "Techno/c.mp3", folder: "Techno" }))).toBe(false);
   });
 
+  it("filters and blooms on the same resolved tempo used for navigation", () => {
+    const m = new Model();
+    const t = makeTrack({ path: "a.mp3", bpm: 64, resolved_bpm: 128.12,
+      audio_features: { tempo: 0.02, key: 0, mode: 1, energy: 0, danceability: 0 } });
+    m.selectionBloom = "tempo";
+    m.setBloomRange(0);
+    expect(m.trackBloomsWith(t, makeTrack({ path: "b.mp3", bpm: 128 }))).toBe(true);
+    expect(m.trackMatchesHoverTarget(t, { kind: "bpm", value: 64 })).toBe(false);
+    expect(m.trackMatchesHoverTarget(t, { kind: "bpm", value: 128 })).toBe(true);
+    m.filterRanges = { tempo: [0.35, 0.37] };
+    expect(m.passesFilter(t)).toBe(true);
+    expect(m.passesFilter({ ...t, resolved_bpm: null })).toBe(false);
+  });
+
   it("blooms by cluster, key, tempo and predicted folder", () => {
     const m = new Model();
     const af = (key: number, mode: number) => ({

@@ -220,7 +220,13 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
   axes against the cached segments, keeping each phrase/axis's best-matching segment and
   tagging it with that segment's `section` fraction; the pooled mean is the fallback when
   segments are unavailable (and remains the basis for multi-track selection centroids and
-  the structural repetitive/static axes). Describe candidates are the built-in caption
+  the structural repetitive/static axes). Single-track ranking also contrasts each
+  phrase against the pooled AllMusicCaps vectors of the track's nearest composite
+  neighbours (`neighbor_paths` in `services/similarity.py`): score is
+  `cos(track, phrase) + 0.75 * (cos(track, phrase) - mean cos(neighbours, phrase))`,
+  and selection is greedy MMR over phrase-vector similarity plus a small facet penalty,
+  so generic neighbourhood terms lose to track-specific ones and near-synonyms do not
+  fill the list. Describe candidates are the built-in caption
   bank plus library cluster style labels and optional user phrases; `PromptBankCache`
   caches assembled matrices per exact prompt tuple (bounded LRU) while sharing a bounded
   per-caption text-embedding LRU (`CaptionEmbeddingCache`), so adding/removing phrases
@@ -649,6 +655,26 @@ neighbourhood-recall cost). Key facts:
   `sqlite3 data/audio_features.db 'VACUUM;'` while stopped to reclaim pages.
 - In-memory fit cache holds `_OPENTSNE_FIT_CACHE_MAX = 8` entries (one per lens), so a
   full prefetch cycle never evicts a fit it will reuse.
+
+**Streaming draft layouts during analysis.** An existing map no longer freezes until
+analysis drains: as successful per-track jobs make tracks eligible (MAEST for multi-source
+lenses, the lens's own source / MERT for single-source and musical lenses), the frontend
+calls `GET /api/embeddings/projection?...&draft=1` on a throttled schedule (1.5 s after
+the first eligible progress, at most every 5 s, debounced and superseded by any full
+request). `draft=1` runs the same project → gauge path but never writes the revision
+layout cache, `put_layout`, gauge-anchor pointer, or the other-lens prefetch sweep
+(`compute_projection(draft=True)` / `compute_lens_projection(draft=True)`), so a partial
+layout cannot masquerade as the complete one. The chart itself still evolves: existing
+tracks are sliced from the config-keyed fit and stay put, newly eligible rows are placed
+by openTSNE `.transform` (existing incremental semantics), and once the cumulative new
+tracks exceed `TRACKSPACE_OPENTSNE_REFIT_FRACTION` (0.3) of the fitted chart the next
+request refits — the coarse refinement tick, alongside the final full refetch on SSE
+`done` (which also clears the client layout cache). The CSV upload/ingest path coalesces
+clustering too: `should_enqueue_cluster_after_ingest` skips the per-file cluster enqueue
+while per-track work is queued/running, so the normal stage-drain hook queues one cluster
+pass (and its layout prefetch) once every vector producer is idle instead of a
+library-wide cluster per committed file. Before the first layout exists, the empty-map
+PCA preview path is unchanged.
 
 **Layout fidelity harness (`embeddings/layout_fidelity.py`).** Shared metrics for
 scoring any layout / weight-conditioned extension against its high-dimensional
@@ -1240,9 +1266,11 @@ kinds); batch sizes scan = `max(8, 3 × fpcalc_slots)`; features = `6 × feature
 structure = `3 × structure_workers`; MAEST batch 4 (`max_batch=12` excerpts); AllMusicCaps batch 8
 (`max_batch=24` segments); supervise/cluster/layout singleton. Models load once and warm.
 MAEST is the per-track bottleneck. A partial map already renders (MAEST pair required,
-optional sources zero-fill, frontend gates on MAEST only, SSE streams progress). A drained
-per-track stage triggers re-cluster then layout prefetch, which can delay the first draft —
-measure it first.
+optional sources zero-fill, frontend gates on MAEST only, SSE streams progress), and an
+existing map now streams newly eligible tracks as throttled draft layouts (see *Streaming
+draft layouts during analysis* above) rather than waiting for the drain. A drained
+per-track stage still triggers the final re-cluster then layout prefetch — measure the
+first-draft latency and drain delay first.
 
 **Gate: baseline harness first.** No scheduler/batching change without numbers:
 full-throughput + per-stage breakdown; first-10/100 time to MAEST-ready/draft/final;
@@ -1265,13 +1293,12 @@ scheduling benefit (GPU locality/priority), not a swap-cost claim.
 (MAEST 4 → ≤12 excerpts; AllMusicCaps 8 → ≤24 segments), decode ahead on CPU bounded by a
 **byte semaphore** (backpressure). No concurrent GPU threads; single `inference_lock`.
 
-**Progressive draft refinement** (existing SSE readiness). Add per-track source-level
-partial/final coverage, throttle vector/weight/label re-projection to a first-N milestone,
-animate via the existing `EmbeddingCoordinator` frame, select a usable provisional MAEST
-recipe + version, and let incremental MERT results upgrade **without forcing missing
-zeros**; normalize weight availability / mark coverage and use the existing policy for
-production decisions. Measure first-draft latency and drain-triggered cluster/layout delay
-first.
+**Progressive draft refinement** (streaming placement is built, see *Streaming draft
+layouts during analysis*). Remaining: add per-track source-level partial/final coverage,
+select a usable provisional MAEST recipe + version, and let incremental MERT results
+upgrade **without forcing missing zeros**; normalize weight availability / mark coverage
+and use the existing policy for production decisions. Measure first-draft latency and
+drain-triggered cluster/layout delay first.
 
 **Acceptance, risks, constraints.** Acceptance: measured throughput/first-draft gain over
 baseline; no SIGBUS/regression; interactive queries never starved; memory bounded by the

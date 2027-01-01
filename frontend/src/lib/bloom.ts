@@ -15,7 +15,7 @@
 // HUD (`CanvasView.showBloomHud`) cannot disagree about what the range means.
 
 import type { Track } from "../model";
-import { trackKey, type ColorMode } from "./lenses";
+import { trackBpm, trackKey, type ColorMode } from "./lenses";
 import { clamp01 } from "./util";
 
 /**
@@ -127,17 +127,17 @@ export function clusterTracksByTempo(
 ): Track[][] {
   const pct = bloomTempoPct(range);
   const withBpm = tracks
-    .filter((t) => t.bpm != null && Number.isFinite(t.bpm))
-    .sort((a, b) => (a.bpm as number) - (b.bpm as number));
+    .filter((t) => trackBpm(t) != null)
+    .sort((a, b) => trackBpm(a)! - trackBpm(b)!);
   const out: Track[][] = [];
   for (let i = 0; i < withBpm.length; ) {
-    const centre = Math.round(withBpm[i].bpm as number);
+    const centre = Math.round(trackBpm(withBpm[i])!);
     const tol = (centre * pct) / 100;
     const cluster: Track[] = [];
     let j = i;
     while (
       j < withBpm.length &&
-      Math.round(withBpm[j].bpm as number) - centre <= tol + 1e-9
+      Math.round(trackBpm(withBpm[j])!) - centre <= tol + 1e-9
     ) {
       cluster.push(withBpm[j]);
       j++;

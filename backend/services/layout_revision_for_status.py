@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from backend.embeddings.coverage import CachedSourceMaps, eligible_paths_for_projection
+from backend.embeddings import rhythm_head
 from backend.embeddings.harmony import HARMONY_SOURCES, harmony_digest
 from backend.embeddings.layout_revision import compute_layout_revision
 from backend.embeddings.projection_config import (
@@ -132,6 +133,8 @@ def layout_revision_for_projection(
     coverage_digest = optional_coverage_digest(infos, maps, eligible, optional)
     if sources == HARMONY_SOURCES:
         coverage_digest = harmony_digest(infos, eligible, maps.features)
+    elif sources == rhythm_head.SOURCES:
+        coverage_digest = rhythm_head.revision(infos, eligible) or coverage_digest
     method = getattr(proj, "method", "hierarchical")
     return compute_layout_revision(
         eligible_paths=eligible,

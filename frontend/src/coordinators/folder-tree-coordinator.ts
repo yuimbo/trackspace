@@ -18,7 +18,7 @@ import {
   setDirAnchors,
   tempoColor,
 } from "../lib/colors";
-import { trackKey, trackTempoNorm } from "../lib/lenses";
+import { trackBpm, trackKey, trackTempoNorm } from "../lib/lenses";
 import {
   clusterTracksByKey,
   clusterTracksByTempo,
@@ -1856,7 +1856,7 @@ export class FolderTreeCoordinator {
     let hasKey = false;
     let hasCluster = false;
     for (const t of selectedTracks) {
-      if (t.bpm != null && Number.isFinite(t.bpm)) hasTempo = true;
+      if (trackBpm(t) != null) hasTempo = true;
       if (trackCamelotFifths(t) !== null) hasKey = true;
       if (m.clusterAssignments.has(t.path)) hasCluster = true;
       if (hasTempo && hasKey && hasCluster) break;
@@ -1886,7 +1886,7 @@ export class FolderTreeCoordinator {
           m.bloomRange("tempo"),
         );
         return this._sortedClusters(tempoClusters, (t) =>
-          Math.round(t.bpm as number),
+          Math.round(trackBpm(t)!),
         ).map((cluster) => this._tempoItem(cluster));
       }
       case "keys": {
@@ -2053,7 +2053,7 @@ export class FolderTreeCoordinator {
   private _tempoItem(cluster: Track[]): OverlayItem {
     const byBpm = new Map<number, string>();
     for (const t of cluster) {
-      const bpm = Math.round(t.bpm as number);
+      const bpm = Math.round(trackBpm(t)!);
       if (!byBpm.has(bpm)) byBpm.set(bpm, tempoColor(trackTempoNorm(t) as number));
     }
     const sorted = [...byBpm.entries()].sort((a, b) => a[0] - b[0]);

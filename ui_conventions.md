@@ -1324,8 +1324,14 @@ same seam as `SearchCoordinator`:
   track's cached segments (its best-matching excerpt) carries a compact section badge
   (`20%`, the segment centre as a fraction of duration); a pooled-only hit has none.
   AllMusicCaps has no text decoder, so these are ranked candidates, not generated text:
-  the built-in bank is extended with the library's cluster style labels and the user's
-  own phrases. The Describe block carries a compact custom-phrase editor (add/remove
+  the expanded built-in bank (Genre, Mood, Density, Motion, Texture, Low-end,
+  Instruments, Vocals, Use, Production) is extended with the library's cluster style
+  labels and the user's own phrases. Single-track ranking adds local contrast against
+  the track's nearest map neighbours (phrases shared with the neighbourhood lose
+  their edge; phrases specific to this track rise) and greedily diversifies by
+  phrase-vector similarity and facet, so synonyms and eight genre variants do not
+  fill the list. Rows with positive local contrast carry a hover hint saying they are
+  more specific than the nearest neighbours. The Describe block carries a compact custom-phrase editor (add/remove
   chips below the ranked pills); phrases are persisted in the model's `localStorage`
   (`describePhrases`, bounded/deduped) and sent as repeated `phrases` args, so editing
   them re-ranks the current track in any language. The fetch is lazy (a newly selected

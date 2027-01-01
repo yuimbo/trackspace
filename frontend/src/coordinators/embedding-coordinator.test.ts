@@ -1849,6 +1849,71 @@ describe("EmbeddingCoordinator generation stream", () => {
     expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.1, y: 0.2 });
   });
 
+  it("streams draft placements into an existing map while analysis runs", async () => {
+    const statusStreaming = { ...withMaestPending(5), generating: true };
+    const { model, coord, fetchSpy } = makeHarness((url) => {
+      if (url.startsWith("/api/embeddings/status")) return statusStreaming;
+      if (url.includes("draft=1")) {
+        return {
+          positions: [
+            { path: "a.mp3", x: 0.1, y: 0.1 },
+            { path: "b.mp3", x: 0.8, y: 0.8 },
+          ],
+          revision: "rev-draft",
+        };
+      }
+      if (url.startsWith("/api/embeddings/projection")) {
+        return {
+          positions: [
+            { path: "a.mp3", x: 0.2, y: 0.2 },
+            { path: "b.mp3", x: 0.7, y: 0.7 },
+          ],
+          revision: "rev-final",
+        };
+      }
+      return {};
+    });
+    model.embeddingsReady = true;
+    model.embeddingPositions = new Map([["a.mp3", { x: 0.1, y: 0.1 }]]);
+    await coord.ensureAndProject();
+    expect(model.embeddingsGenerating).toBe(true);
+    const es = FakeEventSource.instances.at(-1)!;
+    const draftCalls = () =>
+      fetchSpy.mock.calls.filter(([u]) => String(u).includes("draft=1"));
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      es.emit("progress", { kind: "maest", ok: true, done: 1, total: 5 });
+      // Debounced: no draft request until the delay elapses.
+      expect(draftCalls()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(draftCalls()).toHaveLength(1);
+      expect(String(draftCalls()[0][0])).not.toContain("method=pca");
+      // Existing dot stays in place; the newly eligible dot appears on the map.
+      expect(model.embeddingPositions.get("a.mp3")).toEqual({ x: 0.1, y: 0.1 });
+      expect(model.embeddingPositions.get("b.mp3")).toEqual({ x: 0.8, y: 0.8 });
+
+      // A non-eligible stage and a failed job never trigger a draft.
+      es.emit("progress", { kind: "features", ok: true, done: 2, total: 5 });
+      es.emit("progress", { kind: "maest", ok: false, done: 2, total: 5 });
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(draftCalls()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // The final drain still refits: the full fetch replaces draft positions and
+    // its URL carries no draft flag.
+    es.emit("done");
+    await flush();
+    expect(model.embeddingsGenerating).toBe(false);
+    expect(model.embeddingPositions.get("b.mp3")).toEqual({ x: 0.7, y: 0.7 });
+    const lastProjection = fetchSpy.mock.calls
+      .filter(([u]) => String(u).startsWith("/api/embeddings/projection"))
+      .at(-1);
+    expect(String(lastProjection![0])).not.toContain("draft=1");
+  });
+
   it("closes the stream on stop", async () => {
     const { model, coord } = makeHarness((url) =>
       url.startsWith("/api/embeddings/status")

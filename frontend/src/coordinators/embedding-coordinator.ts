@@ -94,6 +94,33 @@ const COVERAGE_SOURCE: Record<string, string> = {
   supervised: "supervised",
 };
 
+/**
+ * Lens source name → analysis job kind that writes it. Mirrors the backend's
+ * ``PURGED_SOURCE_KINDS`` mapping: a successful job of a kind the active lens
+ * waits on can make new tracks eligible for the in-flight map layout.
+ */
+const SOURCE_JOB_KIND: Record<string, string> = {
+  maest_logits: "maest",
+  maest: "maest",
+  maest_layer7: "maest",
+  mert_l4: "mert",
+  mert_l14: "mert",
+  mert_l16: "mert",
+  mert_l19: "mert",
+  mert_l21: "mert",
+  mert_l22: "mert",
+  mert_l23: "mert",
+  clap: "clap",
+  rhythm: "features",
+  features: "features",
+  supervised: "supervise",
+};
+
+/** Wait this long after newly-eligible progress before streaming a draft layout. */
+const DRAFT_PROGRESS_DELAY_MS = 1500;
+/** Minimum spacing between streaming draft refreshes while analysis runs. */
+const DRAFT_PROGRESS_MIN_INTERVAL_MS = 5000;
+
 /** True when *w* equals the frozen defaults, so the default query key is unchanged. */
 function _weightsAreDefault(w: Record<string, number>): boolean {
   for (const [k, def] of Object.entries(DEFAULT_CLUSTER_WEIGHTS)) {
@@ -318,6 +345,18 @@ export class EmbeddingCoordinator {
   private _embedStream = new SseSubscription();
   private _embedBatchCount = 0;
   private _projectionFetchPending = false;
+  /**
+   * Streaming draft state: while analysis runs on an existing map, newly
+   * eligible tracks are placed into the current chart by a throttled
+   * ``draft=1`` projection fetch instead of waiting for the final `done` refit.
+   */
+  private _draftTimer: ReturnType<typeof setTimeout> | null = null;
+  private _draftDirty = false;
+  private _draftInFlight = false;
+  private _lastDraftAt = 0;
+  /** Revision of the layout currently applied (full or draft); a draft with an
+   *  unchanged revision is a no-op, so idle progress never animates the map. */
+  private _appliedLayoutRevision: string | null = null;
   /** Query-string → {revision, positions} map so A→B→A revisits are instant. */
   private _layoutCache = new Map<string, CachedLayout>();
   /** Deterministic lens id → radial spread offsets from its embedding map. */
@@ -622,6 +661,12 @@ export class EmbeddingCoordinator {
       this._fixedRetryTimer = null;
     }
     this._progressFlush.cancel();
+    this._cancelDraft();
+    // A projection / draft request still in flight belongs to the stopped
+    // library scope; its response must not land on the next one.
+    this._projectionSeq.next();
+    this._projectionFetchPending = false;
+    this._appliedLayoutRevision = null;
     this._closeEmbeddingStream();
     cancelAnimationFrame(this._blendFrame);
     this.cancelAnimation();
@@ -638,6 +683,8 @@ export class EmbeddingCoordinator {
     this._spreadCache.clear();
     this._deterministicKey = null;
     this._fixedMaps.clear();
+    this._appliedLayoutRevision = null;
+    this._cancelDraft();
     this.invalidateWeightJacobian();
   }
 
@@ -2087,7 +2134,12 @@ export class EmbeddingCoordinator {
     }) as EventListener);
 
     es.addEventListener("progress", ((e: MessageEvent) => {
-      const data = JSON.parse(e.data) as { done: number; total: number };
+      const data = JSON.parse(e.data) as {
+        done: number;
+        total: number;
+        kind?: string;
+        ok?: boolean;
+      };
       const m = this.deps.model;
       void this._progressFlush.call();
 
@@ -2103,10 +2155,16 @@ export class EmbeddingCoordinator {
         this._embedBatchCount = 0;
         void this._fetchProjectionIncremental();
       }
+      // An existing map streams newly eligible tracks into the current chart
+      // instead of freezing until the final `done` refit.
+      if (data.ok === true && typeof data.kind === "string") {
+        this._noteEligibleProgress(data.kind);
+      }
     }) as EventListener);
 
     es.addEventListener("done", () => {
       this._closeEmbeddingStream();
+      this._cancelDraft();
       const m = this.deps.model;
       m.embeddingsGenerating = false;
       this.invalidateLayoutCache();
@@ -2122,6 +2180,7 @@ export class EmbeddingCoordinator {
 
     es.addEventListener("error", () => {
       this._closeEmbeddingStream();
+      this._cancelDraft();
       const m = this.deps.model;
       m.embeddingsGenerating = false;
       this.deps.status.update(m);
@@ -2190,6 +2249,98 @@ export class EmbeddingCoordinator {
     const dim = dimsOverride ?? (m.is3d ? 3 : 2);
     const dims = dim === 3 ? "&dims=3" : "";
     return `${base}${src}${wq}${ts}${te}${tq}${recipe}${ext}${fit}${dims}${tune}`;
+  }
+
+  /**
+   * Cancel the pending draft timer and drop the dirty flag. An in-flight draft
+   * request is invalidated by sequence when a newer projection starts (or by
+   * `stop`); its `finally` still resets `_draftInFlight`.
+   */
+  private _cancelDraft(): void {
+    if (this._draftTimer !== null) {
+      clearTimeout(this._draftTimer);
+      this._draftTimer = null;
+    }
+    this._draftDirty = false;
+  }
+
+  /**
+   * A successful per-track job of a stage the active lens waits on may have
+   * made new tracks eligible. Throttle a draft refresh rather than reacting to
+   * every progress event in a batch.
+   */
+  private _noteEligibleProgress(kind: string): void {
+    if (this._evalInert) return;
+    const m = this.deps.model;
+    if (!m.embeddingsGenerating || m.embeddingPositions.size === 0) return;
+    const lens = m.lens();
+    if (lens.kind !== "projection") return;
+    // Multi-source lenses gate on the MAEST pair (same as the server's
+    // required_sources); a musical lens is a single MERT-layer projection
+    // (backend MUSICAL_PROJECTIONS), so its eligibility advances on MERT jobs.
+    const relevant = lens.musical
+      ? ["mert"]
+      : lensWaitSources(lens)
+          .map((s) => SOURCE_JOB_KIND[s])
+          .filter(Boolean);
+    if (!relevant.includes(kind)) return;
+    this._draftDirty = true;
+    this._scheduleDraftFetch(DRAFT_PROGRESS_DELAY_MS);
+  }
+
+  private _scheduleDraftFetch(delay: number): void {
+    if (this._draftTimer !== null || this._draftInFlight) return;
+    if (this._projectionFetchPending) return;
+    const since = Date.now() - this._lastDraftAt;
+    const wait = Math.max(delay, DRAFT_PROGRESS_MIN_INTERVAL_MS - since);
+    this._draftTimer = setTimeout(() => {
+      this._draftTimer = null;
+      void this._runDraftFetch();
+    }, Math.max(0, wait));
+  }
+
+  /**
+   * Streaming draft placement: fetch the layout for the tracks eligible right
+   * now without the server persisting the partial revision or warming other
+   * lenses. Existing dots stay where they are (the server's fit cache slices
+   * them and transforms only the new rows); new dots appear at their placed
+   * coordinates. The final `done` fetch still refits and replaces the map.
+   */
+  private async _runDraftFetch(): Promise<void> {
+    this._draftDirty = false;
+    const m = this.deps.model;
+    if (
+      this._evalInert ||
+      !m.embeddingsGenerating ||
+      m.embeddingPositions.size === 0 ||
+      m.lens().kind !== "projection"
+    ) {
+      return;
+    }
+    if (this._draftInFlight || this._projectionFetchPending) {
+      this._draftDirty = true;
+      return;
+    }
+    this._draftInFlight = true;
+    this._lastDraftAt = Date.now();
+    const reqSeq = this._projectionSeq.next();
+    try {
+      const qs = `${this._projectionQueryString()}&draft=1`;
+      const raw = await api<unknown>(`/api/embeddings/projection?${qs}`);
+      if (!this._projectionSeq.isCurrent(reqSeq)) return;
+      const { positions, revision } = parseProjectionResponse(raw);
+      if (!positions.length) return;
+      if (revision && revision === this._appliedLayoutRevision) return;
+      this._appliedLayoutRevision = revision || null;
+      m.embeddingsReady = true;
+      if (m.scope) this._invalidateScopeCaches();
+      this._animatePositionUpdate(toPositionMap(positions));
+    } catch (e) {
+      console.warn("[trackspace] draft layout fetch failed:", e);
+    } finally {
+      this._draftInFlight = false;
+      if (this._draftDirty) this._scheduleDraftFetch(DRAFT_PROGRESS_DELAY_MS);
+    }
   }
 
   /** Fetch PCA positions during ongoing generation, animating the transition.
@@ -2350,6 +2501,7 @@ export class EmbeddingCoordinator {
       }
       if (rev != null && rev === cached.revision) {
         if (this._projectionSeq.isCurrent(reqSeq)) {
+          this._appliedLayoutRevision = cached.revision;
           this._applyPositions(cached.positions);
           this._settleProjection(reqSeq);
         }
@@ -2379,6 +2531,7 @@ export class EmbeddingCoordinator {
       if (revision) {
         this._layoutCachePut(qs, { revision, positions: newPositions });
       }
+      this._appliedLayoutRevision = revision || null;
       m.embeddingsReady = true;
       this._applyPositions(newPositions);
     } catch {
@@ -2386,6 +2539,9 @@ export class EmbeddingCoordinator {
     } finally {
       if (this._projectionSeq.isCurrent(reqSeq)) {
         this._projectionFetchPending = false;
+        // Progress may have arrived while the full layout was in flight; stream
+        // any newer eligible tracks once this request no longer holds the slot.
+        if (this._draftDirty) this._scheduleDraftFetch(DRAFT_PROGRESS_DELAY_MS);
       }
       this._settleProjection(reqSeq);
     }

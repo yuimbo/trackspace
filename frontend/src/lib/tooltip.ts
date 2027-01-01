@@ -105,6 +105,8 @@ export interface DescribeResult {
   score: number;
   /** Best-matching segment centre as a fraction of track duration, or null when pooled. */
   section?: number | null;
+  /** Cosine excess over the track's nearest neighbours, when neighbour data exists. */
+  contrast?: number | null;
 }
 
 /** One semantic coordinate: where the track sits on a contrastive axis. */
@@ -188,7 +190,10 @@ export function describeKey(describe: DescribeState): string {
     describe.busy ? "busy" : "",
     describe.message ?? "",
     describe.results
-      .map((r) => `${r.facet}:${r.text}:${r.score}:${r.section ?? ""}`)
+      .map(
+        (r) =>
+          `${r.facet}:${r.text}:${r.score}:${r.section ?? ""}:${r.contrast ?? ""}`,
+      )
       .join("|"),
     describe.coordinates
       .map((c) => `${c.axis}:${c.pole}:${c.percentile}:${c.section ?? ""}`)
@@ -1091,6 +1096,9 @@ function describeBlock(describe: DescribeState, phrases: string[]): HTMLElement 
     for (const r of describe.results) {
       const row = el("div", "tt-describe-row", r.text);
       row.dataset.searchTerm = r.text;
+      if (typeof r.contrast === "number" && r.contrast > 0) {
+        row.title = "More specific to this track than its nearest neighbours";
+      }
       const section = sectionLabel(r.section);
       if (section) {
         const badge = el("span", "tt-describe-section", section);

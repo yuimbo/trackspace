@@ -19,7 +19,6 @@ from typing import Any
 import numpy as np
 from flask import Blueprint, jsonify, request
 
-from backend.services.analysis_pipeline import gather_source_blocks
 from backend.services.request_validation import (
     ApiValidationError,
     one_of,
@@ -32,8 +31,8 @@ from backend.services.similarity import (
     SimilarityIndex,
     centroid_distances,
     centroid_vector,
+    resolve_similarity_index,
 )
-from backend.services.track_infos import resolve_track_infos
 
 log = logging.getLogger(__name__)
 
@@ -74,58 +73,15 @@ def create_api_similar_blueprint(
 ) -> Blueprint:
     bp = Blueprint("api_similar", __name__)
 
-    def _write_epoch() -> int:
-        fn = getattr(getattr(analysis_deps, "feature_cache", None), "write_epoch", None)
-        if callable(fn):
-            try:
-                return int(fn())
-            except Exception:
-                return 0
-        return 0
-
     def _index():
-        result = clusters.get()
-        # The weights actually used by the current clusters are the weights the map
-        # shows; fall back to the requested setting, then to the frozen defaults.
-        weights = (
-            result.weights
-            if result is not None
-            else clusters.weights()
+        return resolve_similarity_index(
+            analysis_deps=analysis_deps,
+            index=index,
+            clusters=clusters,
+            build_track_infos_fn=build_track_infos_fn,
+            library_mtime_signature=library_mtime_signature,
+            track_infos_cached=track_infos_cached,
         )
-        lib_sig = library_mtime_signature("", True)
-        key = (
-            result.revision if result is not None else None,
-            tuple(sorted((weights or {}).items())),
-            lib_sig,
-            _write_epoch(),
-        )
-
-        hit = index.lookup(key)
-        if hit is None:
-            infos = resolve_track_infos(
-                "",
-                True,
-                build_track_infos_fn=build_track_infos_fn,
-                track_infos_cached=track_infos_cached,
-                signature=lib_sig,
-            )
-            paths, blocks, _logits, prep = gather_source_blocks(
-                analysis_deps,
-                infos,
-                clap_version=analysis_deps.clap_version,
-                with_source_prep=True,
-            )
-            if not paths:
-                return None
-            hit = index.build(
-                key,
-                paths,
-                blocks,
-                weights,
-                source_transforms=prep.transforms,
-                source_present=prep.present,
-            )
-        return hit
 
     @bp.post("/api/tracks/centroid")
     def api_centroid():

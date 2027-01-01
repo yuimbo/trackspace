@@ -88,7 +88,10 @@ MAX_TRACKED_CLIENTS = 4096
 
 #: Concurrent request caps for the user port.
 HEAVY_CONCURRENCY_LIMIT = 8
-SSE_CONCURRENCY_LIMIT = 24
+#: Every open tab holds a jobs stream plus transient library/embeddings streams,
+#: and a closed tab's stream only frees its slot on the next keepalive write.
+#: Size the cap for several concurrent viewers plus that disconnect lag.
+SSE_CONCURRENCY_LIMIT = 64
 
 #: Endpoints whose work is expensive enough to need a concurrency slot.
 #: Cached status/polling reads (``/api/embeddings/status``,
@@ -181,6 +184,12 @@ class _SlotReleasingIterable:
         if not self._released:
             self._released = True
             self._release()
+
+    def __del__(self) -> None:
+        # Werkzeug's threaded handler skips close() when the client drops the
+        # socket mid-stream, leaving the slot held forever once the handler
+        # unwinds. Releasing on GC is the safety net for abandoned responses.
+        self._release_once()
 
 
 def _normalise_path(environ: dict[str, Any]) -> str:

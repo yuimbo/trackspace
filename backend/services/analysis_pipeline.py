@@ -2727,6 +2727,24 @@ def should_enqueue_cluster(kind: str, stats_by_kind: dict[str, Any]) -> bool:
     return _all_idle(stats_by_kind, CLUSTER_INPUT_KINDS)
 
 
+def should_enqueue_cluster_after_ingest(
+    queued: dict[str, int] | None, stats_by_kind: dict[str, Any]
+) -> bool:
+    """Whether an ingest commit should queue its own cluster pass.
+
+    Per-track work queued by the same ingest will drain through the normal
+    stage-drain hook, which queues one coalesced cluster pass once every vector
+    producer is idle. Queuing here while anything is queued or already running
+    would run a library-wide cluster pass mid-ingest for every committed file
+    (a ``looot`` of uploads = a cluster pass per wave). Only a file that needed
+    no per-track work at all (e.g. an already-analyzed fingerprint) clusters
+    immediately, so it still reaches the map without waiting for a drain.
+    """
+    if any(int(n or 0) > 0 for n in (queued or {}).values()):
+        return False
+    return _all_idle(stats_by_kind, CLUSTER_INPUT_KINDS)
+
+
 
 
 

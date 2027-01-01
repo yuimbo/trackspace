@@ -24,6 +24,8 @@ import {
   spiralGuide,
   tempoSpreadAnchor,
   tempoSpiralPosition,
+  trackTempoNorm,
+  trackBpm,
   BUILTIN_LENSES,
   GENRE_FULL_LENS,
   GENRE_FULL_SOURCES,
@@ -615,6 +617,18 @@ describe("embedding radial spread", () => {
 });
 
 describe("deterministic positions", () => {
+  it("uses resolved BPM for the spiral and its spread class, even before analysis", () => {
+    const t = track({ bpm: 64, resolved_bpm: 128.25, audio_features: feats(0, 0, 0.02) });
+    const norm = (128.25 - BPM_LO) / (BPM_HI - BPM_LO);
+    expect(trackTempoNorm(t)).toBe(norm);
+    expect(trackBpm(t)).toBe(128.25);
+    expect(tempoSpiralPosition(t)).toEqual(bpmSpiralXY(norm));
+    expect(tempoSpreadAnchor(t)?.cls).toBe("128");
+    expect(tempoSpiralPosition(track({ resolved_bpm: 128.25 }))).toEqual(bpmSpiralXY(norm));
+    expect(trackTempoNorm({ ...t, resolved_bpm: NaN })).toBe(0.02);
+    expect(trackBpm({ ...t, resolved_bpm: -1 })).toBe(64);
+  });
+
   it("returns null without cached features", () => {
     expect(camelotPosition(track())).toBeNull();
     expect(tempoSpiralPosition(track())).toBeNull();

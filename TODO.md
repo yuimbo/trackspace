@@ -55,6 +55,16 @@ input sources on clap v6 (2026-12-31).
   `MIN_SIMILARITY=0.35` already lets ~96% of the evaluation cohort through). Files:
   `backend/embeddings/clap_describe.py`, `backend/routes/api_describe.py`,
   `backend/embeddings/projection_config.py`.
+- [ ] **Audition contrastive describe picks and tune the heuristic weights.**
+  `rank_descriptions` now adds `CONTRAST_WEIGHT=0.75 * local neighbour excess` and
+  greedy MMR diversity (`DIVERSITY_WEIGHT=0.4`, `FACET_PENALTY=0.02`) over the
+  expanded 10-facet bank. Listen on tracks with distinctive instruments/vocals to
+  check whether generic neighbourhood terms truly drop out and whether the contrast
+  picks are accurate (not just unusual); sweep the two weights and `DEFAULT_NEIGHBOR_K`
+  on a labelled cohort. Optional follow-up: generate phrasing paraphrases with a tiny
+  local LLM, but only adopt if listening and coverage beat the expanded static bank.
+  Files: `backend/embeddings/clap_describe.py`, `backend/routes/api_describe.py`,
+  `backend/services/similarity.py`, `research.md`.
 - [ ] **Genre / Combined weight sweeps.** Add the AllMusicCaps `clap` block (512-D)
   as a sixth source to the frozen 499-track genre-space cohort; sweep `genre_full`
   weights 0.05/0.10/0.15 against the current recipe with paired bootstrap CIs and
@@ -207,6 +217,25 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       the canvas, tune the two constants (or switch the test to the parent's own
       median track-to-centroid cosine, which self-calibrates per folder).
 ## P2 — UX & interaction gaps
+
+- [ ] **Refresh the library while an upload is still streaming.** Analysis starts per
+  committed file, but `LibraryCoordinator._onUploadUpdate` only calls
+  `_refreshActiveLibrary()` once the upload job is terminal, so files uploaded early in a
+  long upload are absent from the track list (and the streaming draft layout has no dots
+  to draw for them) until the whole upload finishes. Add a debounced incremental track
+  refresh while `importedCount` grows (or append committed tracks from the upload
+  snapshot without a full `switchLibrary` reset). Files:
+  `frontend/src/coordinators/library-coordinator.ts`,
+  `frontend/src/coordinators/upload` / `frontend/src/lib/upload.ts`,
+  `frontend/src/controller.ts`.
+- [ ] **Measure streaming draft layouts on a real bulk ingest.** The draft path reuses
+  the config fit + `.transform` and refits at the 30 % growth threshold; no numbers yet
+  for first-draft latency, per-draft gather cost at 10k/20k (`prepare_projection_input`
+  recomputes the composite each request), or how often a 30 % refit fires mid-upload.
+  Profile with a synthetic add into a real library and tune `DRAFT_PROGRESS_*` ms in
+  `embedding-coordinator.ts` / the refit fraction if a draft costs more than the progress
+  cadence. Files: `frontend/src/coordinators/embedding-coordinator.ts`,
+  `backend/routes/api_embeddings.py`, `backend/embeddings/layout.py`.
 
 - [ ] **Eagerly re-warm the similarity index after a drained analysis run.** The
       `SimilarityIndex` key now includes `FeatureCache.write_epoch`, so a background
@@ -712,3 +741,9 @@ run and listening pass are done.
   globally; a single authenticated user uploading hundreds of large files can still
   saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits and a
   quota warning in the UI.
+- **SSE disconnect detection and load-failure UI.** `ReadOnlyMiddleware` now releases
+  an abandoned response slot on GC, but a closed client still holds its slot until the
+  next keepalive write (25–60 s in `api_jobs.py`, `api_embeddings.py`, `api_library.py`);
+  rapid reloads can still transiently exhaust `SSE_CONCURRENCY_LIMIT`. Poll the client
+  socket for disconnect or shorten keepalives, and make the frontend show a load error
+  instead of an empty "No tracks loaded" canvas when `/api/library/stream` returns 429.

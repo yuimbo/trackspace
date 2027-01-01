@@ -68,3 +68,11 @@ def test_sample_deduplicates_and_skips_stale_or_outside_roots(tmp_path, monkeypa
         db.commit()
     monkeypatch.setattr(tempo.metadata, "read_all", lambda _: {"embedded_bpm": 125})
     assert tempo.sample(tmp_path, 10, 42, False) == [("track", str(root / "a"), 125, tempo.BPM_LO)]
+    with closing(sqlite3.connect(tmp_path / "track_cache.db")) as db:
+        db.execute("UPDATE track_cache SET data=? WHERE path=?", (
+            json.dumps(dict(fingerprint="track", metadata_version=tempo.metadata.METADATA_VERSION)),
+            str(root / "a"),
+        ))
+        db.commit()
+    monkeypatch.setattr(tempo.metadata, "read_all", lambda _: pytest.fail("unexpected ID3 read"))
+    assert tempo.sample(tmp_path, None, 42, False) == []

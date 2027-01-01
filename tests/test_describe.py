@@ -85,6 +85,61 @@ def test_rank_limit_and_shape_mismatch():
     assert rank_descriptions(np.array([1.0, 0.0]), bad, _PROMPTS, limit=2) == []
 
 
+def test_rank_uses_local_neighbor_contrast():
+    matrix = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    prompts = (Prompt(FACET_GENRE, "shared"), Prompt(FACET_MOOD, "distinctive"))
+    # The track matches both phrases equally; its neighbour matches "shared" fully.
+    out = rank_descriptions(
+        np.array([0.7, 0.7]),
+        matrix,
+        prompts,
+        limit=2,
+        neighbors=np.array([[1.0, 0.0]], dtype=np.float32),
+    )
+    assert [r["text"] for r in out] == ["distinctive", "shared"]
+    assert out[0]["contrast"] == pytest.approx(2**-0.5)
+    assert out[1]["contrast"] == pytest.approx(2**-0.5 - 1)
+
+
+def test_rank_diversifies_away_from_near_duplicate_phrases():
+    matrix = np.array(
+        [[1.0, 0.0], [0.995, -0.1], [0.0, 1.0]], dtype=np.float32
+    )
+    prompts = (
+        Prompt(FACET_GENRE, "primary"),
+        Prompt(FACET_GENRE, "near duplicate"),
+        Prompt(FACET_MOOD, "orthogonal"),
+    )
+    out = rank_descriptions(np.array([0.8, 0.6]), matrix, prompts, limit=3)
+    assert out[0]["text"] == "primary"
+    # "near duplicate" has a higher raw score than "orthogonal" but is penalised
+    # for pointing the same direction as the already-selected phrase.
+    assert out[1]["text"] == "orthogonal"
+    assert out[2]["text"] == "near duplicate"
+
+
+def test_rank_min_similarity_keeps_only_the_best_weak_phrase():
+    matrix = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    prompts = (Prompt(FACET_GENRE, "good"), Prompt(FACET_MOOD, "weak"))
+    out = rank_descriptions(
+        np.array([1.0, 0.2]),
+        matrix,
+        prompts,
+        limit=2,
+        min_similarity=0.5,
+    )
+    assert [r["text"] for r in out] == ["good"]
+    # Even when every phrase is below the floor, the top phrase is retained.
+    weak = rank_descriptions(
+        np.array([0.2, 0.2]),
+        matrix,
+        prompts,
+        limit=2,
+        min_similarity=0.9,
+    )
+    assert [r["text"] for r in weak] == ["good"]
+
+
 def test_rank_localizes_each_phrase_on_its_best_segment():
     matrix = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
     segments = np.array([[0.0, 1.0], [0.8, 0.6]], dtype=np.float32)
@@ -779,6 +834,32 @@ def test_describe_limit_is_applied():
     c = _client()
     body = c.get("/api/tracks/describe?path=a.mp3&limit=1").get_json()
     assert len(body["results"]) == 1
+
+
+def test_describe_contrasts_against_the_tracks_neighbors():
+    rows = {
+        "fp-a": np.array([0.7, 0.7], dtype=np.float32),
+        "fp-b": np.array([1.0, 0.0], dtype=np.float32),
+    }
+    bp = create_api_describe_blueprint(
+        clap_mod=_FakeClap(),
+        feature_cache=_FakeCache(rows=rows),
+        embedding_version=3,
+        resolve_virtual_path=lambda p: p,
+        cached_read_all=lambda p: {
+            "fingerprint": "fp-b" if p == "b.mp3" else "fp-a"
+        },
+        bank=PromptBank(_PROMPTS),
+        axis_directions=AxisDirections(_AXES),
+        neighbor_paths_fn=lambda path: ["b.mp3"] if path == "a.mp3" else [],
+    )
+    body = _app(bp).test_client().get("/api/tracks/describe?path=a.mp3").get_json()
+    assert [r["text"] for r in body["results"]] == [
+        "a calm track",
+        "a techno track",
+    ]
+    assert body["results"][0]["contrast"] == pytest.approx(2**-0.5)
+    assert body["results"][1]["contrast"] == pytest.approx(2**-0.5 - 1)
 
 
 def test_describe_drops_phrases_below_the_similarity_floor():

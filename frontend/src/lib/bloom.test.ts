@@ -76,6 +76,12 @@ describe("bloom clustering", () => {
     bpm,
   });
 
+  it("groups a resolved tempo with its displayed BPM", () => {
+    const t = { ...bpmTrack("a", 60), resolved_bpm: 120.15 };
+    const b = bpmTrack("b", 120);
+    expect(clusterTracksByTempo([t, b], 0)).toEqual([[b, t]]);
+  });
+
   it("merges tempo rows as the tempo bloom widens", () => {
     const tracks = [
       bpmTrack("a", 120),
