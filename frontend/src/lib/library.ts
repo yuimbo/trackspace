@@ -51,6 +51,28 @@ export interface LibrariesPayload {
   auth_rules?: AuthRules;
 }
 
+export interface AdminUserInfo {
+  id: number;
+  username: string;
+  created_at: number;
+  library: {
+    id: string;
+    name: string;
+    visibility: "public" | "private";
+    created_at?: number;
+  } | null;
+  disk_usage: {
+    used_bytes: number;
+    quota_bytes: number;
+    remaining_bytes: number;
+  };
+}
+
+export interface AdminUsersPayload {
+  ok: boolean;
+  users: AdminUserInfo[];
+}
+
 let _activeLibraryId: string | null = null;
 
 function _readSaved(): string | null {

@@ -4,10 +4,15 @@
 // per-library settings popout and the account popout. Pure DOM rendering — the
 // coordinator owns every event and API call.
 
-import type { LibrariesPayload, LibraryInfo } from "../lib/library";
+import type {
+  AdminUserInfo,
+  LibrariesPayload,
+  LibraryInfo,
+} from "../lib/library";
 import { createLibraryIcon } from "../lib/library-icon";
 import { el, placeAt } from "../lib/dom";
 import { icon } from "../lib/icons";
+import { formatBytes } from "../lib/upload";
 
 export interface LibraryRailState {
   payload: LibrariesPayload | null;
@@ -22,6 +27,11 @@ export interface LibraryRailState {
   visibilityBusy: boolean;
   logoutBusy: boolean;
   accountError: string | null;
+  adminOpen?: boolean;
+  adminLoading?: boolean;
+  adminUsers?: AdminUserInfo[] | null;
+  adminError?: string | null;
+  adminBusy?: string | null;
 }
 
 
@@ -106,6 +116,7 @@ export class LibraryRailView {
     this._renderList(state);
     this._renderSettings(state);
     this._renderAccountPopout(state);
+    this._renderAdminUsers(state);
   }
 
   private _renderAccount(state: LibraryRailState): void {
@@ -241,6 +252,16 @@ export class LibraryRailView {
       const error = el("p", "library-settings-error", state.accountError);
       error.setAttribute("role", "alert");
       panel.append(error);
+    }
+
+    if (principal.is_admin) {
+      const manage = document.createElement("button");
+      manage.type = "button";
+      manage.className = "library-account-btn";
+      manage.dataset.railAction = "open-admin";
+      manage.textContent = "Manage users…";
+      manage.title = "List users, reset passwords, delete accounts";
+      panel.append(manage);
     }
 
     if (authenticated) {
@@ -482,5 +503,114 @@ export class LibraryRailView {
     if (anchor) {
       placeAt(panel, anchor.getBoundingClientRect(), { side: "right" });
     }
+  }
+
+  private _renderAdminUsers(state: LibraryRailState): void {
+    const list = document.getElementById("admin-users-list");
+    const meta = document.getElementById("admin-users-meta");
+    const error = document.getElementById("admin-users-error");
+    if (!list || !meta || !error) return;
+    if (!state.adminOpen) {
+      list.replaceChildren();
+      return;
+    }
+    const users = state.adminUsers ?? null;
+    error.textContent = state.adminError ?? "";
+    error.classList.toggle("hidden", !state.adminError);
+    if (state.adminLoading && !users) {
+      meta.textContent = "Loading users…";
+      list.replaceChildren();
+      return;
+    }
+    meta.textContent = users
+      ? `${users.length} user${users.length === 1 ? "" : "s"}`
+      : "All registered accounts";
+    list.replaceChildren();
+    if (!users) return;
+    if (!users.length) {
+      list.append(el("div", "ds-empty", "No users yet"));
+      return;
+    }
+    for (const user of users) {
+      list.append(this._renderAdminUserRow(state, user));
+    }
+  }
+
+  private _renderAdminUserRow(
+    state: LibraryRailState,
+    user: AdminUserInfo,
+  ): HTMLElement {
+    const row = el("div", "admin-user-row");
+    row.dataset.userId = String(user.id);
+    row.style.padding = "9px 0";
+    row.style.borderTop = "1px solid var(--line-soft)";
+    row.style.display = "flex";
+    row.style.flexDirection = "column";
+    row.style.gap = "6px";
+
+    const head = el("div", "library-settings-head");
+    head.append(el("span", "library-settings-name", user.username));
+    const used = formatBytes(user.disk_usage.used_bytes);
+    const quota = formatBytes(user.disk_usage.quota_bytes);
+    head.append(
+      el("span", "library-settings-meta", `${used} of ${quota}`),
+    );
+    row.append(head);
+
+    const renameForm = el("form", "library-settings-form admin-user-rename-form") as HTMLFormElement;
+    renameForm.dataset.userId = String(user.id);
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "library-settings-name-input admin-user-name-input";
+    nameInput.value = user.library?.name ?? "";
+    nameInput.maxLength = 60;
+    nameInput.autocomplete = "off";
+    nameInput.spellcheck = false;
+    nameInput.setAttribute("aria-label", `Library name for ${user.username}`);
+    const renaming = state.adminBusy === `rename:${user.id}`;
+    const hasLibrary = !!user.library;
+    nameInput.disabled = renaming || !hasLibrary;
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "submit";
+    renameBtn.className = "btn-primary library-settings-save";
+    renameBtn.textContent = renaming ? "Saving…" : "Rename library";
+    renameBtn.disabled = renaming || !hasLibrary;
+    renameForm.append(nameInput, renameBtn);
+    row.append(renameForm);
+
+    const passwordForm = el(
+      "form",
+      "library-settings-form admin-user-password-form",
+    ) as HTMLFormElement;
+    passwordForm.dataset.userId = String(user.id);
+    const passwordInput = document.createElement("input");
+    passwordInput.type = "password";
+    passwordInput.className = "library-settings-name-input admin-user-password-input";
+    passwordInput.autocomplete = "new-password";
+    passwordInput.placeholder = "New password";
+    passwordInput.setAttribute("aria-label", `New password for ${user.username}`);
+    const resetting = state.adminBusy === `password:${user.id}`;
+    passwordInput.disabled = resetting;
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "submit";
+    resetBtn.className = "btn-primary library-settings-save";
+    resetBtn.textContent = resetting ? "Resetting…" : "Reset password";
+    resetBtn.disabled = resetting;
+    passwordForm.append(passwordInput, resetBtn);
+    row.append(passwordForm);
+
+    const deleting = state.adminBusy === `delete:${user.id}`;
+    const isSelf = state.payload?.principal?.user_id === user.id;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn-danger library-account-btn admin-user-delete-btn";
+    del.dataset.adminAction = "delete";
+    del.dataset.userId = String(user.id);
+    del.dataset.username = user.username;
+    del.textContent = deleting ? "Deleting…" : "Delete user";
+    del.disabled = deleting || isSelf;
+    del.title = isSelf ? "Currently logged in" : "Archive library and delete account";
+    row.append(del);
+    return row;
   }
 }

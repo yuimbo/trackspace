@@ -821,6 +821,21 @@
   </div>
 </div>
 
+<!-- component: admin-users-modal — admin-only account management -->
+<div id="admin-users-modal" class="library-modal hidden" role="dialog" aria-modal="true" aria-labelledby="admin-users-title">
+  <div id="admin-users-content" class="library-modal-content" style="width: min(540px, calc(100vw - 40px)); max-height: calc(100vh - 60px); overflow-y: auto;">
+    <div class="modal-head">
+      <div>
+        <h2 id="admin-users-title">Manage users</h2>
+        <p id="admin-users-meta" class="modal-hint">All registered accounts</p>
+      </div>
+      <button id="admin-users-close" class="modal-close" type="button" title="Close (Esc)" aria-label="Close admin users">×</button>
+    </div>
+    <div id="admin-users-error" class="auth-error hidden" role="alert"></div>
+    <div id="admin-users-list"></div>
+  </div>
+</div>
+
 <!-- component: upload-panel — non-blocking folder upload chooser -->
 <div id="upload-modal" class="upload-panel hidden" role="dialog" aria-labelledby="upload-modal-title">
   <div id="upload-modal-content" class="upload-panel-content">

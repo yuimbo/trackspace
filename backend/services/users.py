@@ -435,6 +435,13 @@ class UserStore:
             return cur.rowcount > 0
 
     def delete_user(self, user_id: int) -> bool:
+        # Foreign keys are not enabled per-connection, so drop owned libraries
+        # explicitly in the same transaction (never the legacy NULL-owner row).
+        uid = int(user_id)
         with self._conn() as conn:
-            cur = conn.execute("DELETE FROM users WHERE id = ?", (int(user_id),))
+            conn.execute(
+                "DELETE FROM libraries WHERE owner_id = ? AND id != ?",
+                (uid, LEGACY_LIBRARY_ID),
+            )
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (uid,))
             return cur.rowcount > 0

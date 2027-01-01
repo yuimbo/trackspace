@@ -608,6 +608,10 @@ def build_app(
         )
         for rid in added:
             _schedule_root_watch(rid)
+        # Drop watches for roots of a deleted user/library.
+        for rid in list(state.root_watches):
+            if rid not in state.roots:
+                _unschedule_root_watch(rid)
         return added
 
 

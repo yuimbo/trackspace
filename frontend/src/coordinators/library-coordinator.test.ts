@@ -53,6 +53,19 @@ const SHELL_HTML = `
       </form>
     </div>
   </div>
+  <div id="admin-users-modal" class="library-modal hidden" role="dialog" aria-modal="true" aria-labelledby="admin-users-title">
+    <div id="admin-users-content" class="library-modal-content">
+      <div class="modal-head">
+        <div>
+          <h2 id="admin-users-title">Manage users</h2>
+          <p id="admin-users-meta" class="modal-hint">All registered accounts</p>
+        </div>
+        <button id="admin-users-close" class="modal-close" type="button">×</button>
+      </div>
+      <div id="admin-users-error" class="auth-error hidden" role="alert"></div>
+      <div id="admin-users-list"></div>
+    </div>
+  </div>
   <div id="upload-modal" class="hidden" role="dialog" aria-labelledby="upload-modal-title">
     <div id="upload-modal-content">
       <div class="modal-head">
@@ -396,6 +409,112 @@ describe("LibraryCoordinator rail rendering", () => {
     expect($("#library-rail").classList.contains("collapsed")).toBe(false);
     expect($("#library-rail #library-list .library-row")).not.toBeNull();
     expect($("#library-rail #library-account")).not.toBeNull();
+  });
+});
+
+describe("LibraryCoordinator admin user management", () => {
+  const adminPayload = () =>
+    alicePayload({ principal: { is_admin: true, user_id: null, username: null } });
+
+  const adminUsers = () => [
+    {
+      id: 2,
+      username: "alice",
+      created_at: 1000,
+      library: { id: "lib-alice", name: "Alice's library", visibility: "private" },
+      disk_usage: { used_bytes: 1024, quota_bytes: 2048, remaining_bytes: 1024 },
+    },
+    {
+      id: 3,
+      username: "bob",
+      created_at: 1001,
+      library: { id: "lib-bob", name: "Bob's library", visibility: "public" },
+      disk_usage: { used_bytes: 0, quota_bytes: 2048, remaining_bytes: 2048 },
+    },
+  ];
+
+  it("opens the admin modal, lists users and renames a library", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const { coord } = makeHarness(adminPayload(), (url, init) => {
+      calls.push({ url, init });
+      if (url.startsWith("/api/admin/users") && (!init || (init.method ?? "GET") === "GET")) {
+        return { ok: true, users: adminUsers() };
+      }
+      if (url.includes("/api/libraries/lib-alice/rename")) {
+        return { ok: true, library_id: "lib-alice", name: "Party mixes" };
+      }
+      return { ok: true };
+    }, { active: "lib-alice" });
+    await coord.init();
+    $<HTMLElement>("[data-rail-action='profile']").click();
+    $<HTMLElement>("[data-rail-action='open-admin']").click();
+    await vi.waitFor(() => expect(document.querySelector(".admin-user-row")).not.toBeNull());
+    expect($("#admin-users-modal").classList.contains("hidden")).toBe(false);
+    expect($("#admin-users-list").textContent).toContain("alice");
+    expect($("#admin-users-list").textContent).toContain("1.0 KB of 2.0 KB");
+    const row = document.querySelector<HTMLElement>(".admin-user-row[data-user-id='2']")!;
+    const nameInput = row.querySelector<HTMLInputElement>(".admin-user-name-input")!;
+    expect(nameInput.value).toBe("Alice's library");
+    nameInput.value = "Party mixes";
+    row.querySelector<HTMLFormElement>(".admin-user-rename-form")!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url.includes("/api/libraries/lib-alice/rename"))).toBe(true),
+    );
+    const renameCall = calls.find((c) => c.url.includes("/api/libraries/lib-alice/rename"))!;
+    expect(JSON.parse(String((renameCall.init as RequestInit).body))).toEqual({
+      name: "Party mixes",
+    });
+  });
+
+  it("resets a password and deletes a user from the admin modal", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const confirmSpy = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirmSpy);
+    const { coord } = makeHarness(adminPayload(), (url, init) => {
+      calls.push({ url, init });
+      if (url.startsWith("/api/admin/users") && (!init || (init.method ?? "GET") === "GET")) {
+        return { ok: true, users: adminUsers() };
+      }
+      return { ok: true };
+    }, { active: "lib-alice" });
+    await coord.init();
+    $<HTMLElement>("[data-rail-action='profile']").click();
+    $<HTMLElement>("[data-rail-action='open-admin']").click();
+    await vi.waitFor(() => expect(document.querySelector(".admin-user-row")).not.toBeNull());
+    const row = document.querySelector<HTMLElement>(".admin-user-row[data-user-id='3']")!;
+    const passwordInput = row.querySelector<HTMLInputElement>(".admin-user-password-input")!;
+    passwordInput.value = "newsecret";
+    row.querySelector<HTMLFormElement>(".admin-user-password-form")!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url.includes("/api/admin/users/3/password"))).toBe(true),
+    );
+    const passwordCall = calls.find((c) => c.url.includes("/api/admin/users/3/password"))!;
+    expect(passwordCall.init?.method).toBe("POST");
+    expect(JSON.parse(String(passwordCall.init?.body))).toEqual({
+      password: "newsecret",
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector<HTMLInputElement>(
+          ".admin-user-row[data-user-id='3'] .admin-user-password-input",
+        )?.value,
+      ).toBe("");
+      const reset = document.querySelector<HTMLButtonElement>(
+        ".admin-user-row[data-user-id='3'] .admin-user-password-form button",
+      );
+      expect(reset?.textContent).toBe("Reset password");
+    });
+    const freshRow = document.querySelector<HTMLElement>(".admin-user-row[data-user-id='3']")!;
+    freshRow.querySelector<HTMLButtonElement>("[data-admin-action='delete']")!.click();
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url.includes("/api/admin/users/3") && c.init?.method === "DELETE")).toBe(true),
+    );
+    expect(confirmSpy).toHaveBeenCalled();
   });
 });
 

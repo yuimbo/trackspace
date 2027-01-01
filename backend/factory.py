@@ -16,6 +16,7 @@ from werkzeug.exceptions import HTTPException
 
 from backend.decode_stderr import librosa_get_duration
 from backend.embeddings.clap_describe import CaptionEmbeddingCache
+from backend.routes.api_admin import create_api_admin_blueprint
 from backend.routes.api_auth import create_api_auth_blueprint
 from backend.routes.api_describe import create_api_describe_blueprint
 from backend.routes.api_embeddings import create_api_embeddings_blueprint
@@ -277,6 +278,14 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
                     registry=deps.library_registry,
                 )
             )
+        app.register_blueprint(
+            create_api_admin_blueprint(
+                users=deps.users,
+                registry=deps.library_registry,
+                uploads=deps.uploads,
+                sync_user_roots=deps.sync_user_roots,
+            )
+        )
     caption_cache = CaptionEmbeddingCache()
     app.register_blueprint(
         create_api_embeddings_blueprint(

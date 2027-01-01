@@ -876,6 +876,40 @@ class UploadManager:
             self._remove_staging(upload_id, session["library_id"])
         return self.session_status(upload_id)
 
+    def purge_owner(self, owner_id: int, library_ids: tuple[str, ...] | list[str] = ()) -> int:
+        """Delete upload session/file rows owned by *owner_id* or *library_ids*.
+
+        Called when an admin deletes a user; staged files live under the user's
+        home directory, which the caller archives/removes separately.
+        """
+        uid = int(owner_id)
+        libs = [str(lib) for lib in library_ids if lib]
+        with self._lock:
+            with self._conn() as conn:
+                if libs:
+                    marks = ",".join("?" for _ in libs)
+                    where = f"session_id IN (SELECT id FROM upload_sessions WHERE owner_id = ? OR library_id IN ({marks}))"
+                    params: list[Any] = [uid, *libs]
+                    conn.execute(f"DELETE FROM upload_files WHERE {where}", params)
+                    cur = conn.execute(
+                        f"DELETE FROM upload_sessions WHERE owner_id = ? OR library_id IN ({marks})",
+                        params,
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM upload_files WHERE session_id IN "
+                        "(SELECT id FROM upload_sessions WHERE owner_id = ?)",
+                        (uid,),
+                    )
+                    cur = conn.execute(
+                        "DELETE FROM upload_sessions WHERE owner_id = ?", (uid,)
+                    )
+            removed = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            self._bandwidth_hits.pop(uid, None)
+            for lib in libs:
+                self._used_bytes_cache.pop(lib, None)
+            return removed
+
     def _remove_staging(self, upload_id: str, library_id: str) -> None:
         staging = self.staging_dir(upload_id, library_id)
         try:

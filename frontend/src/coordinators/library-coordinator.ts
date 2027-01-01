@@ -16,6 +16,8 @@ import {
   getActiveLibraryId,
   loadLibrarySelection,
   setActiveLibraryId,
+  type AdminUserInfo,
+  type AdminUsersPayload,
   type AuthRules,
   type LibrariesPayload,
   type LibraryInfo,
@@ -119,6 +121,7 @@ export class LibraryCoordinator {
   private readonly _view: LibraryRailView | null;
   private readonly _authModal = new Modal("auth-modal");
   private readonly _uploadModal = new Modal("upload-modal");
+  private readonly _adminModal = new Modal("admin-users-modal");
   private readonly _transport: UploadTransport;
   private readonly _reload: () => void;
   private readonly _deps: LibraryCoordinatorDeps;
@@ -145,6 +148,11 @@ export class LibraryCoordinator {
 
   private _settingsLibraryId: string | null = null;
   private _accountOpen = false;
+  private _adminOpen = false;
+  private _adminLoading = false;
+  private _adminUsers: AdminUserInfo[] | null = null;
+  private _adminError: string | null = null;
+  private _adminBusy: string | null = null;
   private _docListenersBound = false;
 
   private readonly _onDocClick = (e: MouseEvent): void => {
@@ -255,6 +263,12 @@ export class LibraryCoordinator {
     const accountPopout = document.getElementById("library-account-popout");
     if (accountPopout) {
       accountPopout.addEventListener("click", (e) => this._onAccountPopoutClick(e));
+    }
+    const adminModal = this._adminModal.el;
+    if (adminModal) {
+      this._adminModal.bind(() => this._closeAdmin());
+      adminModal.addEventListener("click", (e) => this._onAdminModalClick(e));
+      adminModal.addEventListener("submit", (e) => void this._onAdminModalSubmit(e));
     }
 
     const authModal = this._authModal.el;
@@ -433,6 +447,11 @@ export class LibraryCoordinator {
       visibilityBusy: this._visibilityBusy,
       logoutBusy: this._logoutBusy,
       accountError: this._accountError,
+      adminOpen: this._adminOpen,
+      adminLoading: this._adminLoading,
+      adminUsers: this._adminUsers,
+      adminError: this._adminError,
+      adminBusy: this._adminBusy,
     });
     document.body.classList.toggle(
       "rail-popout-open",
@@ -591,6 +610,186 @@ export class LibraryCoordinator {
     const action = actionEl.dataset.railAction;
     if (action === "close-account") this._closeAccount();
     else if (action === "logout") void this._logout();
+    else if (action === "open-admin") this._openAdmin();
+  }
+
+  private _onAdminModalClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement;
+    if (
+      target.closest("#admin-users-close") ||
+      target.closest("[data-admin-action='close']")
+    ) {
+      this._closeAdmin();
+      return;
+    }
+    const delBtn = target.closest<HTMLElement>("[data-admin-action='delete']");
+    if (!delBtn) return;
+    const userId = Number(delBtn.dataset.userId);
+    if (!Number.isFinite(userId)) return;
+    void this._adminDeleteUser(userId, delBtn.dataset.username ?? "");
+  }
+
+  private async _onAdminModalSubmit(e: Event): Promise<void> {
+    e.preventDefault();
+    const form = (e.target as HTMLElement).closest<HTMLFormElement>("form");
+    if (!form || !form.dataset.userId) return;
+    const userId = Number(form.dataset.userId);
+    if (!Number.isFinite(userId)) return;
+    if (form.classList.contains("admin-user-rename-form")) {
+      const input = form.querySelector<HTMLInputElement>(".admin-user-name-input");
+      const name = (input?.value ?? "").trim();
+      if (!name) {
+        this._adminError = "Library name cannot be empty";
+        this._render();
+        return;
+      }
+      await this._adminRenameLibrary(userId, name);
+      return;
+    }
+    if (form.classList.contains("admin-user-password-form")) {
+      const input = form.querySelector<HTMLInputElement>(".admin-user-password-input");
+      const password = input?.value ?? "";
+      if (!password) {
+        this._adminError = "Password is required";
+        this._render();
+        return;
+      }
+      await this._adminResetPassword(userId, password);
+    }
+  }
+
+  private _openAdmin(): void {
+    if (this._adminOpen) return;
+    this._accountOpen = false;
+    this._settingsLibraryId = null;
+    this._adminOpen = true;
+    this._adminUsers = null;
+    this._adminError = null;
+    this._adminBusy = null;
+    this._adminLoading = true;
+    this._adminModal.open();
+    this._render();
+    void this._loadAdminUsers();
+  }
+
+  private _closeAdmin(): void {
+    if (!this._adminOpen) return;
+    this._adminOpen = false;
+    this._adminLoading = false;
+    this._adminUsers = null;
+    this._adminError = null;
+    this._adminBusy = null;
+    this._adminModal.close();
+    this._render();
+  }
+
+  private async _loadAdminUsers(): Promise<void> {
+    if (!this._adminOpen) return;
+    this._adminLoading = true;
+    this._render();
+    try {
+      const res = await api<AdminUsersPayload>(
+        "/api/admin/users",
+        undefined,
+        true,
+        { timeoutMs: SUBMIT_TIMEOUT_MS },
+      );
+      if (!this._adminOpen) return;
+      this._adminUsers = res.users ?? [];
+    } catch (err) {
+      if (!this._adminOpen) return;
+      this._adminError = errorMessage(err, "Could not load users");
+    } finally {
+      if (this._adminOpen) {
+        this._adminLoading = false;
+        this._render();
+      }
+    }
+  }
+
+  private async _adminRenameLibrary(userId: number, name: string): Promise<void> {
+    const user = this._adminUsers?.find((u) => u.id === userId);
+    const libraryId = user?.library?.id;
+    if (!libraryId) return;
+    if (this._adminBusy) return;
+    this._adminBusy = `rename:${userId}`;
+    this._adminError = null;
+    this._render();
+    try {
+      await postJSON<{ ok: boolean; name?: string }>(
+        `/api/libraries/${encodeURIComponent(libraryId)}/rename`,
+        { name },
+        true,
+        { timeoutMs: SUBMIT_TIMEOUT_MS },
+      );
+      await Promise.all([this._loadAdminUsers(), this.refreshLibraries()]);
+      toast(`Renamed library to “${name}”`, "ok");
+    } catch (err) {
+      this._adminError = errorMessage(err, "Could not rename library");
+    } finally {
+      this._adminBusy = null;
+      this._render();
+    }
+  }
+
+  private async _adminResetPassword(
+    userId: number,
+    password: string,
+  ): Promise<void> {
+    if (this._adminBusy) return;
+    this._adminBusy = `password:${userId}`;
+    this._adminError = null;
+    this._render();
+    try {
+      await postJSON<{ ok: boolean }>(
+        `/api/admin/users/${userId}/password`,
+        { password },
+        true,
+        { timeoutMs: SUBMIT_TIMEOUT_MS },
+      );
+      await this._loadAdminUsers();
+      toast("Password updated", "ok");
+    } catch (err) {
+      this._adminError = errorMessage(err, "Could not reset password");
+    } finally {
+      this._adminBusy = null;
+      this._render();
+    }
+  }
+
+  private async _adminDeleteUser(userId: number, username: string): Promise<void> {
+    if (this._adminBusy) return;
+    const label = username || "this user";
+    const confirmed =
+      typeof window.confirm === "function"
+        ? window.confirm(
+            `Delete “${label}”? Their library will be archived and the account removed.`,
+          )
+        : true;
+    if (!confirmed) return;
+    this._adminBusy = `delete:${userId}`;
+    this._adminError = null;
+    this._render();
+    try {
+      await api<{
+        ok: boolean;
+        archived?: boolean;
+      }>(
+        `/api/admin/users/${userId}`,
+        { method: "DELETE" },
+        true,
+        { timeoutMs: SUBMIT_TIMEOUT_MS },
+      );
+      await this.refreshLibraries();
+      await this._ensureActiveLibraryVisible();
+      await this._loadAdminUsers();
+      toast(`Deleted ${label}`, "ok");
+    } catch (err) {
+      this._adminError = errorMessage(err, "Could not delete user");
+    } finally {
+      this._adminBusy = null;
+      this._render();
+    }
   }
 
   private _onSettingsClick(e: MouseEvent): void {

@@ -537,10 +537,6 @@ run and listening pass are done.
 
 ### Multi-user follow-ups (Jan 2027)
 
-- **Admin user management UI/API.** `UserStore.delete_user` / `set_password` exist but
-  have no endpoints or admin UI (list users, reset password, delete/rename library,
-  disk usage per user). Deleting a user should also remove or archive
-  `users/<username>/`.
 - **Combined "Total" map across visible libraries.** The scope seam is the selected
   library's root-id tuple (`library_context`); a union scope over several libraries
   would need a new pseudo-library id resolving to multiple root sets and a selector in
