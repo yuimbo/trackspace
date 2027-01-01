@@ -66,7 +66,6 @@ interface FakeCanvas {
   intersectMode: boolean;
   dragGhosts: unknown;
   hoveredPath: string | null;
-  hoveredPathDock: boolean;
   searchField: unknown;
   searchActive: boolean;
   hitTest: ReturnType<typeof vi.fn>;
@@ -106,7 +105,6 @@ function makeCanvas(): FakeCanvas {
     intersectMode: false,
     dragGhosts: null,
     hoveredPath: null,
-    hoveredPathDock: false,
     searchField: null,
     searchActive: false,
     hitTest: vi.fn(() => -1),
@@ -283,7 +281,7 @@ describe("Controller playlist hover", () => {
     expect(h.inspector.render).not.toHaveBeenCalled();
   });
 
-  it("auditions the hovered playlist track in the docked card", () => {
+  it("auditions the hovered playlist track with the card over its map dot", () => {
     const h = makeHarness();
     h.model.hoverPreview = true;
     h.model.selected.add("a.mp3");
@@ -297,7 +295,7 @@ describe("Controller playlist hover", () => {
     expect(row).toBeTruthy();
     row.dispatchEvent(new MouseEvent("mouseenter"));
     expect(h.canvas.hoveredPath).toBe("a.mp3");
-    expect(h.canvas.hoveredPathDock).toBe(true);
+    expect(h.canvas.hoverTarget).toEqual({ kind: "track", path: "a.mp3" });
     expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
   });
 
@@ -417,7 +415,6 @@ describe("Controller non-map hover card", () => {
     };
     await internals.inspect.action("hover", "a.mp3");
     expect(h.canvas.hoveredPath).toBe("a.mp3");
-    expect(h.canvas.hoveredPathDock).toBe(false);
     expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
 
     const onAction = (
@@ -444,7 +441,6 @@ describe("Controller non-map hover card", () => {
     ).analysis.deps;
     deps.previewTrack!("a.mp3");
     expect(h.canvas.hoveredPath).toBe("a.mp3");
-    expect(h.canvas.hoveredPathDock).toBe(false);
     expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
 
     deps.endPreview!();

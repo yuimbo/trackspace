@@ -319,7 +319,7 @@ export class Controller {
       refreshSelectionOverlay: () => this.folders.refreshSelectionOverlay(),
       // Hovering a cluster row auditions its centroid track and shows the hover card.
       previewTrack: (path) => {
-        this._setHoverCard(path, false);
+        this._setHoverCard(path);
         if (!model.hoverPreview) return;
         const t = model.trackByPath(path);
         if (t) this._startPreview(t);
@@ -519,7 +519,7 @@ export class Controller {
         api<{ ok: boolean }>("/api/tracks/similar/warm", undefined, true),
       fitToPaths: (paths) => this.interaction.fitViewToPaths(paths),
       preview: (path) => {
-        this._setHoverCard(path, false);
+        this._setHoverCard(path);
         if (!model.hoverPreview) return;
         const t = model.trackByPath(path);
         if (t) this._startPreview(t);
@@ -632,7 +632,6 @@ export class Controller {
       list: document.getElementById("playlist-list")!,
       playBtn: document.getElementById("playlist-play") as HTMLButtonElement,
       playback: this.audio,
-      card: document.getElementById("tooltip") ?? undefined,
       trackColor: (track) => canvasView.trackColor(track, model.colorMode),
       highlightLevel: (track) => canvasView.hoverHighlightLevel(track),
       hoverHighlightSets: () =>
@@ -714,10 +713,10 @@ export class Controller {
     const m = this.model;
 
     // Hovering a selected track (Properties), a search hit or a playlist row
-    // behaves like a canvas hover: glow the dot, show the info card, and audition
-    // it. Playlist rows dock the card as a nested panel to the right.
-    const setHoverTrack = (path: string, docked: boolean, audition: boolean) => {
-      this._setHoverCard(path, docked);
+    // behaves like a canvas hover: glow the dot, show the info card over it, and
+    // audition it.
+    const setHoverTrack = (path: string, audition: boolean) => {
+      this._setHoverCard(path);
       if (
         this.canvas.hoverTarget?.kind !== "track" ||
         this.canvas.hoverTarget.path !== path
@@ -729,10 +728,9 @@ export class Controller {
       const t = m.trackByPath(path);
       if (t) this._startPreview(t);
     };
-    const onHoverTrack = (path: string) => setHoverTrack(path, false, true);
+    const onHoverTrack = (path: string) => setHoverTrack(path, true);
     const onHoverEnd = () => {
-      this.canvas.hoveredPath = null;
-      this.canvas.hoveredPathDock = false;
+      this._clearHoverCard();
       if (this.canvas.hoverTarget?.kind === "track") {
         this.canvas.hoverTarget = null;
       }
@@ -741,7 +739,7 @@ export class Controller {
     };
     this.searchView.onHoverTrack = onHoverTrack;
     this.searchView.onHoverEnd = onHoverEnd;
-    this.playlist.onHoverTrack = (path) => setHoverTrack(path, true, true);
+    this.playlist.onHoverTrack = (path) => setHoverTrack(path, true);
     this.playlist.onHoverEnd = () => onHoverEnd();
     this.playlist.onPrimaryTrack = (path) => this._setPrimaryTrack(path);
 
@@ -1308,25 +1306,24 @@ export class Controller {
   }
 
   /**
-   * Show the lightweight hover card for *path*: anchored at its dot, or docked
-   * in the selection dock for playlist rows. Every non-map hover source (search
-   * hits, Properties/playlist rows, ranked inspector rows, cluster-tree rows)
-   * goes through this so the card follows whichever track the pointer auditions.
+   * Show the lightweight hover card for *path*, anchored at its dot on the map.
+   * Every non-map hover source (search hits, Properties/playlist rows, ranked
+   * inspector rows, cluster-tree rows) goes through this so the card follows
+   * whichever track the pointer auditions; an off-screen dot sticks the card to
+   * the canvas edge in that dot's direction.
    */
-  private _setHoverCard(path: string, docked: boolean): void {
+  private _setHoverCard(path: string): void {
     const cv = this.canvas;
-    if (cv.hoveredPath === path && cv.hoveredPathDock === docked) return;
+    if (cv.hoveredPath === path) return;
     cv.hoveredPath = path;
-    cv.hoveredPathDock = docked;
     cv.scheduleHoverDraw();
   }
 
   /** Hide the hover card once no non-map hover source owns it. */
   private _clearHoverCard(): void {
     const cv = this.canvas;
-    if (cv.hoveredPath === null && !cv.hoveredPathDock) return;
+    if (cv.hoveredPath === null) return;
     cv.hoveredPath = null;
-    cv.hoveredPathDock = false;
     cv.scheduleHoverDraw();
   }
 

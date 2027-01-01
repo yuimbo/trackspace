@@ -2773,19 +2773,43 @@ describe("CanvasView hovered-row info card", () => {
     expect(cv.$tip.textContent).toContain("Song");
   });
 
-  it("docks a simple playlist hover card without pinning", () => {
-    document.body.innerHTML =
-      '<canvas id="viewport"></canvas><div id="selection-dock"><div id="tooltip" class="tooltip hidden"></div></div>';
+  function sizeView(cv: CanvasView, w = 200, h = 80): void {
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800, configurable: true });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 600, configurable: true });
+    Object.defineProperty(cv.$tip, "offsetWidth", { value: w, configurable: true });
+    Object.defineProperty(cv.$tip, "offsetHeight", { value: h, configurable: true });
+  }
+
+  function tipXY(el: HTMLElement): [number, number] {
+    const m = /translate3d\((-?[\d.]+)px, (-?[\d.]+)px/.exec(el.style.transform)!;
+    return [Number(m[1]), Number(m[2])];
+  }
+
+  it("anchors the hover card above its dot, centred horizontally", () => {
     const cv = makeCanvas();
-    cv.hoveredPath = "a.mp3";
-    cv.hoveredPathDock = true;
-    cv.hoverTarget = { kind: "track", path: "a.mp3" };
+    sizeView(cv, 200, 80);
+    cv.hoveredIdx = 0;
     cv.draw();
-    expect(cv.$tip.classList.contains("docked")).toBe(true);
-    expect(cv.$tip.classList.contains("pinned")).toBe(false);
-    expect(cv.$tip.querySelector(".tt-simple")).not.toBeNull();
-    // Rendering the card must not drop the row's map highlight.
-    expect(cv.hoverTarget).toEqual({ kind: "track", path: "a.mp3" });
+    const dot = cv.positions.find((p) => p.idx === 0)!;
+    const [tx, ty] = tipXY(cv.$tip);
+    expect(Math.abs(tx + 100 - dot.sx)).toBeLessThanOrEqual(1);
+    expect(ty + 80).toBeLessThanOrEqual(dot.sy);
+  });
+
+  it("sticks an off-screen dot's card to the canvas edge in its direction", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3", title: "Song" })]);
+    m.lensId = "clap";
+    m.embeddingPositions = new Map([["a.mp3", { x: 5, y: 5 }]]);
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="tooltip" class="tooltip hidden"></div>';
+    const cv = new CanvasView(m);
+    sizeView(cv, 200, 80);
+    cv.hoveredPath = "a.mp3";
+    cv.draw();
+    const [tx, ty] = tipXY(cv.$tip);
+    expect(tx).toBe(800 - 4 - 200);
+    expect(ty).toBe(4);
   });
 
   it("renders title, artist, colour-mode categories and seekbar in the hover preview", () => {

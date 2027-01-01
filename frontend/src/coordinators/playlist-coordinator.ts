@@ -29,8 +29,6 @@ export interface PlaylistDeps {
   list: HTMLElement;
   playBtn: HTMLButtonElement;
   playback: PlaylistPlayback;
-  /** The docked hover card, so the hover survives the move from row to card. */
-  card?: HTMLElement;
   /** Current map colour for a track (follows the active colour mode). */
   trackColor(track: Track): string;
   /** Full for the specifically hovered track, weak for a category/bloom match. */
@@ -72,7 +70,7 @@ export class PlaylistCoordinator {
   private _first = -1;
   private _indices = new Map<string, number>();
 
-  /** Row hover drives the map highlight and the docked hover card. */
+  /** Row hover drives the map highlight and the dot-anchored hover card. */
   onHoverTrack: ((path: string) => void) | null = null;
   onHoverEnd: (() => void) | null = null;
   /** A row was clicked / became the playing track: make it the inspector's primary track. */
@@ -89,17 +87,7 @@ export class PlaylistCoordinator {
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(updateWindow).observe(list);
     this.deps.panel.addEventListener("mouseleave", (e) => {
       const to = e.relatedTarget as Node | null;
-      if (to && (this.deps.panel.contains(to) || this.deps.card?.contains(to)))
-        return;
-      this._clearHover();
-    });
-    this.deps.card?.addEventListener("mouseleave", (e) => {
-      const to = e.relatedTarget as Node | null;
-      if (
-        to &&
-        (this.deps.panel.contains(to) || this.deps.card?.contains(to))
-      )
-        return;
+      if (to && this.deps.panel.contains(to)) return;
       this._clearHover();
     });
 
@@ -242,8 +230,7 @@ export class PlaylistCoordinator {
       const { fullPath, weakPaths } = this.deps.hoverHighlightSets();
       if (!fullPath) this._scrolledHoverPath = null;
       if (fullPath && this._indices.size && !this._rowByPath.has(fullPath) &&
-          this._scrolledHoverPath !== fullPath && !this.deps.panel.matches(":hover") &&
-          !this.deps.card?.matches(":hover")) {
+          this._scrolledHoverPath !== fullPath && !this.deps.panel.matches(":hover")) {
         const index = this._indices.get(fullPath);
         if (index !== undefined) {
           const list = this.deps.list;
@@ -313,10 +300,7 @@ export class PlaylistCoordinator {
       return;
     }
     if (targetPath !== this._scrolledHoverPath) {
-      const pointerInPanel =
-        this.deps.panel.matches(":hover") ||
-        (this.deps.card?.matches(":hover") ?? false);
-      if (pointerInPanel) {
+      if (this.deps.panel.matches(":hover")) {
         this._scrolledHoverPath = null;
         return;
       }

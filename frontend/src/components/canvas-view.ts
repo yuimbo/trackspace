@@ -71,6 +71,7 @@ import {
 } from "../lib/screen-motion";
 import {
   buildHoverPreview,
+  refitFolderPaths,
   renderHoverPreview,
   updateSeekbar,
   updateSeekProgress,
@@ -479,8 +480,6 @@ export class CanvasView {
    * clears it. Purely visual, so it lives here rather than on the model.
    */
   hoveredPath: string | null = null;
-  /** Render the hovered-row card inside the selection dock instead of at its dot. */
-  hoveredPathDock = false;
   /**
    * True while a search is live. Search-result highlights show only then, so a
    * dormant query never tints the map. Purely visual, so it lives here rather
@@ -607,10 +606,7 @@ export class CanvasView {
   /** Cached tooltip size; refreshed only when its content changes. */
   private _tipW = 0;
   private _tipH = 0;
-  private _tipDocked = false;
   private _tipHideTimer = 0;
-  private _tipSide: "left" | "right" | "" = "";
-  private _tipSidePath = "";
   private _canvasRect: DOMRect | null = null;
   /** Cached left inset reserved by a sidebar overlaying the tab band. */
   private _sidebarReserve: number | null = null;
@@ -1256,7 +1252,7 @@ export class CanvasView {
     const reuse = hoverOnly && this._retainedTracks === this.model.tracks &&
       this._retainedSelection === this.model.selectionVersion &&
       !this.animPositions && this._motionSettled &&
-      (!this.hoveredPath || this.hoveredPathDock || this._projection(this.hoveredPath) !== undefined);
+      (!this.hoveredPath || this._projection(this.hoveredPath) !== undefined);
     this._hoverOnly = false;
     if (!reuse) this._retainedTracks = null;
     this._beginDrawFrame();
@@ -3886,27 +3882,36 @@ export class CanvasView {
   /* ── Tooltip ────────────────────────────────────────────── */
 
   private _updateTooltip(tracks: Track[]): void {
-    const docked = this.hoveredPathDock;
     let track: Track | undefined;
     let anchor: { left: number; top: number } | null = null;
     const anchorFor = (path: string): { left: number; top: number } | null => {
+      const rect =
+        this._canvasRect ??
+        (this._canvasRect = this.$canvas.getBoundingClientRect());
       const a = this._frameAnchor;
-      if (!a || a.path !== path) return null;
-      const rect = this._canvasRect ?? (this._canvasRect = this.$canvas.getBoundingClientRect());
-      return { left: rect.left + a.sx, top: rect.top + a.sy };
+      if (a && a.path === path) {
+        return { left: rect.left + a.sx, top: rect.top + a.sy };
+      }
+      // A track filtered out of the current scatter still has a projected dot
+      // position; anchor its hover card there instead of dropping the card.
+      const track = this.model.trackByPath(path);
+      const pos = track ? this.worldPosForTrack(track) : null;
+      if (!pos) return null;
+      const [sx, sy] = this.w2s(pos.wx, pos.wy);
+      return { left: rect.left + sx, top: rect.top + sy };
     };
 
     if (this.hoveredPath) {
       // A search hit / Properties row / playlist row hovered: show the same simple
-      // preview a canvas hover would. Playlist rows dock it as a nested panel.
+      // preview a canvas hover would, anchored at the track's dot on the map.
       track = this.model.trackByPath(this.hoveredPath);
-      if (!docked && track) anchor = anchorFor(track.path);
+      if (track) anchor = anchorFor(track.path);
     } else if (this.hoveredIdx >= 0) {
       track = tracks[this.hoveredIdx];
       if (track) anchor = anchorFor(track.path);
     }
 
-    if (!track || (!docked && !anchor)) {
+    if (!track || !anchor) {
       // A newly hovered track whose projection has not landed yet must cancel
       // any pending hide from the previous track before returning early.
       if (track) this._cancelTooltipHide();
@@ -3921,7 +3926,6 @@ export class CanvasView {
       // the compositor for one frame; keep it briefly and cancel if a new dot
       // arrives, otherwise hide after the grace period.
       if (
-        !docked &&
         !this.$tip.classList.contains("hidden") &&
         !this._tipHideTimer
       ) {
@@ -3971,7 +3975,6 @@ export class CanvasView {
       };
     }
     const cardChanged = card.key !== this._tipKey;
-    const dockedChanged = docked !== this._tipDocked;
     if (cardChanged) {
       this._tipKey = card.key;
       this._seekKey = card.seekKey;
@@ -3987,65 +3990,40 @@ export class CanvasView {
     if (card.seek.playing)
       updateSeekProgress(this.$tip, this.model.previewTime, card.seek.duration);
     const tipClass = this.$tip.classList;
-    if (tipClass.contains("docked") !== docked) {
-      tipClass.toggle("docked", docked);
-    }
     if (tipClass.contains("hidden")) tipClass.remove("hidden");
-    // Docked cards use CSS layout and never need a synchronous measurement.
-    this._tipDocked = docked;
-    if (!docked && (
-      cardChanged ||
-      dockedChanged ||
-      this._tipW === 0 ||
-      this._tipH === 0
-    )) {
+    // Children rendered while the tip was hidden measured 0px wide; fit the
+    // folder paths now that the card has a layout box.
+    refitFolderPaths(this.$tip);
+    if (cardChanged || this._tipW === 0 || this._tipH === 0) {
       this._tipW = this.$tip.offsetWidth;
       this._tipH = this.$tip.offsetHeight;
     }
 
-    let tx: number;
-    let ty: number;
     const tipW = this._tipW;
     const tipH = this._tipH;
-    if (docked) {
-      // The dock lays the card out as the third nested panel; clear any stale
-      // transform from an earlier dot-anchored card.
-      if (this.$tip.style.transform !== "") this.$tip.style.transform = "";
-      tx = 0;
-      ty = 0;
-    } else {
-      // Keep the card inside the viewport, preferring the right of the anchor.
-      // Keep the chosen side while a track moves during an animation so it
-      // doesn't flip back and forth when it crosses the viewport edge.
-      const a = anchor!;
-      if (this._tipSidePath !== track.path) {
-        this._tipSidePath = track.path;
-        this._tipSide = "";
-      }
-      const visible = visibleCanvasRect(this.$canvas);
-      const minX = visible ? visible.left + 4 : 4;
-      const maxX = visible ? visible.right - 4 : window.innerWidth - 4;
-      const minY = visible ? visible.top + 4 : 4;
-      const maxY = visible ? visible.bottom - 4 : window.innerHeight - 4;
-      const rightFits = a.left + 14 + tipW <= maxX;
-      const leftFits = a.left - 14 - tipW >= minX;
-      let side = this._tipSide;
-      if (!side) side = rightFits || !leftFits ? "right" : "left";
-      else if (side === "right" && !rightFits && leftFits) side = "left";
-      else if (side === "left" && !leftFits && rightFits) side = "right";
-      this._tipSide = side;
-      tx = side === "right" ? a.left + 14 : a.left - tipW - 14;
-      ty = a.top - 10;
-      tx = Math.max(minX, Math.min(tx, maxX - tipW));
-      ty = Math.max(minY, Math.min(ty, maxY - tipH));
-      const dpr = devicePixelRatio || 1;
-      const snap = (v: number): number => Math.round(v * dpr) / dpr;
-      // Transform-only positioning keeps the moving card on the compositor
-      // (no per-frame layout/paint of left/top while the canvas animates).
-      const transform = `translate3d(${snap(tx)}px, ${snap(ty)}px, 0)`;
-      if (this.$tip.style.transform !== transform) {
-        this.$tip.style.transform = transform;
-      }
+    // Prefer the card directly above its dot, centred horizontally. Clamping
+    // inside the visible canvas sticks an off-screen dot's card to the edge in
+    // that dot's direction; an on-screen dot without room above flips below.
+    const gap = 12;
+    const a = anchor;
+    const visible = visibleCanvasRect(this.$canvas);
+    const minX = visible ? visible.left + 4 : 4;
+    const maxX = visible ? visible.right - 4 : window.innerWidth - 4;
+    const minY = visible ? visible.top + 4 : 4;
+    const maxY = visible ? visible.bottom - 4 : window.innerHeight - 4;
+    const offscreenY = a.top < minY || a.top > maxY;
+    let tx = a.left - tipW / 2;
+    let ty = a.top - gap - tipH;
+    if (!offscreenY && ty < minY) ty = a.top + gap;
+    tx = Math.max(minX, Math.min(tx, maxX - tipW));
+    ty = Math.max(minY, Math.min(ty, maxY - tipH));
+    const dpr = devicePixelRatio || 1;
+    const snap = (v: number): number => Math.round(v * dpr) / dpr;
+    // Transform-only positioning keeps the moving card on the compositor
+    // (no per-frame layout/paint of left/top while the canvas animates).
+    const transform = `translate3d(${snap(tx)}px, ${snap(ty)}px, 0)`;
+    if (this.$tip.style.transform !== transform) {
+      this.$tip.style.transform = transform;
     }
   }
 
@@ -4293,7 +4271,6 @@ export class CanvasView {
   clearHover(): void {
     this.hoveredIdx = -1;
     this.hoveredPath = null;
-    this.hoveredPathDock = false;
     this.hoveredBloomTrack = null;
     this._hideTooltipElements();
   }

@@ -80,16 +80,17 @@ body text:
   so "same folder" / "same cluster" is one click away without changing the row's
   focus-on-click meaning.
 
-**Constraint.** The canvas hover preview is `pointer-events: none` and follows the
-cursor, so it must never swallow canvas hovers. Navigation targets live in the
-interactive right-panel inspector, or in sidebar rows.
+**Constraint.** The canvas hover preview is `pointer-events: none` and anchored
+above the hovered dot (centred horizontally, sticking to the canvas edge when the
+dot is off screen), so it must never swallow canvas hovers. Navigation targets
+live in the interactive right-panel inspector, or in sidebar rows.
 
 ---
 
 ## Pattern: hover state is view state
 
-Hover never mutates the model. `hoverTarget`, `hoveredPath` / `hoveredPathDock`
-(the card-anchor fields shared by every non-map hover source: search hits,
+Hover never mutates the model. `hoverTarget`, `hoveredPath`
+(the card-anchor field shared by every non-map hover source: search hits,
 Properties/playlist rows, ranked inspector rows, cluster-tree rows) and `hoveredIdx`
 live on `CanvasView` and repaint via `scheduleDraw()`; they do not emit
 `"change"`. The model owns only the *pure matcher* and the mutations an explicit

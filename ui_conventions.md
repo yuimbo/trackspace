@@ -321,7 +321,7 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
   `confirm`.
 - **Selected-tracks overlay** (`#selected-folders-overlay`) floats right-anchored
   beside the inspector inside `#selection-dock` (a 240 px stacked column: selected
-  tracks, playlist, then the docked hover preview). It breaks the
+  tracks, then playlist). It breaks the
   current selection down by folder /
   BPM / key / cluster, with a **Descriptions** tab that lazily `POST`s the selected
   paths to `/api/tracks/describe` and lists the top AllMusicCaps phrases for the selection's
@@ -342,8 +342,7 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
   or a category target glows the matching rows too. Category/bloom matches get a weak
   highlight; the specifically hovered track gets the full-opacity highlight and is
   scrolled into view if the playlist is scrolled past it. Hovering a row glows its dot in the
-  map and shows the simple hover preview as a third stacked dock panel below it
-  (`#tooltip.docked`); moving from the row onto that card keeps it open. Playlist row
+  map and shows the same simple hover preview over that dot. Playlist row
   hover auditions the track
   through the hover preview; if full playlist playback is active on a different track it
   is temporarily suspended while the hover lasts and resumes when the hover leaves (the
@@ -1121,8 +1120,9 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   its dot (`canvas.hoverTarget`), auditions it, and shows the same info **card** a
   canvas hover would, anchored at its dot — so a result reads as "this track,
   here", not a detached list row. The controller owns the card fields through
-  `_setHoverCard` / `_clearHoverCard`; `CanvasView.hoveredPath` /
-  `hoveredPathDock` own the card anchor (playlist rows dock it). The card follows
+  `_setHoverCard` / `_clearHoverCard`; `CanvasView.hoveredPath` owns the card
+  anchor. The card sits above its dot centred horizontally; when the dot is off
+  screen it sticks to the canvas edge in that dot's direction. The card follows
   the hovered row independent of the **M** hover-preview toggle; only the
   audition is gated by `hoverPreview`.
 - Structure is **fetched lazily on first hover** (`/api/tracks/structure?paths=…`,

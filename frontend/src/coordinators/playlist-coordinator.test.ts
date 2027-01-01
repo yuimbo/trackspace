@@ -51,7 +51,6 @@ const SHELL_HTML = `
     <button id="playlist-play">▶</button>
     <div id="playlist-list"></div>
   </section>
-  <div id="hover-card"></div>
 `;
 
 function makeHarness(
@@ -72,7 +71,6 @@ function makeHarness(
   const playBtn = document.getElementById(
     "playlist-play",
   ) as HTMLButtonElement;
-  const card = document.getElementById("hover-card")!;
   const audio = new FakeAudio();
   const playback = new AudioPreviewContext({
     audio,
@@ -85,7 +83,6 @@ function makeHarness(
     list,
     playBtn,
     playback,
-    card,
     hoverHighlightSets: opts.hoverHighlightSets,
     selectionOrder: opts.selectionOrder,
     trackColor: opts.trackColor ?? (() => "#ffdd8b"),
@@ -93,7 +90,7 @@ function makeHarness(
   });
   coord.bind();
   coord.render();
-  return { model, panel, list, playBtn, audio, playback, card, coord };
+  return { model, panel, list, playBtn, audio, playback, coord };
 }
 
 beforeEach(() => {
@@ -465,8 +462,8 @@ describe("PlaylistCoordinator", () => {
     expect(list.scrollTop).toBe(74);
   });
 
-  it("reports row hover and keeps it while moving onto the docked card", () => {
-    const { panel, list, card, coord } = makeHarness(
+  it("reports row hover and clears it when the pointer leaves the panel", () => {
+    const { panel, list, coord } = makeHarness(
       [makeTrack({ path: "a.mp3", title: "A" })],
       ["a.mp3"],
     );
@@ -479,11 +476,7 @@ describe("PlaylistCoordinator", () => {
     row.dispatchEvent(new MouseEvent("mouseenter"));
     expect(onHoverTrack).toHaveBeenCalledWith("a.mp3");
 
-    panel.dispatchEvent(
-      new MouseEvent("mouseleave", { relatedTarget: card }),
-    );
-    expect(onHoverEnd).not.toHaveBeenCalled();
-    card.dispatchEvent(new MouseEvent("mouseleave"));
+    panel.dispatchEvent(new MouseEvent("mouseleave"));
     expect(onHoverEnd).toHaveBeenCalledTimes(1);
   });
 });
