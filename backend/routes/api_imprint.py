@@ -21,6 +21,7 @@ from flask import Blueprint, jsonify, request
 
 from backend.jobs import KIND_CLAP, KIND_FEATURES, KIND_MAEST, KIND_MERT
 from backend.services import analysis_pipeline as pipeline
+from backend.services.read_only import is_read_only_request
 from backend.services.request_validation import (
     opt_bool,
     opt_str,
@@ -208,6 +209,8 @@ def create_api_imprint_blueprint(
         A browser closed mid-imprint leaves its root in ``roots.json``; the UI
         lists these on startup so the user can discard them.
         """
+        if is_read_only_request():
+            return jsonify({"ok": True, "roots": []})
         return jsonify(
             {
                 "ok": True,

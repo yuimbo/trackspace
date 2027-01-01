@@ -25,6 +25,12 @@ def test_user_port_blocks_writes_while_admin_port_allows_them(tmp_path):
         }
         res = client.post("/api/roots/add", json={"path": str(lib)})
         assert res.status_code == 200
+        # Admin-only supervised routes remain reachable (no head installed yet:
+        # compare answers 400, export answers 404 — neither is a 403 block).
+        res = client.post("/api/supervised/compare")
+        assert res.status_code == 400
+        res = client.get("/api/supervised/export")
+        assert res.status_code == 404
 
         # User port: the server wraps only this WSGI app in ReadOnlyMiddleware.
         original = app.wsgi_app
@@ -41,8 +47,16 @@ def test_user_port_blocks_writes_while_admin_port_allows_them(tmp_path):
             res = client.post("/api/roots/add", json={"path": str(tmp_path)})
             assert res.status_code == 403
 
-            # Read-only POST allowlist and GETs still reach their routes.
+            # Critical RCE-adjacent compare POST and head export GET are blocked.
             res = client.post("/api/supervised/compare")
+            assert res.status_code == 403
+            assert res.get_json() == {"ok": False, "error": READ_ONLY_ERROR}
+            res = client.get("/api/supervised/export")
+            assert res.status_code == 403
+            assert res.get_json() == {"ok": False, "error": READ_ONLY_ERROR}
+
+            # Read-only POST allowlist and GETs still reach their routes.
+            res = client.post("/api/tracks/centroid", json={"paths": []})
             assert res.status_code != 403
             assert client.get("/api/folders").status_code == 200
         finally:

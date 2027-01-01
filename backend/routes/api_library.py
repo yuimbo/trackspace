@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json as _json
 import queue
 import threading
@@ -82,7 +83,10 @@ def create_api_library_blueprint(
                 features_version=features_version,
             )
 
-        threading.Thread(target=_scan, daemon=True).start()
+        # Inherit the request's read-only flag so the user port scans from
+        # cache only while the admin port still computes missing metadata.
+        ctx = contextvars.copy_context()
+        threading.Thread(target=ctx.run, args=(_scan,), daemon=True).start()
 
         def generate():
             while True:

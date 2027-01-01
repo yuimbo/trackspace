@@ -129,7 +129,14 @@ def create_api_similar_blueprint(
 
     @bp.post("/api/tracks/centroid")
     def api_centroid():
-        selected = require_str_list(parse_json_body(), "paths")
+        selected = require_str_list(
+            parse_json_body(), "paths", max_items=MAX_SELECTION_PATHS
+        )
+        for path in selected:
+            if len(path) > MAX_PATH_LEN:
+                raise ApiValidationError(
+                    f"field 'paths' item is too long (max {MAX_PATH_LEN})"
+                )
         hit = _index() if selected else None
         if hit is None:
             return jsonify(ok=True, path=None)

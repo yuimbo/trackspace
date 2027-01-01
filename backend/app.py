@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Trackspace – organise music in an embedding space.  Flask backend."""
 
+import contextvars
 import hashlib
 import os
 import logging
@@ -120,11 +121,35 @@ from backend.services.virtual_paths import (
 )
 from backend.factory import TrackspaceBlueprintDeps, create_app
 from backend.fs_watch import FilesystemWatchDeps, TrackspaceFilesystemHandler
-from backend.services.read_only import ReadOnlyMiddleware
+from backend.services.read_only import (
+    ReadOnlyMiddleware,
+    request_read_only_state,
+)
 from backend.sse import sse_response
 from backend.trackspace_state import PKG_DIR, TrackspaceState
 
 log = logging.getLogger(__name__)
+
+
+class _ContextPropagatingExecutor:
+    """Executor proxy that runs submitted work inside a copy of the caller context.
+
+    Route helpers read the current request's read-only flag from a ContextVar;
+    worker threads spawned by the shared thread pool must inherit it so
+    ``/api/tracks`` on the user port stays cached-only while admin keeps the
+    full metadata/fingerprint path.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        ctx = contextvars.copy_context()
+        return self._inner.submit(ctx.run, fn, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
 
 #: Versioned cache sources and the constant that owns each version. One map so the
 #: startup purge and its report can never disagree about which sources exist.
@@ -539,6 +564,39 @@ def build_app(
 
     _cached_inflight_lock = threading.Lock()
     _cached_inflight: dict[tuple[str, float], Any] = {}
+
+    def _cached_read_only(path: str) -> dict:
+        """Cached-only metadata lookup used for read-only user-port requests.
+
+        Never runs ID3 reads, fpcalc or TrackCache writes; an uncached or stale
+        row simply yields ``{}`` so the route sees no metadata/fingerprint.
+        """
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            return {}
+        cached = state.track_cache.get(path, mtime)
+        if not cached or cached.get("metadata_version") != METADATA_VERSION:
+            return {}
+        if not any(
+            cached.get(field)
+            for field in (
+                "fingerprint",
+                "artist",
+                "title",
+                "isrc",
+                "embedded_key",
+                "embedded_bpm",
+            )
+        ):
+            return {}
+        return cached
+
+    def _route_cached_read_all(path: str) -> dict:
+        """API-route wrapper: cached-only on the user port, full read on admin."""
+        if request_read_only_state():
+            return _cached_read_only(path)
+        return _cached_read_all(path)
 
     def _cached_read_all(path: str) -> dict:
         """Read ID3 metadata + fingerprint for *path*, consulting cache first.
@@ -1308,8 +1366,8 @@ def build_app(
             broadcaster=state.embed_broadcaster,
             sse_response=sse_response,
             list_mp3s=_list_mp3s,
-            cached_read_all=_cached_read_all,
-            executor=state.thread_pool,
+            cached_read_all=_route_cached_read_all,
+            executor=_ContextPropagatingExecutor(state.thread_pool),
             read_paths_parallel=read_paths_parallel,
             track_dict_from_read_service=track_dict_from_read_service,
             build_track_list_service=build_track_list_service,

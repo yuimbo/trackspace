@@ -44,6 +44,8 @@ from backend.services.projection_request import (
     effective_source_weights,
     projection_settings_payload,
 )
+from backend.services.read_only import is_read_only_request
+from backend.services.redaction import redact_error
 from backend.services.request_validation import (
     ApiValidationError,
     one_of,
@@ -282,10 +284,15 @@ def create_api_embeddings_blueprint(
         return analysis_progress(job_queue)
 
     def _model_flags() -> dict[str, Any]:
-        return embeddings_models_payload(
+        payload = embeddings_models_payload(
             models_status(embeddings_mod, maest_mod, mert_mod),
             genre_full_enabled=genre_full_enabled,
         )
+        if is_read_only_request():
+            for key in ("maest_error", "clap_error", "mert_error"):
+                if key in payload:
+                    payload[key] = redact_error(payload[key])
+        return payload
 
     def _failed_fingerprints(infos: list[dict[str, Any]]) -> dict[str, set[str]]:
         """Source name → fingerprints whose stage job terminally failed.
@@ -555,8 +562,14 @@ def create_api_embeddings_blueprint(
             )
             if f["kind"] not in entry["kinds"]:
                 entry["kinds"].append(f["kind"])
-            if f.get("error") and f["error"] not in entry["errors"]:
-                entry["errors"].append(f["error"])
+            if f.get("error"):
+                err = (
+                    redact_error(f["error"])
+                    if is_read_only_request()
+                    else f["error"]
+                )
+                if err not in entry["errors"]:
+                    entry["errors"].append(err)
         return jsonify(
             {
                 "ok": True,

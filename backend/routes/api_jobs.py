@@ -31,6 +31,8 @@ from backend.jobs import (
     KIND_SUPERVISED,
     kind_label,
 )
+from backend.services.read_only import is_read_only_request
+from backend.services.redaction import redact_error
 from backend.services.request_validation import (
     ApiValidationError,
     one_of,
@@ -108,9 +110,12 @@ def create_api_jobs_blueprint(
         request.
         """
         payload = _queue_payload()
-        payload["models"] = jobs_models_payload(
-            models_status(embeddings_mod, maest_mod)
-        )
+        models = jobs_models_payload(models_status(embeddings_mod, maest_mod))
+        if is_read_only_request():
+            for key in ("maest_error", "clap_error"):
+                if key in models:
+                    models[key] = redact_error(models[key])
+        payload["models"] = models
         payload["clusters"] = {
             "available": clusters.get() is not None,
             "revision": clusters.revision(),
@@ -127,7 +132,17 @@ def create_api_jobs_blueprint(
         if kind is not None:
             one_of(kind, JOB_KINDS, field="kind")
         limit = opt_int(request.args, "limit", 50, lo=1, hi=200)
-        return jsonify({"failures": job_queue.failures(kind, limit=limit)})
+        failures = job_queue.failures(kind, limit=limit)
+        if is_read_only_request():
+            failures = [
+                (
+                    {**f, "error": redact_error(f.get("error"))}
+                    if isinstance(f, dict) and "error" in f
+                    else f
+                )
+                for f in failures
+            ]
+        return jsonify({"failures": failures})
 
     @bp.route("/api/jobs/enqueue", methods=["POST"])
     def api_jobs_enqueue():

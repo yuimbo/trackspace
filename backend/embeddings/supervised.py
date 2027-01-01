@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from collections import Counter
 from contextlib import contextmanager
@@ -723,6 +724,59 @@ def current_run_id(data_dir: str) -> int:
         return 0
 
 
+_SAFE_LOAD_READY = False
+_SAFE_LOAD_LOCK = threading.Lock()
+
+
+def _ensure_safe_globals() -> None:
+    """Allowlist the data-only globals a head checkpoint legitimately contains.
+
+    Checkpoints written by older versions store ``centroids`` as a numpy array,
+    so a pure-weights load needs numpy's array/dtype reconstruction helpers
+    allowlisted. Nothing here can execute arbitrary code on unpickle.
+    """
+    global _SAFE_LOAD_READY
+    if _SAFE_LOAD_READY:
+        return
+    with _SAFE_LOAD_LOCK:
+        if _SAFE_LOAD_READY:
+            return
+        import torch.serialization
+
+        try:
+            from numpy._core import multiarray as _np_multiarray
+        except ImportError:  # numpy < 2
+            from numpy.core import multiarray as _np_multiarray  # type: ignore[no-redef]
+
+        safe: list = [np.ndarray, np.dtype, _np_multiarray._reconstruct]
+        scalar = getattr(_np_multiarray, "scalar", None)
+        if isinstance(scalar, type):
+            safe.append(scalar)
+        for scalar_type in getattr(np, "sctypeDict", {}).values():
+            if isinstance(scalar_type, type):
+                safe.append(scalar_type)
+        try:
+            import numpy.dtypes as _np_dtypes
+        except ImportError:  # numpy < 1.25
+            _np_dtypes = None
+        if _np_dtypes is not None:
+            for name in dir(_np_dtypes):
+                if name.endswith("DType"):
+                    obj = getattr(_np_dtypes, name, None)
+                    if isinstance(obj, type):
+                        safe.append(obj)
+        torch.serialization.add_safe_globals(list(dict.fromkeys(safe)))
+        _SAFE_LOAD_READY = True
+
+
+def safe_torch_load(path: str):
+    """Load a torch checkpoint with ``weights_only=True`` (no arbitrary unpickling)."""
+    import torch
+
+    _ensure_safe_globals()
+    return torch.load(path, map_location="cpu", weights_only=True)
+
+
 def load_head(data_dir: str) -> dict | None:
     """Load weights + meta, or ``None`` when absent/unreadable."""
     meta = read_meta(data_dir)
@@ -730,9 +784,7 @@ def load_head(data_dir: str) -> dict | None:
     if meta is None or not os.path.isfile(path):
         return None
     try:
-        import torch
-
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        payload = safe_torch_load(path)
     except Exception as e:
         log.warning("supervised: failed to load head %s: %s", path, e)
         return None
@@ -1114,10 +1166,8 @@ def write_head_bundle(path: str, bundle: dict) -> None:
 
 def read_head_bundle(path: str) -> dict:
     """Load and validate a portable bundle; raises ``ValueError`` when malformed."""
-    import torch
-
     try:
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        payload = safe_torch_load(path)
     except Exception as e:
         # A bad upload is a client error, not a server fault: normalise every
         # deserialisation failure to ValueError so routes can answer 400.

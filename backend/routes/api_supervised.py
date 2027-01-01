@@ -37,19 +37,42 @@ from backend.services.request_validation import (
 log = logging.getLogger(__name__)
 
 
+#: Hard cap on an uploaded head bundle. Real trained heads are a few MB; this
+#: only guards against a huge upload filling the temp disk.
+MAX_HEAD_UPLOAD_BYTES = 256 * 1024 * 1024
+
+
 def _read_upload(attr: str) -> tuple[dict, str]:
     """Save one uploaded bundle to a temp file and parse it.
 
     The caller owns the temp file; this returns ``(bundle, path)`` so the route can
-    clean it up after the response has been sent.
+    clean it up after the response has been sent. On any failure the temp file is
+    deleted before the exception propagates, so a bad upload never leaks a file.
     """
     upload = request.files.get(attr)
     if upload is None or not upload.filename:
         raise ApiValidationError("no head bundle file uploaded")
     fd, path = tempfile.mkstemp(suffix=".pt")
     os.close(fd)
-    upload.save(path)
-    return supervised_mod.read_head_bundle(path), path
+    try:
+        written = 0
+        with open(path, "wb") as out:
+            while True:
+                chunk = upload.stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > MAX_HEAD_UPLOAD_BYTES:
+                    raise ApiValidationError("head bundle upload is too large")
+                out.write(chunk)
+        bundle = supervised_mod.read_head_bundle(path)
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    return bundle, path
 
 
 def create_api_supervised_blueprint(

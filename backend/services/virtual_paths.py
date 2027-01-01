@@ -38,6 +38,13 @@ def resolve_virtual_path(rel: str, roots: Mapping[str, str]) -> str:
     joined = os.path.normpath(os.path.join(root_abs, rel_inside))
     if not (joined == root_abs or joined.startswith(root_abs.rstrip(os.sep) + os.sep)):
         raise Forbidden()
+    real_root = os.path.realpath(root_abs)
+    real_joined = os.path.realpath(joined)
+    if not (
+        real_joined == real_root
+        or real_joined.startswith(real_root.rstrip(os.sep) + os.sep)
+    ):
+        raise Forbidden()
     return joined
 
 

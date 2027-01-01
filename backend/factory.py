@@ -34,6 +34,11 @@ from backend.services.request_validation import ApiValidationError
 log = logging.getLogger(__name__)
 
 
+#: Upper bound on request bodies (JSON and multipart uploads) so oversized
+#: payloads cannot exhaust memory/disk. Generous enough for head bundles and
+#: large selection/describe JSON bodies.
+MAX_CONTENT_LENGTH = 32 * 1024 * 1024
+
 _COMPRESSIBLE_MIMES = {
     "application/json",
     "application/javascript",
@@ -189,6 +194,7 @@ class TrackspaceBlueprintDeps:
 
 def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
     app = Flask(__name__, static_folder=None, template_folder=template_folder)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
     _register_error_handlers(app)
     _register_compression(app)
     register_read_only_guard(app)

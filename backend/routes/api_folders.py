@@ -9,6 +9,7 @@ from typing import Any
 
 from flask import Blueprint, abort, jsonify, render_template, request
 
+from backend.services.read_only import is_read_only_request
 from backend.services.request_validation import (
     ApiValidationError,
     one_of,
@@ -64,14 +65,17 @@ def create_api_folders_blueprint(
 
     def _roots_payload() -> list[dict[str, Any]]:
         """One tree per root, each tagged with its role for the sidebar sections."""
-        return [
-            {
+        include_abs = not is_read_only_request()
+        out: list[dict[str, Any]] = []
+        for rid, root_abs in roots.items():
+            entry: dict[str, Any] = {
                 **folder_tree(root_abs, rid),
                 "role": root_role(rid, root_roles),
-                "abs_path": root_abs,
             }
-            for rid, root_abs in roots.items()
-        ]
+            if include_abs:
+                entry["abs_path"] = root_abs
+            out.append(entry)
+        return out
 
     @bp.route("/partials/folder-tree")
     def partial_folder_tree():

@@ -1,11 +1,12 @@
-"""Read-only mode for the shared user port: WSGI marker plus mutation guard.
+"""Read-only mode for the shared user port: WSGI marker, abuse guard and policy.
 
 The app serves two HTTP ports: the local admin port (writable) and the user port
 (forced read-only). The user server wraps the Flask app in
-:class:`ReadOnlyMiddleware`, which tags every request in the WSGI environ; the
-``before_request`` guard then rejects every non-safe method with a JSON 403
-except a small allowlist of POST routes that only read data (selection
-describe/centroid, subset projection, similarity warm-up, head compare).
+:class:`ReadOnlyMiddleware`, which tags every request in the WSGI environ and
+applies a small abuse guard (per-client rate limit + concurrency caps on heavy
+and streaming endpoints); the ``before_request`` guard then rejects every
+non-safe method with a JSON 403 except a small allowlist of POST routes that
+only read data, and blocks endpoints that write/download server-side artifacts.
 
 There is deliberately no toggle: the user port is always read-only and the
 admin port is always writable.
@@ -13,9 +14,14 @@ admin port is always writable.
 
 from __future__ import annotations
 
+import json
+import threading
+import time
+from collections import deque
+from contextvars import ContextVar
 from typing import Any, Callable, Iterable
 
-from flask import Flask, jsonify, request
+from flask import Flask, has_request_context, jsonify, request
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -27,14 +33,61 @@ READ_ONLY_POST_ALLOWLIST = frozenset(
         "/api/tracks/similar/warm",
         "/api/embeddings/projection",
         "/api/embeddings/umap",
-        "/api/supervised/compare",
     }
 )
+
+#: Safe-method endpoints that still write temp files / download server artifacts.
+READ_ONLY_GET_BLOCKLIST = frozenset({"/api/supervised/export"})
 
 READ_ONLY_ERROR = "Read-only mode is on — changes are disabled."
 
 #: WSGI environ key set by :class:`ReadOnlyMiddleware`.
 READ_ONLY_ENVIRON_KEY = "trackspace.read_only"
+
+#: Per-client sliding-window rate limit for the user port.
+RATE_LIMIT_MAX = 300
+RATE_LIMIT_WINDOW = 60.0
+#: Upper bound on tracked client keys so spoofed headers cannot grow memory.
+MAX_TRACKED_CLIENTS = 4096
+
+#: Concurrent request caps for the user port.
+HEAVY_CONCURRENCY_LIMIT = 4
+SSE_CONCURRENCY_LIMIT = 12
+
+#: Endpoints whose work is expensive enough to need a concurrency slot.
+HEAVY_PATHS = frozenset(
+    {
+        "/api/library/stream",
+        "/api/tracks",
+        "/api/embeddings/projection",
+        "/api/embeddings/umap",
+        "/api/tracks/describe",
+        "/api/search",
+        "/api/tracks/steer",
+        "/api/tracks/similar",
+        "/api/tracks/similar/warm",
+        "/api/tracks/structure",
+        "/api/embeddings/status",
+        "/api/analysis/problems",
+        "/api/clusters",
+        "/api/supervised/predictions",
+        "/api/supervised/imprint/status",
+    }
+)
+
+#: Long-lived SSE streams get a larger cap than ordinary heavy requests.
+SSE_PATHS = frozenset(
+    {
+        "/api/jobs/stream",
+        "/api/embeddings/stream",
+    }
+)
+
+#: Read-only flag propagated to worker threads off a request; ``None`` means a
+#: detached thread with no request context (treated as read-only conservatively).
+_REQUEST_READ_ONLY: ContextVar[bool | None] = ContextVar(
+    "trackspace_request_read_only", default=None
+)
 
 
 def is_read_only_request() -> bool:
@@ -42,11 +95,146 @@ def is_read_only_request() -> bool:
     return bool(request.environ.get(READ_ONLY_ENVIRON_KEY))
 
 
+def read_only_context() -> bool | None:
+    """Propagated read-only flag for off-thread work (``None`` when detached)."""
+    return _REQUEST_READ_ONLY.get()
+
+
+def request_read_only_state() -> bool:
+    """Read-only state for the current request/worker; safe outside a request.
+
+    A detached thread has no request context or propagated flag, so it defaults
+    to read-only (cached-only reads) rather than allowing a user-port side job
+    to trigger fpcalc/metadata writes.
+    """
+    if has_request_context():
+        return is_read_only_request()
+    flag = _REQUEST_READ_ONLY.get()
+    return True if flag is None else flag
+
+
+class _SlotReleasingIterable:
+    """Release a concurrency slot when the response body is finished or closed."""
+
+    def __init__(self, iterable: Iterable[bytes], release: Callable[[], None]):
+        self._iterable = iterable
+        self._iterator = iter(iterable)
+        self._release = release
+        self._released = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        try:
+            return next(self._iterator)
+        except BaseException:
+            self._release_once()
+            raise
+
+    def close(self) -> None:
+        close = getattr(self._iterable, "close", None)
+        try:
+            if callable(close):
+                close()
+        finally:
+            self._release_once()
+
+    def _release_once(self) -> None:
+        if not self._released:
+            self._released = True
+            self._release()
+
+
+def _normalise_path(environ: dict[str, Any]) -> str:
+    path = str(environ.get("PATH_INFO") or "/")
+    return path.rstrip("/") or "/"
+
+
+def _client_key(environ: dict[str, Any]) -> str:
+    cf = str(environ.get("HTTP_CF_CONNECTING_IP") or "").strip()
+    if cf:
+        return cf.split(",", 1)[0].strip()
+    return str(environ.get("REMOTE_ADDR") or "").strip() or "unknown"
+
+
+def _path_class(path: str) -> str | None:
+    if path in SSE_PATHS:
+        return "sse"
+    if path in HEAVY_PATHS:
+        return "heavy"
+    return None
+
+
+def _json_response(
+    start_response: Callable[..., Any],
+    status: str,
+    error: str,
+    *,
+    extra_headers: list[tuple[str, str]] | None = None,
+) -> list[bytes]:
+    body = json.dumps({"ok": False, "error": error}).encode("utf-8")
+    headers = [
+        ("Content-Type", "application/json"),
+        ("Content-Length", str(len(body))),
+    ]
+    if extra_headers:
+        headers.extend(extra_headers)
+    start_response(status, headers)
+    return [body]
+
+
 class ReadOnlyMiddleware:
-    """Mark every request handled by this WSGI server as read-only."""
+    """Mark requests read-only and guard the shared user port against abuse."""
 
     def __init__(self, wsgi_app: Callable[..., Any]) -> None:
         self.wsgi_app = wsgi_app
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+        self._active = {"heavy": 0, "sse": 0}
+
+    def _allow_request(self, client: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - RATE_LIMIT_WINDOW
+        with self._lock:
+            hits = self._hits.get(client)
+            if hits is None:
+                hits = deque()
+                self._hits[client] = hits
+            while hits and hits[0] <= cutoff:
+                hits.popleft()
+            if len(hits) >= RATE_LIMIT_MAX:
+                return False
+            hits.append(now)
+            if len(self._hits) > MAX_TRACKED_CLIENTS:
+                dead = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
+                for key in dead:
+                    if key != client:
+                        self._hits.pop(key, None)
+                if len(self._hits) > MAX_TRACKED_CLIENTS:
+                    overflow = len(self._hits) - MAX_TRACKED_CLIENTS
+                    for key in list(self._hits):
+                        if overflow <= 0:
+                            break
+                        if key != client:
+                            self._hits.pop(key, None)
+                            overflow -= 1
+            return True
+
+    def _acquire_slot(self, kind: str) -> Callable[[], None] | None:
+        limit = (
+            SSE_CONCURRENCY_LIMIT if kind == "sse" else HEAVY_CONCURRENCY_LIMIT
+        )
+        with self._lock:
+            if self._active[kind] >= limit:
+                return None
+            self._active[kind] += 1
+
+        def _release() -> None:
+            with self._lock:
+                self._active[kind] = max(0, self._active[kind] - 1)
+
+        return _release
 
     def __call__(
         self,
@@ -54,16 +242,50 @@ class ReadOnlyMiddleware:
         start_response: Callable[..., Any],
     ) -> Iterable[bytes]:
         environ[READ_ONLY_ENVIRON_KEY] = "1"
-        return self.wsgi_app(environ, start_response)
+
+        if not self._allow_request(_client_key(environ)):
+            return _json_response(
+                start_response,
+                "429 Too Many Requests",
+                "Too many requests",
+                extra_headers=[("Retry-After", str(max(1, int(RATE_LIMIT_WINDOW))))],
+            )
+
+        kind = _path_class(_normalise_path(environ))
+        release: Callable[[], None] | None = None
+        if kind is not None:
+            release = self._acquire_slot(kind)
+            if release is None:
+                return _json_response(
+                    start_response,
+                    "429 Too Many Requests",
+                    "Too many requests",
+                    extra_headers=[("Retry-After", "1")],
+                )
+
+        try:
+            result = self.wsgi_app(environ, start_response)
+        except BaseException:
+            if release is not None:
+                release()
+            raise
+
+        if release is None:
+            return result
+        return _SlotReleasingIterable(result, release)
 
 
 def register_read_only_guard(app: Flask) -> None:
-    """Reject mutating requests on the read-only user port."""
+    """Reject mutating/blocked requests on the read-only user port."""
 
     @app.before_request
     def _block_writes_on_user_port():
-        if not is_read_only_request():
+        read_only = is_read_only_request()
+        _REQUEST_READ_ONLY.set(read_only)
+        if not read_only:
             return None
+        if request.path in READ_ONLY_GET_BLOCKLIST:
+            return jsonify({"ok": False, "error": READ_ONLY_ERROR}), 403
         if request.method in SAFE_METHODS:
             return None
         if request.path in READ_ONLY_POST_ALLOWLIST:
