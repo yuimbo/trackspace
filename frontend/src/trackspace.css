@@ -2010,6 +2010,15 @@ kbd {
   background: var(--accent-surface-soft);
   color: var(--accent-text);
 }
+.tt-describe-section {
+  margin-left: 5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.tt-describe-row:hover .tt-describe-section {
+  color: inherit;
+  opacity: 0.75;
+}
 
 /* Semantic coordinates: poles above a bipolar track with a marker. */
 .tt-inspector .tt-coord-col {
@@ -2071,6 +2080,11 @@ kbd {
   background: var(--category-group-text);
 }
 .tt-coord-col { min-width: 0; }
+.tt-coord-section {
+  color: var(--text-secondary);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
 
 /* Compact navigation controls in the explore column. */
 .tt-nav-btn {

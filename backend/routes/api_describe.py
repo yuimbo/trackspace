@@ -3,7 +3,10 @@
 Read-only over ``FeatureCache``: only the requested path is resolved (via the track
 cache), and the audio vector is the pooled ``clap`` row the layout/search use. Tracks
 cached before the pooled row existed fall back to the mean of their ``clap_segments``
-rows. A track with neither is a 404, not a re-encode.
+rows. A track with neither is a 404, not a re-encode. Single-track phrases and
+non-structural axes score the cached per-segment vectors and keep the best segment
+(with its ``section`` fraction); the pooled vector is the fallback when segments are
+missing, and multi-track selection centroids stay pooled.
 
 The text bank is encoded once per process by ``clap_describe.PromptBank``; the request
 thread only scores the cached matrix. That scoring needs no accelerator, and the one-time
@@ -166,6 +169,25 @@ def create_api_describe_blueprint(
                     404,
                 )
 
+        # One track's phrases and non-structural axes localize onto its best
+        # segment; a multi-track selection is a centroid summary and stays pooled.
+        seg_vecs = None
+        seg_pos = None
+        if not selection:
+            seg_map = feature_cache.get_all(
+                "clap_segments", [fp], version=embedding_version
+            )
+            seg = seg_map.get(fp)
+            if seg is not None and getattr(seg, "size", 0):
+                seg_vecs = np.asarray(seg, dtype=np.float32)
+                try:
+                    pos_map = feature_cache.get_all(
+                        "clap_segment_pos", [fp], version=embedding_version
+                    )
+                except KeyError:
+                    pos_map = {}
+                seg_pos = pos_map.get(fp)
+
         matrix = prompt_bank.matrix(clap_mod.generate_text_embeddings)
         if matrix is None:
             return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
@@ -173,21 +195,42 @@ def create_api_describe_blueprint(
         results = [
             r
             for i, r in enumerate(
-                rank_descriptions(audio, matrix, prompt_bank.prompts, limit)
+                rank_descriptions(
+                    audio,
+                    matrix,
+                    prompt_bank.prompts,
+                    limit,
+                    segments=seg_vecs,
+                    positions=seg_pos,
+                )
             )
             if i == 0 or r["score"] >= MIN_SIMILARITY
         ]
         dirs = axes.directions(clap_mod.generate_text_embeddings)
         stability = None
         if dirs is not None and any(axis.pos in TEMPORAL_POLES for axis in axes.axes):
-            usable = list(dict.fromkeys(fp for fp in fps if fp in vectors))
-            segments = feature_cache.get_all("clap_segments", usable, version=embedding_version)
-            values = track_stability(usable, segments, dirs.shape[1])
+            if selection:
+                usable = list(dict.fromkeys(fp for fp in fps if fp in vectors))
+                segments = feature_cache.get_all(
+                    "clap_segments", usable, version=embedding_version
+                )
+                values = track_stability(usable, segments, dirs.shape[1])
+            else:
+                stacks = {fp: seg_vecs} if seg_vecs is not None else {}
+                values = track_stability([fp], stacks, dirs.shape[1])
             complete = values[np.isfinite(values).all(axis=1)]
             if len(complete):
                 stability = complete.mean(axis=0)
         coords = (
-            coordinates(audio, dirs, axes.axes, DEFAULT_COORDINATES, stability)
+            coordinates(
+                audio,
+                dirs,
+                axes.axes,
+                DEFAULT_COORDINATES,
+                stability,
+                segments=seg_vecs,
+                positions=seg_pos,
+            )
             if dirs is not None
             else []
         )

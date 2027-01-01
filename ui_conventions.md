@@ -1205,7 +1205,10 @@ same seam as `SearchCoordinator`:
   `SearchView.setQuery` → `SearchCoordinator`), so the list is a way into the
   collection, not just a label. Phrases below the backend's similarity
   floor (`MIN_SIMILARITY`) are dropped, so the list stays short rather than padded
-  with weak matches; the top phrase is always kept. The `PromptBank`
+  with weak matches; the top phrase is always kept. A phrase localized to one of the
+  track's cached segments (its best-matching excerpt) carries a compact section badge
+  (`20%`, the segment centre as a fraction of duration); a pooled-only hit has none.
+  The `PromptBank`
   (`embeddings/clap_describe.py`) is a fixed candidate bank — AllMusicCaps has no text
   decoder, so these are ranked candidates, not generated text. The fetch is lazy (a
   newly selected track loads it) and cached per path; the state carries the path it
@@ -1221,9 +1224,12 @@ same seam as `SearchCoordinator`:
   Each axis is a difference of the two pole text embeddings, z-scored against a
   reference mean/std, and ranked by `|z| × reliability` (`AXES` in
   `embeddings/clap_describe.py`), so a non-discriminative axis does not crowd out the
-  informative ones. The positive pole sits on the left and percentile increases
-  toward it, so the marker is placed at `100 − percentile`%. The marker position is
-  relative to the reference library, not an absolute cosine.
+  informative ones. Non-structural axes score the track's cached segments and keep the
+  strongest `|z|` excerpt, so a section-specific concept is not averaged away; the
+  localized row shows its segment badge (`at 20%`). Structural repetitive/static axes
+  and pooled fallback rows have no badge. The positive pole sits on the left and
+  percentile increases toward it, so the marker is placed at `100 − percentile`%. The
+  marker position is relative to the reference library, not an absolute cosine.
 
 Results are shown as title/artist/folder + similarity score, resolved against the
 loaded library (the endpoint returns only `path` + `score`). The inspector shows a

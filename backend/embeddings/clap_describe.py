@@ -11,6 +11,9 @@ by token. Two readings are produced instead, both from the same cached embedding
   z-scored against the reference distribution captured below, so the readout is
   "where in this collection" (a percentile and a leaning pole), not an absolute
   cosine that would top out on whichever axis is loudest for the whole library.
+  When per-segment vectors are available, phrases and non-structural axes score each
+  segment and keep the best, tagged with that segment's centre fraction (``section``);
+  the pooled vector is the fallback.
 
 The reference mean/std/reliability per axis are calibrated on AllMusicCaps v6
 embeddings (see the parity/calibration note below). ``reliability`` is |Cohen's d| of the best folder-genre
@@ -647,23 +650,84 @@ def centroid_vector(vectors: Sequence[np.ndarray]) -> np.ndarray | None:
     return l2_normalize(mat.mean(axis=0, keepdims=True))[0]
 
 
+def usable_segments(
+    segments: Any,
+    positions: Any,
+    dim: int,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Unit-normalised per-segment vectors and section fractions, or ``None``.
+
+    Each row is one segment. Rows with non-finite/zero vectors, or a non-finite
+    position when a matching position array is supplied, are absent and dropped
+    (matching the search index). Positions are NaN when not supplied, so a
+    localized score can win without a section tag.
+    """
+    if segments is None:
+        return None
+    try:
+        mat = np.asarray(segments, dtype=np.float32)
+    except (TypeError, ValueError):
+        return None
+    if mat.ndim == 1:
+        if mat.size == 0 or mat.size % dim:
+            return None
+        mat = mat.reshape(-1, dim)
+    if mat.ndim != 2 or mat.shape[1] != dim or mat.shape[0] == 0:
+        return None
+    pos = np.full(mat.shape[0], np.nan, dtype=np.float32)
+    positions_supplied = False
+    if positions is not None:
+        try:
+            p = np.asarray(positions, dtype=np.float32).reshape(-1)
+        except (TypeError, ValueError):
+            p = np.empty(0, dtype=np.float32)
+        if p.size == mat.shape[0]:
+            pos = p
+            positions_supplied = True
+    norms = np.linalg.norm(mat, axis=1)
+    keep = np.isfinite(norms) & (norms > 0)
+    if positions_supplied:
+        keep &= np.isfinite(pos)
+    if not keep.any():
+        return None
+    return l2_normalize(mat[keep]), pos[keep]
+
+
 def rank_descriptions(
     audio_vec: np.ndarray,
     matrix: np.ndarray,
     prompts: Sequence[Prompt] = PROMPT_BANK,
     limit: int = 8,
+    segments: Any = None,
+    positions: Any = None,
 ) -> list[dict[str, Any]]:
-    """Rank *prompts* by cosine similarity to *audio_vec*, descending.
+    """Rank *prompts* by cosine similarity, descending.
 
-    Both sides are L2-normalised, so the dot product is the cosine. The sort is
-    stable, so equal scores keep their bank order.
+    With cached *segments* (and optional *positions*) each phrase scores on the
+    track's best-matching segment and carries that segment's centre fraction as
+    ``section``; without usable segments it falls back to *audio_vec* (the pooled
+    three-segment mean) with ``section`` ``None``. Both sides are L2-normalised, so
+    the dot product is the cosine. The sort is stable, so equal scores keep their
+    bank order.
     """
     prompts = tuple(prompts)
     a = l2_normalize(np.asarray(audio_vec, dtype=np.float32).reshape(1, -1))[0]
     mat = np.asarray(matrix, dtype=np.float32)
     if mat.ndim != 2 or mat.shape[0] != len(prompts) or mat.shape[1] != a.size:
         return []
-    sims = l2_normalize(mat) @ a
+    mat = l2_normalize(mat)
+    stacked = usable_segments(segments, positions, a.size)
+    if stacked is not None:
+        seg_mat, seg_pos = stacked
+        seg_sims = mat @ seg_mat.T
+        best_seg = np.argmax(seg_sims, axis=1)
+        sims = seg_sims[np.arange(len(prompts)), best_seg]
+        sections: list[float | None] = [
+            float(p) if math.isfinite(float(p)) else None for p in seg_pos[best_seg]
+        ]
+    else:
+        sims = mat @ a
+        sections = [None] * len(prompts)
     order = np.argsort(-sims, kind="stable")
     out: list[dict[str, Any]] = []
     for i in order[: max(0, limit)]:
@@ -673,6 +737,7 @@ def rank_descriptions(
                 "text": prompts[idx].text,
                 "facet": prompts[idx].facet,
                 "score": float(sims[idx]),
+                "section": sections[idx],
             }
         )
     return out
@@ -721,14 +786,21 @@ def coordinates(
     axes: Sequence[Axis] = AXES,
     limit: int = 6,
     stability: np.ndarray | None = None,
+    segments: Any = None,
+    positions: Any = None,
 ) -> list[dict[str, Any]]:
-    """Place *audio_vec* on each axis, strongest (``|z| * reliability``) first.
+    """Place a track on each axis, strongest (``|z| * reliability``) first.
 
-    The percentile is the reference-distribution CDF at the track's z-score, so the
+    With cached *segments* (and optional *positions*) each non-structural axis takes
+    the track's most extreme segment by ``|z|`` and tags the result with that
+    segment's centre fraction as ``section``; the pooled vector remains the fallback
+    when segments are unavailable. Structural temporal poles (repetitive/static) are
+    already derived across segments from *stability* and stay whole-track. The
+    percentile is the reference-distribution CDF at the winning z-score, so the
     readout reads "higher than 97 % of the reference library", and *pole* is the side
-    of the axis the track leans to. Axes are weighted by their genre reliability so a
-    non-discriminative axis (beatless vs beat-driven for an all-electronic collection)
-    does not crowd out the ones that carry information.
+    of the axis the result leans to. Axes are weighted by their genre reliability so
+    a non-discriminative axis (beatless vs beat-driven for an all-electronic
+    collection) does not crowd out the ones that carry information.
     """
     axes = tuple(axes)
     a = l2_normalize(np.asarray(audio_vec, dtype=np.float32).reshape(1, -1))[0]
@@ -739,12 +811,28 @@ def coordinates(
     means = np.array([ax.mean for ax in axes], dtype=np.float32)
     stds = np.maximum(np.array([ax.std for ax in axes], dtype=np.float32), 1e-9)
     zs = (proj - means) / stds
+    sections: list[float | None] = [None] * len(axes)
+    stacked = usable_segments(segments, positions, a.size)
+    if stacked is not None:
+        seg_mat, seg_pos = stacked
+        seg_zs = (seg_mat @ dirs.T - means) / stds
+        for i, axis in enumerate(axes):
+            if axis.pos in TEMPORAL_POLES:
+                continue
+            column = seg_zs[:, i]
+            if not np.all(np.isfinite(column)):
+                continue
+            best = int(np.argmax(np.abs(column)))
+            zs[i] = column[best]
+            p = float(seg_pos[best])
+            sections[i] = p if math.isfinite(p) else None
     if stability is not None:
         for i, axis in enumerate(axes):
             if axis.pos in TEMPORAL_POLES:
                 value = stability[TEMPORAL_POLES.index(axis.pos)]
                 if np.isfinite(value):
                     zs[i] = value
+                    sections[i] = None
     # Normal CDF, so the percentile is continuous and needs no library scan.
     pct = np.array(
         [0.5 * (1.0 + math.erf(float(z) / math.sqrt(2.0))) for z in zs],
@@ -765,6 +853,7 @@ def coordinates(
                 "z": float(zs[idx]),
                 "percentile": float(pct[idx]),
                 "reliability": float(ax.reliability),
+                "section": sections[idx],
             }
         )
     return out

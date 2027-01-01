@@ -212,8 +212,12 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
   `load_resilient_audio_segments_with_positions`, padded/trimmed to 240000 samples.
   Segment embeddings are L2-normalised; pooled track vector is their mean. Per-segment
   vectors and centre fractions are cached as `clap_segments`/`clap_segment_pos` (legacy
-  names); text search ranks against them so a hit auditions the best excerpt. A pooled
-  row without segments is re-queued once.
+  names); text search ranks against them so a hit auditions the best excerpt. Single-track
+  `/api/tracks/describe` also scores its zero-shot phrases and non-structural semantic
+  axes against the cached segments, keeping each phrase/axis's best-matching segment and
+  tagging it with that segment's `section` fraction; the pooled mean is the fallback when
+  segments are unavailable (and remains the basis for multi-track selection centroids and
+  the structural repetitive/static axes). A pooled row without segments is re-queued once.
 - **Queue stage.** `KIND_CLAP` drains one job per track through `make_clap_handler`
   (label "AllMusicCaps analysis"). The handler calls
   `allmusiccaps.analyze_batch_segments` (one batched forward per chunk inside

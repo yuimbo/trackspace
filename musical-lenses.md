@@ -71,7 +71,9 @@ forward.
 
 `mood.py` reuses the same reference mean/std and normal-CDF percentile as track
 descriptions, inverting it so `Axis.neg` (euphoric/energetic) points right/up.
-Coordinates depend only on cached vectors, not on the current library or scope.
+Coordinates depend only on cached pooled vectors, not on the current library or scope;
+the Mood axes map stays whole-track pooled while the inspector's single-track
+coordinates localize onto the best segment.
 `/api/lenses/mood` returns `503` until the semantic model is ready; it reads one
 batched cache query and encodes the pole prompts of each selected axis pair once
 per process.

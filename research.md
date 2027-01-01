@@ -10,6 +10,16 @@ offline layout evaluation, and the offline genre-space benchmark.
 `/api/tracks/describe`. Retrieval demo: `python -m backend.experiments.search_eval.demo`
 (port 5112, reads `data/search_eval/demo.json`). See `audio_pipeline.md` for details.
 
+**Localized describe coordinates.** Single-track `/api/tracks/describe` scores each
+phrase and non-structural `AXES` contrast against the cached AllMusicCaps segments and
+keeps the strongest excerpt (max cosine for phrases, max `|z|` for axes), returning the
+winning segment centre as `section`; the pooled three-segment mean is the fallback when
+segments are absent. `AXES` mean/std are still calibrated on pooled embeddings, so a
+segment-max percentile is steeper than the pooled reference distribution — re-fit a
+separate reference before treating localized percentiles as calibrated. Multi-track
+selection centroids, the Mood axes map, and the structural repetitive/static axes remain
+whole-track pooled.
+
 ### AllMusicCaps prompt comparison
 
 The [authors’ paper, sections 3.1, 4.4 and 5.1](https://arxiv.org/html/2608.25244v1)

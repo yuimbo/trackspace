@@ -284,8 +284,11 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
 - **Analysis reads are read-only over `FeatureCache`.** `/api/search` (AllMusicCaps text
   ranking; the frontend merges local metadata text matching with it),
   `/api/tracks/describe` (GET one track: zero-shot phrase ranking + semantic coordinates
-  against its cached AllMusicCaps audio vector; POST `paths` list: the same against the
-  selection's unit-mean AllMusicCaps centroid, partial over tracks without embeddings),
+  against its cached AllMusicCaps segments—each phrase/non-structural axis takes its
+  best-matching segment and reports its `section` fraction, falling back to the pooled
+  audio vector when segments are unavailable; POST `paths` list: the same against the
+  selection's unit-mean AllMusicCaps centroid with no localization, partial over tracks
+  without embeddings),
   `/api/tracks/structure` (cached intro/drop/break + genre-spanning flag, plus the
   header-probed duration), `/api/tracks/steer` (directional `unit(seed + alpha *
   direction)` ranking + track-specific suggestion axes), and `/api/tracks/similar`
@@ -295,7 +298,8 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   `allmusiccaps.inference_lock`; describe's phrase bank/axis directions are encoded once
   per process (`embeddings/clap_describe.PromptBank` / `AxisDirections`) and its
   text coordinates use the reference in `AXES`. Repetitive and static use
-  `segment_zscores` on complete stacks, averaging valid scores for selections.
+  `segment_zscores` on complete stacks, averaging valid scores for selections; they stay
+  whole-track rather than choosing a best segment.
   Their steering adjusts seed similarity by signed stability and falls back
   to the text query for incomplete candidates. `/api/search` ranks
   against a cached vectorised index (`services/search_index.py`) keyed on

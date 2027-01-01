@@ -841,6 +841,35 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-inspector-grid .tt-col-details")).not.toBeNull();
     expect(host.querySelector(".tt-inspector-grid .tt-col-explore")).not.toBeNull();
   });
+
+  it("shows section badges on localized describe terms and coordinates", () => {
+    const host = document.createElement("div");
+    renderTooltip(
+      host,
+      buildTooltip(makeTrack(), new Model(), {
+        path: "a.mp3",
+        busy: false,
+        message: null,
+        mode: null,
+        results: [],
+        proximity: 100,
+        describe: {
+          path: "a.mp3",
+          busy: false,
+          message: null,
+          results: [
+            { text: "a techno track", facet: "Genre", score: 0.31, section: 0.2 },
+            { text: "a calm track", facet: "Mood", score: 0.3, section: null },
+          ],
+          coordinates: [{ ...coord, section: 0.8 }],
+        },
+      }),
+    );
+    const describeSections = host.querySelectorAll(".tt-describe-section");
+    expect(describeSections).toHaveLength(1);
+    expect(describeSections[0].textContent).toBe("20%");
+    expect(host.querySelector(".tt-coord-section")?.textContent).toBe("at 80%");
+  });
 });
 
 /** A pinned inspect state for *path* (Shift-focusing the card). */

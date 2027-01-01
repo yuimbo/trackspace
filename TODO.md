@@ -180,11 +180,20 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       AllMusicCaps write epoch) when that shows. A validation harness — new axes
       must separate known folder pairs (Techno vs Ambient, …) at |Cohen's d| ≥ 0.5
       — would catch a junk axis before it ships.
-- [ ] **Localize non-structural coordinates.** A section-specific concept
-      (a talking-voice interlude, a breakbeat drop) is averaged away by the
-      3-segment mean. Scoring each axis against the per-segment vectors and keeping
-      the best, tagged with its section, would surface it — the search route
-      already does this (`/api/search` best-segment).
+- [ ] **Reference distribution for localized axes.** `AXES` mean/std are calibrated on
+      pooled AllMusicCaps embeddings, but single-track `/api/tracks/describe` now scores
+      non-structural axes on per-segment vectors and keeps the strongest `|z|`, which
+      makes localized percentiles steeper than the pooled reference. Re-fit (or add a
+      separate) segment-valued reference on the evaluation cohort and record whether
+      the inspector track poles should use it. Files:
+      `backend/embeddings/clap_describe.py`, `backend/routes/api_describe.py`,
+      `research.md`.
+- [ ] **Localize steering suggestions.** `/api/tracks/steer` suggestions still score
+      `suggest_steers` from the pooled seed vector, so a section-specific lean (e.g. a
+      bright interlude) does not surface in the "More …" chips. Thread the cached
+      segments/positions through `suggest_steers` → `coordinates` once the localized
+      axis reference is settled. Files: `backend/embeddings/semantic_steering.py`,
+      `backend/routes/api_search.py`.
 - [ ] **Tune the semantic anchor threshold against the real library.**
       `VARIATION_MIN_COSINE` (0.6) and `MIN_ANCHOR_TRACKS` (4) in
       `backend/services/folder_anchors.py` are a starting point; the absolute

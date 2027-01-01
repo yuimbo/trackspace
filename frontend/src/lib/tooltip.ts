@@ -79,6 +79,8 @@ export interface DescribeResult {
   /** Bank facet the phrase belongs to (Genre / Mood / …). */
   facet: string;
   score: number;
+  /** Best-matching segment centre as a fraction of track duration, or null when pooled. */
+  section?: number | null;
 }
 
 /** One semantic coordinate: where the track sits on a contrastive axis. */
@@ -94,6 +96,8 @@ export interface CoordinateResult {
   percentile: number;
   /** Axis reliability (|Cohen's d| of the best genre contrast), used to weight it. */
   reliability: number;
+  /** Best-matching segment centre as a fraction, or null when pooled/structural. */
+  section?: number | null;
 }
 
 /** Describe state, loaded when a track is selected. */
@@ -159,9 +163,11 @@ export function describeKey(describe: DescribeState): string {
     describe.path,
     describe.busy ? "busy" : "",
     describe.message ?? "",
-    describe.results.map((r) => `${r.facet}:${r.text}:${r.score}`).join("|"),
+    describe.results
+      .map((r) => `${r.facet}:${r.text}:${r.score}:${r.section ?? ""}`)
+      .join("|"),
     describe.coordinates
-      .map((c) => `${c.axis}:${c.pole}:${c.percentile}`)
+      .map((c) => `${c.axis}:${c.pole}:${c.percentile}:${c.section ?? ""}`)
       .join("|"),
   ].join("\u0001");
 }
@@ -870,6 +876,12 @@ function describeBlock(describe: DescribeState): HTMLElement {
     for (const r of describe.results) {
       const row = el("div", "tt-describe-row", r.text);
       row.dataset.searchTerm = r.text;
+      const section = sectionLabel(r.section);
+      if (section) {
+        const badge = el("span", "tt-describe-section", section);
+        badge.title = "Best-matching segment";
+        row.appendChild(badge);
+      }
       terms.appendChild(row);
     }
   }
@@ -1155,6 +1167,12 @@ export function updateSeekProgress(
   if (readout && readout.textContent !== text) readout.textContent = text;
 }
 
+/** A section fraction as a compact percentage, or null when absent/invalid. */
+function sectionLabel(section: number | null | undefined): string | null {
+  if (typeof section !== "number" || !Number.isFinite(section)) return null;
+  return `${Math.round(clamp01(section) * 100)}%`;
+}
+
 /** One coordinate row: poles over a bipolar track with a marker. */
 function coordinateRow(c: CoordinateResult): HTMLElement {
   const pct = Math.round(c.percentile * 100);
@@ -1170,6 +1188,12 @@ function coordinateRow(c: CoordinateResult): HTMLElement {
   marker.style.left = `${100 - pct}%`;
   track.appendChild(marker);
   row.append(poles, track);
+  const section = sectionLabel(c.section);
+  if (section) {
+    const badge = el("span", "tt-coord-section", `at ${section}`);
+    badge.title = "Best-matching segment";
+    row.appendChild(badge);
+  }
   return row;
 }
 

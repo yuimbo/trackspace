@@ -79,6 +79,43 @@ def test_rank_limit_and_shape_mismatch():
     assert rank_descriptions(np.array([1.0, 0.0]), bad, _PROMPTS, limit=2) == []
 
 
+def test_rank_localizes_each_phrase_on_its_best_segment():
+    matrix = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    segments = np.array([[0.0, 1.0], [0.8, 0.6]], dtype=np.float32)
+    positions = np.array([0.2, 0.8], dtype=np.float32)
+    out = rank_descriptions(
+        np.array([1.0, 0.0]),
+        matrix,
+        _PROMPTS,
+        limit=2,
+        segments=segments,
+        positions=positions,
+    )
+    assert [r["text"] for r in out] == ["a calm track", "a techno track"]
+    assert out[0]["section"] == pytest.approx(0.2)
+    assert abs(out[1]["score"] - 0.8) < 1e-6
+    assert out[1]["section"] == pytest.approx(0.8)
+
+
+def test_rank_ignores_absent_segments_and_falls_back_without_them():
+    matrix = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    segments = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float32)
+    positions = np.array([np.nan, 0.8], dtype=np.float32)
+    out = rank_descriptions(
+        np.array([0.1, 0.2]),
+        matrix,
+        _PROMPTS,
+        limit=2,
+        segments=segments,
+        positions=positions,
+    )
+    # The absent first segment never wins; both phrases resolve to segment 2.
+    assert all(r["section"] == pytest.approx(0.8) for r in out)
+    pooled = rank_descriptions(np.array([1.0, 0.0]), matrix, _PROMPTS, limit=2)
+    assert pooled[0]["text"] == "a techno track"
+    assert all(r["section"] is None for r in pooled)
+
+
 def test_prompt_bank_encodes_once_and_caches():
     calls: list[list[str]] = []
 
@@ -152,6 +189,55 @@ def test_coordinates_shape_mismatch_is_empty():
     assert coordinates(np.array([1.0, 0.0]), directions, _AXES, limit=2) == []
 
 
+def test_coordinates_localize_non_structural_axes_on_best_segment():
+    directions = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    segments = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    positions = np.array([0.2, 0.8], dtype=np.float32)
+    out = coordinates(
+        np.array([0.0, 0.0]),
+        directions,
+        _AXES,
+        limit=2,
+        segments=segments,
+        positions=positions,
+    )
+    by_axis = {c["axis"]: c for c in out}
+    assert by_axis["dark <-> bright"]["z"] == pytest.approx(1.0)
+    assert by_axis["dark <-> bright"]["section"] == pytest.approx(0.8)
+    assert by_axis["sparse <-> dense"]["z"] == pytest.approx(1.0)
+    assert by_axis["sparse <-> dense"]["section"] == pytest.approx(0.2)
+
+
+def test_coordinates_keep_temporal_poles_whole_track():
+    axes = (
+        Axis("repetitive", "evolving", mean=0.0, std=1.0, reliability=1.0),
+        Axis("dark", "bright", mean=0.0, std=1.0, reliability=10.0),
+    )
+    directions = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    segments = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    positions = np.array([0.2, 0.8], dtype=np.float32)
+    out = coordinates(
+        np.array([0.5, 0.5]),
+        directions,
+        axes,
+        limit=2,
+        stability=np.array([-1.5], dtype=np.float32),
+        segments=segments,
+        positions=positions,
+    )
+    by_axis = {c["axis"]: c for c in out}
+    assert by_axis["repetitive <-> evolving"]["z"] == pytest.approx(-1.5)
+    assert by_axis["repetitive <-> evolving"]["section"] is None
+    assert by_axis["dark <-> bright"]["z"] == pytest.approx(1.0)
+    assert by_axis["dark <-> bright"]["section"] == pytest.approx(0.8)
+
+
+def test_coordinates_pooled_fallback_has_no_section():
+    directions = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    out = coordinates(np.array([0.5, 2.0]), directions, _AXES, limit=2)
+    assert all(c["section"] is None for c in out)
+
+
 def test_centroid_vector_averages_unit_directions():
     out = centroid_vector(
         [
@@ -206,12 +292,17 @@ class _FakeClap:
 
 
 class _FakeCache:
-    def __init__(self, rows=None, segments=None):
+    def __init__(self, rows=None, segments=None, positions=None):
         self.rows = {"fp-a": np.array([1.0, 0.0], dtype=np.float32)} if rows is None else rows
         self.segments = segments or {}
+        self.positions = positions or {}
 
     def get_all(self, source, fps, version=None):
-        src = {"clap": self.rows, "clap_segments": self.segments}[source]
+        src = {
+            "clap": self.rows,
+            "clap_segments": self.segments,
+            "clap_segment_pos": self.positions,
+        }[source]
         return {fp: src[fp] for fp in fps if fp in src}
 
 
@@ -267,6 +358,46 @@ def test_describe_returns_coordinates():
         "sparse <-> dense",
         "dark <-> bright",
     }
+    assert all(co["section"] is None for co in body["coordinates"])
+
+
+def test_describe_localizes_phrases_and_coordinates_on_cached_segments():
+    segments = {
+        "fp-a": np.array([[0.0, 1.0], [0.8, 0.6]], dtype=np.float32),
+    }
+    positions = {"fp-a": np.array([0.2, 0.8], dtype=np.float32)}
+    c = _client(
+        cache=_FakeCache(
+            rows={"fp-a": np.array([1.0, 0.0], dtype=np.float32)},
+            segments=segments,
+            positions=positions,
+        )
+    )
+    body = c.get("/api/tracks/describe?path=a.mp3").get_json()
+    assert body["ok"] is True
+    assert body["results"][0]["text"] == "a calm track"
+    assert body["results"][0]["section"] == pytest.approx(0.2)
+    assert body["results"][1]["text"] == "a techno track"
+    assert body["results"][1]["section"] == pytest.approx(0.8)
+    coords = {co["axis"]: co for co in body["coordinates"]}
+    assert coords["dark <-> bright"]["z"] == pytest.approx(1.0)
+    assert coords["dark <-> bright"]["section"] == pytest.approx(0.2)
+    assert coords["sparse <-> dense"]["z"] == pytest.approx(0.8)
+    assert coords["sparse <-> dense"]["section"] == pytest.approx(0.8)
+
+
+def test_describe_localizes_without_positions_but_omits_section():
+    segments = {"fp-a": np.array([[0.0, 1.0], [0.8, 0.6]], dtype=np.float32)}
+    c = _client(
+        cache=_FakeCache(
+            rows={"fp-a": np.array([1.0, 0.0], dtype=np.float32)},
+            segments=segments,
+        )
+    )
+    body = c.get("/api/tracks/describe?path=a.mp3").get_json()
+    assert body["results"][0]["text"] == "a calm track"
+    assert all(r["section"] is None for r in body["results"])
+    assert all(co["section"] is None for co in body["coordinates"])
 
 
 def test_describe_limit_is_applied():

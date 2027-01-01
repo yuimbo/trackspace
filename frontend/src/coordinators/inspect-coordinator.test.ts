@@ -538,7 +538,7 @@ describe("InspectCoordinator", () => {
       { ok: true, results: [] },
       {
         ok: true,
-        results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
+        results: [{ text: "a techno track", facet: "Genre", score: 0.31, section: 0.2 }],
         coordinates: [
           {
             axis: "dark <-> bright",
@@ -548,6 +548,7 @@ describe("InspectCoordinator", () => {
             z: 2.1,
             percentile: 0.98,
             reliability: 2.58,
+            section: 0.8,
           },
         ],
       },
@@ -558,8 +559,8 @@ describe("InspectCoordinator", () => {
       describe: {
         path: "a.mp3",
         busy: false,
-        results: [{ text: "a techno track", facet: "Genre", score: 0.31 }],
-        coordinates: [{ pole: "dark", percentile: 0.98 }],
+        results: [{ text: "a techno track", facet: "Genre", score: 0.31, section: 0.2 }],
+        coordinates: [{ pole: "dark", percentile: 0.98, section: 0.8 }],
       },
     });
   });
