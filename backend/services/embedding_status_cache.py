@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from typing import Any
+from concurrent.futures import Future
+from typing import Any, Callable
 
 
 TrackInfosKey = tuple[str, bool, str]
@@ -19,21 +20,63 @@ class EmbeddingStatusCache:
         self._status_coverage_lru: OrderedDict[StatusCoverageKey, tuple[dict[str, Any], str | None]] = (
             OrderedDict()
         )
+        self._track_infos_inflight: dict[TrackInfosKey, Future[list[dict[str, Any]]]] = {}
         self._lock = threading.Lock()
+
+    def _get_track_infos_locked(self, key: TrackInfosKey) -> list[dict[str, Any]] | None:
+        if key not in self._track_infos_lru:
+            return None
+        self._track_infos_lru.move_to_end(key)
+        return self._track_infos_lru[key]
+
+    def _put_track_infos_locked(self, key: TrackInfosKey, infos: list[dict[str, Any]]) -> None:
+        self._track_infos_lru[key] = infos
+        self._track_infos_lru.move_to_end(key)
+        while len(self._track_infos_lru) > self._track_infos_max:
+            self._track_infos_lru.popitem(last=False)
 
     def get_track_infos(self, key: TrackInfosKey) -> list[dict[str, Any]] | None:
         with self._lock:
-            if key not in self._track_infos_lru:
-                return None
-            self._track_infos_lru.move_to_end(key)
-            return self._track_infos_lru[key]
+            return self._get_track_infos_locked(key)
 
     def put_track_infos(self, key: TrackInfosKey, infos: list[dict[str, Any]]) -> None:
         with self._lock:
-            self._track_infos_lru[key] = infos
-            self._track_infos_lru.move_to_end(key)
-            while len(self._track_infos_lru) > self._track_infos_max:
-                self._track_infos_lru.popitem(last=False)
+            self._put_track_infos_locked(key, infos)
+
+    def get_or_build_track_infos(
+        self,
+        key: TrackInfosKey,
+        build: Callable[[], list[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        """Return cached track infos, or build them once per key.
+
+        Concurrent callers for the same key share one build. Failures are not
+        cached and the in-flight entry is cleared so a later call can retry.
+        """
+        with self._lock:
+            cached = self._get_track_infos_locked(key)
+            if cached is not None:
+                return cached
+            future = self._track_infos_inflight.get(key)
+            owner = future is None
+            if owner:
+                future = Future()
+                self._track_infos_inflight[key] = future
+        if not owner:
+            return future.result()
+        assert future is not None
+        try:
+            infos = build()
+        except BaseException as exc:
+            with self._lock:
+                self._track_infos_inflight.pop(key, None)
+            future.set_exception(exc)
+            raise
+        with self._lock:
+            self._put_track_infos_locked(key, infos)
+            self._track_infos_inflight.pop(key, None)
+        future.set_result(infos)
+        return infos
 
     def get_status_coverage(self, key: StatusCoverageKey) -> tuple[dict[str, Any], str | None] | None:
         with self._lock:

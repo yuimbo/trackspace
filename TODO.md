@@ -259,11 +259,6 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       waiting and stop sharing workers with scans. Files:
       `backend/routes/api_embeddings.py`, `backend/trackspace_state.py`,
       `backend/services/projection_priority.py`.
-- [ ] **Single-flight the track-info cache build.** `_track_infos_cached` is a
-      read-through LRU without an in-flight map, so two routes arriving together
-      after a library change can both walk the tree and read metadata. Share one
-      future per `(folder, recursive, signature)` key. Files:
-      `backend/app.py`, `backend/services/embedding_status_cache.py`.
 - [ ] **Share the search-index key builder between search and steer.** `/api/search`
       and `/api/tracks/steer` each build `(embedding_version, write_epoch, track_set)`
       inline before `SearchIndex.lookup/build` (`backend/routes/api_search.py`), so a

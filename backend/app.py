@@ -457,12 +457,9 @@ def build_app(
 
     def _track_infos_cached(folder_abs: str, recursive: bool, lib_sig: str) -> list[dict]:
         key = (folder_abs, recursive, lib_sig)
-        cached = state.status_cache.get_track_infos(key)
-        if cached is not None:
-            return cached
-        infos = _build_track_infos(folder_abs, recursive)
-        state.status_cache.put_track_infos(key, infos)
-        return infos
+        return state.status_cache.get_or_build_track_infos(
+            key, lambda: _build_track_infos(folder_abs, recursive)
+        )
 
 
     def _broadcast_embed_event(event: dict) -> None:
