@@ -78,6 +78,7 @@ from backend.services.analysis_pipeline import (
     should_enqueue_cluster,
     should_enqueue_cluster_after_ingest,
     should_enqueue_supervised,
+    supervised_run_id,
     make_clap_handler,
     make_cluster_handler,
     make_features_handler,
@@ -1318,19 +1319,23 @@ def build_app(
         stats = state.job_queue.stats_by_kind()
         if kind in CLUSTER_INPUT_KINDS or kind == KIND_SUPERVISED:
             cluster_dirty_libraries.update(libraries)
-        # Training the folder head stays wired to the legacy admin library for
-        # now (its tools live in the admin Analysis panel).
-        legacy_touched = LEGACY_LIBRARY_ID in libraries
-        supervised_due = (
-            legacy_touched
-            and supervised_mod.current_run_id(state.data_dir) == 0
-            and should_enqueue_supervised(kind, stats)
-        )
-        if supervised_due:
+        # Auto-train each touched library's folder head once, while no head
+        # exists there. Training reads that library's own data dir (legacy:
+        # state.data_dir; user libraries: users/<name>/supervised_head.pt) and
+        # the per-library dedupe key keeps jobs from different libraries apart.
+        supervised_targets: list[str] = []
+        if should_enqueue_supervised(kind, stats):
+            for lib in dict.fromkeys(libraries):
+                with library_context(lib):
+                    if supervised_run_id(ANALYSIS_DEPS) == 0:
+                        supervised_targets.append(lib)
+        for lib in supervised_targets:
             enqueue_supervised(
-                state.job_queue, reason="first-maest-drain", library=LEGACY_LIBRARY_ID
+                state.job_queue, reason="first-maest-drain", library=lib
             )
+        if supervised_targets:
             state.workers.wake(KIND_SUPERVISED)
+        supervised_due = bool(supervised_targets)
         # First-drain ordering: let the supervised head train before the first
         # cluster pass. Clustering now would miss the supervised rows and force
         # a second cluster + full lens refit as soon as the supervise drain

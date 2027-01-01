@@ -545,10 +545,6 @@ run and listening pass are done.
   library's root-id tuple (`library_context`); a union scope over several libraries
   would need a new pseudo-library id resolving to multiple root sets and a selector in
   the outer rail. Folder head stays per-library.
-- **Folder-head tools for user libraries.** Backend routes are library-scoped and the
-  head path resolves to `users/<name>/supervised_head.pt`, but the UI has no library
-  selector in the Analysis panel and auto-training on first MAEST drain is still
-  wired to the legacy library only (`_after_cluster_inputs_changed`).
 - **Resumable-upload UX across reloads.** Open sessions are now listed in the chooser
   with progress and a Discard action, and same-folder re-selection resumes. Remaining:
   persist file handles/selection in IndexedDB (or store the top-level folder root on

@@ -1501,6 +1501,7 @@ export class Controller {
     this.analysis.stop();
     this.embedding.stop();
     this.head.stop();
+    this.head.resetForLibrary();
     this.search.clear();
     for (const tag of [...this._nullFilters.keys()]) this._cancelNullFilter(tag);
     this._hoveredFilterChipId = null;

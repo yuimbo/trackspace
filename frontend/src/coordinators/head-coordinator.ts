@@ -112,6 +112,31 @@ export class HeadCoordinator {
     this._stopImprintPoll();
   }
 
+  /** Drop per-library head state before another library's head is loaded. */
+  resetForLibrary(): void {
+    this._stopImprintPoll();
+    this._imprintRootId = null;
+    this._imprintFolder = null;
+    this._imprintReady = false;
+    this._trainFolderRoots = [];
+    this._trainFolders.clear();
+    this._syncTrainFolders();
+    document.getElementById("head-train-folders")?.replaceChildren();
+    document.getElementById("head-info")?.replaceChildren();
+    this._setHeadNote("");
+    this._setImprintNote("");
+    const $path = document.getElementById(
+      "head-imprint-path",
+    ) as HTMLInputElement | null;
+    if ($path) $path.value = "";
+    const $discard = document.getElementById(
+      "btn-imprint-discard",
+    ) as HTMLButtonElement | null;
+    if ($discard) $discard.hidden = true;
+    this._setUndoAvailable(false);
+    this._modal.close();
+  }
+
   /** Wire the head panel controls (train/export/import/compare, imprint, undo). */
   bindPanel(): void {
     const $train = document.getElementById("btn-train-supervised");

@@ -208,6 +208,55 @@ def test_first_drain_queues_supervised_and_defers_cluster(tmp_path):
         state.thread_pool.shutdown(wait=False)
 
 
+def test_first_drain_auto_trains_each_library_without_a_head(tmp_path):
+    """Each drained library auto-trains in its own data dir, deduped per library."""
+    import json
+    import os
+
+    from backend.app import build_app
+    from backend.embeddings import supervised as sup
+    from backend.jobs import KIND_CLUSTER, KIND_FEATURES, KIND_SUPERVISED
+    from backend.trackspace_state import TrackspaceState
+
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    try:
+        app = build_app(state)
+        users = app.extensions["trackspace_users"]
+        registry = app.extensions["trackspace_libraries"]
+        alice = users.create_user("alice", "hunter2!")
+        bob = users.create_user("bob", "hunter2!")
+        registry.register_user_libraries()
+        alice_lib = alice["library_id"]
+        bob_lib = bob["library_id"]
+
+        # Legacy and alice already have heads; bob does not.
+        homes = (state.data_dir, registry.home_for_library(alice_lib))
+        for home in homes:
+            assert home
+            os.makedirs(home, exist_ok=True)
+            with open(sup.meta_path(home), "w", encoding="utf-8") as fh:
+                json.dump({"run_id": 1}, fh)
+
+        sink = state.workers.get(KIND_FEATURES)._on_event
+        event = {
+            "type": "drained",
+            "kind": KIND_FEATURES,
+            "libraries": ["legacy", alice_lib, bob_lib],
+        }
+        # Repeating the drain before the job is claimed coalesces on the
+        # per-library dedupe key rather than queueing a duplicate.
+        sink(event)
+        sink(event)
+        assert state.job_queue.stats(KIND_SUPERVISED).outstanding == 1
+        assert state.job_queue.stats(KIND_CLUSTER).outstanding == 0
+        jobs = state.job_queue.claim(KIND_SUPERVISED, limit=5)
+        assert len(jobs) == 1
+        assert jobs[0].dedupe_key == f"library:{bob_lib}"
+        assert jobs[0].payload["library"] == bob_lib
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
 def test_later_drain_clusters_without_retraining_supervised(tmp_path):
     """Once a head exists, a per-track drain goes straight to clustering."""
     import json

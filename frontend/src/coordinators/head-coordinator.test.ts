@@ -717,6 +717,66 @@ describe("HeadCoordinator head info", () => {
   });
 });
 
+describe("HeadCoordinator library switch", () => {
+  it("drops the previous library's training selection, tree and imprint state", async () => {
+    const model = new Model();
+    model.trainFolders = ["abc/Techno"];
+    const { coord } = makeHarness((url) => {
+      if (url === "/api/folders") {
+        return {
+          roots: [
+            {
+              name: "Music",
+              path: "abc",
+              children: [{ name: "Techno", path: "abc/Techno" }],
+            },
+          ],
+        };
+      }
+      if (url.startsWith("/api/supervised/imprint/temp_roots")) {
+        return { ok: true, roots: [{ root_id: "tmp" }] };
+      }
+      if (url === "/api/supervised/head") {
+        return { available: false };
+      }
+      return {};
+    }, model);
+    coord.bindPanel();
+    const $details = document.getElementById(
+      "head-train-folders-details",
+    ) as HTMLDetailsElement;
+    $details.open = true;
+    $details.dispatchEvent(new Event("toggle"));
+    await flush();
+    coord.prefillImprint("/tmp/Downloads");
+    document.getElementById("imprint-note")!.textContent = "old note";
+    document.getElementById("head-note")!.textContent = "old head note";
+    document.getElementById(
+      "btn-imprint-discard",
+    )!.hidden = false;
+
+    expect(
+      document.getElementById("head-train-folders")!.children.length,
+    ).toBeGreaterThan(0);
+
+    coord.resetForLibrary();
+
+    expect(model.trainFolders).toEqual([]);
+    expect(document.getElementById("head-train-folders")!.children.length).toBe(0);
+    expect(
+      document.getElementById("head-modal")!.classList.contains("hidden"),
+    ).toBe(true);
+    expect(
+      (document.getElementById("head-imprint-path") as HTMLInputElement).value,
+    ).toBe("");
+    expect(document.getElementById("imprint-note")!.textContent).toBe("");
+    expect(document.getElementById("head-note")!.textContent).toBe("");
+    expect(
+      document.getElementById("btn-imprint-discard")!.hidden,
+    ).toBe(true);
+  });
+});
+
 describe("HeadCoordinator import", () => {
   it("retries with force after a version-mismatch refusal", async () => {
     vi.stubGlobal("confirm", vi.fn(() => true));

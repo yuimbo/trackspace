@@ -173,6 +173,11 @@ def _deps_data_dir(deps: AnalysisDeps) -> str:
     return getattr(deps, "data_dir", "")
 
 
+def supervised_run_id(deps: AnalysisDeps) -> int:
+    """Installed head's run id for the current library (0 when none exists)."""
+    return supervised_mod.current_run_id(_deps_data_dir(deps))
+
+
 class ClusterStore:
     """Holds the most recent :class:`ClusterResult` plus a path→cluster index.
 
