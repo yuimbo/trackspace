@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from backend.jobs import Job
+from backend.jobs import KIND_CLUSTER, Job, JobQueue
 from backend.services import analysis_pipeline as ap
 from backend.services.analysis_pipeline import (
     AnalysisDeps,
@@ -108,6 +108,51 @@ def test_cluster_handler_empty_batch_is_noop():
     store.set_weights({"rhythm": 0.4})
     handler = make_cluster_handler(_NO_DEPS, store, build_track_infos=lambda f, r: [])
     assert handler([]) == {}
+
+
+def test_cluster_handler_keeps_previous_result_when_recluster_returns_none(monkeypatch):
+    """A transient empty/too-small scan must not wipe the last good clusters."""
+    from types import SimpleNamespace
+
+    previous = SimpleNamespace(
+        n_tracks=12,
+        levels=[object(), object()],
+        revision="abcdef1234567890",
+    )
+
+    def _fake_run_clustering(
+        deps, *, build_track_infos, weights=None, on_progress=None, previous_result=None
+    ):
+        return None
+
+    monkeypatch.setattr(ap, "run_clustering", _fake_run_clustering)
+    store = ClusterStore()
+    store.set(previous)  # type: ignore[arg-type]
+    handler = make_cluster_handler(_NO_DEPS, store, build_track_infos=lambda f, r: [])
+    out = handler([_job()])
+    assert out[1].ok is True
+    assert store.get() is previous
+    assert out[1].detail == {
+        "n_tracks": 12,
+        "levels": 2,
+        "revision": "abcdef123456",
+    }
+
+
+def test_enqueue_clustering_revives_a_failed_singleton(tmp_path):
+    """A terminally failed cluster job must not block later rebuild requests."""
+    from backend.services.analysis_pipeline import enqueue_clustering
+
+    queue = JobQueue(str(tmp_path / "jobs.db"))
+    assert enqueue_clustering(queue, reason="manual") == 1
+    job = queue.claim(KIND_CLUSTER, limit=1)[0]
+    queue.fail(job, "boom", retry=False)
+    assert queue.stats(KIND_CLUSTER).failed == 1
+
+    assert enqueue_clustering(queue, reason="manual") == 1
+    st = queue.stats(KIND_CLUSTER)
+    assert st.pending == 1
+    assert st.failed == 0
 
 
 def test_map_and_cluster_weights_stay_in_sync():

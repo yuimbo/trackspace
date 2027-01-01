@@ -1154,14 +1154,26 @@ def make_cluster_handler(
                     out[job.id] = JobResult.failure(f"{type(e).__name__}: {e}")
                     continue
 
-                lib_store.set(result)
+                if result is not None:
+                    lib_store.set(result)
+                else:
+                    # Too few tracks / no MAEST vectors yet is a transient state
+                    # (a scan, move or backfill in progress). Keep the last good
+                    # clusters instead of wiping them and stranding the UI on
+                    # "No clusters yet"; the next drained stage re-clusters.
+                    log.info(
+                        "Clustering produced no result for library %s; keeping %s",
+                        lib,
+                        "previous result" if lib_store.get() is not None else "empty store",
+                    )
+                shown = result if result is not None else lib_store.get()
                 detail: dict[str, Any] = (
                     {
-                        "n_tracks": result.n_tracks,
-                        "levels": len(result.levels),
-                        "revision": result.revision[:12],
+                        "n_tracks": shown.n_tracks,
+                        "levels": len(shown.levels),
+                        "revision": shown.revision[:12],
                     }
-                    if result
+                    if shown is not None
                     else {"n_tracks": 0, "levels": 0}
                 )
                 out[job.id] = JobResult.success(**detail)
@@ -3007,6 +3019,9 @@ def enqueue_clustering(
         [(key, payload)],
         priority=200,
         requeue_terminal=True,
+        # Clustering is a singleton recompute: a terminally failed row must not
+        # permanently block future manual/startup/drain retriggers.
+        requeue_failed=True,
     )
 
 

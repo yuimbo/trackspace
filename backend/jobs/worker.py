@@ -24,6 +24,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from backend.services.library_context import LEGACY_LIBRARY_ID
+
 from .queue import Job, JobQueue
 
 log = logging.getLogger(__name__)
@@ -241,8 +243,9 @@ class JobWorker:
 
         for job in jobs:
             lib = job.payload.get("library") if isinstance(job.payload, dict) else None
-            if isinstance(lib, str) and lib:
-                self._touched_libraries.add(lib)
+            if not (isinstance(lib, str) and lib):
+                lib = LEGACY_LIBRARY_ID
+            self._touched_libraries.add(lib)
 
         succeeded: list[tuple[Job, dict[str, Any] | None, str | None]] = []
         progress_events: list[dict[str, Any]] = []

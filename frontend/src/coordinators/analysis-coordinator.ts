@@ -1544,7 +1544,7 @@ export class AnalysisCoordinator {
     }
     const clusterKind = m.queueStatus?.kinds?.cluster;
     if (clusterKind && clusterKind.outstanding > 0) return "Clustering…";
-    return "No clusters yet — press Rebuild clusters.";
+    return "No clusters yet — rebuilding…";
   }
 
   /** Reflect cluster availability on the panel's own controls only.
@@ -1711,10 +1711,15 @@ export class AnalysisCoordinator {
     const es = this._jobsStream.open("/api/jobs/stream");
 
     const applySnapshot = (data: QueueStatus) => {
-      this.deps.model.queueStatus = data;
-      this.deps.status.update(this.deps.model);
+      const m = this.deps.model;
+      const prevAvailable = m.clustersAvailable;
+      m.queueStatus = data;
+      this.deps.status.update(m);
       this.deps.scheduleDraw();
       this._syncApplyEnabled();
+      if (Boolean(data.clusters?.available) !== prevAvailable) {
+        void this.fetchClusters();
+      }
     };
 
     es.addEventListener("snapshot", ((e: MessageEvent) => {
@@ -1894,7 +1899,11 @@ export class AnalysisCoordinator {
       this._syncApplyEnabled();
       // Clustering finished or changed → refresh assignments.
       const rev = st.clusters?.revision ?? null;
-      if (rev && rev !== prevRevision) {
+      const available = Boolean(st.clusters?.available);
+      if (
+        (rev && rev !== prevRevision) ||
+        available !== m.clustersAvailable
+      ) {
         await this.fetchClusters();
       }
       // A supervise run just drained → a new head, so predictions are stale.
@@ -1929,6 +1938,7 @@ export class AnalysisCoordinator {
 
       if (!d.available) {
         m.clustersAvailable = false;
+        m.clusterRevision = null;
         // A colouring that can no longer apply must not stay selected.
         const fellBack = m.colorMode === "cluster";
         if (fellBack) m.colorMode = "folder";

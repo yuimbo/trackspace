@@ -260,11 +260,29 @@ def create_api_jobs_blueprint(
 
     # ── clustering ────────────────────────────────────────────
 
+    def _has_cached_cluster_inputs() -> bool:
+        """False when MAEST hasn't produced any cached rows yet (nothing to cluster)."""
+        fc = getattr(analysis_deps, "feature_cache", None)
+        ver = getattr(analysis_deps, "maest_version", None)
+        if fc is None or not isinstance(ver, int):
+            return True
+        try:
+            return int(fc.count("maest", ver)) > 0
+        except Exception:
+            return True
+
     @bp.route("/api/clusters")
     def api_clusters():
         """Cluster assignments at one resolution, plus the level summary."""
         result = clusters.get()
         if result is None:
+            # Self-heal: the store is in-memory, so a restart (or a transient
+            # empty cluster run) can leave it blank. Rebuild automatically
+            # instead of nagging the user; the queue's per-library dedupe key
+            # collapses repeat requests.
+            if _has_cached_cluster_inputs():
+                enqueue_clustering(job_queue, reason="clusters-missing")
+                workers.wake(KIND_CLUSTER)
             return jsonify({"available": False, "assignments": {}, "levels": []})
 
         raw = request.args.get("resolution")

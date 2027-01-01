@@ -512,6 +512,7 @@ describe("AnalysisCoordinator status polling", () => {
       return {};
     });
     model.clusterRevision = "rev-1";
+    model.clustersAvailable = true;
     await coord.refreshQueueStatus();
     const clusterCalls = fetchSpy.mock.calls.filter(([u]) =>
       String(u).startsWith("/api/clusters"),
@@ -986,7 +987,7 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(model.clusterAssignments.size).toBe(0);
     expect(model.clusterNames.size).toBe(0);
     expect(document.getElementById("cluster-meta")!.textContent).toContain(
-      "Rebuild clusters",
+      "rebuilding",
     );
   });
 
@@ -1580,7 +1581,7 @@ describe("AnalysisCoordinator panel bindings", () => {
 
     expect(model.colorMode).toBe("folder");
     expect(toast).toHaveBeenCalledWith(
-      expect.stringContaining("Rebuild clusters"),
+      expect.stringContaining("rebuilding"),
       "warn",
     );
     // No point fetching: we already know it is unavailable.

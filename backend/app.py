@@ -69,6 +69,7 @@ from backend.embeddings.projection_config import (
 )
 from backend.services.analysis_pipeline import (
     AnalysisDeps,
+    CLUSTER_INPUT_KINDS,
     enqueue_clustering,
     enqueue_layouts,
     enqueue_library_work,
@@ -387,6 +388,16 @@ def build_app(
     _lib_sig_lock = threading.Lock()
     _lib_sig_state: dict = {"epoch": 0, "cache": {}}
     _LIB_SIG_TTL = 2.0
+
+    def _library_ids_with_roots() -> list[str]:
+        """Every library that currently has at least one root, legacy first."""
+        ids: list[str] = []
+        if registry.root_ids_for(LEGACY_LIBRARY_ID):
+            ids.append(LEGACY_LIBRARY_ID)
+        for info in registry.libraries():
+            if not info.is_legacy and info.root_ids:
+                ids.append(info.id)
+        return ids
 
     def _library_scan(
         folder_vpath: str,
@@ -1159,6 +1170,11 @@ def build_app(
         state.embed_broadcaster.publish(event)
 
 
+    #: Libraries whose input stages drained since the last cluster pass. The
+    #: cluster-trigger condition is global (every input kind must be idle), so
+    #: the library that drained last may differ from the ones already waiting.
+    cluster_dirty_libraries: set[str] = set()
+
     def _after_cluster_inputs_changed(event: dict) -> None:
         """Queue library-wide follow-up work once a per-track stage drains.
 
@@ -1208,6 +1224,8 @@ def build_app(
             state.workers.wake(KIND_LAYOUT)
             return
         stats = state.job_queue.stats_by_kind()
+        if kind in CLUSTER_INPUT_KINDS or kind == KIND_SUPERVISED:
+            cluster_dirty_libraries.update(libraries)
         # Training the folder head stays wired to the legacy admin library for
         # now (its tools live in the admin Analysis panel).
         legacy_touched = LEGACY_LIBRARY_ID in libraries
@@ -1226,7 +1244,9 @@ def build_app(
         # a second cluster + full lens refit as soon as the supervise drain
         # lands; that drain enqueues clustering itself.
         if not supervised_due and should_enqueue_cluster(kind, stats):
-            for lib in libraries:
+            targets = sorted(cluster_dirty_libraries) or libraries
+            cluster_dirty_libraries.clear()
+            for lib in targets:
                 enqueue_clustering(
                     state.job_queue, reason=f"{kind}-drained", library=lib
                 )
@@ -1340,6 +1360,22 @@ def build_app(
     uploads.on_committed = _on_upload_committed
     registry.save_roots_callback = _save_roots_state
 
+    def _enqueue_for_all_libraries(
+        kinds: tuple[str, ...], *, revive_failed: bool = False
+    ) -> dict[str, int]:
+        """Scope *kinds* to every library with roots and sum the queued counts."""
+        total: dict[str, int] = {}
+        for lib in _library_ids_with_roots():
+            with library_context(lib):
+                queued = _enqueue_analysis(
+                    infos=_build_track_infos("", True),
+                    kinds=kinds,
+                    revive_failed=revive_failed,
+                )
+            for kind, n in queued.items():
+                total[kind] = total.get(kind, 0) + int(n or 0)
+        return total
+
     def _backfill_purged_analysis(purged: dict[str, int]) -> dict[str, int]:
         """Re-queue the per-track work a startup version purge just blanked.
 
@@ -1359,9 +1395,7 @@ def build_app(
         kinds = _kinds_for_purged_sources(purged)
         if not kinds:
             return {}
-        return _enqueue_analysis(
-            infos=_build_track_infos("", True), kinds=kinds, revive_failed=False
-        )
+        return _enqueue_for_all_libraries(kinds, revive_failed=False)
 
 
     def _backfill_mert_analysis() -> dict[str, int]:
@@ -1371,11 +1405,7 @@ def build_app(
         without this hook the first analysis pass leaves it permanently at zero
         even on a server that wired the MERT worker.
         """
-        return _enqueue_analysis(
-            infos=_build_track_infos("", True),
-            kinds=(KIND_MERT,),
-            revive_failed=False,
-        )
+        return _enqueue_for_all_libraries((KIND_MERT,), revive_failed=False)
 
     def _backfill_clap_analysis() -> dict[str, int]:
         """Queue every track still missing AllMusicCaps once its model is ready.
@@ -1386,11 +1416,7 @@ def build_app(
         the done queue rows would otherwise stay terminal forever. Checking the
         cache against the library once the model loads lets the stage self-heal.
         """
-        return _enqueue_analysis(
-            infos=_build_track_infos("", True),
-            kinds=(KIND_CLAP,),
-            revive_failed=False,
-        )
+        return _enqueue_for_all_libraries((KIND_CLAP,), revive_failed=False)
 
     def _prefetch_views(view: dict[str, Any]) -> None:
         """Warm every built-in projection lens for the view the user just loaded.
@@ -1884,27 +1910,34 @@ def main():
     # has no drain event to trigger a re-cluster and `/api/clusters` would report
     # nothing until the user pressed "Rebuild clusters". Self-heal one run here; the
     # queue's single "library" dedupe key collapses it with any drain or manual
-    # request. When a startup purge is about to refill the cache, wait for those
-    # drains instead of clustering (and warming five lens layouts) twice.
+    # request. When a startup purge is about to refill clustering inputs, wait for
+    # those drains instead of clustering (and warming five lens layouts) twice.
     purged_kinds = _kinds_for_purged_sources(startup_purges)
+    cluster_inputs_purged = bool(set(purged_kinds) & set(CLUSTER_INPUT_KINDS))
     try:
         have_maest_rows = state.feature_cache.count("maest", MAEST_VERSION) > 0
     except Exception:
         have_maest_rows = True
-    if not purged_kinds and have_maest_rows:
-        enqueue_clustering(state.job_queue, reason="startup")
-        state.workers.wake(KIND_CLUSTER)
-        # User libraries are in-memory-clustered too; self-heal them on start
-        # (each has its own dedupe key and store).
+
+    def _startup_cluster_libraries() -> list[str]:
         registry = app.extensions.get("trackspace_libraries")
-        if registry is not None:
-            for info in registry.libraries():
-                if info.is_legacy or not info.root_ids:
-                    continue
-                enqueue_clustering(
-                    state.job_queue, reason="startup", library=info.id
-                )
-            state.workers.wake(KIND_CLUSTER)
+        if registry is None:
+            return [LEGACY_LIBRARY_ID]
+        ids: list[str] = []
+        if registry.root_ids_for(LEGACY_LIBRARY_ID):
+            ids.append(LEGACY_LIBRARY_ID)
+        for info in registry.libraries():
+            if not info.is_legacy and info.root_ids:
+                ids.append(info.id)
+        return ids
+
+    def _enqueue_startup_clusters(reason: str) -> None:
+        for lib in _startup_cluster_libraries():
+            enqueue_clustering(state.job_queue, reason=reason, library=lib)
+        state.workers.wake(KIND_CLUSTER)
+
+    if not cluster_inputs_purged and have_maest_rows:
+        _enqueue_startup_clusters("startup")
 
     def _bg_backfill_analysis():
         """Self-heal a source-version bump: re-queue what the purge just blanked."""
@@ -1914,11 +1947,10 @@ def main():
             if outstanding:
                 detail = ", ".join(f"{k}={v}" for k, v in sorted(queued.items()))
                 print(f"Backfill: queued {outstanding} purged per-track job(s) ({detail})")
-            elif purged_kinds:
+            elif cluster_inputs_purged and have_maest_rows:
                 # Nothing was queued (e.g. all tracks missing) — still warm the
                 # in-memory cluster result if there is anything to cluster.
-                enqueue_clustering(state.job_queue, reason="startup-backfill")
-                state.workers.wake(KIND_CLUSTER)
+                _enqueue_startup_clusters("startup-backfill")
         except Exception:
             log.exception("startup analysis backfill failed")
     threading.Thread(

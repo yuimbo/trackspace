@@ -722,6 +722,15 @@ def test_rebuild_without_weights_keeps_current(rebuild_client):
     assert len(enqueued) == 1
 
 
+def test_reading_missing_clusters_triggers_a_rebuild(rebuild_client):
+    """A missing in-memory cluster result self-heals instead of nagging the UI."""
+    client, clusters, enqueued, _ = rebuild_client
+    r = client.get("/api/clusters")
+    assert r.status_code == 200
+    assert r.get_json()["available"] is False
+    assert [e["reason"] for e in enqueued] == ["clusters-missing"]
+
+
 def test_rebuild_with_weights_stores_and_queues(rebuild_client):
     client, clusters, enqueued, defaults = rebuild_client
     r = client.post("/api/clusters/rebuild", json={"weights": {"rhythm": 0.5}})

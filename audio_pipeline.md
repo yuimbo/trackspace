@@ -1410,12 +1410,18 @@ them. This keeps cluster names, centroids and sizes describing the library rathe
 a mixed collection. App wiring: `_clustering_track_infos` in `backend/app.py` builds
 infos through the library-only prefetch cache (`include_external=False`).
 
-**When it runs.** Re-cluster queued whenever a per-track stage drains
-(`_after_cluster_inputs_changed`), on `POST /api/clusters/rebuild`, and **once at
-startup** (`app.main`). `ClusterStore` is in-memory, so without the startup run a restart
-with an analysed library would leave `/api/clusters` empty until "Rebuild clusters". The
-single `"library"` dedupe key collapses startup with drain/manual requests; no MAEST rows
-is a cheap no-op.
+**When it runs.** Re-cluster is queued whenever a per-track stage drains
+(`_after_cluster_inputs_changed`, dirty-tracked per library), on
+`POST /api/clusters/rebuild`, **once at startup per library** (`app.main`), and
+automatically when `GET /api/clusters` finds no result — a restart with an analysed
+library never strands the UI on "No clusters yet". Only a purge of a clustering input
+(MAEST/CLAP/features/rhythm/supervised) defers startup clustering to the backfill
+drains; a purge of metadata (e.g. `structure`) never blocks it. The per-library dedupe
+key collapses startup/drain/manual requests, and a terminally failed cluster job is
+revived by the next trigger. A cluster run that produces `None` (too few tracks / no
+MAEST vectors yet — typically a transient scan or move) keeps the previous result rather
+than wiping it. `ClusterStore` is still in-memory; persistence remains a deferred
+optimisation (startup re-cluster takes seconds).
 
 ### Three decisions that are easy to get wrong
 
