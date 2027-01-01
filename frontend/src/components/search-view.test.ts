@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model } from "../model";
-import { SearchView, SEARCH_DEBOUNCE_MS, SEARCH_ROW_HEIGHT } from "./search-view";
+import {
+  SearchView,
+  DEFAULT_SEARCH_MIN_SCORE_PCT,
+  SEARCH_DEBOUNCE_MS,
+  SEARCH_ROW_HEIGHT,
+} from "./search-view";
 
 const views: SearchView[] = [];
 
@@ -346,6 +351,59 @@ describe("SearchView live search", () => {
       (r) => r.id,
     );
     expect(ids).toContain("search-result-99");
+  });
+
+  it("shows the current folder in the scope control and emits scope changes", () => {
+    const { view } = makeView();
+    view.model.folder = "GENRES/Deep House";
+    view.syncFolderScope();
+    const path = view.$el.querySelector(".search-scope-path");
+    expect(path?.textContent).toBe("GENRES/Deep House");
+    const toggle = view.$el.querySelector<HTMLInputElement>(".search-scope-toggle")!;
+    expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute("aria-label")).toContain("GENRES/Deep House");
+
+    const onScopeChange = vi.fn();
+    view.onScopeChange = onScopeChange;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+    expect(onScopeChange).toHaveBeenCalledWith(true);
+
+    view.model.folder = "";
+    view.syncFolderScope();
+    expect(path?.textContent).toBe("Library root");
+  });
+
+  it("updates the minimum-score readout and emits the ratio", () => {
+    const { view } = makeView();
+    const range = view.$el.querySelector<HTMLInputElement>(".search-threshold-range")!;
+    expect(range.value).toBe(String(DEFAULT_SEARCH_MIN_SCORE_PCT));
+    expect(range.getAttribute("aria-label")).toContain("Minimum result score");
+    const value = view.$el.querySelector(".search-threshold-value");
+    expect(value?.textContent).toBe("80%");
+
+    const onMinScoreChange = vi.fn();
+    view.onMinScoreChange = onMinScoreChange;
+    range.value = "55";
+    range.dispatchEvent(new Event("input"));
+    expect(value?.textContent).toBe("55%");
+    expect(onMinScoreChange).toHaveBeenCalledWith(0.55);
+  });
+
+  it("offers a select-all action only while results are listed", () => {
+    const { view } = makeView();
+    const onSelectAll = vi.fn();
+    view.onSelectAll = onSelectAll;
+    const button = view.$el.querySelector<HTMLButtonElement>(".search-select-all")!;
+    expect(button.disabled).toBe(true);
+
+    view.renderResults([{ path: "a.mp3", score: 0.9 }], { total: 1 });
+    expect(button.disabled).toBe(false);
+    button.click();
+    expect(onSelectAll).toHaveBeenCalledTimes(1);
+
+    view.clear();
+    expect(button.disabled).toBe(true);
   });
 
 });

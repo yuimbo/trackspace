@@ -13,7 +13,11 @@
 // strongest similarity band (see `MAP_SIMILARITY_CUTOFF_RATIO`).
 
 import { type Model } from "../model";
-import type { SearchResult, SearchMeta } from "../components/search-view";
+import {
+  DEFAULT_SEARCH_MIN_SCORE_PCT,
+  type SearchResult,
+  type SearchMeta,
+} from "../components/search-view";
 import type { SearchFieldPoint } from "../components/canvas-view";
 import { searchTracksByMetadata, type MetadataHit } from "../lib/track-search";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
@@ -21,8 +25,8 @@ import type { ViewModifierSink } from "./view-modifier-coordinator";
 /** Paged result-list size requested from the backend (per page). */
 export const SEARCH_PAGE_SIZE = 100;
 
-/** Retain results within this fraction of the best similarity for the map. */
-export const MAP_SIMILARITY_CUTOFF_RATIO = 0.8;
+/** Default minimum score ratio (fraction of the best match) for the result band. */
+export const MAP_SIMILARITY_CUTOFF_RATIO = DEFAULT_SEARCH_MIN_SCORE_PCT / 100;
 
 /** Hard upper bound on the number of tracks highlighted in the map. */
 export const MAP_MAX_RESULTS = 300;
@@ -31,6 +35,8 @@ export const MAP_MAX_RESULTS = 300;
 export interface SearchResponse {
   ok: boolean;
   query?: string;
+  /** Backend-normalised folder prefix the search was scoped to ("" = whole library). */
+  folder?: string;
   results?: SearchResult[];
   offset?: number;
   limit?: number;
@@ -102,11 +108,15 @@ export interface SearchCoordinatorDeps {
   view: SearchViewLike;
   /** The active-view-modifier stack: a live search is one chip. */
   viewMods: ViewModifierSink;
-  /** Fetch one page of ranked matches (injectable so tests avoid `fetch`). */
+  /**
+   * Fetch one page of ranked matches (injectable so tests avoid `fetch`).
+   * ``folder`` is the normalised folder prefix ("" = whole library).
+   */
   fetchResults(
     query: string,
     offset: number,
     limit: number,
+    folder: string,
   ): Promise<SearchResponse>;
   /** Fit the canvas viewport to the given paths (result-row focus). */
   fitToPaths(paths: string[]): void;
@@ -148,6 +158,14 @@ export class SearchCoordinator {
   private _hasMore = false;
   private _loading = false;
   private _note: string | null = null;
+  /** Restrict search to the model's active folder. */
+  private _folderScoped = false;
+  /** Folder prefix the active query was run against. */
+  private _activeFolder = "";
+  /** Minimum score band as a fraction of the best match (0 = everything). */
+  private _minScoreRatio = MAP_SIMILARITY_CUTOFF_RATIO;
+  /** Paths currently listed/highlighted by the last publish (visible results). */
+  private _visiblePaths: string[] = [];
 
   constructor(private deps: SearchCoordinatorDeps) {
     deps.view.onLoadMore = () => {
@@ -177,10 +195,55 @@ export class SearchCoordinator {
     this._hasMore = false;
     this._loading = false;
     this._note = null;
+    this._activeFolder = "";
+    this._visiblePaths = [];
     this.deps.model.searchSections = new Map();
     this.deps.setField(null);
     this.deps.setResults(null);
     this.deps.view.clear();
+  }
+
+  /** Folder prefix for the active scope ("" when unscoped or at the root). */
+  private _scopeFolder(): string {
+    if (!this._folderScoped) return "";
+    return this.deps.model.folder ?? "";
+  }
+
+  /**
+   * Toggle folder-scoped search and re-run the live query against the new scope.
+   * Scope applies to both hybrid branches: metadata hits are filtered locally
+   * with the same folder-prefix rule, and the backend filters semantic candidates.
+   */
+  async setFolderScope(enabled: boolean): Promise<void> {
+    if (this._folderScoped === enabled) return;
+    this._folderScoped = enabled;
+    if (this._lastQuery) await this.search(this._lastQuery);
+  }
+
+  /**
+   * Re-run an active scoped search when the active folder changed. Called on
+   * model changes; the folder comparison keeps selection-only changes free.
+   */
+  async refreshFolderScope(): Promise<void> {
+    if (!this._folderScoped || !this._lastQuery) return;
+    if (this._scopeFolder() === this._activeFolder) return;
+    await this.search(this._lastQuery);
+  }
+
+  /** Set the minimum-score band (ratio of the best match, 0–1). */
+  setMinScore(ratio: number): void {
+    const next = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
+    if (next === this._minScoreRatio) return;
+    this._minScoreRatio = next;
+    if (!this._lastQuery) return;
+    if (!this._semantic.length && !this._textHits.length) return;
+    this._publish(false, false, false);
+  }
+
+  /** Select every track currently visible in the result list. */
+  selectAllResults(): void {
+    if (!this._visiblePaths.length) return;
+    this.deps.model.replaceSelection(this._visiblePaths);
   }
 
   /**
@@ -200,10 +263,18 @@ export class SearchCoordinator {
     }
 
     const m = this.deps.model;
+    const folder = this._scopeFolder();
+    this._activeFolder = folder;
     // Metadata matching is local and instant; it still covers tracks without a
     // AllMusicCaps embedding, and becomes the fallback when semantic ranking is down.
+    // Folder scope narrows the local branch through the shared HoverTarget matcher.
+    const candidates = folder
+      ? m.allTracks.filter((t) =>
+          m.trackMatchesHoverTarget(t, { kind: "folder", prefix: folder }),
+        )
+      : m.allTracks;
     this._textHits = searchTracksByMetadata(
-      m.allTracks,
+      candidates,
       query,
       Number.MAX_SAFE_INTEGER,
     );
@@ -216,7 +287,7 @@ export class SearchCoordinator {
     this._note = null;
 
     this.deps.view.setBusy(true);
-    await this._fetchPage(query, gen, 0, true);
+    await this._fetchPage(query, gen, 0, true, folder);
     if (gen !== this._generation) return;
     this.deps.view.setBusy(false);
   }
@@ -229,6 +300,7 @@ export class SearchCoordinator {
       this._generation,
       this._nextOffset,
       false,
+      this._activeFolder,
     );
   }
 
@@ -237,12 +309,13 @@ export class SearchCoordinator {
     gen: number,
     offset: number,
     initial: boolean,
+    folder: string,
   ): Promise<void> {
     this._loading = true;
     let body: SearchResponse | null = null;
     let fetchError: string | null = null;
     try {
-      body = await this.deps.fetchResults(query, offset, SEARCH_PAGE_SIZE);
+      body = await this.deps.fetchResults(query, offset, SEARCH_PAGE_SIZE, folder);
     } catch (err) {
       fetchError = err instanceof Error ? err.message : String(err);
     }
@@ -320,13 +393,13 @@ export class SearchCoordinator {
     }
   }
 
-  /** Results whose semantic similarity is within the cutoff band for the map. */
+  /** Results whose score is within the active minimum-score band. */
   private _mapResults(merged: readonly SearchResult[]): SearchResult[] {
     if (!merged.length) return [];
     const semTop = maxOf(this._semanticScores.values());
-    const semCutoff = scoreCutoff(semTop, MAP_SIMILARITY_CUTOFF_RATIO);
+    const semCutoff = scoreCutoff(semTop, this._minScoreRatio);
     const textTop = maxOf(this._textHits.map((h) => h.score));
-    const textCutoff = scoreCutoff(textTop, MAP_SIMILARITY_CUTOFF_RATIO);
+    const textCutoff = scoreCutoff(textTop, this._minScoreRatio);
 
     const out: SearchResult[] = [];
     for (const r of merged) {
@@ -339,7 +412,11 @@ export class SearchCoordinator {
     return out;
   }
 
-  private _publish(initial: boolean): void {
+  private _publish(
+    initial: boolean,
+    append = !initial,
+    replaceSelection = initial,
+  ): void {
     const m = this.deps.model;
     const merged = mergeSearchResults(
       this._semantic,
@@ -347,18 +424,19 @@ export class SearchCoordinator {
       Number.MAX_SAFE_INTEGER,
     );
     const mapHits = this._mapResults(merged);
-    // The list and the map show the same cutoff band. Once the ranked tail
-    // drops below the cutoff (or the hard cap is reached) there is nothing
+    const visiblePaths = mapHits.map((r) => r.path);
+    this._visiblePaths = visiblePaths;
+    // The list and the map show the same threshold band. Once the ranked tail
+    // drops below the threshold (or the hard cap is reached) there is nothing
     // further to page through.
     const semTop = maxOf(this._semanticScores.values());
-    const semCutoff = scoreCutoff(semTop, MAP_SIMILARITY_CUTOFF_RATIO);
+    const semCutoff = scoreCutoff(semTop, this._minScoreRatio);
     const tail = this._semantic[this._semantic.length - 1];
-    if (
-      (tail && tail.score < semCutoff) ||
-      mapHits.length >= MAP_MAX_RESULTS
-    ) {
-      this._hasMore = false;
-    }
+    this._hasMore =
+      this._nextOffset < this._total &&
+      this._semantic.length > 0 &&
+      !(tail && tail.score < semCutoff) &&
+      mapHits.length < MAP_MAX_RESULTS;
     m.searchSections = new Map(
       merged
         .filter(
@@ -367,17 +445,17 @@ export class SearchCoordinator {
         )
         .map((r) => [r.path, r.section]),
     );
-    if (initial) {
-      m.replaceSelection(mapHits.map((r) => r.path));
+    if (replaceSelection) {
+      m.replaceSelection(visiblePaths);
     }
     // Highlight and fade in the map: matched paths glow, the rest recede.
-    this.deps.setResults(mapHits.map((r) => r.path));
+    this.deps.setResults(visiblePaths);
     this.deps.setField(mapHits.map((r) => ({ path: r.path, score: r.score })));
     const meta: SearchMeta = {
       total: mapHits.length,
       ...(this._note ? { note: this._note } : {}),
     };
-    this.deps.view.renderResults(mapHits, meta, !initial);
+    this.deps.view.renderResults(mapHits, meta, append);
   }
 
   /** Focus one hit: select it alone and fit the viewport to it. */

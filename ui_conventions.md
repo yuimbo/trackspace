@@ -915,6 +915,20 @@ both sources is deduplicated and keeps the better relevance score.
   carries the same matched paths with their relevance scores and draws a glow halo
   behind each one — anchored to the result dot itself (scope/animation/3-D included)
   in every lens, so the highlight can never drift from the matches.
+- **Folder scope.** A compact checkbox above the results (“Folder <active folder>”)
+  restricts the search to the folder currently active in the Folder tab
+  (`model.folder`). It applies to both branches: local metadata hits are filtered with
+  the same `HoverTarget` folder-prefix rule (`Model.trackMatchesHoverTarget`), and the
+  semantic request sends `folder=<prefix>`, which the backend validates and filters
+  before ranking/pagination (`total`/`searched` are scoped; `total_tracks` stays the
+  library total). Changing the active folder while scope is on re-runs the live query;
+  the root folder means the whole library.
+- **Minimum score and select all.** The results bar carries a **Min score** slider
+  (0–100 % of the best match, default 80 % — the previous fixed similarity band) that
+  narrows the visible result rows and map highlights live without refetching or
+  changing the current selection, plus a **Select all** button that selects every
+  currently visible result track through `Model.replaceSelection`. Both are local
+  selection/view operations, so they stay available in the read-only eval gallery.
 - Result rows have a dedicated **source** column (`text`, `similar`, or `both`),
   highlight the matching substrings in the displayed title/artist/field value
   (`findMatchSpans` maps normalised matches back to original spans), and show a

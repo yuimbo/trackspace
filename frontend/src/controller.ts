@@ -368,12 +368,19 @@ export class Controller {
       model,
       view: searchView,
       viewMods: this.viewMods,
-      fetchResults: (query, offset, limit) =>
-        api<SearchResponse>(
-          `/api/search?q=${encodeURIComponent(query)}&offset=${offset}&limit=${limit}`,
+      fetchResults: (query, offset, limit, folder) => {
+        const params = new URLSearchParams({
+          q: query,
+          offset: String(offset),
+          limit: String(limit),
+        });
+        if (folder) params.set("folder", folder);
+        return api<SearchResponse>(
+          `/api/search?${params.toString()}`,
           undefined,
           true,
-        ),
+        );
+      },
       fitToPaths: (paths) => this.interaction.fitViewToPaths(paths),
       // The matched-path highlight is purely visual: it lives on the canvas, not
       // the model. A live highlight *is* the search-active state, so clearing it
@@ -599,6 +606,8 @@ export class Controller {
       this.folders.updateHighlights();
       this.analysis.updateClusterHighlights();
       this.folders.syncActiveLabels();
+      this.searchView.syncFolderScope?.();
+      void this.search.refreshFolderScope();
       this.folders.syncExternalVisibility();
       this._syncViewModifierChips();
       // ``m.tracks`` is rebuilt when hides/filters change; only then can the
@@ -654,6 +663,12 @@ export class Controller {
     this.searchView.onSearch = (query) => {
       void this.search.search(query);
     };
+    this.searchView.onScopeChange = (enabled) => {
+      void this.search.setFolderScope(enabled);
+    };
+    this.searchView.onMinScoreChange = (ratio) =>
+      this.search.setMinScore(ratio);
+    this.searchView.onSelectAll = () => this.search.selectAllResults();
     this.searchView.onFocusResult = (path) => this.search.focusResult(path);
     // Enter or a result click commits: the popup closes, the search stays live
     // as a chip. The canvas field follows the search's active state.

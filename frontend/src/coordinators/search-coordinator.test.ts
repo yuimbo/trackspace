@@ -139,7 +139,12 @@ describe("SearchCoordinator", () => {
   it("trims the query and passes it with the result limit", async () => {
     const { coord, fetchResults } = makeHarness(async () => HITS);
     await coord.search("  dark techno  ");
-    expect(fetchResults).toHaveBeenCalledWith("dark techno", 0, SEARCH_PAGE_SIZE);
+    expect(fetchResults).toHaveBeenCalledWith(
+      "dark techno",
+      0,
+      SEARCH_PAGE_SIZE,
+      "",
+    );
   });
 
   it("makes the ranked hits the selection and renders them", async () => {
@@ -345,7 +350,7 @@ describe("SearchCoordinator", () => {
       makeTrack({ path: "c.mp3" }),
     ]);
     await coord.search("x");
-    expect(fetchResults).toHaveBeenCalledWith("x", 0, SEARCH_PAGE_SIZE);
+    expect(fetchResults).toHaveBeenCalledWith("x", 0, SEARCH_PAGE_SIZE, "");
     expect(view.renderResults).toHaveBeenCalledTimes(1);
     expect(view.renderResults.mock.calls[0][2]).toBe(false);
 
@@ -353,7 +358,12 @@ describe("SearchCoordinator", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(fetchResults).toHaveBeenLastCalledWith("x", 2, SEARCH_PAGE_SIZE);
+    expect(fetchResults).toHaveBeenLastCalledWith(
+      "x",
+      2,
+      SEARCH_PAGE_SIZE,
+      "",
+    );
     expect(view.renderResults).toHaveBeenCalledTimes(2);
     expect(view.renderResults.mock.calls[1][2]).toBe(true);
     const appended = view.renderResults.mock.calls[1][0] as SearchResult[];
@@ -393,5 +403,105 @@ describe("SearchCoordinator", () => {
     const [results, meta] = view.renderResults.mock.calls[0];
     expect(results[0].path).toBe("a.mp3");
     expect(meta.note).toContain("AllMusicCaps model is still loading");
+  });
+
+  it("scopes semantic and metadata search to the active folder", async () => {
+    const { coord, model, view, fetchResults } = makeHarness(async () => ({
+      ok: true,
+      results: [],
+      total: 0,
+      searched: 0,
+      total_tracks: 3,
+    }));
+    model.folder = "rock";
+    model.setAllTracks([
+      makeTrack({ path: "rock/a.mp3", folder: "rock", title: "Ambient Dawn" }),
+      makeTrack({ path: "jazz/b.mp3", folder: "jazz", title: "Ambient Night" }),
+      makeTrack({ path: "rock/sub/c.mp3", folder: "rock/sub", title: "Other" }),
+    ]);
+    await coord.setFolderScope(true);
+    await coord.search("ambient");
+    expect(fetchResults).toHaveBeenCalledWith(
+      "ambient",
+      0,
+      SEARCH_PAGE_SIZE,
+      "rock",
+    );
+    // Local metadata hits use the same folder-prefix rule: rock + subfolder only.
+    const results = view.renderResults.mock.calls[0][0] as SearchResult[];
+    expect(results.map((r) => r.path)).toEqual(["rock/a.mp3"]);
+    expect([...model.selected]).toEqual(["rock/a.mp3"]);
+  });
+
+  it("re-runs a live scoped search when the scope or active folder changes", async () => {
+    const { coord, model, fetchResults } = makeHarness(async () => ({
+      ok: true,
+      results: [{ path: "a.mp3", score: 0.9 }],
+      total: 1,
+    }));
+    await coord.search("x");
+    expect(fetchResults).toHaveBeenLastCalledWith(
+      "x",
+      0,
+      SEARCH_PAGE_SIZE,
+      "",
+    );
+
+    model.folder = "rock";
+    await coord.setFolderScope(true);
+    expect(fetchResults).toHaveBeenLastCalledWith(
+      "x",
+      0,
+      SEARCH_PAGE_SIZE,
+      "rock",
+    );
+
+    model.folder = "jazz";
+    await coord.refreshFolderScope();
+    expect(fetchResults).toHaveBeenLastCalledWith(
+      "x",
+      0,
+      SEARCH_PAGE_SIZE,
+      "jazz",
+    );
+
+    // Selection/folder-neutral model changes do not refetch.
+    const calls = fetchResults.mock.calls.length;
+    await coord.refreshFolderScope();
+    expect(fetchResults).toHaveBeenCalledTimes(calls);
+  });
+
+  it("filters visible results by the minimum-score band without changing selection", async () => {
+    const { coord, model, view } = makeHarness(async () => ({
+      ok: true,
+      results: [
+        { path: "b.mp3", score: 0.9 },
+        { path: "a.mp3", score: 0.85 },
+      ],
+      total: 2,
+    }));
+    await coord.search("x");
+    expect([...model.selected]).toEqual(["b.mp3", "a.mp3"]);
+
+    model.replaceSelection(["b.mp3"]);
+    coord.setMinScore(0.96);
+    const lastCall = () =>
+      view.renderResults.mock.calls[view.renderResults.mock.calls.length - 1];
+    const results = lastCall()[0] as SearchResult[];
+    expect(results.map((r) => r.path)).toEqual(["b.mp3"]);
+    expect([...model.selected]).toEqual(["b.mp3"]);
+
+    coord.setMinScore(0.5);
+    const widened = lastCall()[0] as SearchResult[];
+    expect(widened.map((r) => r.path)).toEqual(["b.mp3", "a.mp3"]);
+  });
+
+  it("selects all visible result tracks through the model selection API", async () => {
+    const { coord, model } = makeHarness(async () => HITS);
+    await coord.search("x");
+    coord.focusResult("b.mp3");
+    expect([...model.selected]).toEqual(["b.mp3"]);
+    coord.selectAllResults();
+    expect([...model.selected]).toEqual(["b.mp3", "a.mp3"]);
   });
 });

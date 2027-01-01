@@ -13,10 +13,13 @@
 
 import type { Model } from "../model";
 import { debounce } from "../lib/async";
+import { displayFolderPath } from "../lib/path-presenter";
 import { findMatchSpans, type MetadataField } from "../lib/track-search";
 
 /** Live-search delay: a burst of keystrokes collapses into one query. */
 export const SEARCH_DEBOUNCE_MS = 300;
+/** Default minimum score, as a percentage of the best match's score. */
+export const DEFAULT_SEARCH_MIN_SCORE_PCT = 80;
 /** Fixed virtual-list row height, in CSS pixels (matches `.search-result-row`). */
 export const SEARCH_ROW_HEIGHT = 44;
 /** Extra rows rendered above and below the viewport. */
@@ -54,6 +57,12 @@ export class SearchView {
   private $results: HTMLElement;
   private $summary: HTMLElement;
   private $head: HTMLElement;
+  private $scopeToggle: HTMLInputElement;
+  private $scopePath: HTMLElement;
+  private $minScore: HTMLInputElement;
+  private $minScoreValue: HTMLElement;
+  private $resultsBar: HTMLElement;
+  private $selectAll: HTMLButtonElement;
   /** A query is in flight; kept across renderResults so the busy row survives. */
   private _busy = false;
   /** True while the query box has keyboard focus (not a modal-open state). */
@@ -80,6 +89,12 @@ export class SearchView {
   onEmptyDismiss: (() => void) | null = null;
   /** Scrolled near the end of the loaded results: fetch the next page. */
   onLoadMore: (() => void) | null = null;
+  /** The "current folder only" scope checkbox flipped. */
+  onScopeChange: ((enabled: boolean) => void) | null = null;
+  /** The minimum-score slider moved (ratio of the best match, 0–1). */
+  onMinScoreChange: ((ratio: number) => void) | null = null;
+  /** "Select all" pressed: select every currently visible result track. */
+  onSelectAll: (() => void) | null = null;
 
   /** Pending live-search timer, so a keystroke burst collapses into one query. */
   private _searchDebounced = debounce(
@@ -93,9 +108,74 @@ export class SearchView {
     this.$input = section.querySelector("#search-input") as HTMLInputElement;
     this.$results = section.querySelector("#search-results") as HTMLElement;
 
-    this.$summary = document.createElement("div");
+    // Compact search controls (folder scope + minimum-score band) sit between
+    // the query box and the results, built here like the summary/head rows so
+    // the view stays self-contained and testable in a minimal DOM fixture.
+    const controls = document.createElement("div");
+    controls.className = "search-controls";
+
+    const scopeLabel = document.createElement("label");
+    scopeLabel.className = "search-scope";
+    scopeLabel.title = "Restrict search to the current folder";
+    this.$scopeToggle = document.createElement("input");
+    this.$scopeToggle.type = "checkbox";
+    this.$scopeToggle.id = "search-folder-scope";
+    this.$scopeToggle.className = "search-scope-toggle";
+    const scopeText = document.createElement("span");
+    scopeText.className = "search-scope-label";
+    scopeText.textContent = "Folder";
+    this.$scopePath = document.createElement("span");
+    this.$scopePath.className = "search-scope-path";
+    scopeLabel.append(this.$scopeToggle, scopeText, this.$scopePath);
+    this.$scopeToggle.addEventListener("change", () => {
+      this.onScopeChange?.(this.$scopeToggle.checked);
+    });
+
+    const thresholdLabel = document.createElement("label");
+    thresholdLabel.className = "search-threshold";
+    thresholdLabel.title = "Hide results scoring below this share of the best match";
+    const thresholdText = document.createElement("span");
+    thresholdText.className = "search-threshold-label";
+    thresholdText.textContent = "Min score";
+    this.$minScore = document.createElement("input");
+    this.$minScore.type = "range";
+    this.$minScore.id = "search-min-score";
+    this.$minScore.className = "search-threshold-range";
+    this.$minScore.min = "0";
+    this.$minScore.max = "100";
+    this.$minScore.step = "5";
+    this.$minScore.value = String(DEFAULT_SEARCH_MIN_SCORE_PCT);
+    this.$minScore.setAttribute(
+      "aria-label",
+      "Minimum result score as a percentage of the top result",
+    );
+    this.$minScoreValue = document.createElement("span");
+    this.$minScoreValue.className = "search-threshold-value";
+    this.$minScoreValue.textContent = `${DEFAULT_SEARCH_MIN_SCORE_PCT}%`;
+    this.$minScore.addEventListener("input", () => {
+      const pct = Number(this.$minScore.value);
+      this.$minScoreValue.textContent = `${pct}%`;
+      this.onMinScoreChange?.(pct / 100);
+    });
+    thresholdLabel.append(thresholdText, this.$minScore, this.$minScoreValue);
+    controls.append(scopeLabel, thresholdLabel);
+
+    this.$resultsBar = document.createElement("div");
+    this.$resultsBar.className = "search-results-bar";
+    this.$resultsBar.hidden = true;
+    this.$summary = document.createElement("span");
     this.$summary.className = "search-summary";
     this.$summary.hidden = true;
+    this.$selectAll = document.createElement("button");
+    this.$selectAll.type = "button";
+    this.$selectAll.className = "search-select-all";
+    this.$selectAll.textContent = "Select all";
+    this.$selectAll.title = "Select every visible search result";
+    this.$selectAll.setAttribute("aria-label", "Select all visible search results");
+    this.$selectAll.disabled = true;
+    this.$selectAll.addEventListener("click", () => this.onSelectAll?.());
+    this.$resultsBar.append(this.$summary, this.$selectAll);
+
     this.$head = document.createElement("div");
     this.$head.className = "search-results-head";
     this.$head.hidden = true;
@@ -109,8 +189,10 @@ export class SearchView {
     headSource.className = "col-source";
     headSource.textContent = "source";
     this.$head.append(headScore, headTrack, headSource);
-    section.insertBefore(this.$summary, this.$results);
+    section.insertBefore(controls, this.$results);
+    section.insertBefore(this.$resultsBar, this.$results);
     section.insertBefore(this.$head, this.$results);
+    this.syncFolderScope();
 
     this.$input.setAttribute("role", "combobox");
     this.$input.setAttribute("aria-autocomplete", "list");
@@ -177,6 +259,7 @@ export class SearchView {
   /** Focus the sidebar query box (``/`` or ``⌘/Ctrl+F``). */
   open(): void {
     this._open = true;
+    this.syncFolderScope();
     this.$input.focus();
     this.$input.select();
     this.onActiveChange?.(true);
@@ -198,6 +281,20 @@ export class SearchView {
   /** Focus the query box (``/`` or ``⌘/Ctrl+F`` hotkey). */
   focusInput(): void {
     this.open();
+  }
+
+  /** Mirror the active folder (``model.folder``) onto the scope control. */
+  syncFolderScope(): void {
+    const folder = this.model.folder ?? "";
+    const label = displayFolderPath(folder);
+    this.$scopePath.textContent = label;
+    this.$scopePath.title = folder
+      ? `Search only in ${label}`
+      : "Search the whole library";
+    this.$scopeToggle.setAttribute(
+      "aria-label",
+      `Limit search to current folder: ${label}`,
+    );
   }
 
   /** Esc in the box: clear the search and release focus. */
@@ -262,6 +359,8 @@ export class SearchView {
     this._rangeEnd = -1;
     this.$summary.hidden = true;
     this.$summary.textContent = "";
+    this.$resultsBar.hidden = true;
+    this.$selectAll.disabled = true;
     this.$head.hidden = true;
     // Keep the in-flight indicator visible if a newer query is still running.
     this._syncBusyRow();
@@ -278,6 +377,8 @@ export class SearchView {
     this._rangeEnd = -1;
     this.$summary.hidden = true;
     this.$summary.textContent = "";
+    this.$resultsBar.hidden = true;
+    this.$selectAll.disabled = true;
     this.$head.hidden = true;
     const err = document.createElement("div");
     err.className = "search-error";
@@ -373,6 +474,8 @@ export class SearchView {
       this._rangeEnd = -1;
       this.$summary.hidden = true;
       this.$summary.textContent = "";
+      this.$resultsBar.hidden = true;
+      this.$selectAll.disabled = true;
       this.$head.hidden = true;
       const empty = document.createElement("div");
       empty.className = "search-empty";
@@ -384,6 +487,8 @@ export class SearchView {
 
     this.$summary.hidden = false;
     this.$summary.textContent = `${meta.total} result${meta.total === 1 ? "" : "s"}`;
+    this.$resultsBar.hidden = false;
+    this.$selectAll.disabled = false;
     this.$head.hidden = false;
     this._rangeStart = -1;
     this._rangeEnd = -1;

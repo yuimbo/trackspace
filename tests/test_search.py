@@ -170,14 +170,23 @@ _ROWS = {
 }
 
 
-def _client(*, clap=None, rows=None, segments=None, positions=None):
+def _client(
+    *,
+    clap=None,
+    rows=None,
+    segments=None,
+    positions=None,
+    infos=None,
+):
     bp = create_api_search_blueprint(
         clap_mod=clap or _FakeClap(),
         feature_cache=_FakeCache(
             _ROWS if rows is None else rows, segments, positions
         ),
         embedding_version=2,
-        build_track_infos_fn=lambda folder, recursive: list(_INFOS),
+        build_track_infos_fn=lambda folder, recursive: list(
+            _INFOS if infos is None else infos
+        ),
     )
     return _app(bp).test_client()
 
@@ -291,6 +300,104 @@ def test_search_no_cached_embeddings_returns_empty():
     assert body["ok"] is True
     assert body["results"] == []
     assert body["searched"] == 0
+
+
+# ─── folder scoping ─────────────────────────────────────────
+
+
+_FOLDER_INFOS = [
+    {"path": "rock/a.mp3", "fingerprint": "fp-ra"},
+    {"path": "rock/sub/b.mp3", "fingerprint": "fp-rb"},
+    {"path": "rock2/c.mp3", "fingerprint": "fp-rc"},
+    {"path": "jazz/d.mp3", "fingerprint": "fp-jd"},
+    {"path": "root.mp3", "fingerprint": "fp-root"},
+]
+
+_FOLDER_ROWS = {
+    "fp-ra": np.array([0.8, 0.2], dtype=np.float32),
+    "fp-rb": np.array([0.7, 0.3], dtype=np.float32),
+    "fp-rc": np.array([0.9, 0.1], dtype=np.float32),
+    "fp-jd": np.array([1.0, 0.0], dtype=np.float32),
+    "fp-root": np.array([0.5, 0.5], dtype=np.float32),
+}
+
+
+def _folder_client(clap=None):
+    return _client(
+        clap=clap,
+        rows=_FOLDER_ROWS,
+        infos=_FOLDER_INFOS,
+    )
+
+
+def test_search_folder_scopes_candidates_before_limit():
+    c = _folder_client()
+    body = c.get("/api/search?q=x&folder=rock&limit=1").get_json()
+    assert body["ok"] is True
+    assert body["folder"] == "rock"
+    assert [r["path"] for r in body["results"]] == ["rock/a.mp3"]
+    # The limit is applied inside the scoped ranking, not to the whole library.
+    assert body["results"][0]["path"] != "jazz/d.mp3"
+    assert body["total"] == 2
+    assert body["searched"] == 2
+    assert body["total_tracks"] == 5
+
+    all_rock = c.get("/api/search?q=x&folder=rock").get_json()
+    assert [r["path"] for r in all_rock["results"]] == [
+        "rock/a.mp3",
+        "rock/sub/b.mp3",
+    ]
+
+
+def test_search_folder_matches_exact_prefix_boundary_and_root():
+    c = _folder_client()
+    # "rock" must not match the sibling "rock2/".
+    body = c.get("/api/search?q=x&folder=rock").get_json()
+    assert all(p.startswith("rock/") for p in (r["path"] for r in body["results"]))
+    assert "rock2/c.mp3" not in [r["path"] for r in body["results"]]
+
+    # Leading/trailing slashes and "." normalise like the folder tree.
+    assert c.get("/api/search?q=x&folder=/rock/").get_json()["folder"] == "rock"
+    assert c.get("/api/search?q=x&folder=%2Frock%2F").get_json()["results"] == (
+        body["results"]
+    )
+    root = c.get("/api/search?q=x&folder=.").get_json()
+    assert root["folder"] == ""
+    assert root["searched"] == 5
+    assert root["results"][0]["path"] == "jazz/d.mp3"
+    assert c.get("/api/search?q=x&folder=").get_json()["searched"] == 5
+
+
+def test_search_folder_scope_reuses_scored_query_cache():
+    clap = _FakeClap()
+    c = _folder_client(clap=clap)
+    rock = c.get("/api/search?q=x&folder=rock").get_json()
+    jazz = c.get("/api/search?q=x&folder=jazz").get_json()
+    assert [r["path"] for r in rock["results"]] == ["rock/a.mp3", "rock/sub/b.mp3"]
+    assert [r["path"] for r in jazz["results"]] == ["jazz/d.mp3"]
+    # Switching folders reuses the encoded query and whole-library scores.
+    assert clap.queries == [["x"]]
+
+
+def test_search_folder_empty_result_still_reports_counts():
+    c = _folder_client()
+    body = c.get("/api/search?q=x&folder=missing").get_json()
+    assert body["ok"] is True
+    assert body["results"] == []
+    assert body["folder"] == "missing"
+    assert body["total"] == 0
+    assert body["searched"] == 0
+    assert body["total_tracks"] == 5
+
+
+def test_search_folder_validation():
+    c = _folder_client()
+    assert c.get("/api/search?q=x&folder=rock//sub").status_code == 400
+    assert c.get("/api/search?q=x&folder=../jazz").status_code == 400
+    assert c.get("/api/search?q=x&folder=rock%5Csub").status_code == 400
+    assert c.get("/api/search?q=x&folder=rock/./sub").status_code == 400
+    too_long = "a/" * 600
+    assert c.get(f"/api/search?q=x&folder={too_long}").status_code == 400
 
 
 # ─── cached vectorised index ────────────────────────────────

@@ -311,7 +311,8 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   to the text query for incomplete candidates. `/api/search` ranks
   against a cached vectorised index (`services/search_index.py`) keyed on
   `(AllMusicCaps version, FeatureCache write epoch, library signature/track set)`,
-  bounded by `MAX_CACHED_ELEMENTS`; scoring details and numbers are in `audio_pipeline.md`
+  bounded by `MAX_CACHED_ELEMENTS`, with an optional validated `folder` prefix
+  narrowing candidates before pagination; scoring details and numbers are in `audio_pipeline.md`
   → *Text search*. `/api/tracks/similar` rebuilds the weighted matrix cached by
   `(clustering revision, weights, library mtime)` with a TTL (`services/similarity.py`);
   `GET /api/tracks/similar/warm` builds the same cache without a query track (the

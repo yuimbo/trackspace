@@ -56,9 +56,34 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 DEFAULT_OFFSET = 0
 MAX_QUERY_LEN = 200
+MAX_FOLDER_LEN = 1024
 DEFAULT_STEER_K = 5
 MAX_STEER_K = 25
 MAX_STEER_PATH_LEN = 1024
+
+
+def _normalize_folder_prefix(raw: str) -> str:
+    """Normalise a virtual folder prefix and reject malformed paths.
+
+    Mirrors the frontend ``HoverTarget`` folder-prefix semantics: ``""`` is the
+    whole library, and ``a/b`` matches tracks whose relative path starts with
+    ``a/b/``. Leading/trailing slashes are ignored; empty path components, ``.``
+    and ``..`` are rejected so a client cannot smuggle an ambiguous prefix.
+    """
+    folder = raw.strip().strip("/")
+    if folder in ("", "."):
+        return ""
+    parts = folder.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ApiValidationError("field 'folder' must be a valid folder path")
+    if "\\" in folder:
+        raise ApiValidationError("field 'folder' must be a valid folder path")
+    return folder
+
+
+def _path_in_folder(path: str, folder: str) -> bool:
+    """True when *path* sits directly in *folder* or one of its subfolders."""
+    return folder == "" or path.startswith(folder + "/")
 
 
 def _score_entries(
@@ -213,6 +238,9 @@ def create_api_search_blueprint(
         query = require_str(request.args, "q", max_len=MAX_QUERY_LEN).strip()
         limit = opt_int(request.args, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
         offset = opt_int(request.args, "offset", DEFAULT_OFFSET, lo=0)
+        folder = _normalize_folder_prefix(
+            opt_str(request.args, "folder", "", max_len=MAX_FOLDER_LEN)
+        )
         assert limit is not None  # a default was supplied
         assert offset is not None
         # Never load the model from a request: ``--no-clap`` must stay a no-op.
@@ -253,8 +281,20 @@ def create_api_search_blueprint(
                 "sections": sections,
                 "order": order,
             }
+        # Folder scope narrows the ranked candidate list before pagination (and
+        # therefore before limit/offset), so a scoped page never spends its limit
+        # on out-of-folder tracks. The whole-library scores stay cached so query
+        # switches between folders reuse one text encode and one scoring pass.
+        if folder:
+            scoped_order = np.asarray(
+                [i for i in order if _path_in_folder(data.paths[int(i)], folder)],
+                dtype=np.intp,
+            )
+        else:
+            scoped_order = order
+        searched = int(scoped_order.size)
         results = []
-        for i in order[offset : offset + limit]:
+        for i in scoped_order[offset : offset + limit]:
             idx = int(i)
             sec = sections[idx]
             results.append(
@@ -267,11 +307,12 @@ def create_api_search_blueprint(
         return jsonify({
             "ok": True,
             "query": query,
+            "folder": folder,
             "results": results,
             "offset": offset,
             "limit": limit,
-            "total": data.n_tracks,
-            "searched": data.n_tracks,
+            "total": searched,
+            "searched": searched,
             "total_tracks": len(infos),
         })
 

@@ -252,10 +252,18 @@ Each track scores on its **best-matching segment**; the hit carries that segment
 centre as a `section` fraction, so hover preview auditions the matched part. Tracks
 without segment vectors fall back to the pooled mean (no `section`). Read-only over
 `FeatureCache`; returns top-N plus `searched`/`total_tracks`. The text forward runs on
-the request thread under `allmusiccaps.inference_lock`. The frontend merges semantic
-hits with local metadata text matching (`frontend/src/lib/track-search.ts`), selects and
-highlights them, and lists them in the Search panel; clicking a result selects it alone
-and fits the viewport.
+the request thread under `allmusiccaps.inference_lock`. An optional `folder` query
+parameter scopes the candidate list to a virtual folder prefix before pagination
+(same prefix semantics as the frontend folder hover target: `""` is the whole library,
+`a/b` matches `a/b/…`); it is validated (no `.`/`..`/empty components, no backslashes,
+bounded length) and returned normalised, with `total`/`searched` counting only the
+scoped ranked tracks while `total_tracks` stays the whole library. Whole-library scores
+stay cached per query, so switching folder scope reuses one text encode. The frontend
+merges semantic hits with local metadata text matching (`frontend/src/lib/track-search.ts`),
+selects and highlights them, and lists them in the Search panel; clicking a result
+selects it alone and fits the viewport. The panel also has a current-folder scope
+toggle, a minimum-score band slider and a select-all-results action (see
+`ui_conventions.md` → *Search panel and map highlight*).
 
 **Cached vectorised index (`services/search_index.py`).** `SearchIndex` stacks
 L2-normalised segment rows (plus pooled-mean fallbacks) into a contiguous float32 matrix

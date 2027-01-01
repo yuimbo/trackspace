@@ -281,10 +281,21 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       rejection). Unreproduced in headless Chromium, so unconfirmed: if a user reports a
       silent first hover after a reload, catch `NotAllowedError` and show a one-time
       "click to enable preview audio" hint, then retry on the next gesture.
-- [ ] **Search follow-ups.** Folder-scoped search (`folder` param) and a minimum-score
-  threshold / "select all" affordance. Fit-on-focus, live search (`SearchView`
-  debounce, `SEARCH_DEBOUNCE_MS`), and hybrid metadata + semantic search with
-  result-dot map highlights are done.
+- [ ] **Search scope beyond the active folder.** Folder-scoped search now covers
+      `model.folder` (the active folder in the Folder tab), and the panel has a
+      minimum-score band slider plus "Select all" visible results. Still missing: a
+      multi-folder scope (e.g. selection-derived folders or a compact folder picker)
+      and persisting the folder-scope / threshold controls across reloads. Files:
+      `frontend/src/components/search-view.ts`,
+      `frontend/src/coordinators/search-coordinator.ts`, `frontend/src/model.ts`.
+- [ ] **Calibrated absolute search threshold.** The minimum-score slider is a ratio of
+      the best hit (matching the existing map cutoff band), so the same percentage means
+      different absolute similarities across queries and between the metadata and
+      semantic sources. If `backend/experiments/search_eval/` yields a calibrated
+      similarity scale, expose an absolute threshold (or combine sources on one
+      relevance scale) instead. Files:
+      `frontend/src/coordinators/search-coordinator.ts`,
+      `backend/routes/api_search.py`.
 
 ## P3 — Analysis speed, measurement & experiments
 
