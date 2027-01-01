@@ -26,6 +26,7 @@ from backend.services.request_validation import (
     require_mapping_list,
 )
 from backend.services.uploads import (
+    UploadLimitError,
     UploadManager,
     UploadNotFoundError,
     UploadOffsetError,
@@ -103,6 +104,11 @@ def create_api_uploads_blueprint(
             return _error(
                 str(exc), exc.status, code=exc.code, received=exc.received
             )
+        if isinstance(exc, UploadLimitError):
+            response, status = _error(str(exc), exc.status, code=exc.code)
+            if exc.retry_after is not None:
+                response.headers["Retry-After"] = str(exc.retry_after)
+            return response, status
         if isinstance(exc, UploadValidationError):
             return _error(str(exc), exc.status, code=exc.code)
         raise exc

@@ -359,7 +359,12 @@ chunk protocol over `data/uploads.db` + `<user>/staging/<upload_id>/`:
 `X-Upload-Offset` (409 returns the server's `received` offset for resume), GET
 status/list open sessions for resume after reload, `finish`/`abort`, and
 `GET /api/library/<id>/quota` for a pre-start warning (used bytes are TTL-cached
-per library and invalidated when a file commits). Upload failures carry a
+per library and invalidated when a file commits). Authenticated owners are also
+capped per user by open-session count (`TRACKSPACE_MAX_UPLOAD_SESSIONS`, default
+8), pending file count (`TRACKSPACE_MAX_OPEN_UPLOAD_FILES`, default 200) and a
+sliding-window upload bandwidth budget (`TRACKSPACE_UPLOAD_BANDWIDTH_MB_PER_MIN`,
+default 2048); limits reset on finish/abort and legacy/admin uploads
+(`owner_id=None`) are exempt. Upload failures carry a
 machine-readable `code` alongside `error` (400 validation, 409 offset/state,
 413 chunk too large, 404 unknown session/file, 507 quota/disk-space) and open
 session listings are owner-filtered for non-admins (`owner_id` for admins). Each completed

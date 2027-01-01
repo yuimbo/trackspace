@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from backend.routes.api_uploads import create_api_uploads_blueprint
 from backend.services.library_registry import LibraryRegistry
 from backend.services.read_only import ReadOnlyMiddleware
 from backend.services.uploads import (
+    UploadLimitError,
     UploadManager,
     UploadOffsetError,
     UploadQuotaError,
@@ -496,3 +498,175 @@ def test_library_used_bytes_cached_and_invalidated_on_commit(env):
     (env.library_dir / "external.mp3").write_bytes(b"x" * 6)
     assert env.manager.library_used_bytes(env.library_id) == 10
     assert calls == 3
+
+
+# ── per-user abuse limits ─────────────────────────────────────────────────
+
+
+def test_per_user_concurrent_session_limit_resets_on_finish_and_abort(env):
+    env.manager.max_concurrent_sessions = 1
+    bob = env.users.create_user("bob", "secret123")
+    first = env.manager.start_session(
+        env.library_id, env.alice["id"], [{"relpath": "one.mp3", "size": 4}]
+    )
+    with pytest.raises(UploadLimitError) as exc_info:
+        env.manager.start_session(
+            env.library_id, env.alice["id"], [{"relpath": "two.mp3", "size": 4}]
+        )
+    assert exc_info.value.status == 429
+    assert exc_info.value.code == "upload_session_limit"
+
+    # Another owner's budget is independent.
+    bob_session = env.manager.start_session(
+        env.library_id, bob["id"], [{"relpath": "bob.mp3", "size": 4}]
+    )
+    assert bob_session["upload_id"]
+
+    # Abandoning frees the slot.
+    env.manager.abort_session(first["upload_id"])
+    second = env.manager.start_session(
+        env.library_id, env.alice["id"], [{"relpath": "two.mp3", "size": 4}]
+    )
+    env.manager.receive_chunk(second["upload_id"], "two.mp3", 0, b"abcd")
+    env.manager.finish_session(second["upload_id"])
+
+    # Completing also frees the slot.
+    third = env.manager.start_session(
+        env.library_id, env.alice["id"], [{"relpath": "three.mp3", "size": 4}]
+    )
+    assert third["upload_id"]
+
+
+def test_per_user_open_file_limit_and_reset_on_abort(env):
+    env.manager.max_open_files = 3
+    first = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [
+            {"relpath": "one.mp3", "size": 4},
+            {"relpath": "two.mp3", "size": 4},
+        ],
+    )
+    with pytest.raises(UploadLimitError) as exc_info:
+        env.manager.start_session(
+            env.library_id,
+            env.alice["id"],
+            [
+                {"relpath": "three.mp3", "size": 4},
+                {"relpath": "four.mp3", "size": 4},
+            ],
+        )
+    assert exc_info.value.code == "upload_file_limit"
+
+    second = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "three.mp3", "size": 4}],
+    )
+    assert second["upload_id"]
+
+    env.manager.abort_session(first["upload_id"])
+    third = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [
+            {"relpath": "four.mp3", "size": 4},
+            {"relpath": "five.mp3", "size": 4},
+        ],
+    )
+    assert third["upload_id"]
+
+
+def test_per_user_bandwidth_limit_isolated_and_recovers(env):
+    env.manager.bandwidth_bytes_per_minute = 8
+    env.manager.bandwidth_window_seconds = 0.05
+    bob = env.users.create_user("bob", "secret123")
+    alice_start = env.manager.start_session(
+        env.library_id, env.alice["id"], [{"relpath": "a.mp3", "size": 10}]
+    )
+    upload_id = alice_start["upload_id"]
+    assert env.manager.receive_chunk(upload_id, "a.mp3", 0, b"abcd")["received"] == 4
+    assert env.manager.receive_chunk(upload_id, "a.mp3", 4, b"efgh")["received"] == 8
+
+    with pytest.raises(UploadLimitError) as exc_info:
+        env.manager.receive_chunk(upload_id, "a.mp3", 8, b"ij")
+    assert exc_info.value.code == "upload_bandwidth_limit"
+    assert exc_info.value.status == 429
+    assert exc_info.value.retry_after is not None and exc_info.value.retry_after >= 1
+    assert env.manager.file_status(upload_id, "a.mp3")["received"] == 8
+
+    # Another owner is unaffected by alice's budget.
+    bob_start = env.manager.start_session(
+        env.library_id, bob["id"], [{"relpath": "b.mp3", "size": 4}]
+    )
+    assert (
+        env.manager.receive_chunk(bob_start["upload_id"], "b.mp3", 0, b"wxyz")[
+            "complete"
+        ]
+        is True
+    )
+
+    # Once the window slides past the earlier chunks, upload resumes.
+    time.sleep(0.08)
+    assert env.manager.receive_chunk(upload_id, "a.mp3", 8, b"ij")["complete"] is True
+
+
+def test_per_user_limits_exempt_legacy_admin_owner_none(env):
+    env.manager.max_concurrent_sessions = 1
+    env.manager.max_open_files = 1
+    env.manager.bandwidth_bytes_per_minute = 1
+    first = env.manager.start_session(
+        env.library_id,
+        None,
+        [
+            {"relpath": "one.mp3", "size": 4},
+            {"relpath": "two.mp3", "size": 4},
+        ],
+    )
+    second = env.manager.start_session(
+        env.library_id, None, [{"relpath": "three.mp3", "size": 4}]
+    )
+    assert second["upload_id"]
+    assert (
+        env.manager.receive_chunk(first["upload_id"], "one.mp3", 0, b"abcd")[
+            "complete"
+        ]
+        is True
+    )
+
+
+def test_route_per_user_limits_return_429_json_and_reset(env):
+    env.manager.max_concurrent_sessions = 1
+    env.manager.bandwidth_bytes_per_minute = 4
+    app, client = _make_app(env, user_port=True)
+    with client.session_transaction() as sess:
+        sess["user_id"] = env.alice["id"]
+    payload = {
+        "library": env.library_id,
+        "files": [{"relpath": "a.mp3", "size": 8}],
+    }
+    res = client.post("/api/library/upload/start", json=payload)
+    assert res.status_code == 200
+    upload_id = res.get_json()["upload_id"]
+
+    res = client.post("/api/library/upload/start", json=payload)
+    assert res.status_code == 429
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["code"] == "upload_session_limit"
+
+    res = client.post(f"/api/library/upload/{upload_id}/abort")
+    assert res.status_code == 200
+    res = client.post("/api/library/upload/start", json=payload)
+    assert res.status_code == 200
+    upload_id = res.get_json()["upload_id"]
+
+    url = f"/api/library/upload/{upload_id}/file?relpath=a.mp3"
+    res = client.put(url, data=b"abcd", headers={"X-Upload-Offset": "0"})
+    assert res.status_code == 200
+    res = client.put(url, data=b"efgh", headers={"X-Upload-Offset": "4"})
+    assert res.status_code == 429
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["code"] == "upload_bandwidth_limit"
+    assert int(res.headers["Retry-After"]) >= 1

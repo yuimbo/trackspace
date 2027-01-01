@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import logging
+import math
 import os
 import re
 import secrets
@@ -19,6 +20,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -38,6 +40,16 @@ DEFAULT_QUOTA_GB = 200.0
 ENV_MAX_UPLOAD_FILE_MB = "TRACKSPACE_MAX_UPLOAD_FILE_MB"
 DEFAULT_MAX_UPLOAD_FILE_MB = 4096
 MAX_UPLOAD_FILE_BYTES = DEFAULT_MAX_UPLOAD_FILE_MB * 1024 * 1024
+
+#: Per-user abuse limits (authenticated owners; legacy/admin owner_id=None is exempt).
+ENV_MAX_UPLOAD_SESSIONS = "TRACKSPACE_MAX_UPLOAD_SESSIONS"
+DEFAULT_MAX_UPLOAD_SESSIONS = 8
+ENV_MAX_OPEN_UPLOAD_FILES = "TRACKSPACE_MAX_OPEN_UPLOAD_FILES"
+DEFAULT_MAX_OPEN_UPLOAD_FILES = 200
+ENV_UPLOAD_BANDWIDTH_MB_PER_MIN = "TRACKSPACE_UPLOAD_BANDWIDTH_MB_PER_MIN"
+DEFAULT_UPLOAD_BANDWIDTH_MB_PER_MIN = 2048.0
+UPLOAD_BANDWIDTH_WINDOW_SECONDS = 60.0
+MAX_TRACKED_UPLOAD_OWNERS = 4096
 
 #: Largest chunk a single PUT may carry.
 MAX_CHUNK_BYTES = 16 * 1024 * 1024
@@ -98,6 +110,21 @@ class UploadTooLargeError(UploadValidationError):
     status = 413
 
 
+class UploadLimitError(UploadValidationError):
+    """Per-user upload abuse limit hit (concurrent sessions/files or bandwidth)."""
+
+    code = "upload_limit_exceeded"
+    status = 429
+
+    def __init__(
+        self, message: str, *, code: str | None = None, retry_after: int | None = None
+    ) -> None:
+        if code:
+            self.code = code
+        self.retry_after = retry_after
+        super().__init__(message)
+
+
 class UploadNotFoundError(LookupError):
     """Unknown upload session or file in the manifest."""
 
@@ -142,6 +169,17 @@ def _env_float(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 class UploadManager:
     """SQLite-backed resumable upload manager."""
 
@@ -152,6 +190,10 @@ class UploadManager:
         users: UserStore,
         *,
         quota_gb: float | None = None,
+        max_concurrent_sessions: int | None = None,
+        max_open_files: int | None = None,
+        bandwidth_bytes_per_minute: int | None = None,
+        bandwidth_window_seconds: float = UPLOAD_BANDWIDTH_WINDOW_SECONDS,
     ) -> None:
         self.data_dir = os.path.abspath(data_dir)
         self.registry = registry
@@ -164,10 +206,29 @@ class UploadManager:
         self.max_file_bytes = int(max_mb * 1024 * 1024)
         self.max_chunk_bytes = MAX_CHUNK_BYTES
         self.quota_cache_ttl = QUOTA_CACHE_TTL_SECONDS
+        if max_concurrent_sessions is None:
+            max_concurrent_sessions = _env_int(
+                ENV_MAX_UPLOAD_SESSIONS, DEFAULT_MAX_UPLOAD_SESSIONS
+            )
+        if max_open_files is None:
+            max_open_files = _env_int(
+                ENV_MAX_OPEN_UPLOAD_FILES, DEFAULT_MAX_OPEN_UPLOAD_FILES
+            )
+        if bandwidth_bytes_per_minute is None:
+            bw_mb = _env_float(
+                ENV_UPLOAD_BANDWIDTH_MB_PER_MIN,
+                DEFAULT_UPLOAD_BANDWIDTH_MB_PER_MIN,
+            )
+            bandwidth_bytes_per_minute = int(bw_mb * 1024 * 1024)
+        self.max_concurrent_sessions = int(max_concurrent_sessions)
+        self.max_open_files = int(max_open_files)
+        self.bandwidth_bytes_per_minute = int(bandwidth_bytes_per_minute)
+        self.bandwidth_window_seconds = float(bandwidth_window_seconds)
         #: Called as ``on_committed(library_id, relpath, abs_path)``.
         self.on_committed: Callable[[str, str, str], None] | None = None
         self._lock = threading.RLock()
         self._used_bytes_cache: dict[str, tuple[float, int]] = {}
+        self._bandwidth_hits: dict[int, deque[tuple[float, int]]] = {}
         self._init_db()
 
     # ── sqlite plumbing ──────────────────────────────────────────────────
@@ -291,6 +352,82 @@ class UploadManager:
             "remaining_bytes": max(0, self.quota_bytes - used),
             "max_file_bytes": self.max_file_bytes,
         }
+
+    # ── per-user abuse limits ────────────────────────────────────────────
+
+    def _enforce_start_limits(
+        self, owner_id: int | None, accepted_files: int
+    ) -> None:
+        """Reject a new manifest that would exceed this owner's open limits.
+
+        Legacy/admin uploads have ``owner_id is None`` and stay unlimited so
+        the local admin flow is never throttled.
+        """
+        if owner_id is None:
+            return
+        owner_id = int(owner_id)
+        with self._conn() as conn:
+            open_sessions = conn.execute(
+                "SELECT COUNT(*) AS n FROM upload_sessions "
+                "WHERE owner_id = ? AND status = 'open'",
+                (owner_id,),
+            ).fetchone()["n"]
+            open_files = conn.execute(
+                "SELECT COUNT(*) AS n FROM upload_files f "
+                "JOIN upload_sessions s ON f.session_id = s.id "
+                "WHERE s.owner_id = ? AND s.status = 'open' "
+                "AND f.status = 'uploading'",
+                (owner_id,),
+            ).fetchone()["n"]
+        if open_sessions >= self.max_concurrent_sessions:
+            raise UploadLimitError(
+                "Too many open upload sessions; finish or abort one first",
+                code="upload_session_limit",
+            )
+        if open_files + accepted_files > self.max_open_files:
+            raise UploadLimitError(
+                "Too many pending upload files; finish or abort an open session first",
+                code="upload_file_limit",
+            )
+
+    def _consume_bandwidth(self, owner_id: int | None, nbytes: int) -> None:
+        """Charge *nbytes* to the owner's sliding-window upload budget."""
+        if owner_id is None or nbytes <= 0:
+            return
+        owner_id = int(owner_id)
+        now = time.monotonic()
+        cutoff = now - self.bandwidth_window_seconds
+        hits = self._bandwidth_hits.get(owner_id)
+        if hits is None:
+            hits = deque()
+            self._bandwidth_hits[owner_id] = hits
+        while hits and hits[0][0] <= cutoff:
+            hits.popleft()
+        used = sum(size for _ts, size in hits)
+        if used + nbytes > self.bandwidth_bytes_per_minute:
+            if hits:
+                wait = hits[0][0] + self.bandwidth_window_seconds - now
+            else:
+                wait = self.bandwidth_window_seconds
+            raise UploadLimitError(
+                "Upload bandwidth limit exceeded; retry shortly",
+                code="upload_bandwidth_limit",
+                retry_after=max(1, int(math.ceil(wait))),
+            )
+        hits.append((now, nbytes))
+        if len(self._bandwidth_hits) > MAX_TRACKED_UPLOAD_OWNERS:
+            dead = [
+                key
+                for key, q in self._bandwidth_hits.items()
+                if key != owner_id and (not q or q[-1][0] <= cutoff)
+            ]
+            for key in dead:
+                self._bandwidth_hits.pop(key, None)
+            while len(self._bandwidth_hits) > MAX_TRACKED_UPLOAD_OWNERS:
+                for key in list(self._bandwidth_hits):
+                    if key != owner_id:
+                        self._bandwidth_hits.pop(key, None)
+                        break
 
     # ── session helpers ──────────────────────────────────────────────────
 
@@ -425,23 +562,25 @@ class UploadManager:
         upload_id = secrets.token_hex(8)
         now = time.time()
         staging = self.staging_dir(upload_id, library_id)
-        os.makedirs(staging, exist_ok=True)
-        os.makedirs(lib_dir, exist_ok=True)
 
-        with self._lock, self._conn() as conn:
-            conn.execute(
-                "INSERT INTO upload_sessions "
-                "(id, library_id, owner_id, created_at, last_activity, status) "
-                "VALUES (?, ?, ?, ?, ?, 'open')",
-                (upload_id, library_id, owner_id, now, now),
-            )
-            for entry in accepted:
+        with self._lock:
+            self._enforce_start_limits(owner_id, len(accepted))
+            os.makedirs(staging, exist_ok=True)
+            os.makedirs(lib_dir, exist_ok=True)
+            with self._conn() as conn:
                 conn.execute(
-                    "INSERT INTO upload_files "
-                    "(session_id, relpath, size, received, sha256, status, error) "
-                    "VALUES (?, ?, ?, 0, NULL, 'uploading', NULL)",
-                    (upload_id, entry["relpath"], entry["size"]),
+                    "INSERT INTO upload_sessions "
+                    "(id, library_id, owner_id, created_at, last_activity, status) "
+                    "VALUES (?, ?, ?, ?, ?, 'open')",
+                    (upload_id, library_id, owner_id, now, now),
                 )
+                for entry in accepted:
+                    conn.execute(
+                        "INSERT INTO upload_files "
+                        "(session_id, relpath, size, received, sha256, status, error) "
+                        "VALUES (?, ?, ?, 0, NULL, 'uploading', NULL)",
+                        (upload_id, entry["relpath"], entry["size"]),
+                    )
 
         return {
             "upload_id": upload_id,
@@ -543,6 +682,7 @@ class UploadManager:
                 raise UploadTooLargeError(
                     "Chunk exceeds expected remaining bytes"
                 )
+            self._consume_bandwidth(session.get("owner_id"), len(data))
 
             staging = self.staging_dir(upload_id, session["library_id"])
             part_path = os.path.join(staging, *relpath.split("/")) + ".part"

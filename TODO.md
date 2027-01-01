@@ -555,6 +555,3 @@ run and listening pass are done.
 - **Legacy admin upload target choice.** The admin library's uploads now land in its
   first configured root (or a registered `users/admin/library` root when none exist);
   with multiple configured admin roots there is no target-picker UI yet.
-- **Per-user upload concurrency/abuse limits.** User-port rate limiting exists
-  globally; a single authenticated user uploading hundreds of large files can still
-  saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits.
