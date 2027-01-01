@@ -111,6 +111,14 @@ The rules most likely to be violated. Each links to its full explanation.
     pass instead of keeping only a pooled summary. Disk is cheap; re-running the
     analysis is hours. Adding the storage is a version bump; cherry-picking what to
     consume later is free. → `audio_pipeline.md`
+13. **Scope every library-wide operation to the selected library.** The selected
+    library rides on `backend/services/library_context.py` (set per request from
+    `?library=`/`X-Trackspace-Library`, and pinned from each job payload in
+    background handlers). Resolve roots via `LibraryRegistry.root_ids_for(current
+    library)`, never "all roots in `state.roots`"; non-legacy job payloads carry
+    `library` so drain events and follow-ups target the right library. Derived state
+    (cluster stores, layout revision, per-library head dir) is keyed by library —
+    never assume there is one library. → `architecture.md`
 
 ---
 

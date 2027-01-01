@@ -1486,3 +1486,17 @@ tail style just to satisfy dedupe.
 On 150 tracks from 6 hand-curated genre folders, resolution 1.5 produced 6 clusters
 matching the folders at 148/150 with correct generated names, and clusters appear as
 spatially separated regions in the t-SNE layout.
+
+## Audio formats & ingest
+
+The library scanner accepts every extension in `backend/services/audio_formats.py`
+(MP3; lossless FLAC/WAV/AIFF/ALAC/APE/WV/DSF/DFF/TTA; lossy M4A/AAC/OGG/Opus/WMA).
+Uploaded lossless files are transcoded to 320 kbps CBR MP3 by the durable `ingest`
+job (ahead of `scan`) and the lossless source is deleted only after ffprobe
+verification; lossy non-MP3 files stay native. Decoding falls back from
+soundfile/librosa to an `ffmpeg` pipe in `decode_stderr.py`, duration falls back to
+mutagen/ffprobe, and `metadata.py` reads format-appropriate tags — so every stage
+works on all formats with no cache-version bump. `fpcalc` handles these formats via
+libav. The lossless→MP3 conversion changes the file path, so ingest calls
+`_on_ingested` to enqueue the normal analysis chain for the new MP3; the fingerprint
+(and therefore the content-addressed FeatureCache) is shared with the original audio.

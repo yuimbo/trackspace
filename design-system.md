@@ -21,8 +21,9 @@ groups, reveals, and responds**.
    or answers the same question sits in one place:
    - Selection + selected-track details → Inspector (Selection list + flattened two-column
      selected-track card: placement/features/coordinates + Navigate/Describe).
-   - Analysis status → status-bar **Analysis** button → floating analysis popout
-     (coverage + problems + Analyse selected).
+   - Progress & analysis → status-bar **Status** button → floating status popout
+     (unified upload/scan/analysis/layout progress, current upload controls,
+     coverage, problems, Analyse selected).
    - Clusters / folder head / weights / layout mode / perplexity / iteration budgets → collapsed Advanced.
    - View display toggles → top-right View options; tuning knobs → its Advanced fold.
 4. **Plain language over internal names.** User-facing labels describe the
@@ -40,7 +41,9 @@ groups, reveals, and responds**.
    `.ds-disclosure`; action rows share `.ds-actions`; chips use `lib/chip.ts`.
 8. **State is always visible.** Mode changes update persistent chrome (top
    tabbers, active tab, checked chips), not transient toasts. Long-running work
-   shows progress in the status bar and canvas pill.
+   (uploads, scans, analysis, layout, colours) is folded into one unified progress
+   summary in the status bar and the Status popout; the canvas pill mirrors the
+   analysis queue.
 
 ---
 
@@ -82,6 +85,7 @@ groups, reveals, and responds**.
 | `.ds-actions` | `trackspace.css` | Wrapping button rows inside panels/modals |
 | `.btn-primary`, `.btn-danger` | `trackspace.css` | Single primary action, destructive confirmation action |
 | `.modal-head`, `.modal-close`, `.modal-hint` | `trackspace.css` | Shared dialog chrome (all modals) |
+| `icon()` | `lib/icons.ts` | Inline stroke SVG icons (`.ds-icon`/`.rail-icon`) instead of font glyphs |
 | `.ds-label`, `.ds-empty` | `trackspace.css` | Form labels and empty-state copy |
 | `.folder-action-sep`, `.folder-action-btn.danger` | `trackspace.css` | Destructive separation in the row popout |
 
@@ -128,6 +132,10 @@ groups, reveals, and responds**.
 ### Modals
 - Centered card, shared chrome, single scroll container, actions in
   `.ds-actions` aligned right/bottom.
+- Non-blocking work uses a floating panel instead of a modal: the upload chooser
+  (`#upload-modal`, `.upload-panel`) has no scrim, leaves the rest of the UI
+  interactive, and hands progress to the Status popout once an upload starts.
+  Destructive actions inside it (cancel upload) confirm inline.
 - Search is not a modal: its panel is folded into the left sidebar (see
   `ui_conventions.md` → *Search panel and map highlight*).
 
@@ -143,7 +151,8 @@ groups, reveals, and responds**.
 
 | Scenario | Primary path | Supporting affordances |
 |---|---|---|
-| **Sort the music library** | Status-bar **Analysis** → Folder head → **Sort folder…** → Analyze → Review plan → Apply moves | Train head, training folders, archive/compare under *Archive & compare*; folder-row right-click → Project structure |
+| **Sort the music library** | Status-bar **Status** → Folder head → **Sort folder…** → Analyze → Review plan → Apply moves | Train head, training folders, archive/compare under *Archive & compare*; folder-row right-click → Project structure |
+| **Upload music / watch progress** | Library settings (or Folders **+**) → choose/drop folder → **Start upload** → Status popout opens with unified progress | Status bar activity segment + hover detail; pause/resume/cancel (confirm) and per-file retry in Status → Current upload; unfinished sessions listed with Discard |
 | **Discover related / compatible tracks (DJ)** | Select one track → right-panel Inspector → Similar tracks (Nearest/Farthest + show-nearest slider) | Selected-tracks overlay tabs breakdown by BPM / key / cluster (click a class to select it); nested playlist plays the selection in order; semantic search `/`; folder/key/BPM hover targets (S isolate, H fit, F select, Shift+F append); bloom cursor D; hover preview M |
 | **Navigate the view** | Top tabbers (E lens, C colour), click/scroll/pan canvas | H fit, S solo, F select, Shift+S exclude, V externals, R refit, 3 3-D, X scope, Esc pops filters; View options display toggles; active filter chips dismiss individually |
 | **Decide what to analyse and iterate** | Status-bar **Analysis** popout → coverage bars + broken files + **Analyse selected** | Per-stage hover ↻, Re-run all (confirm), broken-file click/retry; selection stays live so the user can narrow by folder/BPM/key/cluster and re-queue |

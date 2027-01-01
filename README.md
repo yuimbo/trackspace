@@ -11,7 +11,7 @@ locally.
 
 ## Quick start
 
-**Prerequisites:** Python 3.10+, Node 20+, and Chromaprint (`fpcalc`):
+**Prerequisites:** Python 3.10+, Node 20+, Chromaprint (`fpcalc`) and FFmpeg (`ffmpeg`/`ffprobe`, for lossless→MP3 upload transcoding and non-MP3 decoding):
 
 ```bash
 brew install chromaprint               # macOS
@@ -31,11 +31,19 @@ python -m backend.app /path/to/your/music --trust-remote-code --allow-download
 ```
 
 Open <http://127.0.0.1:5111> (the writable **admin** port, bound to loopback). The same
-process also serves a **read-only user** port on <http://127.0.0.1:5112> (`--user-port`,
-`--host`) for sharing — point a tunnel at that port; every mutating request there is
-rejected server-side. Add more folders with **+** in the Folders sidebar; roots
-persist in `data/roots.json`. Analysis runs in the background and the map fills in as
-embeddings arrive.
+process also serves the shared **user** port on <http://127.0.0.1:5112> (`--user-port`,
+`--host`) for sharing — point a tunnel at that port. There, anonymous visitors can
+browse public libraries; users can register/log in, upload their own music library
+(folder tree, resumable chunks — lossless files are transcoded to 320 kbps CBR MP3),
+and toggle their library between public and private (default public). Admin-only
+mutations remain blocked on the user port. User libraries live under
+`users/<username>/library/` (gitignored; override with `TRACKSPACE_USERS_DIR`,
+quota via `TRACKSPACE_USER_QUOTA_GB`, default 200). On the shared user port, **+** in
+the Folders sidebar opens the browser upload for your active library (logged-in owners
+only); the admin port keeps **+** for adding a folder path to the legacy admin library
+(it appears in the outer library rail as admin's library alongside user libraries),
+with roots persisted in `data/roots.json`.
+Analysis runs in the background and the map fills in as embeddings arrive.
 
 The first run downloads the MAEST checkpoint, AllMusicCaps (~2.4 GB) and MERT (~2.5 GB)
 weights. Drop `--allow-download` to stay local-only and skip the MERT download.
@@ -52,15 +60,15 @@ ROOT=/path/to/your/music npm run dev:all   # http://localhost:5173
 `frontend/dist/` — re-run `npm run build` after editing `frontend/src/`. NVIDIA CUDA
 setup lives in `requirements-cuda.txt`.
 
-**Sharing:** point a Cloudflare Tunnel at the read-only user port (`5112`), never
+**Sharing:** point a Cloudflare Tunnel at the user port (`5112`), never
 the writable admin port (`5111`); see [`cloudflare.md`](cloudflare.md) for the
 workflow, keeping the tunnel URL stable, and the security checks.
 
 ## What you can do
 
 - **Explore musical maps** — switch lenses with `E`: Genre (default), Timbre, Rhythm,
-  Mood, Mood axes, Harmony, Camelot wheel, Tagging and Tempo spiral; toggle 3-D with `3`.
-- **Explore compatible keys** — Harmony blends sound and key proximity. Camelot wheel
+  Mood, Character, Harmony, Key, Tagging and Tempo; toggle 3-D with `3`.
+- **Explore compatible keys** — Harmony blends sound and key proximity. Key
   gives fixed key positions. Select a track to compare the file tags with audio
   analysis. An optional [local key model](musical-lenses.md#resolving-key-and-comparing-estimates)
   can fill gaps using cached MERT embeddings. The [catalogue and multi-excerpt

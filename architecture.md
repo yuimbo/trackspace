@@ -28,6 +28,8 @@ backend/
   benchmark_*.py          hierarchical layout / layout scaling / production projection benchmarks
   precompute_layout_evaluation.py  CLI: offline eval maps (read-only over caches)
   routes/                 routes/api_*.py (one blueprint per JSON surface) + static_audio.py
+                          api_auth (session/register/login), api_libraries (visibility),
+                          api_uploads (resumable chunk upload)
   jobs/                   durable analysis queue: kinds, queue (leases/retry), worker (threads)
   services/
     analysis_pipeline.py  job handlers + ClusterStore (queue ↔ models seam)
@@ -38,6 +40,10 @@ backend/
     status_payload.py / embedding_status_cache.py / embedding_broadcaster.py
     layout_revision_for_status.py / lens_layout.py / projection_request.py / projection_priority.py
     library_scan.py / virtual_paths.py / track_payload.py / parallel_reads.py / features_worker.py
+    library_context.py / library_registry.py / users.py / access.py
+                            per-library scope context, root↔library registry, accounts + sessions
+    audio_formats.py        audio extension classes (mp3 / lossless / lossy)
+    uploads.py / transcode.py / ingest.py   resumable uploads, lossless→MP3, ingest job handler
   embeddings/
     layout.py / layout_revision.py / projection_config.py / projection_backends.py
     hierarchical_layout.py / multilevel_tsne.py / landmark_projection.py
@@ -69,7 +75,10 @@ frontend/src/
                             evaluation-coordinator read-only eval gallery: manifest + artifacts + ratings
                             view-modifier-coordinator active-view-modifier stack + chips
                             inspect-coordinator    selected-track inspector data/wiring
-  components/             one view per file: canvas, inspector, status, search, eval-toolbar, view-modifier
+                            library-coordinator    outer library rail, auth modal, non-blocking resumable upload UI
+                                                   (progress mirrored to Model.uploadProgress for StatusView)
+  components/             one view per file: canvas, inspector, status, search, eval-toolbar, view-modifier,
+                          library-rail
   lib/
     api.ts                shared fetch / postJSON
     async.ts              debounce / throttle / seq / in-flight / SSE helpers
@@ -77,6 +86,8 @@ frontend/src/
     dom.ts                el / modal / popover / tab-strip / kbd seams
     toast.ts              toast notifications
     lenses.ts / projection-settings.ts / weight-jacobian.ts   lens registry + feature geometry + projection UI helpers
+    library.ts / upload.ts   active-library URL scoping + resumable folder-upload state machine
+    icons.ts                shared inline stroke SVG icons
     colors.ts / tokens.ts / chip.ts / tooltip.ts              shared visual primitives (simple hover preview + rich inspector card)
     camera3d.ts / point-layer.ts / glow-layer.ts / webgl-layer.ts / screen-motion.ts / bloom.ts
     layout-eval.ts / eval-ratings.ts / eval-readonly.ts       eval gallery parsing, ratings, read-only gate
@@ -289,6 +300,75 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
 
 ---
 
+## Multi-user libraries, accounts and uploads
+
+Trackspace supports per-user music libraries alongside the admin's legacy library.
+
+**Storage layout.** Accounts live in `data/users.db` (`users`, `libraries`) and
+per-user music lives under `<project>/users/<username>/` (`library/`, `staging/`,
+per-library `supervised_head.pt`); `users/` is gitignored and the location can be
+overridden with `TRACKSPACE_USERS_DIR`. The legacy admin library is still the roots in
+`data/roots.json` and is recorded in `libraries` as id `"legacy"` (owner `admin`) so it
+has visibility and can be listed like any other library — the rail shows it as the
+admin's `Library` alongside user libraries, scoped to its previous roots. User
+library roots are registered at startup from `users.db`; `roots.json` never persists
+them, and their root ids stay `sha1(abs_path)[:8]` so existing legacy virtual paths
+and caches are unchanged. If the admin library has no configured roots, the first
+upload registers and persists a dedicated `users/admin/library` root so it behaves
+like any other library.
+
+**Scoping.** `services/library_context.py` carries the selected library id in a
+`ContextVar`, defaulting to `"legacy"`. The request hook in `factory.py` resolves
+`?library=<id>`/`X-Trackspace-Library` against the principal's visible libraries
+(404 when hidden), else picks the default (admin → legacy; logged-in → own library;
+anonymous → legacy if public, else first public). Every library-wide helper
+(`_library_root_ids`, `_list_mp3s`, `_build_track_infos`, folder tree, projection,
+clustering, search, coverage, similarity) uses `LibraryRegistry.root_ids_for(current
+library)`; `_resolve`/`_list_mp3s` enforce library visibility on request contexts.
+External roots are owner-only: other viewers of a shared library (and anonymous
+visitors) only see its `library` roots — `access.can_view_external_roots` gates both
+enumeration (`_visible_root_ids`, folder tree, tracks, caches keyed by viewer scope)
+and direct path resolution.
+Per-library derived state: `LibraryClusterStores` (a facade over `ClusterStore`s keyed
+by library), layout revisions already hash virtual paths + per-library signatures,
+the folder head lives in the library's data dir via `AnalysisDeps.data_dir_for`, and
+per-track jobs for non-legacy libraries carry `library` in their payload. JobWorker
+aggregates those ids into its `drained` event so cluster/layout follow-up jobs are
+enqueued for the library that actually completed work. A future combined "Total" map
+is a union root-id scope fed through the same code; the folder head stays per-library.
+
+**Accounts & permissions.** Passwords are `hashlib.scrypt` (n=2^14, r=8, p=1) over an
+HMAC-SHA256 pepper pre-hash, stored as `scrypt$n$r$p$salt$hash`. Secrets come from
+`TRACKSPACE_PASSWORD_PEPPER` / `TRACKSPACE_SECRET_KEY` or an auto-generated 0600
+`data/auth_secret.json` (sessions survive restarts). Flask's signed session cookie
+holds the user id (`HttpOnly`, `SameSite=Lax`; `TRACKSPACE_COOKIE_SECURE=1` behind
+HTTPS). `services/access.py` is the single source of truth for visibility/ownership:
+admin port = superuser (all libraries, private included); anonymous user-port callers
+see public libraries; logged-in users additionally see and manage their own library.
+`api_auth.py` exposes `GET /api/auth/session`, `POST /api/auth/{register,login,logout}`
+(with per-username login throttling); `api_libraries.py` exposes `GET /api/libraries`
+and `POST /api/libraries/<id>/visibility`.
+
+**Uploads.** `api_uploads.py` + `services/uploads.py` implement a resumable per-file
+chunk protocol over `data/uploads.db` + `<user>/staging/<upload_id>/`:
+`POST /api/library/upload/start` (manifest validation, quota 200 GiB default
+`TRACKSPACE_USER_QUOTA_GB`, free-space check, skip-if-present, extension reject list),
+`PUT /api/library/upload/<id>/file?relpath=…` with raw 8–16 MiB chunks and
+`X-Upload-Offset` (409 returns the server's `received` offset for resume), GET
+status/list open sessions for resume after reload, `finish`/`abort`. Each completed
+file is sha256-hashed, atomically moved into the library and triggers
+`on_committed` → an `ingest` job. `services/transcode.py` + `services/ingest.py`
+convert lossless uploads to 320 kbps CBR MP3 (libmp3lame `-b:a 320k`, tags/cover
+copied, ffprobe-verified, source deleted only after success) and leave MP3/lossy
+non-MP3 files in place; both call `_on_ingested`, which fingerprints the file and
+enqueues the normal analysis chain (`features/structure/maest/mert/clap`) plus a
+per-library re-cluster. Native non-MP3 decoding is supported by
+`services/audio_formats.py` + the ffmpeg fallback in `decode_stderr.py` and
+format-aware tag reading in `metadata.py` — no cache versions were bumped for the
+legacy library.
+
+---
+
 ## HTTP API: validation and error shape
 
 - **Validation lives in one module.** `backend/services/request_validation.py` holds
@@ -305,24 +385,28 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   `/api/tracks/move`. The frontend's `api()` / `postJSON` read
   `error` from the JSON body into the toast, so messages must stay client-safe (never
   include a traceback or absolute paths).
-- **The server runs two ports, with read-only enforced server-side on the user port.**
+- **The server runs two ports: loopback admin (superuser) and shared user port.**
   `main()` serves the same Flask app on the admin port (`--port`, default 5111,
-  always bound to `127.0.0.1`, writable) and the user port (`--user-port`, default
-  5112, bound to `--host`, for sharing/tunnels). Only the user server wraps the app
-  in `ReadOnlyMiddleware` (`services/read_only.py`), which tags requests in the WSGI
-  environ, rate-limits each client (300 req/min), caps heavy requests (4 concurrent)
-  and SSE streams (12), and runs the `before_request` guard: every
-  non-GET/HEAD/OPTIONS request is rejected with a JSON 403 except the read-only POST
-  allowlist (describe, centroid, subset projection, similarity warm-up), and
-  `/api/supervised/export` is blocked. User-port reads are cached-only (no
-  `fpcalc`/metadata writes), absolute root paths and failure errors are redacted,
-  `/api/audio` serves only allowlisted audio extensions (MIME-typed) inside the
-  root realpath, and request bodies are capped at 32 MiB. `GET /api/settings/read-only`
-  reports which port served the page, and the status bar shows a non-interactive
-  "Read-only" badge on the user port. There is no toggle and no persisted flag.
-  This is an accidental-edit guard for shared sessions, not authentication — audio
-  and read APIs remain public on the tunnel URL (put Cloudflare Access/auth in front
-  for real privacy).
+  always bound to `127.0.0.1`, writable, bypasses visibility checks) and the user
+  port (`--user-port`, default 5112, bound to `--host`, for sharing/tunnels). The
+  user server wraps the app in `ReadOnlyMiddleware` (`services/read_only.py`, the
+  name is historical): it still tags requests so `is_read_only_request()` is true
+  for shared-port semantics (path redaction, cached-only reads, admin-only route
+  gates) and applies rate limits (300 req/min; the upload API has its own
+  3000 req/min bucket because each 8 MiB chunk is a request), heavy-request caps (8, only genuinely
+  expensive endpoints — see `HEAVY_PATHS`) and SSE caps (24, all long-lived streams
+  including `/api/library/stream`). Its `before_request` guard rejects mutating requests with JSON 403 except
+  the data-only POST allowlist (describe, centroid, subset projection, similarity
+  warm-up) plus owner-scoped writes that enforce their own auth/ownership checks:
+  `/api/auth/*`, library visibility toggling and `/api/library/upload*`. Anonymous
+  visitors can browse and play public libraries; logged-in owners can upload to and
+  manage their own library; all other mutations (folder moves, roots, clustering,
+  head tools, retries) stay admin-port only. User-port reads are cached-only,
+  absolute root paths/failure errors are redacted (and jobs SSE/failures are scoped
+  to the selected library), `/api/audio` serves only allowlisted audio extensions
+  (MIME-typed) inside the visible root realpath, and request bodies are capped at
+  32 MiB (chunk uploads stay below the cap). `GET /api/settings/read-only` still
+  reports which port served the page (status-bar "Read-only" badge).
 - **Analysis reads are read-only over `FeatureCache`.** `/api/search` (AllMusicCaps text
   ranking; the frontend merges local metadata text matching with it),
   `/api/tracks/describe` (GET one track: zero-shot phrase ranking + semantic coordinates

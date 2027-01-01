@@ -8,7 +8,7 @@ port.
 | Port | Role | Bind | Tunnel target? |
 |------|------|------|----------------|
 | `--port` (default `5111`) | **Admin** — everything enabled | always `127.0.0.1` | **Never** |
-| `--user-port` (default `5112`) | **User** — forced read-only | `--host` (default `127.0.0.1`) | **Always** |
+| `--user-port` (default `5112`) | **User** — shared: browse public libraries, log in, upload to your own library; admin operations blocked | `--host` (default `127.0.0.1`) | **Always** |
 
 Point every tunnel at `http://127.0.0.1:5112`. Never expose the admin port.
 
@@ -89,19 +89,29 @@ Quick Tunnels are temporary by design. For a hostname that survives restarts,
 use a named Cloudflare Tunnel with your own domain: `cloudflared tunnel login`,
 `cloudflared tunnel create trackspace`, route a DNS name, and run
 `cloudflared tunnel run trackspace` with ingress to
-`http://127.0.0.1:5112`. Restarts then keep the same hostname. Add Cloudflare
-Access or another auth layer before sharing a stable URL publicly — the user
-port is read-only, but its audio/read APIs are unauthenticated.
+`http://127.0.0.1:5112`. Restarts then keep the same hostname. Public
+libraries are readable anonymously by design; private libraries are visible only
+to their owner (logged in) and the loopback admin port.
 
 ## Security checks for the user port
 
 - Origin stays loopback (`--host 127.0.0.1` unless LAN access is intended).
 - `/api/settings/read-only` returns `read_only: true` through the tunnel.
-- Mutations (`POST /api/tracks/move`, `/api/supervised/compare`, etc.) return
-  `403`; `/api/supervised/export` returns `403`.
+- Admin-only mutations (`POST /api/tracks/move`, `/api/roots/add`,
+  `/api/supervised/compare`, `/api/clusters/rebuild`, ...) return `403`;
+  `/api/supervised/export` returns `403`.
+- Owner-scoped writes work only for the logged-in owner: `/api/auth/*`,
+  `/api/library/upload*`, `POST /api/libraries/<id>/visibility`. Anonymous
+  callers get `401`/`403`. A private library returns `404` to everyone else
+  (including on `/api/folders`, `/api/tracks` and `/api/audio`).
 - `/api/audio/<non-audio>` returns `404`, while allowed audio extensions stream.
 - Absolute root paths are omitted from `/api/folders` and
-  `/partials/folder-tree`.
+  `/partials/folder-tree`; job SSE/failure rows are scoped to the selected
+  library.
+- Sessions use signed cookies; set `TRACKSPACE_COOKIE_SECURE=1` when serving
+  over HTTPS so the cookie carries the `Secure` flag. Set
+  `TRACKSPACE_PASSWORD_PEPPER` and `TRACKSPACE_SECRET_KEY` in `.env` (otherwise
+  they are generated into `data/auth_secret.json`, mode 0600).
 
-See `architecture.md` → HTTP API and `backend/services/read_only.py` for the
-user-port guard/limits.
+See `architecture.md` → *Multi-user libraries, accounts and uploads* and
+`backend/services/read_only.py` for the user-port guard/limits.

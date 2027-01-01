@@ -21,7 +21,8 @@ uniform scale, and `minZoom` is a fixed constant independent of aspect.
 
 The viewport state (`vp.ox`, `vp.oy`, `vp.zoom`) lives on the model so it can be persisted,
 but viewport pan/zoom **does not emit `"change"`** — it just calls `canvas.scheduleDraw()`
-directly to avoid triggering sidebar re-renders on every scroll tick.
+directly to avoid triggering sidebar re-renders on every scroll tick. Wheel zoom anchors
+on the hovered dot when the pointer is over a track, else on the pointer position.
 
 ### Position animations (`animPositions`)
 
@@ -107,7 +108,9 @@ the eval gallery, which switches the current group to its precomputed 3-D siblin
   animates it on its own rAF handle (it moves a camera parameter, not a dot, so it may run
   alongside a position lerp). A toggle is one gesture: the blend tween and the dot lerp start
   together (`TOGGLE_MS`) once the new layout is applied, so a slow 3-D fit delays the whole
-  motion rather than splitting it. The map draws no grid, units, or bounding frame.
+  motion rather than splitting it. Like a lens switch, a hovered or focused selected track
+  in view keeps its on-screen position across the toggle (the viewport pan tweens on the
+  shared position frame). The map draws no grid, units, or bounding frame.
 - **Gauge.** A 3-D layout is fitted so its head-on orientation matches the same lens's
   2-D layout (`lens_gauge.gauge_layout_3d`; z sign anchored per stable gauge family).
   The served frame is then normalised per axis, so x, y and z each fill `[0, 1]`: the
@@ -281,8 +284,11 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
   `Controller._runCanvasAction` the hotkeys call), `POST /api/folders/reveal`,
   `POST /api/roots/role`, `POST /api/roots/remove` (after a `confirm`), `POST /api/folders/create`,
   or the head panel's imprint prefill via `onImprintRoot`.
-- **The Folders header** is `#folder-head`: the `<h2>` and a compact **+ Root**
-  button (`#btn-add-root`, top-right of the same row). There is no drop-hint text.
+- **The Folders header** is `#folder-head`: the `<h2>` and a compact **+** button
+  (`#btn-add-root`, top-right of the same row). On the admin port it adds a legacy root
+  (*+ Root*); on the shared user port it opens the upload chooser panel for the active
+  library when that library is manageable and is hidden otherwise. The legacy root-add modal and
+  Finder-drop root import never open on the shared port. There is no drop-hint text.
 - Root rows: *role* flips My library ↔ External via `POST /api/roots/role`; *remove* drops the
   root via `POST /api/roots/remove` — files stay on disk and cached analysis is kept, so
   re-adding restores it. **Right-clicking any folder row reuses the same row action popout**
@@ -433,13 +439,17 @@ re-measures its top-tabber reserve when the inspector toggles:
   steered results; suggestions load on selection, and typing/strength changes never
   rebuild the card until a steer is submitted. Selecting another track starts a fresh
   inspection; clearing or multi-selecting hides the section.
-- **Analysis** is no longer a right-panel section. A tiny **Analysis** button in the
+- **Status** is no longer a right-panel section. A tiny **Status** button in the
   status bar (`#analysis-toggle`, outside the inspector) opens the floating
   `#analysis-popout` above the status bar; its close button or **Esc** closes it
-  (consuming the Esc before it reaches the selection). The popout contains the
-  coverage bars, **Analyse selected**, per-stage retrigger, broken files, and the
-  Folder head tooling directly (no Advanced-analysis fold); all existing ids stay
-  the same so `AnalysisCoordinator` / `HeadCoordinator` are unaffected.
+  (consuming the Esc before it reaches the selection). The popout opens with a
+  unified **Progress** section (`#progress-overview` — upload, library scan,
+  analysis queue, layout, folder colours rendered by `StatusView` from `Model`),
+  then the upload controls, coverage bars, **Analyse selected**, per-stage
+  retrigger, broken files, and the Folder head tooling directly (no
+  Advanced-analysis fold). The status bar itself shows one prioritised activity
+  segment; its hover/focus panel lists every active row. All existing analysis
+  ids stay the same so `AnalysisCoordinator` / `HeadCoordinator` are unaffected.
 - The right panel holds only the selection-driven inspector; there is no tag/batch
   editor or tab strip. The view options live on the canvas edge (`#view-options`).
 - **Search is not here.** It is the **Search** tab of the left sidebar (see *Search panel
@@ -743,6 +753,10 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 - Mode transitions animate: positions lerp over ~340 ms via `canvas.animPositions`.
   During animation, tracks have interpolated positions; after animation completes,
   `animPositions` is cleared and the canvas falls through to embedding positions.
+  If a hovered track (or else a focused selected track) is in view when the lens
+  switches, the viewport pan is tweened on the same frame so that track keeps its
+  on-screen position in the new lens; without one (or when the new lens cannot place
+  it) the camera stays still.
 - On startup the controller requests the map layout (`EmbeddingCoordinator.ensureAndProject()`),
   which may trigger embedding generation. If required models are still loading in the
   background, the frontend polls every 3 s until ready.
@@ -767,7 +781,9 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 - **Viewport moves tween.** Fitting to a result set (`fitViewToPaths`) and the
   folder/cluster fit animate `m.vp` through
   `EmbeddingCoordinator.tweenViewport`, which reuses the shared animation frame, so
-  the camera glides and the user can see *where* the view went. A single-track (or
+  the camera glides and the user can see *where* the view went. The same shared frame
+  drives the lens-switch focus pan (see *Lenses*) so the camera and dots move in step.
+  A single-track (or
   degenerate) result set **pans only** at the current zoom — it has no extent to fit,
   so homing one hit centres it instead of jumping to the ~16× a 0.05-wide window
   would give.
@@ -1045,6 +1061,21 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   failures fall back to native playback. The controller starts device setup
   during library loading. Selection, playlist and hover share one context
   that suspends after five idle seconds. Promoting a hover keeps its player.
+  Foreground playback always has download priority: warming uses abortable
+  `fetch()` prefetches into the HTTP cache (never extra media elements, which
+  could disturb playback), one neighbour at a time. Neighbour warming is
+  suspended while the previewed track buffers (and aborted on `waiting`), then
+  once it is playing its closest map neighbours (`NEIGHBOR_PRELOAD_LIMIT`, from
+  `model.embeddingPositions` with scope overrides) are fetched nearest-first so
+  moving to an adjacent dot hits the browser cache. Background fetches are
+  aborted as the preview moves, completed prefetches are remembered for the
+  session, and playlist playback never warms them. If the browser blocks
+  `play()` with `NotAllowedError`, the controller shows a sticky dismissible
+  hint explaining that clicking, tapping or pressing a key enables preview
+  audio and naming Safari's per-site Auto-Play setting (Settings → Websites →
+  Auto-Play → Allow All Auto-Play). The context retries the blocked playback on
+  the next click, keydown, pointerdown or touchstart, and the controller
+  dismisses the hint once playback succeeds (or when the user closes it).
   **M** is owned by `CanvasInteractionController`, not
   `HotkeyManager` (`dispatch: false`): a bare tap toggles the preview, but **M +
   scroll** scales `model.previewVolume` instead and shows a cursor-adjacent **panel**
@@ -1173,6 +1204,34 @@ produced per track, and the way to re-run one stage.
   overlay (`#loading-bar`) and the centre canvas pill (`_drawCenterStatusPill`) render
   a determinate bar when a count is known and an **indeterminate** one otherwise,
   so a phase with no iteration callback (the layout base phase) never looks stalled.
+
+## Library rail, accounts and uploads
+
+- **Rail states are explicit.** `#library-list` renders a loading skeleton, an
+  error message with **Retry**, the owner-grouped library rows, or an empty-state
+  copy — never a blank list that looks like "no libraries". The rail is always
+  the narrow icon strip (library icons + account avatar); hovering it, focusing
+  inside it, or opening its popouts widens it as an overlay (`--rail-expanded-width`)
+  without reflowing the sidebar/canvas, revealing names, group headings, locks and
+  row settings.
+- **Popouts manage focus.** Settings and account popouts close on **Esc**,
+  outside click, scroll/resize reposition; opening settings focuses the name
+  input, closing returns focus to the gear/profile button. Rename and visibility
+  show busy/disabled states and inline errors; visibility is a labelled switch
+  (`role="switch"`), not an action verb.
+- **Auth modal.** Log in / Sign up tabs use roving tabindex, arrow keys, and
+  `aria-controls`; registration hints come from the server's `auth_rules`
+  payload; inline errors set `aria-invalid` on the offending field; password
+  fields have Show/Hide toggles; requests time out and can be cancelled by
+  closing the dialog (the in-flight fetch aborts). Login confirms the response
+  session and refreshes the rail in place — no full reload.
+- **Uploads are non-blocking.** The chooser is a floating panel (`.upload-panel`,
+  no scrim, rest of the UI interactive). **Start upload** closes it and opens the
+  Status popout; the status-bar activity segment and popout show live progress,
+  per-file reasons/retries, unfinished-session discard, and pause/resume. Cancel
+  is destructive and confirms inline (**Confirm cancel** / **Keep uploading**).
+  A 401/403 pauses for login and resumes the same job after authentication;
+  expired sessions (404) and repeated 409 conflicts are bounded and retryable.
 
 ## Folder head (analysis panel)
 

@@ -13,11 +13,11 @@ versions, not the tab id, saved scopes or preset migration.
 | **Timbre** (`timbre`) | projection | `MUSICAL_PROJECTIONS["timbre"]` → `mert_l14` (Instrument) | t-SNE fit over the MERT L14 similarity space |
 | **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `mert_l21` (Beat) | t-SNE fit over the MERT L21 similarity space |
 | **Mood** (`mood`) | projection | `MUSICAL_PROJECTIONS["mood"]` → `mert_l16` (Mood/theme) | t-SNE fit over the MERT L16 similarity space |
-| **Mood axes** (`mood_axes`) | deterministic | pooled AllMusicCaps vectors (legacy cache key `clap`) | `/api/lenses/mood`: two AllMusicCaps-v6-calibrated contrasts, fixed percentiles |
+| **Character** (`mood_axes`) | deterministic | pooled AllMusicCaps vectors (legacy cache key `clap`) | `/api/lenses/mood`: two AllMusicCaps-v6-calibrated contrasts, fixed percentiles |
 | **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4` (Key) | Calibrated L4 with a source-weighted key vector |
-| **Camelot wheel** (`camelot`) | deterministic | file tag, local model or DSP | client-side Camelot wheel (`camelot_xy`); same-key points spread radially from Harmony map positions |
+| **Key** (`camelot`) | deterministic | file tag, local model or DSP | client-side Camelot wheel (`camelot_xy`); same-key points spread radially from Harmony map positions |
 | **Tagging** (`tagging`) | projection | `MUSICAL_PROJECTIONS["tagging"]` → `mert_l22` (Tagging) | t-SNE fit over the MERT L22 similarity space |
-| **Tempo spiral** (`tempo`) | deterministic | cached `features` tempo | client-side spiral; same-BPM points spread radially from Rhythm map positions |
+| **Tempo** (`tempo`) | deterministic | cached `features` tempo | client-side spiral; same-BPM points spread radially from Rhythm map positions |
 
 The unified **Genre** map (`genre_full`) combines the genre blocks: MAEST
 logits/embedding/layer-7, **MERT L19 + L23** (the .15 MERT budget split .075/.075),
@@ -30,8 +30,8 @@ keeps its durable ids (`clap` for Timbre, `rhythm`, plus the named ids) and warm
 the same `ProjectionLens` specs; legacy `sources=clap`/`sources=rhythm` requests
 still parse as source-block projections.
 
-**Harmony** combines learned similarity with key proximity. **Camelot wheel**
-gives fixed, labelled positions, and **Tempo spiral** fixed tempo positions.
+**Harmony** combines learned similarity with key proximity. **Key**
+gives fixed, labelled positions, and **Tempo** fixed tempo positions.
 Tracks sharing a key (Camelot class) or rounded BPM class take their per-class
 mean embedding position out of the Harmony/Rhythm map coordinates. The nearest
 populated classes on either side of the ordered key/tempo axis provide a
@@ -46,7 +46,7 @@ half-gap between adjacent key/BPM markers, so neighbouring classes meet without
 overlapping); the orthogonal rank maps onto the radial subjective spread of
 ±`0.05` Camelot / ±`0.04` tempo in map space. Every populated class uses the full
 range, so an outlier class cannot flatten the rest. Singleton classes and missing
-map positions keep the fixed marker. **Mood axes** uses the AllMusicCaps-v6-calibrated fixed contrast
+map positions keep the fixed marker. **Character** uses the AllMusicCaps-v6-calibrated fixed contrast
 view (legacy cache key `clap`). The guide's all-layer Emotion and Chords MLPs
 remain separate research options.
 
@@ -181,9 +181,9 @@ Half-tempo disagreements fell from 355 to 112. These figures measure label
 agreement. The catalogue subset already had stronger baseline BPM agreement
 and its results should not be extrapolated to the rest of the library.
 
-### Mood axes
+### Character
 
-Mood axes default to two calibrated `AXES` contrasts:
+Character defaults to two calibrated `AXES` contrasts:
 
 - x: **Melancholic ↔ Euphoric**, melancholic at the left and euphoric at the right;
 - y: **Loungy ↔ Energetic**, loungy at the bottom and energetic at the top.
@@ -198,7 +198,7 @@ contrasts. See `research.md` for the MERT comparison.
 Any other pair of `AXES` contrasts can be selected with
 `/api/lenses/mood?x=<pos>&y=<pos>` (the positive-pole ids, e.g. `x=dark&y=warm`);
 the response echoes `x`/`y` and returns the full `axes` metadata list for the UI.
-`Axis.neg` still points right/up. The Mood axes View options fold exposes X/Y
+`Axis.neg` still points right/up. The Character View options fold exposes X/Y
 selects (hidden on other lenses), and clicking either on-canvas pole label opens
 a list picker of all contrasts for that axis, grouped into category columns
 (`Structure`, `Timbre`, `Density`, `Energy`, `Mood`, `Voice`); choosing the other side's axis
@@ -217,7 +217,7 @@ encodes only previously unseen pole captions.
 `mood.py` reuses the same reference mean/std and normal-CDF percentile as track
 descriptions, inverting it so `Axis.neg` (euphoric/energetic) points right/up.
 Coordinates depend only on cached pooled vectors, not on the current library or scope;
-the Mood axes map stays whole-track pooled while the inspector's single-track
+the Character map stays whole-track pooled while the inspector's single-track
 coordinates localize onto the best segment.
 `/api/lenses/mood` returns `503` until the semantic model is ready; it reads one
 batched cache query and encodes only previously unseen pole prompts of each
@@ -331,7 +331,7 @@ without confidence intervals. The semantic-model mood score is a proxy, not grou
 the table above is the pre-swap legacy CLAP v5 run, not the production AllMusicCaps v6
 source. The proxy evaluation only covered six probe layers; L21/L22 were never measured,
 so the Rhythm and Tagging maps are guide-driven trials. Production stores all 24 layers
-(MERT v7) and maps the guide's specific layers to lenses; Mood axes and Camelot wheel
+(MERT v7) and maps the guide's specific layers to lenses; Character and Camelot wheel
 remain available as the earlier deterministic views. The guide's supervised probe heads
 (Emotion/Chords all-layer MLPs, Tagging/Genre/Instrument probe training and their
 learning rates) are not implemented; our lens mappings use raw-layer t-SNE similarity.
@@ -341,7 +341,7 @@ validated replacement. A key-labelled Harmony map would need a separate alignmen
 no key → embedding-position map is assumed. Top-50 (L13) has no lens; L13 is stored only
 as part of the full 24-layer capture.
 
-Mood axes uses AllMusicCaps v6 reference means/stds refitted on the 499-track / 21-genre
+Character uses AllMusicCaps v6 reference means/stds refitted on the 499-track / 21-genre
 evaluation cohort (`AXES`). With melody and groove captions the held-out percentile
 correlation is 0.393. See `research.md` for the prompt comparison and limitations.
 

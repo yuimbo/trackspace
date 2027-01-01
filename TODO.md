@@ -216,6 +216,12 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       drain handler in `backend/app.py` (behind the same read-only checks as `/warm`,
       off the request thread). Files: `backend/routes/api_similar.py`,
       `backend/factory.py`, `backend/app.py`.
+- [ ] **Warm neighbour structure rows with the audio preload.** Hovering a track
+      prefetches its map neighbours' audio, but a neighbour's first audition still
+      fetches `/api/tracks/structure` lazily and plays from 0 until the drop row
+      lands. Queue the same neighbours through `Controller._fetchStructure` when
+      `getNeighbors` runs (the queue already batches up to 64 paths). Files:
+      `frontend/src/controller.ts` (`getNeighbors`), `audio-preview-context.ts`.
 - [ ] **Map-native nearest-search hotkey.** Explore a modifier + scroll over a track that
       runs the nearest/anti-track search immediately, shows the proximity slider next to the
       cursor, and anchors a small widget on the track (keeping the existing view-modifier
@@ -278,12 +284,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       "Computing layout…". The base `layout` phase itself is still one opaque step:
       neither the sklearn fallback nor mlx-vis exposes iteration callbacks, so a percent
       needs a custom optimize loop (openTSNE's `optimize` is a generator).
-- [ ] **Preview audio may need a user gesture.** The preview volume now tapers
-      (`previewGain`) and defaults to a moderate 80 %, but a browser that blocks autoplay
-      will silently drop the *first* hover's `play()` (`_startPreview` swallows the
-      rejection). Unreproduced in headless Chromium, so unconfirmed: if a user reports a
-      silent first hover after a reload, catch `NotAllowedError` and show a one-time
-      "click to enable preview audio" hint, then retry on the next gesture.
 - [ ] **Search scope beyond the active folder.** Folder-scoped search now covers
       `model.folder` (the active folder in the Folder tab), and the panel has a
       minimum-score band slider plus "Select all" visible results. Still missing: a
@@ -666,3 +666,56 @@ run and listening pass are done.
 - [ ] **Playlist labels.** Playlists do not exist in the product yet; when they do,
   they are another noisy label source for the same head (the training recipe already takes
   a label vector, so this is a data-plumbing change, not a new model).
+
+### Multi-user follow-ups (Jan 2027)
+
+- **Watch roots created after startup.** `LibraryRegistry.register_user_libraries()`
+  adds a new user's root to `state.roots`, but `_schedule_root_watch` only runs in
+  `main()` at boot (and `/api/roots/add`), so a freshly registered user's directory
+  is not watched until restart. Upload commits enqueue `ingest` directly, so this only
+  affects files dropped into `users/<name>/library/` outside the app. Hook
+  registration/root-watch in one lifecycle helper.
+- **Admin user management UI/API.** `UserStore.delete_user` / `set_password` exist but
+  have no endpoints or admin UI (list users, reset password, delete/rename library,
+  disk usage per user). Deleting a user should also remove or archive
+  `users/<username>/`.
+- **Combined "Total" map across visible libraries.** The scope seam is the selected
+  library's root-id tuple (`library_context`); a union scope over several libraries
+  would need a new pseudo-library id resolving to multiple root sets and a selector in
+  the outer rail. Folder head stays per-library.
+- **Folder-head tools for user libraries.** Backend routes are library-scoped and the
+  head path resolves to `users/<name>/supervised_head.pt`, but the UI has no library
+  selector in the Analysis panel and auto-training on first MAEST drain is still
+  wired to the legacy library only (`_after_cluster_inputs_changed`).
+- **Resumable-upload UX across reloads.** Open sessions are now listed in the chooser
+  with progress and a Discard action, and same-folder re-selection resumes. Remaining:
+  persist file handles/selection in IndexedDB (or store the top-level folder root on
+  the session) so "Resume" works without re-picking a folder; partial-selection
+  resume currently leaves unmatched session files pending (needs a drop-pending
+  finish or per-file cancel); server-side `failed` files cannot be reset by client
+  retry (`uploads.py` `_chunk_target`); chunk-level dedupe/hash verification.
+- **Upload API error contract + quota preflight.** Error bodies carry only prose
+  (`api_uploads.py`), quota/size validation maps to 400 rather than 413/507, and
+  `library_used_bytes` walks the tree on every start. Add machine-readable codes,
+  status-code semantics, a cached `GET /api/library/<id>/quota` for a pre-start
+  warning, and an owner filter on `/api/library/uploads` session listings.
+- **Surface ingest/transcode failures on the upload.** Lossless→MP3 failures land
+  in the job queue and Broken files list, but the upload result only says "analysis
+  continues". Correlate committed relpaths with ingest job failures or link the
+  Status upload section to the failed ingest rows.
+- **Legacy admin upload target choice.** The admin library's uploads now land in its
+  first configured root (or a registered `users/admin/library` root when none exist);
+  with multiple configured admin roots there is no target-picker UI yet.
+- **WMA preview.** The pipeline decodes WMA via ffmpeg, but browsers cannot play it
+  in the `<audio>` preview; either transcode WMA on upload or reject it in
+  `audio_formats` for uploads.
+- **Hide admin-only folder actions on the user port.** The legacy root-add UI is now
+  gated, but folder-row actions (New folder, rename, move, root role/remove, reveal,
+  imprint) still render on the shared port and fail with 403. Gate them on
+  `model.readOnly` / library manage rights and leave upload as the only write surface.
+  Files: `frontend/src/coordinators/folder-tree-coordinator.ts`,
+  `frontend/src/controller.ts`.
+- **Per-user upload concurrency/abuse limits.** User-port rate limiting exists
+  globally; a single authenticated user uploading hundreds of large files can still
+  saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits and a
+  quota warning in the UI.
