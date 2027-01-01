@@ -488,7 +488,9 @@ neighbourhood-retrieval scores** — for the numbers use `score --recipe-set dir
 `bootstrap_ci(values, labels=...)` for a single score vector,
 `paired_bootstrap(a, b, labels=...)` for any two aligned score vectors, and
 `compare_recipes(report, recipe_a, recipe_b, geometry=..., split=..., mode=...)`
-for per-query precisions aligned by fingerprint. Defaults are 2000 percentile-bootstrap
+for per-query precisions aligned by fingerprint. The `score` CLI exposes the same
+comparison via repeatable `--compare recipe_a:recipe_b`, printing delta/CI/`p_gt0` and
+writing them under `comparisons` in `report.json`. Defaults are 2000 percentile-bootstrap
 draws, seed 42, 95% CI. Missing keys, `None`/NaN values and queries absent from either
 recipe are dropped pairwise; empty input returns `n=0` and `None` statistics instead of
 raising. Passing `labels` resamples within each label and reports the equal-weight

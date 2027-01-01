@@ -326,8 +326,14 @@ def cmd_score(args) -> None:
     )
     if not isinstance(report, dict):
         raise ValueError("scoring.evaluate did not return a report dict")
+    comparisons = []
+    for spec in args.compare or []:
+        recipe_a, recipe_b = _parse_comparison_spec(spec)
+        comparisons.append(
+            scoring.compare_recipes(report, recipe_a, recipe_b, seed=args.seed)
+        )
     rows = _flatten_neighbours(report)
-    _write_json(report_path, {
+    document = {
         "dataset_id": manifest["dataset_id"],
         "coverage": coverage,
         "source_metadata": meta,
@@ -340,7 +346,10 @@ def cmd_score(args) -> None:
             "neighbours_csv": "written",
         },
         "report": report,
-    })
+    }
+    if comparisons:
+        document["comparisons"] = comparisons
+    _write_json(report_path, document)
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["recipe", "geometry", "mode", "query_path", "query_label", "effective_k",
@@ -353,9 +362,26 @@ def cmd_score(args) -> None:
             s = report["selected"][fam]
             macro = (s.get("heldout") or {}).get("unrestricted", {}).get("macro_per_label")
             print(f"[score]   {s.get('recipe')} ({s.get('geometry')}): heldout macro_per_label={macro}", flush=True)
+    for c in comparisons:
+        delta = c.get("delta")
+        ci = c.get("ci")
+        p = c.get("p_gt0")
+        delta_s = "n/a" if delta is None else f"{delta:+.4f}"
+        ci_s = "n/a" if ci is None else f"[{ci[0]:+.4f}, {ci[1]:+.4f}]"
+        p_s = "n/a" if p is None else f"{p:.3f}"
+        print(f"[score] compare {c['recipe_a']} - {c['recipe_b']}: delta={delta_s} "
+              f"CI={ci_s} p_gt0={p_s} (n={c['n']}, {c['geometry']}/{c['split']}/{c['mode']})",
+              flush=True)
     if not coverage["full_cohort"]:
         print(f"[score] note: report covers {coverage['intersection']}/{coverage['original_n']} tracks - not the full cohort", flush=True)
     print(f"[score] wrote {report_path} ({coverage['intersection']} tracks, {len(rows)} neighbour rows)", flush=True)
+
+
+def _parse_comparison_spec(spec: str) -> tuple[str, str]:
+    parts = spec.split(":")
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        raise ValueError(f"--compare expects 'recipe_a:recipe_b', got {spec!r}")
+    return parts[0].strip(), parts[1].strip()
 
 
 def _weights_for(rid: str, available: set, recipe_set: str = "baseline") -> dict:
@@ -512,6 +538,8 @@ def build_parser() -> argparse.ArgumentParser:
         (("--pca-dim",), dict(type=_positive_int, default=50)),
         (("--recipe-set",), dict(choices=scoring.RECIPE_SETS, default="baseline",
                                  help="recipe set to score (baseline 13-sweep, directed 5-option preset, or logits-ab 2-option ablation)")),
+        (("--compare",), dict(action="append", default=[], metavar="A:B",
+                              help="repeatable: paired bootstrap CI for recipe_a - recipe_b precisions (heldout, unrestricted, pca geometry)")),
         (("--seed",), dict(type=int, default=42)))
     add("maps", "fit one PCA50->openTSNE map per --recipes representation id", cmd_maps,
         (("--manifest",), dict(required=True)),

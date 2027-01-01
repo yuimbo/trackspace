@@ -509,6 +509,70 @@ def test_score_minimum_three_fails(cli, tmp_path):
     assert "fewer than 3" in str(ei.value)
 
 
+def _fake_two_recipe_report() -> dict:
+    rep = _fake_report()
+    rep["recipes"] = ["maest_logits", "maest"]
+    rep["scores"]["maest"] = {
+        "family": "maest_logits", "sources": ["maest"],
+        "weights": {"maest": 1.0},
+        "geometries": rep["scores"]["maest_logits"]["geometries"],
+    }
+    return rep
+
+
+def test_score_compare_prints_ci_and_writes_report(cli, tmp_path, monkeypatch, capsys):
+    manifest, mpath = _write_manifest_file(tmp_path)
+    arts = tmp_path / "arts"
+    _write_artifacts(arts, "maest", manifest, rows=6)
+    monkeypatch.setattr(_scoring, "evaluate", lambda *a, **k: _fake_two_recipe_report())
+    out = tmp_path / "report"
+    cli.main(["score", "--manifest", str(mpath), "--artifacts", str(arts),
+              "--output", str(out), "--compare", "maest_logits:maest"])
+    comparisons = json.loads((out / "report.json").read_text())["comparisons"]
+    assert len(comparisons) == 1
+    c = comparisons[0]
+    assert (c["recipe_a"], c["recipe_b"]) == ("maest_logits", "maest")
+    assert c["delta"] == 0.0 and c["ci"] == [0.0, 0.0] and c["p_gt0"] == 0.0
+    text = capsys.readouterr().out
+    assert "compare maest_logits - maest: delta=+0.0000 CI=[+0.0000, +0.0000] p_gt0=0.000" in text
+
+
+def test_score_without_compare_has_no_comparisons(cli, tmp_path, monkeypatch):
+    manifest, mpath = _write_manifest_file(tmp_path)
+    arts = tmp_path / "arts"
+    _write_artifacts(arts, "maest", manifest, rows=6)
+    monkeypatch.setattr(_scoring, "evaluate", lambda *a, **k: _fake_two_recipe_report())
+    out = tmp_path / "report"
+    cli.main(["score", "--manifest", str(mpath), "--artifacts", str(arts),
+              "--output", str(out)])
+    assert "comparisons" not in json.loads((out / "report.json").read_text())
+
+
+def test_score_compare_unknown_recipe_fails_clean(cli, tmp_path, monkeypatch):
+    manifest, mpath = _write_manifest_file(tmp_path)
+    arts = tmp_path / "arts"
+    _write_artifacts(arts, "maest", manifest, rows=6)
+    monkeypatch.setattr(_scoring, "evaluate", lambda *a, **k: _fake_two_recipe_report())
+    out = tmp_path / "report"
+    with pytest.raises(SystemExit) as ei:
+        cli.main(["score", "--manifest", str(mpath), "--artifacts", str(arts),
+                  "--output", str(out), "--compare", "maest_logits:bogus"])
+    assert "unknown recipe 'bogus'" in str(ei.value)
+    assert not (out / "report.json").exists()
+
+
+def test_score_compare_bad_spec_fails_clean(cli, tmp_path, monkeypatch):
+    manifest, mpath = _write_manifest_file(tmp_path)
+    arts = tmp_path / "arts"
+    _write_artifacts(arts, "maest", manifest, rows=6)
+    monkeypatch.setattr(_scoring, "evaluate", lambda *a, **k: _fake_two_recipe_report())
+    for spec in ("maest_logits", "maest_logits:", ":maest", "a:b:c"):
+        with pytest.raises(SystemExit) as ei:
+            cli.main(["score", "--manifest", str(mpath), "--artifacts", str(arts),
+                      "--output", str(tmp_path / "r"), "--compare", spec])
+        assert "recipe_a:recipe_b" in str(ei.value)
+
+
 # ── maps ────────────────────────────────────────────────────────────────────
 
 

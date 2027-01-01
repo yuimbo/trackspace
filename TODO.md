@@ -447,11 +447,6 @@ run and listening pass are done.
   real cohort would firm it up. `genre_full` is recorded and selected, not proven at scale —
   no further model grid is planned. See `audio_pipeline.md` genre conclusions and
   `data/genre-space`.
-- [ ] **Surface recipe CI comparisons in the score CLI.** `scoring.compare_recipes`
-  works on any `evaluate` report but currently needs a Python call; add an optional
-  pairwise CI summary in the `score` CLI/report (delta, CI, `p_gt0` for selected recipe
-  pairs) so routine comparisons need no scratch script. Files:
-  `backend/experiments/genre_space/__main__.py`, `scoring.py`.
 - [ ] **Cluster resampling for correlated splits in CI helpers.** `paired_bootstrap` /
   `compare_recipes` resample queries (optionally per-label stratified) and treat heldout
   queries as independent; that matches the L7/MERT numbers because the real heldout
