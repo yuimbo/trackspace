@@ -257,17 +257,21 @@ class FolderAnchors:
         try:
             infos = self._track_infos_from_paths(paths)
             self._emit("reading", 0, 6)
-            paths, blocks, _logits = gather_source_blocks(
+            paths, blocks, _logits, prep = gather_source_blocks(
                 self._deps,
                 infos,
                 clap_version=self._deps.clap_version,
                 on_progress=lambda done, total: self._emit("reading", done, total),
+                with_source_prep=True,
             )
             if not paths:
                 return {}
             self._emit("matrix")
             matrix, _used, _effective = build_weighted_matrix(
-                blocks, FROZEN_SOURCE_WEIGHTS
+                blocks,
+                FROZEN_SOURCE_WEIGHTS,
+                source_transforms=prep.transforms,
+                source_present=prep.present,
             )
             return compute_folder_anchors(
                 self._roots,

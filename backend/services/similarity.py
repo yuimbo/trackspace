@@ -2,11 +2,11 @@
 
 The map, the clusters, and this index all describe the same weighted space: the
 matrix is built with the same :func:`clustering.build_weighted_matrix` recipe
-(standardise → L2-normalise per block → ``sqrt(weight)``), so "nearest" and
-"anti" mean what the user sees. Read-only over ``FeatureCache`` — nothing
-re-runs an encoder — and the built matrix is cached by
-``(clustering revision, weights, library mtime)`` so a burst of inspect clicks
-pays the gather once.
+(frozen reference-calibrated per-source transform → ``sqrt(weight)``, plain
+per-row L2 fallback), so "nearest" and "anti" mean what the user sees.
+Read-only over ``FeatureCache`` — nothing re-runs an encoder — and the built
+matrix is cached by ``(clustering revision, weights, library mtime)`` so a
+burst of inspect clicks pays the gather once.
 
 This is deliberately **not** an embedding source and never feeds projection or
 clustering; it is an inspection aid.
@@ -68,9 +68,17 @@ class SimilarityIndex:
         paths: list[str],
         blocks: dict[str, np.ndarray],
         weights: dict[str, float] | None,
+        *,
+        source_transforms: dict[str, Any] | None = None,
+        source_present: dict[str, np.ndarray] | None = None,
     ) -> tuple[list[str], np.ndarray, dict[str, int]] | None:
         """Weight, normalise, and cache the matrix; ``None`` when unusable."""
-        matrix, _used, _effective = build_weighted_matrix(blocks, weights)
+        matrix, _used, _effective = build_weighted_matrix(
+            blocks,
+            weights,
+            source_transforms=source_transforms,
+            source_present=source_present,
+        )
         if matrix.size == 0:
             log.info("Similarity index: no usable feature sources")
             return None

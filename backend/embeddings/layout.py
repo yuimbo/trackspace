@@ -70,7 +70,7 @@ from .semantic_weighting import (
     _semantic_basis_param_key,
     validate_folder_basis_mode,
 )
-from .source_normalization import get_source_transform
+from .source_normalization import resolve_source_transforms
 
 log = logging.getLogger(__name__)
 
@@ -702,7 +702,7 @@ def _gather_composite_vecs(
     # Resolve (and on first use fit) the frozen per-source transforms before
     # building the config token: a transform change must fork the composite and
     # fit caches just like a source version bump.
-    transforms = {}
+    transform_maps: dict[str, dict[str, np.ndarray]] = {}
     for s in sources:
         smap = source_maps.get(s, {})
         if not smap:
@@ -710,9 +710,13 @@ def _gather_composite_vecs(
         weight = float(weights.get(s, 1.0)) if weights else 1.0
         if weight <= 0.0:
             continue
-        transforms[s] = get_source_transform(
-            s, source_versions[s], fp_order, smap, feature_cache
-        )
+        transform_maps[s] = smap
+    transforms = resolve_source_transforms(
+        {s: source_versions[s] for s in transform_maps},
+        transform_maps,
+        fp_order,
+        feature_cache,
+    )
     transform_tokens = [
         f"{s}:{t.token()}" for s, t in transforms.items() if t is not None
     ]

@@ -5,16 +5,18 @@ here are deliberate and easy to get wrong, so they are spelled out:
 
 **Cluster in feature space, never in UMAP/t-SNE space.** 2-D projections
 distort global geometry; they are for *looking at*, not for grouping by. The
-pipeline is ``features → standardize → PCA(64–256) → cosine kNN → Leiden`` and
-the 2-D layout is computed separately.
+pipeline is ``features → weighted blocks → PCA(64–256) → cosine kNN → Leiden``
+and the 2-D layout is computed separately.
 
 **Weighted blocks, not blind concatenation.** Each source (MAEST style logits,
-MAEST embedding, rhythm, CLAP, classical features) is L2-normalised
-*within its block* and then scaled by ``sqrt(weight)``. Because squared
-Euclidean distance decomposes as a sum over blocks, scaling a block by
-``sqrt(w)`` makes it contribute exactly ``w ×`` its distance — so the familiar
-weighted-distance formula from plan §8 falls out of ordinary PCA/kNN on the
-stacked matrix, with no custom metric required.
+MAEST embedding, rhythm, CLAP, classical features) goes through the same
+reference-calibrated transform as the map (`source_normalization`) and is then
+scaled by ``sqrt(weight)``; without a frozen transform it falls back to plain
+per-row L2 normalisation. Because squared Euclidean distance decomposes as a
+sum over blocks, scaling a block by ``sqrt(w)`` makes it contribute exactly
+``w ×`` its distance — so the familiar weighted-distance formula from plan §8
+falls out of ordinary PCA/kNN on the stacked matrix, with no custom metric
+required. Missing optional source rows stay zero, like in the composite gather.
 
 **Multi-resolution, not one true granularity.** Leiden runs at several
 resolutions to produce a hierarchy (broad genre → microgenre) instead of
@@ -26,12 +28,15 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
+from backend.tuning import FROZEN_FEATURES_BLEND
+
+from .feature_encoding import encode_feature_vector
 from .linalg_utils import l2_normalize
 from .projection_config import GENRE_FULL_RECIPE_WEIGHTS, PROJECTION_RECIPE_IDS
 
@@ -41,7 +46,9 @@ log = logging.getLogger(__name__)
 ProgressFn = Callable[[str, int, int], None]
 
 #: Bump when the clustering recipe changes (invalidates cached cluster runs).
-CLUSTERING_VERSION = 2
+#: v3: block preprocessing consumes the shared frozen source transforms instead
+#: of dataset-dependent column standardisation.
+CLUSTERING_VERSION = 3
 
 #: Plan §8 starting weights. MAEST's genre/style space leads; rhythm is a
 #: meaningful but minority voice; CLAP is complementary texture (and the only
@@ -310,28 +317,59 @@ def build_cluster_tree(levels: Sequence[ClusterLevel]) -> list[dict[str, Any]]:
 # ──────────────────────────────────────────────────────────────
 
 
-def _standardize(mat: np.ndarray) -> np.ndarray:
-    """Zero-mean / unit-variance per column, tolerant of constant columns."""
-    mu = mat.mean(axis=0, keepdims=True)
-    sd = mat.std(axis=0, keepdims=True)
-    sd[sd < 1e-9] = 1.0
-    return ((mat - mu) / sd).astype(np.float32)
+def _encode_features_block(
+    arr: np.ndarray, present: np.ndarray | None
+) -> np.ndarray:
+    """Perceptual features block, matching ``layout._get_prepared_source_row``.
+
+    The composite map re-encodes the 6-D audio features (Camelot + tempo spiral),
+    normalises the row and scales by the frozen blend. Clustering applies the
+    same fixed default so a nonzero ``features`` weight describes one space.
+    """
+    blend = float(np.clip(FROZEN_FEATURES_BLEND, 0.05, 1.0))
+    mask = None if present is None else np.asarray(present, dtype=bool).reshape(-1)
+    rows: list[np.ndarray] = []
+    for i, raw in enumerate(arr):
+        if mask is not None and not mask[i]:
+            rows.append(np.zeros(arr.shape[1], dtype=np.float32))
+            continue
+        encoded = encode_feature_vector(raw)
+        if encoded is None:
+            encoded = np.zeros_like(raw)
+        v = encoded
+        n = float(np.linalg.norm(v))
+        if n < 1e-9:
+            n = 1.0
+        rows.append((v / n * blend).astype(np.float32))
+    return np.stack(rows, axis=0)
 
 
 def build_weighted_matrix(
     source_blocks: dict[str, np.ndarray],
     weights: dict[str, float] | None = None,
+    *,
+    source_transforms: Mapping[str, Any] | None = None,
+    source_present: Mapping[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, list[str], dict[str, float]]:
     """Stack per-source blocks into one weighted matrix.
 
-    Each block is standardized, L2-normalised per row, then multiplied by
-    ``sqrt(weight)``. Squared Euclidean distance is additive over blocks, so
-    this reproduces ``d² = Σ wᵢ · dᵢ²`` — plan §8's weighted distance — while
-    letting ordinary PCA and kNN operate on a plain matrix.
+    *source_transforms* are the frozen per-source transforms from
+    ``source_normalization`` (resolved against the same cache metadata as the
+    projection composite). Each present row is centered, L2-normalised and
+    dispersion-scaled by its transform; a missing row (``source_present``
+    false) stays a zero vector. Sources without a transform (small references,
+    metadata-less test caches) use plain per-row L2 normalisation, matching the
+    projection's fallback. The ``features`` block is perceptually re-encoded
+    like the composite. Every block is then multiplied by ``sqrt(weight)``.
 
-    Sources with zero/absent weight, or with no rows, are skipped.
+    Squared Euclidean distance is additive over blocks, so this reproduces
+    ``d² = Σ wᵢ · dᵢ²`` — plan §8's weighted distance — while letting ordinary
+    PCA and kNN operate on a plain matrix. Sources with zero/absent weight, or
+    with no rows, are skipped.
     """
     w = dict(DEFAULT_WEIGHTS if weights is None else weights)
+    transforms = source_transforms or {}
+    present_maps = source_present or {}
     used: list[str] = []
     blocks: list[np.ndarray] = []
     effective: dict[str, float] = {}
@@ -343,10 +381,22 @@ def build_weighted_matrix(
         arr = np.asarray(block, dtype=np.float32)
         if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] == 0:
             continue
-        # Standardize first so a block with wild scale (raw logits) cannot
-        # dominate purely through magnitude before normalisation.
-        norm = l2_normalize(_standardize(arr))
-        blocks.append(norm * float(np.sqrt(weight)))
+        present = present_maps.get(name)
+        if name == "features":
+            prepared = _encode_features_block(arr, present)
+        else:
+            transform = transforms.get(name)
+            if transform is not None:
+                prepared = transform.apply_block(arr, present=present)
+            else:
+                prepared = l2_normalize(arr).astype(np.float32)
+                if present is not None:
+                    mask = np.asarray(present, dtype=bool).reshape(-1)
+                    if mask.size == prepared.shape[0]:
+                        prepared = np.where(mask[:, None], prepared, 0.0).astype(
+                            np.float32
+                        )
+        blocks.append(prepared * float(np.sqrt(weight)))
         used.append(name)
         effective[name] = weight
 
@@ -839,6 +889,7 @@ def compute_clustering_revision(
     pca_dim: int,
     knn_k: int,
     cache_versions: Sequence[int] = (),
+    transform_tokens: Sequence[str] = (),
 ) -> str:
     """Deterministic id for one clustering configuration + track set."""
     h = hashlib.sha256()
@@ -851,6 +902,8 @@ def compute_clustering_revision(
     h.update(",".join(f"{r:.4g}" for r in resolutions).encode())
     h.update(f"|pca{pca_dim}|k{knn_k}|".encode())
     h.update(",".join(str(int(v)) for v in cache_versions).encode())
+    for t in sorted(str(t) for t in transform_tokens):
+        h.update(f"|tx:{t}".encode())
     return h.hexdigest()
 
 
@@ -865,6 +918,8 @@ def cluster_tracks(
     style_logits: np.ndarray | None = None,
     style_label_names: Sequence[str] | None = None,
     cache_versions: Sequence[int] = (),
+    source_transforms: Mapping[str, Any] | None = None,
+    source_present: Mapping[str, np.ndarray] | None = None,
     on_progress: ProgressFn | None = None,
     previous_result: ClusterResult | None = None,
 ) -> ClusterResult | None:
@@ -890,7 +945,12 @@ def cluster_tracks(
         log.info("Clustering skipped: only %d track(s)", n)
         return None
 
-    mat, used, effective = build_weighted_matrix(source_blocks, weights)
+    mat, used, effective = build_weighted_matrix(
+        source_blocks,
+        weights,
+        source_transforms=source_transforms,
+        source_present=source_present,
+    )
     if mat.size == 0:
         log.warning("Clustering skipped: no usable feature sources")
         return None
@@ -900,8 +960,21 @@ def cluster_tracks(
         )
         return None
 
+    transforms = source_transforms or {}
+    transform_tokens = tuple(
+        f"{name}:{transforms[name].token()}"
+        for name in used
+        if name in transforms and transforms[name] is not None
+    )
     revision = compute_clustering_revision(
-        paths, effective, used, resolutions, pca_dim, knn_k, cache_versions
+        paths,
+        effective,
+        used,
+        resolutions,
+        pca_dim,
+        knn_k,
+        cache_versions,
+        transform_tokens,
     )
     if (
         previous_result is not None

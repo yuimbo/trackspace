@@ -148,7 +148,7 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
     """A genre_full weight vector triggers the genre gather and carries its versions."""
     captured: dict = {}
 
-    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False, weights=None):
+    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False, weights=None, with_source_prep=False):
         captured["include_genre_full"] = include_genre_full
         captured["clap_version"] = clap_version
         rows = {
@@ -158,14 +158,20 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
         rows["maest_layer7"] = {fp: np.zeros(8, np.float32) for fp in _FPS}
         rows["mert_l19"] = {fp: np.zeros(8, np.float32) for fp in _FPS}
         rows["mert_l23"] = {fp: np.zeros(8, np.float32) for fp in _FPS}
+        if with_source_prep:
+            from backend.services.analysis_pipeline import SourcePrep
+
+            return _PATHS, rows, rows["maest_logits"], SourcePrep({}, {})
         return _PATHS, rows, rows["maest_logits"]
 
     def _fake_cluster_tracks(paths, blocks, *, weights=None, style_logits=None,
                              style_label_names=None, cache_versions=(), on_progress=None,
-                             previous_result=None):
+                             previous_result=None, source_transforms=None,
+                             source_present=None):
         captured["cache_versions"] = cache_versions
         captured["weights"] = weights
         captured["blocks"] = set(blocks)
+        captured["source_transforms"] = source_transforms
         return None
 
     from backend.services import analysis_pipeline as ap
@@ -183,14 +189,19 @@ def test_run_clustering_forwards_genre_weight_signal(monkeypatch) -> None:
         1, 1, 1, 0, 1, 1, 1,
     )  # maest, rhythm, features, supervised, clap, layer7, mert
     assert captured["blocks"] >= {"maest_layer7", "mert_l19", "mert_l23"}
+    assert captured["source_transforms"] == {}
 
 
 def test_run_clustering_default_weights_skip_genre_gather(monkeypatch) -> None:
     captured: dict = {}
 
-    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False, weights=None):
+    def _fake_gather(deps, infos, *, clap_version, on_progress=None, include_genre_full=False, weights=None, with_source_prep=False):
         captured["include_genre_full"] = include_genre_full
         rows = {s: {fp: np.zeros(4, np.float32) for fp in _FPS} for s in DEFAULT_WEIGHTS}
+        if with_source_prep:
+            from backend.services.analysis_pipeline import SourcePrep
+
+            return _PATHS, rows, rows["maest_logits"], SourcePrep({}, {})
         return _PATHS, rows, rows["maest_logits"]
 
     def _fake_cluster_tracks(*args, **kwargs):

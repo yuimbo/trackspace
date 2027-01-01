@@ -63,12 +63,22 @@ def create_api_similar_blueprint(
         hit = index.lookup(key)
         if hit is None:
             infos = build_track_infos_fn("", True)
-            paths, blocks, _logits = gather_source_blocks(
-                analysis_deps, infos, clap_version=analysis_deps.clap_version
+            paths, blocks, _logits, prep = gather_source_blocks(
+                analysis_deps,
+                infos,
+                clap_version=analysis_deps.clap_version,
+                with_source_prep=True,
             )
             if not paths:
                 return None
-            hit = index.build(key, paths, blocks, weights)
+            hit = index.build(
+                key,
+                paths,
+                blocks,
+                weights,
+                source_transforms=prep.transforms,
+                source_present=prep.present,
+            )
         return hit
 
     @bp.post("/api/tracks/centroid")

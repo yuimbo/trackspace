@@ -494,10 +494,15 @@ shared mean; the scalar aligns dispersion with a `[0.25, 4]` guard. It deliberat
 logit columns). Stats live in `FeatureCache` metadata
 (`source_norm:v1:<source>:sv<version>`), fitted at ≥64 rows and updated while growing
 toward 512, then frozen so adding tracks never drifts. The transform token is part of
-the composite/fit key; `features` keeps its own encoding. Clustering standardises
-columns over the current track set first (`clustering.build_weighted_matrix`), so map
-and clusters share weights but not identical block geometry (TODO: align to the frozen
-reference).
+the composite/fit key; `features` keeps its own encoding (clustering applies the same
+Camelot/spiral re-encoding and frozen blend). `clustering.build_weighted_matrix`
+consumes the same frozen per-source transforms and presence masks — resolved through the
+shared `source_normalization.resolve_source_transforms` / `SourceTransform.apply_block`
+path — so clustering, similarity ranking and folder anchors share the map's weighted
+block geometry. Missing optional source rows stay zero (never centred into a nonzero
+vector), sources below the reference minimum use plain per-row L2, and the clustering
+revision includes the transform tokens. `CLUSTERING_VERSION` bumped to 3 for the recipe
+change.
 
 **Semantic weighting with composite vectors:** folder centroid decomposition uses the
 **full** composite matrix. AllMusicCaps text directions (tags, folder fallbacks) go in
@@ -1220,7 +1225,7 @@ Pipeline (`backend/embeddings/clustering.py`):
 
 ```
 per-source blocks
-   ↓  standardize + L2-normalise per block, scale by sqrt(weight)
+   ↓  frozen source transform (plain L2 fallback), missing rows zero, scale by sqrt(weight)
 weighted matrix
    ↓  PCA → ≤128 dims
 reduced
@@ -1230,8 +1235,8 @@ graph
 multi-resolution cluster hierarchy
 ```
 
-`CLUSTERING_VERSION = 2` is part of the clustering revision and invalidates cached runs
-when bumped. The `genre_full` clustering recipe mirrors the projection recipe
+`CLUSTERING_VERSION = 3` is part of the clustering revision and invalidates cached runs
+when bumped; the revision also carries the resolved source-transform tokens. The `genre_full` clustering recipe mirrors the projection recipe
 (`CLUSTER_GENRE_FULL_WEIGHTS` aliases `GENRE_FULL_RECIPE_WEIGHTS`): MAEST logits .40 /
 maest .20 / maest_layer7 .25 / mert_l19 .075 / mert_l23 .075, rhythm/clap/supervised
 zero. MERT layer gathering is available, and the legacy `clap` block is AllMusicCaps over

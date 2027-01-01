@@ -72,6 +72,44 @@ def test_build_weighted_matrix_handles_no_usable_sources() -> None:
     assert mat.size == 0 and used == [] and effective == {}
 
 
+def test_build_weighted_matrix_applies_frozen_transform_and_keeps_missing_zero() -> None:
+    """Transformed rows keep the dispersion scale; missing rows stay zero."""
+    import backend.embeddings.source_normalization as sn
+
+    rng = np.random.default_rng(2)
+    raw = rng.normal(size=(12, 6)).astype(np.float32)
+    transform = sn.fit_source_transform(raw, source_version=1)
+    assert transform is not None and transform.scale != 1.0
+    present = np.array([True] * 10 + [False, False])
+    block = raw.copy()
+    block[~present] = 0.0
+    mat, used, _ = cl.build_weighted_matrix(
+        {"maest": block},
+        {"maest": 0.4},
+        source_transforms={"maest": transform},
+        source_present={"maest": present},
+    )
+    assert used == ["maest"]
+    expected = transform.apply_block(raw, present=present) * np.sqrt(0.4)
+    assert np.allclose(mat, expected, atol=1e-5)
+    # Calibrated norm = sqrt(weight) * scale, not plain unit-norm * sqrt(weight).
+    assert np.allclose(np.linalg.norm(mat[:10], axis=1), transform.scale * np.sqrt(0.4))
+    assert np.all(mat[10:] == 0.0)
+    plain, _, _ = cl.build_weighted_matrix({"maest": block}, {"maest": 0.4})
+    assert not np.allclose(mat[:10], plain[:10])
+
+
+def test_revision_changes_with_transform_token() -> None:
+    paths = [f"g/{i}.mp3" for i in range(12)]
+    a = cl.compute_clustering_revision(
+        paths, {"maest": 1.0}, ["maest"], [1.0], 64, 10, (), ["maest:rn1:aaaa"]
+    )
+    b = cl.compute_clustering_revision(
+        paths, {"maest": 1.0}, ["maest"], [1.0], 64, 10, (), ["maest:rn1:bbbb"]
+    )
+    assert a != b
+
+
 def test_build_weighted_matrix_accepts_genre_full_blocks() -> None:
     """The genre_full blocks (layer-7, MERT) participate exactly like the others."""
     rng = np.random.default_rng(0)
@@ -507,8 +545,15 @@ def test_reduce_dimensions_randomized_matches_full_svd_subspace() -> None:
     centred = x - x.mean(axis=0, keepdims=True)
     _, _, vt = np.linalg.svd(centred, full_matrices=False)
     ref = (centred @ vt[:k].T).astype(np.float32)
+
+    def _standardize(mat: np.ndarray) -> np.ndarray:
+        mu = mat.mean(axis=0, keepdims=True)
+        sd = mat.std(axis=0, keepdims=True)
+        sd[sd < 1e-9] = 1.0
+        return (mat - mu) / sd
+
     # Leading subspace parity (signs can differ between solvers).
-    cos = np.linalg.svd(cl._standardize(red).T @ cl._standardize(ref), compute_uv=False)
+    cos = np.linalg.svd(_standardize(red).T @ _standardize(ref), compute_uv=False)
     assert cos.min() > 0.9
 
 

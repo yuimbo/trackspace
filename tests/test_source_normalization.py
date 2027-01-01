@@ -125,3 +125,79 @@ def test_composite_gather_uses_the_frozen_transform(monkeypatch):
     assert t.token() in comp_config
     assert _mat2 is mat
     assert comp_key  # non-empty stable key
+
+
+def test_clustering_weighted_matrix_matches_composite_gather(monkeypatch):
+    """Clustering and the map consume the same transforms and agree row-for-row."""
+    import backend.embeddings.clustering as clustering
+    from backend.services.analysis_pipeline import AnalysisDeps, gather_source_blocks
+
+    sn.reset_source_normalization_cache()
+    monkeypatch.setattr(sn, "REFERENCE_MIN_ROWS", 8)
+    layout._composite_cache.clear()
+    layout._source_row_cache_clear()
+
+    n = 12
+    rng = np.random.default_rng(4)
+    fps = [f"fp{i:02d}" for i in range(n)]
+    infos = [{"path": f"lib/t{i}.mp3", "fingerprint": fp} for i, fp in enumerate(fps)]
+    maps = {
+        "maest": {fp: rng.normal(size=8).astype(np.float32) * 3.0 for fp in fps},
+        "maest_logits": {fp: rng.normal(size=10).astype(np.float32) for fp in fps},
+        # Leave one clap row missing: both paths must keep it as a zero row.
+        "clap": {
+            fp: rng.normal(size=6).astype(np.float32) for fp in fps[:-1]
+        },
+    }
+    cache = _MetaCache(maps)
+    sources = ("maest", "maest_logits", "clap")
+    weights = {"maest": 0.5, "maest_logits": 0.35, "clap": 0.15}
+
+    comp_paths, comp_mat, *_ = layout._gather_composite_vecs(
+        infos,
+        cache,
+        sources=sources,
+        source_weights=weights,
+        required_sources=("maest_logits", "maest"),
+    )
+    assert comp_paths == [t["path"] for t in infos]
+
+    # Clustering's real gather path resolves the same frozen transforms/masks.
+    deps = AnalysisDeps(
+        feature_cache=cache,
+        track_cache=None,
+        cached_read_all=lambda _p: {},
+        resolve_virtual_path=lambda p: p,
+        virtual_from_abs=lambda a: a,
+        list_mp3s=lambda _f, _r: [],
+        maest_mod=None,
+        rhythm_mod=None,
+        audio_features_mod=None,
+        maest_version=layout._static_source_version("maest"),
+        rhythm_version=layout._static_source_version("rhythm"),
+        features_version=layout._static_source_version("features"),
+        clap_version=layout._static_source_version("clap"),
+    )
+    paths, blocks, _logits, prep = gather_source_blocks(
+        deps,
+        infos,
+        clap_version=deps.clap_version,
+        weights=weights,
+        with_source_prep=True,
+    )
+    assert paths == comp_paths
+    assert prep.transforms["maest"] is not None
+    cl_mat, used, effective = clustering.build_weighted_matrix(
+        blocks,
+        weights,
+        source_transforms=prep.transforms,
+        source_present=prep.present,
+    )
+    assert used == list(sources)
+    assert effective == weights
+    assert np.allclose(cl_mat, comp_mat, atol=1e-5)
+    # The transform (not column standardisation) shaped both matrices.
+    assert not np.allclose(comp_mat, comp_mat / np.linalg.norm(comp_mat, axis=1, keepdims=True))
+    # Missing clap row is zero in both spaces.
+    assert np.all(cl_mat[-1, -6:] == 0.0)
+    assert np.all(comp_mat[-1, -6:] == 0.0)

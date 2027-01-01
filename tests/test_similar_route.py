@@ -15,8 +15,8 @@ from backend.routes.api_similar import MAX_K, create_api_similar_blueprint
 from backend.services.analysis_pipeline import AnalysisDeps
 from backend.services.similarity import SimilarityIndex
 
-# t0 is closest to t1 (cos 0.99) and furthest from t2 (cos -0.69);
-# t3 sits between them (cos -0.54).
+# t0 is closest to t1 (cos 0.99), orthogonal to t2 (cos 0.0) and opposite t3
+# (cos -1.0) — plain per-row L2 normalisation when no frozen transform exists.
 _VECTORS = {
     "fp0": np.array([1.0, 0.0], np.float32),
     "fp1": np.array([0.9, 0.1], np.float32),
@@ -109,7 +109,7 @@ def test_similar_returns_nearest_first():
     assert body["ok"] is True
     assert body["mode"] == "near"
     assert body["n_tracks"] == 4
-    assert [r["path"] for r in body["results"]] == ["t1.mp3", "t3.mp3"]
+    assert [r["path"] for r in body["results"]] == ["t1.mp3", "t2.mp3"]
     scores = [r["score"] for r in body["results"]]
     assert scores == sorted(scores, reverse=True)
 
@@ -117,8 +117,8 @@ def test_similar_returns_nearest_first():
 def test_similar_far_returns_the_anti_track():
     client, _ = _app()
     body = client.get("/api/tracks/similar?path=t0.mp3&mode=far&k=2").get_json()
-    # t2 points away from t0 (cos -0.69) and is the anti-track; t3 is next.
-    assert [r["path"] for r in body["results"]] == ["t2.mp3", "t3.mp3"]
+    # t3 is the exact anti-track; t2 is next (orthogonal).
+    assert [r["path"] for r in body["results"]] == ["t3.mp3", "t2.mp3"]
     scores = [r["score"] for r in body["results"]]
     assert scores == sorted(scores)
 
@@ -136,7 +136,7 @@ def test_similar_all_returns_the_full_near_ranking():
     body = client.get("/api/tracks/similar?path=t0.mp3&all=1").get_json()
     assert body["ok"] is True
     assert body["mode"] == "near"
-    assert body["ranking"] == ["t1.mp3", "t3.mp3", "t2.mp3"]
+    assert body["ranking"] == ["t1.mp3", "t2.mp3", "t3.mp3"]
     # The slider only needs the order, so no per-row scores are sent.
     assert "results" not in body
 

@@ -104,11 +104,13 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       `backend/embeddings/linalg_utils.py`, `audio_pipeline.md` → *Lens gauge*.
 - [ ] **Validate and tune the reference calibration.** Centre + dispersion scale is
   the conservative baseline; measure it with the landmark fidelity harness and
-  compare per-column z-score (`clustering._standardize`), **whitening** (ZCA/PCA),
+  compare per-column z-score over the current track set (the old clustering approach,
+  now removed), **whitening** (ZCA/PCA),
   **CORAL**, **CCA / Deep CCA**, or **optimal transport** only if neighbourhood
   recall / trustworthiness improves. Do not whiten blindly: whitening decorrelates
   dimensions and can destroy the cosine geometry the clustering relies on
-  (`build_weighted_matrix` L2-normalises rows because cosine kNN assumes it) —
+  (`build_weighted_matrix` row-normalises raw blocks and the frozen transform applies
+  the dispersion scale; cosine kNN assumes comparable row geometry) —
   validate with the harness, never cluster count. Reading list for the write-up:
   distribution matching, standardisation/z-scoring, whitening (ZCA), CORAL, CCA/Deep
   CCA, Procrustes alignment (MUSE, VecMap), optimal transport / Wasserstein /
@@ -116,13 +118,22 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   (Wang & Isola 2020), multi-view/multi-modal representation learning, domain
   adaptation. Files: `backend/embeddings/source_normalization.py`,
   `backend/embeddings/layout_fidelity.py`.
-- [ ] **Align clustering with the frozen source transforms.** `clustering.build_weighted_matrix`
-  still column-standardises over the current track set (stateless per run, but the
-  block geometry differs from the map's reference-calibrated blocks). Have clustering
-  consume the same `source_normalization` transform (or prove the difference does not
-  matter) so the map and microgenre assignments describe one space. Files:
-  `backend/embeddings/clustering.py`, `backend/services/analysis_pipeline.py`,
-  `backend/services/folder_anchors.py`, `backend/embeddings/similarity.py`.
+- [ ] **Forward `features_blend` / `feature_mask` to clustering.** Clustering,
+  similarity and folder anchors now use the shared transforms and the same perceptual
+  `features` re-encoding, but hard-code the frozen `FROZEN_FEATURES_BLEND` and an
+  all-ones mask; a map request with a tuned blend/mask and nonzero `features` weight
+  describes a slightly different block. Thread the effective features recipe into
+  the clustering space (or pass it through the cluster store) so map and microgenres
+  stay identical for every slider state. Files: `backend/embeddings/clustering.py`,
+  `backend/embeddings/layout.py`, `backend/services/analysis_pipeline.py`.
+- [ ] **Canonical reference sample scope for source normalization.** Before a source
+  transform freezes at `REFERENCE_MAX_ROWS` (512), `get_source_transform` refits from
+  whichever consumer (projection lens scope, clustering library roots, folder
+  anchors) has more present rows, so the reference mean/scale can shift when scopes
+  differ. Fit from a canonical library-root sample (or persist the reference
+  fingerprint set) so the frozen transform has one deterministic provenance. Files:
+  `backend/embeddings/source_normalization.py`,
+  `backend/services/analysis_pipeline.py`.
 - [ ] **Fidelity harness: the researcher's §8 checks.** The neighbourhood-recall
   half is built (`backend/embeddings/layout_fidelity.py`, bench entrypoint in
   `tests/test_profiling_embeddings.py`, unit tests in `tests/test_layout_fidelity.py`,

@@ -35,6 +35,7 @@ from backend.embeddings import structure as structure_mod
 from backend.embeddings import supervised as supervised_mod
 from backend.embeddings.clustering import ClusterResult, ProgressFn
 from backend.embeddings.mert_layers import MERT_LAYER_BLOCKS, MERT_LAYER_SOURCES
+from backend.embeddings.source_normalization import resolve_source_transforms
 from backend.embeddings.projection_config import (
     DEFAULT_PROJECTION_METHOD,
     SUPERVISED_INPUT_SOURCES,
@@ -1216,6 +1217,14 @@ def _gather_source_maps(
     return {name: results[name] for name, _source, _version in specs}
 
 
+@dataclass
+class SourcePrep:
+    """Per-source frozen transforms and presence masks for a gathered block set."""
+
+    transforms: dict[str, Any]
+    present: dict[str, np.ndarray]
+
+
 def _stack_source_block(
     source_map: dict[str, np.ndarray], picked: list[str], name: str
 ) -> np.ndarray | None:
@@ -1242,13 +1251,17 @@ def gather_source_blocks(
     on_progress: Callable[[int, int], None] | None = None,
     include_genre_full: bool = False,
     weights: dict[str, float] | None = None,
-) -> tuple[list[str], dict[str, np.ndarray], np.ndarray | None]:
+    with_source_prep: bool = False,
+) -> tuple[list[str], dict[str, np.ndarray], np.ndarray | None] | tuple[
+    list[str], dict[str, np.ndarray], np.ndarray | None, SourcePrep
+]:
     """Assemble aligned per-source matrices for the tracks that have MAEST data.
 
     MAEST is required — it is the primary genre model, and a track without it
     has no meaningful position in the genre space. Optional sources are filled
     with zero rows where missing so every block keeps the same row order as
-    *paths*; a zero row is neutral after per-block standardisation.
+    *paths*; consumers that weight the blocks must keep those rows zero (a
+    transform would otherwise turn a missing row into a nonzero vector).
 
     With *include_genre_full* the genre blocks (``maest_layer7``, ``mert_l19``,
     ``mert_l23``) are additionally gathered, each gated by its own enabled flag
@@ -1259,6 +1272,12 @@ def gather_source_blocks(
 
     When *weights* is given, non-MAEST sources whose weight is zero are not read
     at all; the default ``weights=None`` gathers every standard source.
+
+    With *with_source_prep* the result is a 4-tuple including a :class:`SourcePrep`
+    with the resolved frozen source transforms, aligned presence masks and their
+    tokens — the clustering/similarity/folder-anchor paths pass these into
+    ``build_weighted_matrix`` so they consume the same reference-calibrated
+    blocks as the projection map.
 
     *on_progress* receives ``(sources_done, sources_total)`` after each source.
     """
@@ -1286,7 +1305,9 @@ def gather_source_blocks(
             picked.append(fp)
 
     if not paths:
-        return [], {}, None
+        if with_source_prep:
+            return paths, {}, None, SourcePrep({}, {})
+        return paths, {}, None
 
     blocks: dict[str, np.ndarray] = {}
     for name, source_map in maps.items():
@@ -1294,7 +1315,25 @@ def gather_source_blocks(
         if block is not None:
             blocks[name] = block
 
-    return paths, blocks, blocks.get("maest_logits")
+    logits = blocks.get("maest_logits")
+    if not with_source_prep:
+        return paths, blocks, logits
+
+    versions = {name: int(version) for name, _source, version in specs}
+    used_maps = {name: maps[name] for name in blocks if name in maps}
+    transforms = resolve_source_transforms(
+        {name: versions.get(name, 0) for name in used_maps},
+        used_maps,
+        picked,
+        fc,
+    )
+    present = {
+        name: np.asarray([fp in maps[name] for fp in picked], dtype=bool)
+        for name in blocks
+        if name in maps
+    }
+    prep = SourcePrep(transforms=transforms, present=present)
+    return paths, blocks, logits, prep
 
 
 #: Sources that only the opt-in ``genre_full`` recipe consumes. Their presence in a
@@ -1343,12 +1382,13 @@ def run_clustering(
         for source, weight in _head_input_weights(proj_ctx[2]).items():
             if float(gather_weights.get(source, 0.0)) <= 0.0:
                 gather_weights[source] = max(float(weight), 1.0)
-    paths, blocks, logits = gather_source_blocks(
+    paths, blocks, logits, prep = gather_source_blocks(
         deps,
         infos,
         clap_version=deps.clap_version,
         include_genre_full=_needs_genre_full(weights) or proj_ctx is not None,
         weights=gather_weights,
+        with_source_prep=True,
     )
     if not paths:
         log.info("Clustering: no tracks with MAEST data yet")
@@ -1359,16 +1399,28 @@ def run_clustering(
             if written and float(effective_weights.get("supervised", 0.0)) > 0.0:
                 fp_by_path = {t["path"]: t.get("fingerprint") for t in infos}
                 picked = [fp_by_path.get(p) for p in paths]
+                sup_version = supervised_mod.cache_version(deps.feature_cache)
                 sup_map = deps.feature_cache.get_all(
                     "supervised",
                     [fp for fp in picked if fp],
-                    version=supervised_mod.cache_version(deps.feature_cache),
+                    version=sup_version,
                 )
                 sup_block = _stack_source_block(
                     sup_map, [fp or "" for fp in picked], "supervised"
                 )
                 if sup_block is not None:
                     blocks["supervised"] = sup_block
+                    sup_present = np.asarray(
+                        [bool(fp and fp in sup_map) for fp in picked], dtype=bool
+                    )
+                    prep.present["supervised"] = sup_present
+                    sup_transform = resolve_source_transforms(
+                        {"supervised": sup_version},
+                        {"supervised": sup_map},
+                        [fp for fp in picked if fp],
+                        deps.feature_cache,
+                    ).get("supervised")
+                    prep.transforms["supervised"] = sup_transform
         except Exception:
             log.exception("Supervised projection failed; clustering without new rows")
 
@@ -1387,6 +1439,8 @@ def run_clustering(
             deps.maest_layer7_version,
             deps.mert_version,
         ),
+        source_transforms=prep.transforms,
+        source_present=prep.present,
         on_progress=on_progress,
         previous_result=previous_result,
     )

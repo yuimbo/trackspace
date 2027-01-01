@@ -76,11 +76,33 @@ class SourceTransform:
 
     def apply(self, raw: np.ndarray) -> np.ndarray:
         """Center, L2-normalise and dispersion-scale one raw source row."""
-        v = np.asarray(raw, dtype=np.float32).reshape(-1) - self.mean
-        n = float(np.linalg.norm(v))
-        if n < 1e-9:
-            return np.zeros(v.shape, dtype=np.float32)
-        return (v * (float(self.scale) / n)).astype(np.float32)
+        return self.apply_block(np.asarray(raw, dtype=np.float32).reshape(1, -1))[0]
+
+    def apply_block(
+        self, raw: np.ndarray, *, present: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Apply the transform to aligned rows; missing rows stay zero.
+
+        *present* is an optional boolean mask of rows that exist in the cache.
+        Projection and clustering must treat a missing optional source as a zero
+        block row, not as a raw zero vector run through centering.
+        """
+        arr = np.asarray(raw, dtype=np.float32)
+        if arr.ndim == 1:
+            arr = arr.reshape(1, -1)
+        centered = arr - self.mean
+        norms = np.linalg.norm(centered, axis=1, keepdims=True)
+        out = np.zeros_like(centered, dtype=np.float32)
+        nonzero = norms[:, 0] >= 1e-9
+        if np.any(nonzero):
+            out[nonzero] = (
+                centered[nonzero] * (float(self.scale) / norms[nonzero])
+            ).astype(np.float32)
+        if present is not None:
+            mask = np.asarray(present, dtype=bool).reshape(-1)
+            if mask.size == out.shape[0]:
+                out[~mask] = 0.0
+        return out
 
     def token(self) -> str:
         return f"rn{NORMALIZATION_VERSION}:{self.digest[:12]}"
@@ -269,3 +291,29 @@ def get_source_transform(
         transform.scale,
     )
     return transform
+
+
+def resolve_source_transforms(
+    source_versions: Mapping[str, int],
+    source_maps: Mapping[str, Mapping[str, np.ndarray]],
+    fingerprints: list[str],
+    feature_cache: Any = None,
+) -> dict[str, "SourceTransform | None"]:
+    """Resolve (and fit on first use) the frozen transform for each source map.
+
+    One owner for the source list/order and version lookup shared by the
+    projection composite gather and the clustering/similarity/folder-anchor
+    weighted matrix, so every space consumes the same per-source transform.
+    """
+    transforms: dict[str, SourceTransform | None] = {}
+    for source, smap in source_maps.items():
+        if not smap:
+            continue
+        transforms[source] = get_source_transform(
+            source,
+            int(source_versions.get(source, 0)),
+            fingerprints,
+            smap,
+            feature_cache,
+        )
+    return transforms
