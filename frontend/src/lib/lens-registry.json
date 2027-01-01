@@ -1,0 +1,76 @@
+{
+  "required_sources": ["maest_logits", "maest"],
+  "lenses": [
+    { "id": "combined", "kind": "projection" },
+    { "id": "maest", "kind": "projection", "sources": ["maest_logits", "maest"] },
+    { "id": "supervised", "kind": "projection", "sources": ["supervised"] },
+    {
+      "id": "timbre",
+      "kind": "projection",
+      "musical": true,
+      "job_id": "clap",
+      "sources": ["mert_l14"]
+    },
+    {
+      "id": "rhythm",
+      "kind": "projection",
+      "musical": true,
+      "job_id": "rhythm",
+      "sources": ["mert_l21"]
+    },
+    {
+      "id": "mood",
+      "kind": "projection",
+      "musical": true,
+      "job_id": "mood",
+      "sources": ["mert_l16"]
+    },
+    { "id": "mood_axes", "kind": "deterministic" },
+    {
+      "id": "harmony",
+      "kind": "projection",
+      "musical": true,
+      "job_id": "harmony",
+      "sources": ["mert_l4"]
+    },
+    { "id": "camelot", "kind": "deterministic" },
+    {
+      "id": "tagging",
+      "kind": "projection",
+      "musical": true,
+      "job_id": "tagging",
+      "sources": ["mert_l22"]
+    },
+    { "id": "tempo", "kind": "deterministic" }
+  ],
+  "genre_full": {
+    "lens_sources": [
+      "maest_logits",
+      "maest",
+      "maest_layer7",
+      "mert_l19",
+      "mert_l23"
+    ],
+    "recipe_sources": [
+      "maest_logits",
+      "maest",
+      "maest_layer7",
+      "mert_l19",
+      "mert_l23",
+      "rhythm",
+      "clap",
+      "supervised"
+    ],
+    "weights": {
+      "maest_logits": 0.4,
+      "maest": 0.2,
+      "maest_layer7": 0.25,
+      "mert_l19": 0.075,
+      "mert_l23": 0.075,
+      "rhythm": 0.0,
+      "clap": 0.0,
+      "supervised": 0.0,
+      "features": 0.0
+    }
+  }
+}

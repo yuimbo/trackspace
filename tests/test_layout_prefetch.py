@@ -54,18 +54,21 @@ def queue(tmp_path):
 
 
 def test_lens_ids_cover_the_projection_lenses():
+    import json
+    from pathlib import Path
+
     assert PROJECTION_LENS_IDS == tuple(l.id for l in PROJECTION_LENSES)
-    # The frontend registry's projection lenses; keep in sync with lenses.ts.
-    assert PROJECTION_LENS_IDS == (
-        "combined",
-        "maest",
-        "clap",
-        "rhythm",
-        "mood",
-        "harmony",
-        "tagging",
-        "supervised",
+    registry_path = (
+        Path(__file__).resolve().parents[1]
+        / "frontend"
+        / "src"
+        / "lib"
+        / "lens-registry.json"
     )
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    projection = [e for e in registry["lenses"] if e["kind"] == "projection"]
+    expected = tuple(e.get("job_id", e["id"]) for e in projection)
+    assert PROJECTION_LENS_IDS == expected
 
 
 def test_layout_handler_prefetches_each_job():

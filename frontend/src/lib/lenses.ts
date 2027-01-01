@@ -15,6 +15,7 @@ import type { Track } from "../model";
 import { clamp } from "./util";
 import { spreadRanks } from "./mood-spread";
 import featureGeometry from "./feature-geometry.json";
+import lensRegistryJson from "./lens-registry.json";
 
 // Feature geometry constants live in ``feature-geometry.json`` (shared with the
 // server) so the deterministic lenses cannot silently drift from the backend.
@@ -773,38 +774,73 @@ export function spiralGuide(steps = 180): { x: number; y: number }[] {
   return out;
 }
 
-/** Built-ins, in **E**-cycle order. */
-export const BUILTIN_LENSES: readonly Lens[] = [
-  { id: "combined", label: "Combined map", kind: "projection" },
-  { id: "maest", label: "MAEST genre", kind: "projection", sources: ["maest_logits", "maest"] },
-  { id: "supervised", label: "Folder head", kind: "projection", sources: ["supervised"] },
-  { id: "timbre", label: "Timbre", kind: "projection", musical: true },
-  {
-    id: "rhythm", label: "Rhythm", kind: "projection", musical: true,
+interface RegistryLens {
+  id: string;
+  kind: LensKind;
+  sources?: readonly string[];
+  musical?: boolean;
+  job_id?: string;
+}
+
+interface LensRegistry {
+  required_sources: readonly string[];
+  lenses: readonly RegistryLens[];
+  genre_full: {
+    lens_sources: readonly string[];
+    recipe_sources: readonly string[];
+    weights: Record<string, number>;
+  };
+}
+
+// Shared with the backend (``backend/embeddings/projection_config.py``), so the
+// lens ids/order, projection sources and genre recipe cannot drift apart.
+const lensRegistry = lensRegistryJson as LensRegistry;
+
+/** Frontend-only presentation and deterministic geometry for each registry id. */
+const LENS_DETAILS: Record<string, Partial<Lens>> = {
+  combined: { label: "Combined map" },
+  maest: { label: "MAEST genre" },
+  supervised: { label: "Folder head" },
+  timbre: { label: "Timbre" },
+  rhythm: {
+    label: "Rhythm",
     description: "Blends beat similarity with rhythmic patterns learned from your library. Use Tempo to explore BPM.",
   },
-  { id: "mood", label: "Mood", kind: "projection", musical: true },
-  { id: "mood_axes", label: "Character", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
-  {
-    id: "harmony", label: "Harmony", kind: "projection", musical: true,
+  mood: { label: "Mood" },
+  mood_axes: { label: "Character", positionsUrl: "/api/lenses/mood", guide: "mood" },
+  harmony: {
+    label: "Harmony",
     description: "Groups tracks by sound and compatible keys. Choose Key for fixed key positions.",
   },
-  {
-    id: "camelot", label: "Key", kind: "deterministic", compute: camelotPosition, guide: "camelot",
+  camelot: {
+    label: "Key", compute: camelotPosition, guide: "camelot",
     spreadSource: "harmony", spreadRadius: CAMELOT_SPREAD_RADIUS,
     spreadInterpolation: NEIGHBOR_SPREAD_INTERPOLATION,
     spreadAnchor: camelotSpreadAnchor,
     description: "Major keys on the outer ring, relative minors on the inner ring. Neighbouring keys are a fifth apart.",
   },
-  { id: "tagging", label: "Tagging", kind: "projection", musical: true },
-  {
-    id: "tempo", label: "Tempo", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral",
+  tagging: { label: "Tagging" },
+  tempo: {
+    label: "Tempo", compute: tempoSpiralPosition, guide: "spiral",
     spreadSource: "rhythm", spreadRadius: TEMPO_SPREAD_RADIUS,
     spreadInterpolation: NEIGHBOR_SPREAD_INTERPOLATION,
     spreadAnchor: tempoSpreadAnchor,
     description: "One turn per doubling of tempo. Select a track to see which BPM estimate places it on the spiral.",
   },
-];
+};
+
+/** Built-ins, in **E**-cycle order from the shared registry. */
+export const BUILTIN_LENSES: readonly Lens[] = lensRegistry.lenses.map((entry) => {
+  const lens: Lens = {
+    id: entry.id,
+    label: entry.id,
+    kind: entry.kind,
+    ...(entry.musical ? { musical: true } : {}),
+  };
+  // Musical lens sources are backend-owned (resolved from the same registry).
+  if (!entry.musical && entry.sources) lens.sources = entry.sources;
+  return { ...lens, ...LENS_DETAILS[entry.id] };
+});
 
 /**
  * The unified ``genre_full`` lens (logits .40 / maest .20 / layer-7 .25 /
@@ -819,43 +855,28 @@ export const GENRE_FULL_LENS: Lens = {
   id: "genre_full",
   label: "Genre",
   kind: "projection",
-  sources: ["maest_logits", "maest", "maest_layer7", "mert_l19", "mert_l23"],
+  sources: lensRegistry.genre_full.lens_sources,
 };
 
 /**
- * The genre_full recipe's *tunable* sources, in canonical weight order (mirrors
- * ``backend/embeddings/projection_config.py`` ``GENRE_FULL_SOURCES``). These are
- * the sliders and the ``w=`` override keys; ``features`` stays excluded — it is
- * the audio-feature block, never a genre recipe override key.
+ * The genre_full recipe's *tunable* sources, in canonical weight order (shared
+ * with ``backend/embeddings/projection_config.py`` ``GENRE_FULL_SOURCES``). These
+ * are the sliders and the ``w=`` override keys; ``features`` stays excluded — it
+ * is the audio-feature block, never a genre recipe override key.
  */
-export const GENRE_FULL_SOURCES: readonly string[] = [
-  "maest_logits",
-  "maest",
-  "maest_layer7",
-  "mert_l19",
-  "mert_l23",
-  "rhythm",
-  "clap",
-  "supervised",
-];
+export const GENRE_FULL_SOURCES: readonly string[] =
+  lensRegistry.genre_full.recipe_sources;
 
 /**
- * The canonical genre_full default weights (mirrors
+ * The canonical genre_full default weights (shared with
  * ``backend/embeddings/projection_config.py`` ``GENRE_FULL_RECIPE_WEIGHTS``): the
  * genre blocks, the tunable rhythm/clap/supervised at 0, ``features`` absent.
  * The query omits ``w=`` when the applied vector equals these defaults, so the
  * default recipe key stays stable.
  */
-export const GENRE_FULL_WEIGHTS: Record<string, number> = {
-  maest_logits: 0.4,
-  maest: 0.2,
-  maest_layer7: 0.25,
-  mert_l19: 0.075,
-  mert_l23: 0.075,
-  rhythm: 0,
-  clap: 0,
-  supervised: 0,
-};
+export const GENRE_FULL_WEIGHTS: Record<string, number> = Object.fromEntries(
+  GENRE_FULL_SOURCES.map((k) => [k, lensRegistry.genre_full.weights[k]]),
+);
 
 /** Lenses made redundant by the genre map: hidden from the E-cycle / tabber. */
 const GENRE_HIDDEN_IDS = new Set(["maest", "supervised"]);
@@ -957,8 +978,8 @@ function stepLensId(
   return available[(idx + dir + n) % n].id;
 }
 
-/** Multi-source lenses require the MAEST pair (mirrors backend ``REQUIRED_SOURCES``). */
-const MAEST_REQUIRED: readonly string[] = ["maest_logits", "maest"];
+/** Multi-source lenses require the MAEST pair (shared backend ``REQUIRED_SOURCES``). */
+const MAEST_REQUIRED: readonly string[] = lensRegistry.required_sources;
 
 /**
  * Lens source names for the "wait for analysis" gate.

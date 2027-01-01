@@ -16,8 +16,10 @@ the only source with a *text* encoder — the semantic folder/tag weighting in
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -35,6 +37,20 @@ from .hierarchical_layout import (
     DEFAULT_TOP_K as HIERARCHY_DEFAULT_TOP_K,
 )
 from .librosa_audio_features import AUDIO_FEATURE_DIM
+
+#: Shared lens registry (also imported by ``frontend/src/lib/lenses.ts``). The
+#: projection lens order, durable musical job ids, source sets, genre recipe and
+#: required sources live there so client and server cannot drift apart.
+_LENS_REGISTRY_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "frontend"
+    / "src"
+    / "lib"
+    / "lens-registry.json"
+)
+_LENS_REGISTRY: dict[str, Any] = json.loads(
+    _LENS_REGISTRY_PATH.read_text(encoding="utf-8")
+)
 
 # Bump in layout_revision.compute_layout_revision payload when this recipe changes.
 PROJECTION_RECIPE_VERSION = 17
@@ -188,31 +204,16 @@ AVAILABLE_SOURCES: tuple[str, ...] = (
 #: user can raise above zero in the weight preview. ``features`` stays excluded —
 #: it is the audio-feature block, not a genre signal, and is never a valid genre
 #: recipe override key.
-GENRE_FULL_SOURCES: tuple[str, ...] = (
-    "maest_logits",
-    "maest",
-    "maest_layer7",
-    "mert_l19",
-    "mert_l23",
-    "rhythm",
-    "clap",
-    "supervised",
+GENRE_FULL_SOURCES: tuple[str, ...] = tuple(
+    _LENS_REGISTRY["genre_full"]["recipe_sources"]
 )
 
 #: ``genre_full`` weights. The MERT genre budget (.15) is split evenly between
 #: L19 (MTG-Jamendo genre) and L23 (GTZAN genre); non-genre sources stay zero.
 #: The MAEST pair is required; layer-7 and both MERT blocks are optional zero-fill.
-GENRE_FULL_RECIPE_WEIGHTS: dict[str, float] = {
-    "maest_logits": 0.40,
-    "maest": 0.20,
-    "maest_layer7": 0.25,
-    "mert_l19": 0.075,
-    "mert_l23": 0.075,
-    "rhythm": 0.00,
-    "clap": 0.00,
-    "supervised": 0.00,
-    "features": 0.00,
-}
+GENRE_FULL_RECIPE_WEIGHTS: dict[str, float] = dict(
+    _LENS_REGISTRY["genre_full"]["weights"]
+)
 
 #: openTSNE iteration budget bounds for the opt-in quality fields. ``tsne_n_iter``
 #: is the full-fit iteration count, ``tsne_early_exaggeration_iter`` the early
@@ -506,35 +507,32 @@ class ProjectionLens:
 
 # Stable musical names map to the same specs used by prefetch. Keep durable
 # job ids separate so already queued jobs and legacy source requests still work.
-MUSICAL_PROJECTIONS = {
-    # Layer-guide mappings (MERT-v2-30s): L14 instrument/timbre, L21 beat/rhythm,
-    # L16 mood/theme, L4 key/harmony, L22 tagging, L23 genre (GTZAN); Genre keeps
-    # L19 for MTG-Jamendo genre.
-    "timbre": ProjectionLens(
-        "clap", ("mert_l14",), single_lens_weights(("mert_l14",))
-    ),
-    "rhythm": ProjectionLens(
-        "rhythm", ("mert_l21",), single_lens_weights(("mert_l21",))
-    ),
-    "mood": ProjectionLens(
-        "mood", ("mert_l16",), single_lens_weights(("mert_l16",))
-    ),
-    "harmony": ProjectionLens(
-        "harmony", ("mert_l4",), single_lens_weights(("mert_l4",))
-    ),
-    "tagging": ProjectionLens(
-        "tagging", ("mert_l22",), single_lens_weights(("mert_l22",))
-    ),
+# Layer-guide mappings (MERT-v2-30s): L14 instrument/timbre, L21 beat/rhythm,
+# L16 mood/theme, L4 key/harmony, L22 tagging, L23 genre (GTZAN); Genre keeps
+# L19 for MTG-Jamendo genre. Specs come from the shared lens registry.
+def _projection_lens_from_registry(entry: Mapping[str, Any]) -> ProjectionLens:
+    lens_id = str(entry.get("job_id", entry["id"]))
+    sources = tuple(entry.get("sources", ()))
+    if not sources:
+        return ProjectionLens(lens_id, FROZEN_SOURCES, None)
+    return ProjectionLens(lens_id, sources, single_lens_weights(sources))
+
+
+_PROJECTION_REGISTRY_ENTRIES = tuple(
+    entry for entry in _LENS_REGISTRY["lenses"] if entry["kind"] == "projection"
+)
+
+MUSICAL_PROJECTIONS: dict[str, ProjectionLens] = {
+    entry["id"]: _projection_lens_from_registry(entry)
+    for entry in _PROJECTION_REGISTRY_ENTRIES
+    if entry.get("musical")
 }
 
-#: Projection lenses the layout-prefetch job warms, in E-cycle order.
-#: Must stay in step with ``frontend/src/lib/lenses.ts`` — the id, sources and
-#: weights are what decide whether a prefetched layout is the one the client asks for.
-PROJECTION_LENSES: tuple[ProjectionLens, ...] = (
-    ProjectionLens("combined", FROZEN_SOURCES, None),
-    ProjectionLens("maest", ("maest_logits", "maest"), single_lens_weights(("maest_logits", "maest"))),
-    *MUSICAL_PROJECTIONS.values(),
-    ProjectionLens("supervised", ("supervised",), single_lens_weights(("supervised",))),
+#: Projection lenses the layout-prefetch job warms, in E-cycle order from the
+#: shared registry (``frontend/src/lib/lens-registry.json``).
+PROJECTION_LENSES: tuple[ProjectionLens, ...] = tuple(
+    _projection_lens_from_registry(entry)
+    for entry in _PROJECTION_REGISTRY_ENTRIES
 )
 
 #: Lens ids the prefetch job warms, for enqueue/status convenience.
@@ -548,7 +546,7 @@ GENRE_FULL_LENS: ProjectionLens = ProjectionLens(
 )
 
 #: Sources a track must have before it can be placed on the *combined* map.
-REQUIRED_SOURCES: tuple[str, ...] = ("maest_logits", "maest")
+REQUIRED_SOURCES: tuple[str, ...] = tuple(_LENS_REGISTRY["required_sources"])
 
 
 def required_sources_for(sources: tuple[str, ...]) -> tuple[str, ...]:

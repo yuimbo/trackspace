@@ -495,15 +495,6 @@ run and listening pass are done.
 - [ ] **Optional: `lib/event-bus.ts`, `model/persistence.ts`, `api/types.ts`.**
       Extract the EventBus base, localStorage persistence, and shared API response
       types out of `model.ts` / `lib/api.ts`.
-- [ ] **Shared lens registry.** Musical lens sources are now backend-owned
-      (`MUSICAL_PROJECTIONS` in `backend/embeddings/projection_config.py`), but the
-      frontend `BUILTIN_LENSES` list/order and the legacy combined/MAEST/Folder-head
-      specs are still mirrored, and `tests/test_layout_prefetch.py` pins ids by hand
-      with a "keep in sync" comment. The cluster weights and the feature geometry are
-      shared JSON (`frontend/src/lib/cluster-weights.json`, `feature-geometry.json`);
-      do the same for the remaining registry, or have the backend test parse
-      `lenses.ts`. Files: `backend/embeddings/projection_config.py`,
-      `frontend/src/lib/lenses.ts`, `tests/test_layout_prefetch.py`.
 - [ ] **CSS base classes.** `trackspace.css` (3576 lines) repeats a modal
       backdrop/card and progress-bar shell, a slider thumb (2 rules), a single thin
       scrollbar rule, and ~30 `text-overflow: ellipsis` truncation triplets; there is
