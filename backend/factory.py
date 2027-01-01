@@ -110,7 +110,10 @@ def _register_error_handlers(app: Flask) -> None:
 
     @app.errorhandler(ApiValidationError)
     def _handle_validation_error(exc: ApiValidationError):
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        body: dict[str, Any] = {"ok": False, "error": str(exc)}
+        if exc.code:
+            body["code"] = exc.code
+        return jsonify(body), 400
 
     @app.errorhandler(HTTPException)
     def _handle_http_error(exc: HTTPException):

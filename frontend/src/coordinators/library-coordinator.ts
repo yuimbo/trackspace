@@ -36,6 +36,7 @@ import {
   type PreparedSelection,
   type RawFileEntry,
   type UploadJobState,
+  type UploadQuota,
   type UploadSessionInfo,
   type UploadSnapshot,
   type UploadTransport,
@@ -190,6 +191,7 @@ export class LibraryCoordinator {
 
   private _uploadLibraryId: string | null = null;
   private _staged: PreparedSelection | null = null;
+  private _uploadQuota: UploadQuota | null = null;
   private _openSessions: UploadSessionInfo[] = [];
   private _uploadJob: UploadJob | null = null;
   private _uploadJobState: UploadJobState = "idle";
@@ -1275,7 +1277,10 @@ export class LibraryCoordinator {
     this._renderUploadSetup();
     this._uploadModal.open();
     byId<HTMLElement>("upload-choose-btn")?.focus();
-    void this._loadOpenSessions(libraryId).then(() => {
+    void Promise.all([
+      this._loadOpenSessions(libraryId),
+      this._loadUploadQuota(libraryId),
+    ]).then(() => {
       if (this._uploadLibraryId === libraryId) this._renderUploadSetup();
     });
     return libraryId;
@@ -1292,6 +1297,7 @@ export class LibraryCoordinator {
     this._uploadRefreshed = false;
     this._resetUploadRefresh();
     this._staged = null;
+    this._uploadQuota = null;
     this._openSessions = [];
     this._uploadRowEls.clear();
     this._ingestProblems = [];
@@ -1322,6 +1328,11 @@ export class LibraryCoordinator {
       resume.textContent = "";
       resume.classList.add("hidden");
     }
+    const quotaWarning = byId<HTMLElement>("upload-quota-warning");
+    if (quotaWarning) {
+      quotaWarning.textContent = "";
+      quotaWarning.classList.add("hidden");
+    }
     const result = byId<HTMLElement>("upload-result");
     if (result) {
       result.textContent = "";
@@ -1338,6 +1349,21 @@ export class LibraryCoordinator {
     } catch {
       if (this._uploadLibraryId !== libraryId) return;
       this._openSessions = [];
+    }
+  }
+
+  private async _loadUploadQuota(libraryId: string): Promise<void> {
+    if (!this._transport.quota) {
+      this._uploadQuota = null;
+      return;
+    }
+    try {
+      const quota = await this._transport.quota(libraryId);
+      if (this._uploadLibraryId !== libraryId) return;
+      this._uploadQuota = quota;
+    } catch {
+      if (this._uploadLibraryId !== libraryId) return;
+      this._uploadQuota = null;
     }
   }
 
@@ -1366,7 +1392,10 @@ export class LibraryCoordinator {
     }
     const prepared = prepareSelection(entries);
     this._staged = prepared;
-    await this._loadOpenSessions(libraryId);
+    await Promise.all([
+      this._loadOpenSessions(libraryId),
+      this._loadUploadQuota(libraryId),
+    ]);
     if (this._uploadLibraryId !== libraryId) return;
     this._renderUploadSetup();
   }
@@ -1377,9 +1406,14 @@ export class LibraryCoordinator {
     const preview = byId<HTMLElement>("upload-staged-preview");
     const ignored = byId<HTMLElement>("upload-ignored");
     const resume = byId<HTMLElement>("upload-resume-hint");
+    const quotaWarning = byId<HTMLElement>("upload-quota-warning");
     const start = byId<HTMLButtonElement>("upload-start-btn");
 
     if (!staged) {
+      if (quotaWarning) {
+        quotaWarning.textContent = "";
+        quotaWarning.classList.add("hidden");
+      }
       if (summary) summary.textContent = "No folder selected yet.";
       if (preview) {
         preview.replaceChildren();
@@ -1454,6 +1488,16 @@ export class LibraryCoordinator {
       } else {
         resume.textContent = "";
         resume.classList.add("hidden");
+      }
+    }
+    if (quotaWarning) {
+      const quota = this._uploadQuota;
+      if (quota && quota.used_bytes + totalBytes > quota.quota_bytes) {
+        quotaWarning.textContent = `This selection (${formatBytes(totalBytes)}) exceeds the library's remaining space (${formatBytes(quota.remaining_bytes)} of ${formatBytes(quota.quota_bytes)}). Uploading will be rejected.`;
+        quotaWarning.classList.remove("hidden");
+      } else {
+        quotaWarning.textContent = "";
+        quotaWarning.classList.add("hidden");
       }
     }
     if (start) start.disabled = count === 0;

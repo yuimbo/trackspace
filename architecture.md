@@ -358,7 +358,12 @@ chunk protocol over `data/uploads.db` + `<user>/staging/<upload_id>/`:
 `TRACKSPACE_USER_QUOTA_GB`, free-space check, skip-if-present, extension reject list),
 `PUT /api/library/upload/<id>/file?relpath=…` with raw 8–16 MiB chunks and
 `X-Upload-Offset` (409 returns the server's `received` offset for resume), GET
-status/list open sessions for resume after reload, `finish`/`abort`. Each completed
+status/list open sessions for resume after reload, `finish`/`abort`, and
+`GET /api/library/<id>/quota` for a pre-start warning (used bytes are TTL-cached
+per library and invalidated when a file commits). Upload failures carry a
+machine-readable `code` alongside `error` (400 validation, 409 offset/state,
+413 chunk too large, 404 unknown session/file, 507 quota/disk-space) and open
+session listings are owner-filtered for non-admins (`owner_id` for admins). Each completed
 file is sha256-hashed, atomically moved into the library and triggers
 `on_committed` → an `ingest` job. `services/transcode.py` + `services/ingest.py`
 convert lossless uploads to 320 kbps CBR MP3 (libmp3lame `-b:a 320k`, tags/cover
@@ -384,7 +389,8 @@ legacy library.
   Most routes go through these helpers; a few read raw Flask args directly.
 - **Every failure is JSON.** `factory._register_error_handlers` maps
   `ApiValidationError` → 400, `HTTPException` → its status, `OSError` → 500, and any
-  other exception → 500, always as `{"ok": false, "error": "…"}`. Do not add
+  other exception → 500, always as `{"ok": false, "error": "…"}` (with an optional
+  machine-readable `"code"` when the route sets one). Do not add
   per-route HTML error paths; raise (or `abort`) and let the handler shape it.
 - **Batch IO keeps partial success.** A per-file failure (missing file, failed move)
   is collected in an `errors` array and the rest of the batch still commits — see

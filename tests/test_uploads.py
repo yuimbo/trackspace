@@ -344,21 +344,58 @@ def test_route_offset_conflict_and_body_too_big(env):
     assert res.status_code == 409
     body = res.get_json()
     assert body["ok"] is False
+    assert body["code"] == "offset_mismatch"
     assert body["received"] == 0
 
     res = client.put(url, data=b"x" * 20, headers={"X-Upload-Offset": "0"})
-    assert res.status_code == 400
-    assert res.get_json()["ok"] is False
+    assert res.status_code == 413
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["code"] == "payload_too_large"
 
     # Nothing was written by the rejected chunks.
     assert env.manager.file_status(upload_id, "x.mp3")["received"] == 0
+
+
+def test_route_quota_exceeded_507_and_quota_endpoint(tmp_path):
+    env = _start_env(tmp_path, quota_gb=10 * 1024 / (1024**3))
+    (env.library_dir).mkdir(parents=True, exist_ok=True)
+    (env.library_dir / "existing.mp3").write_bytes(b"x" * 1024)
+    app, client = _make_app(env)
+
+    res = client.get(f"/api/library/{env.library_id}/quota")
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["ok"] is True
+    assert body["library_id"] == env.library_id
+    assert body["used_bytes"] == 1024
+    assert body["quota_bytes"] == env.manager.quota_bytes
+    assert body["remaining_bytes"] == env.manager.quota_bytes - 1024
+    assert body["max_file_bytes"] == env.manager.max_file_bytes
+
+    res = client.post(
+        "/api/library/upload/start",
+        json={
+            "library": env.library_id,
+            "files": [{"relpath": "big.mp3", "size": 20 * 1024}],
+        },
+    )
+    assert res.status_code == 507
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["code"] == "quota_exceeded"
+    assert "quota" in body["error"].lower()
 
 
 def test_route_unknown_session_404(env):
     app, client = _make_app(env)
     res = client.get("/api/library/upload/deadbeefdeadbeef")
     assert res.status_code == 404
-    assert res.get_json() == {"ok": False, "error": "Upload session not found"}
+    assert res.get_json() == {
+        "ok": False,
+        "error": "Upload session not found",
+        "code": "upload_not_found",
+    }
 
 
 def test_route_anonymous_401_and_ownership_403_on_user_port(env):
@@ -371,16 +408,91 @@ def test_route_anonymous_401_and_ownership_403_on_user_port(env):
 
     res = client.post("/api/library/upload/start", json=payload)
     assert res.status_code == 401
-    assert res.get_json() == {"ok": False, "error": "Login required"}
+    assert res.get_json() == {
+        "ok": False,
+        "error": "Login required",
+        "code": "login_required",
+    }
 
     with client.session_transaction() as sess:
         sess["user_id"] = bob["id"]
     res = client.post("/api/library/upload/start", json=payload)
     assert res.status_code == 403
-    assert res.get_json()["ok"] is False
+    assert res.get_json()["code"] == "forbidden"
 
     with client.session_transaction() as sess:
         sess["user_id"] = env.alice["id"]
     res = client.post("/api/library/upload/start", json=payload)
     assert res.status_code == 200
     assert res.get_json()["ok"] is True
+
+
+def test_route_open_sessions_owner_filter(env):
+    bob = env.users.create_user("bob", "secret123")
+    alice_session = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "alice.mp3", "size": 5}],
+    )["upload_id"]
+    bob_session = env.manager.start_session(
+        env.library_id,
+        bob["id"],
+        [{"relpath": "bob.mp3", "size": 5}],
+    )["upload_id"]
+    app, client = _make_app(env)
+
+    res = client.get(f"/api/library/uploads?library={env.library_id}")
+    assert res.status_code == 200
+    ids = {s["upload_id"] for s in res.get_json()["sessions"]}
+    assert ids == {alice_session, bob_session}
+
+    res = client.get(
+        f"/api/library/uploads?library={env.library_id}&owner_id={bob['id']}"
+    )
+    assert [s["upload_id"] for s in res.get_json()["sessions"]] == [bob_session]
+
+    res = client.get(
+        f"/api/library/uploads?library={env.library_id}&owner_id=not-an-int"
+    )
+    assert res.status_code == 400
+    assert res.get_json()["code"] == "invalid_request"
+
+    user_app, user_client = _make_app(env, user_port=True)
+    with user_client.session_transaction() as sess:
+        sess["user_id"] = env.alice["id"]
+    res = user_client.get(
+        f"/api/library/uploads?library={env.library_id}&owner_id={bob['id']}"
+    )
+    assert res.status_code == 200
+    assert [s["upload_id"] for s in res.get_json()["sessions"]] == [alice_session]
+
+
+def test_library_used_bytes_cached_and_invalidated_on_commit(env):
+    calls = 0
+    original = env.manager._compute_library_used_bytes
+
+    def spy(library_id: str) -> int:
+        nonlocal calls
+        calls += 1
+        return original(library_id)
+
+    env.manager._compute_library_used_bytes = spy
+    assert env.manager.library_used_bytes(env.library_id) == 0
+    assert env.manager.library_used_bytes(env.library_id) == 0
+    assert calls == 1
+
+    result = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "a.mp3", "size": 4}],
+    )
+    upload_id = result["upload_id"]
+    env.manager.receive_chunk(upload_id, "a.mp3", 0, b"abcd")
+    assert env.manager.library_used_bytes(env.library_id) == 4
+    assert calls == 2
+
+    # A stale cache entry is bypassed once the TTL expires.
+    env.manager.quota_cache_ttl = 0
+    (env.library_dir / "external.mp3").write_bytes(b"x" * 6)
+    assert env.manager.library_used_bytes(env.library_id) == 10
+    assert calls == 3

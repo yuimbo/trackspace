@@ -66,6 +66,7 @@ const SHELL_HTML = `
         <p id="upload-staged-summary"></p>
         <ul id="upload-staged-preview" class="hidden"></ul>
         <p id="upload-ignored" class="hidden"></p>
+        <p id="upload-quota-warning" class="hidden"></p>
         <div id="upload-open-sessions" class="hidden"></div>
         <p id="upload-resume-hint" class="hidden"></p>
         <button id="upload-start-btn" type="button" disabled>Start upload</button>
@@ -1039,6 +1040,40 @@ describe("Non-blocking upload flow", () => {
     await vi.waitFor(() =>
       expect($("#upload-result").textContent).toContain("Upload cancelled"),
     );
+  });
+
+  it("warns before uploading when the selection exceeds the remaining quota", async () => {
+    const transport = makeTransport({
+      quota: vi.fn(async () => ({
+        ok: true,
+        library_id: "lib-alice",
+        used_bytes: 95,
+        quota_bytes: 100,
+        remaining_bytes: 5,
+      })),
+    } as Partial<UploadTransport>);
+    const { coord } = makeHarness(alicePayload(), () => ({}), {
+      active: "lib-alice",
+      transport,
+    });
+    await coord.init();
+    $<HTMLElement>(".library-row[data-library-id='lib-alice'] .library-settings-btn").click();
+    $<HTMLElement>("#library-settings-popout .library-upload-btn").click();
+    expect(transport.quota).toHaveBeenCalledWith("lib-alice");
+    const file = new File(["0123456789"], "big.mp3");
+    Object.defineProperty(file, "webkitRelativePath", {
+      value: "big.mp3",
+      configurable: true,
+    });
+    const input = $<HTMLInputElement>("#upload-folder-input");
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() =>
+      expect($("#upload-quota-warning").classList.contains("hidden")).toBe(false),
+    );
+    expect($("#upload-quota-warning").textContent).toContain("exceeds");
+    expect($("#upload-quota-warning").textContent).toContain("10 B");
+    expect($("#upload-quota-warning").textContent).toContain("5 B");
   });
 
   it("lists unfinished upload sessions and lets the user discard them", async () => {

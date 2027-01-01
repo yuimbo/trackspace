@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CHUNK_SIZE,
+  UploadError,
   UploadJob,
   backoffDelay,
   ingestFailuresForRelpaths,
@@ -624,6 +625,29 @@ describe("UploadJob recovery paths", () => {
     expect(h.puts.length).toBeLessThanOrEqual(4);
     expect(snap.files[0].error).toContain("conflicting");
     expect(sleep).toHaveBeenCalled();
+  });
+
+  it("detects login_required error codes independent of the prose message", async () => {
+    const h = makeTransport({
+      start: () => {
+        throw new UploadError("Session expired", {
+          status: 401,
+          code: "login_required",
+        });
+      },
+    });
+    const onAuthRequired = vi.fn();
+    const job = new UploadJob({
+      libraryId: "lib",
+      files: [makeEntry("a.mp3", 5)],
+      transport: h.transport,
+      onAuthRequired,
+    });
+    const snap = await job.start();
+    expect(snap.state).toBe("failed");
+    expect(snap.authRequired).toBe(true);
+    expect(snap.files[0].error).toBe("Session expired");
+    expect(onAuthRequired).toHaveBeenCalledTimes(1);
   });
 
   it("pauses for login on 401 and resumes after retryFailed", async () => {

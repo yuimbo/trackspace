@@ -64,10 +64,35 @@ export interface ChunkRange {
 export interface UploadChunkBody {
   ok?: boolean;
   error?: string;
+  code?: string;
   received?: number;
   complete?: boolean;
   status?: string;
   sha256?: string;
+}
+
+/** Structured failure from the upload API (prose message + machine code). */
+export class UploadError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(
+    message: string,
+    opts: { status?: number; code?: string | null } = {},
+  ) {
+    super(message);
+    this.name = "UploadError";
+    this.status = opts.status ?? 0;
+    this.code = opts.code ?? null;
+  }
+}
+
+export interface UploadQuota {
+  library_id?: string;
+  used_bytes: number;
+  quota_bytes: number;
+  remaining_bytes: number;
+  max_file_bytes?: number;
 }
 
 export interface UploadStartBody {
@@ -116,6 +141,8 @@ export interface UploadTransport {
   }): Promise<UploadChunkResponse>;
   finish(uploadId: string, libraryId: string): Promise<{ ok: boolean; error?: string }>;
   abort(uploadId: string, libraryId: string): Promise<{ ok: boolean; error?: string }>;
+  /** Optional pre-start quota snapshot for the upload chooser warning. */
+  quota?(libraryId: string): Promise<UploadQuota>;
 }
 
 /** Collapse backslashes, leading/trailing slashes and `.` segments. */
@@ -705,11 +732,12 @@ export class UploadJob {
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const code = err instanceof UploadError ? err.code : null;
       for (const task of queued) {
         task.status = "failed";
         task.error = message || "Upload could not start";
       }
-      if (/login required/i.test(message)) {
+      if (code === "login_required" || /login required/i.test(message)) {
         this._authRequired = true;
         if (!this._authNotified) {
           this._authNotified = true;
@@ -836,7 +864,7 @@ export class UploadJob {
           const received = Number(res.body?.received);
           if (!Number.isFinite(received)) {
             task.status = "failed";
-            task.error = "Upload conflict — could not resume";
+            task.error = res.body?.error || "Upload conflict — could not resume";
             this._emit();
             return;
           }
@@ -995,6 +1023,20 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
+function uploadFailure(
+  res: Response,
+  body: Record<string, unknown>,
+  fallback: string,
+): UploadError {
+  return new UploadError(
+    typeof body.error === "string" && body.error ? body.error : fallback,
+    {
+      status: res.status,
+      code: typeof body.code === "string" ? body.code : null,
+    },
+  );
+}
+
 export function createFetchUploadTransport(): UploadTransport {
   const uploadUrl = (
     uploadId: string,
@@ -1016,7 +1058,7 @@ export function createFetchUploadTransport(): UploadTransport {
       const res = await fetch(withLibraryParam(`/api/library/uploads?${params}`));
       const body = await parseJsonSafe(res);
       if (!res.ok || body.ok === false) {
-        throw new Error(typeof body.error === "string" ? body.error : "Could not list uploads");
+        throw uploadFailure(res, body, "Could not list uploads");
       }
       return body as unknown as { ok: boolean; sessions: UploadSessionInfo[] };
     },
@@ -1028,13 +1070,22 @@ export function createFetchUploadTransport(): UploadTransport {
       });
       const body = await parseJsonSafe(res);
       if (!res.ok || body.ok === false) {
-        throw new Error(
-          typeof body.error === "string" && body.error
-            ? body.error
-            : `Upload could not start (${res.status})`,
-        );
+        throw uploadFailure(res, body, `Upload could not start (${res.status})`);
       }
       return body as unknown as UploadStartBody;
+    },
+    async quota(libraryId) {
+      const params = new URLSearchParams({ library: libraryId });
+      const res = await fetch(
+        withLibraryParam(
+          `/api/library/${encodeURIComponent(libraryId)}/quota?${params}`,
+        ),
+      );
+      const body = await parseJsonSafe(res);
+      if (!res.ok || body.ok === false) {
+        throw uploadFailure(res, body, `Could not load quota (${res.status})`);
+      }
+      return body as unknown as UploadQuota;
     },
     async putChunk({ uploadId, libraryId, relpath, offset, data }) {
       const res = await fetch(uploadUrl(uploadId, "/file", libraryId, relpath), {
@@ -1059,11 +1110,7 @@ export function createFetchUploadTransport(): UploadTransport {
       });
       const body = await parseJsonSafe(res);
       if (!res.ok || body.ok === false) {
-        throw new Error(
-          typeof body.error === "string" && body.error
-            ? body.error
-            : `Upload finish failed (${res.status})`,
-        );
+        throw uploadFailure(res, body, `Upload finish failed (${res.status})`);
       }
       return body as unknown as { ok: boolean };
     },
@@ -1073,11 +1120,7 @@ export function createFetchUploadTransport(): UploadTransport {
       });
       const body = await parseJsonSafe(res);
       if (!res.ok || body.ok === false) {
-        throw new Error(
-          typeof body.error === "string" && body.error
-            ? body.error
-            : `Upload abort failed (${res.status})`,
-        );
+        throw uploadFailure(res, body, `Upload abort failed (${res.status})`);
       }
       return body as unknown as { ok: boolean };
     },

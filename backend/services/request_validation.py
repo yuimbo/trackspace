@@ -20,8 +20,13 @@ _MISSING = object()
 class ApiValidationError(ValueError):
     """A request payload or query parameter failed validation.
 
-    The message is safe to return to the client.
+    The message is safe to return to the client; *code* is the optional
+    machine-readable error code included in the JSON failure body.
     """
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def parse_json_body(req: Any = None, *, required: bool = True) -> dict[str, Any]:

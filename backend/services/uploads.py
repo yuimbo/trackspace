@@ -42,6 +42,9 @@ MAX_UPLOAD_FILE_BYTES = DEFAULT_MAX_UPLOAD_FILE_MB * 1024 * 1024
 #: Largest chunk a single PUT may carry.
 MAX_CHUNK_BYTES = 16 * 1024 * 1024
 
+#: How long the cached library used-bytes figure stays fresh.
+QUOTA_CACHE_TTL_SECONDS = 30.0
+
 MAX_COMPONENT_LEN = 200
 MAX_DEPTH = 16
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
@@ -52,17 +55,36 @@ _READ_BLOCK = 1024 * 1024
 class UploadValidationError(ValueError):
     """Client-safe upload validation failure (mapped to a JSON 400)."""
 
+    code = "invalid_upload"
+    status = 400
+
 
 class UploadQuotaError(UploadValidationError):
     """Upload would exceed the library quota."""
+
+    code = "quota_exceeded"
+    status = 507
+
+
+class UploadStorageError(UploadValidationError):
+    """Upload does not fit in the remaining disk space."""
+
+    code = "insufficient_storage"
+    status = 507
 
 
 class UploadStateError(UploadValidationError):
     """Operation is not valid for the session/file's current state."""
 
+    code = "invalid_state"
+    status = 409
+
 
 class UploadOffsetError(UploadValidationError):
     """Chunk offset did not match the server's received byte count."""
+
+    code = "offset_mismatch"
+    status = 409
 
     def __init__(self, received: int) -> None:
         self.received = int(received)
@@ -72,9 +94,15 @@ class UploadOffsetError(UploadValidationError):
 class UploadTooLargeError(UploadValidationError):
     """Chunk exceeded the remaining file size or the chunk cap."""
 
+    code = "payload_too_large"
+    status = 413
+
 
 class UploadNotFoundError(LookupError):
     """Unknown upload session or file in the manifest."""
+
+    code = "upload_not_found"
+    status = 404
 
     def __init__(self, message: str = "Upload session not found") -> None:
         super().__init__(message)
@@ -135,9 +163,11 @@ class UploadManager:
         max_mb = _env_float(ENV_MAX_UPLOAD_FILE_MB, float(DEFAULT_MAX_UPLOAD_FILE_MB))
         self.max_file_bytes = int(max_mb * 1024 * 1024)
         self.max_chunk_bytes = MAX_CHUNK_BYTES
+        self.quota_cache_ttl = QUOTA_CACHE_TTL_SECONDS
         #: Called as ``on_committed(library_id, relpath, abs_path)``.
         self.on_committed: Callable[[str, str, str], None] | None = None
         self._lock = threading.RLock()
+        self._used_bytes_cache: dict[str, tuple[float, int]] = {}
         self._init_db()
 
     # ── sqlite plumbing ──────────────────────────────────────────────────
@@ -210,8 +240,7 @@ class UploadManager:
     def staging_dir(self, upload_id: str, library_id: str) -> str:
         return os.path.join(self._home_dir(library_id), "staging", upload_id)
 
-    def library_used_bytes(self, library_id: str) -> int:
-        """Total bytes of files under the library's roots."""
+    def _compute_library_used_bytes(self, library_id: str) -> int:
         total = 0
         seen: set[str] = set()
         dirs: list[str] = []
@@ -232,6 +261,36 @@ class UploadManager:
                     except OSError:
                         pass
         return total
+
+    def library_used_bytes(self, library_id: str) -> int:
+        """Total bytes of files under the library's roots (TTL-cached)."""
+        now = time.monotonic()
+        with self._lock:
+            cached = self._used_bytes_cache.get(library_id)
+        if cached is not None and now - cached[0] < self.quota_cache_ttl:
+            return cached[1]
+        used = self._compute_library_used_bytes(library_id)
+        with self._lock:
+            self._used_bytes_cache[library_id] = (now, used)
+        return used
+
+    def invalidate_quota_cache(self, library_id: str | None = None) -> None:
+        """Drop cached used-bytes figures (one library or all)."""
+        with self._lock:
+            if library_id is None:
+                self._used_bytes_cache.clear()
+            else:
+                self._used_bytes_cache.pop(library_id, None)
+
+    def quota_snapshot(self, library_id: str) -> dict[str, Any]:
+        used = self.library_used_bytes(library_id)
+        return {
+            "library_id": library_id,
+            "used_bytes": used,
+            "quota_bytes": self.quota_bytes,
+            "remaining_bytes": max(0, self.quota_bytes - used),
+            "max_file_bytes": self.max_file_bytes,
+        }
 
     # ── session helpers ──────────────────────────────────────────────────
 
@@ -361,7 +420,7 @@ class UploadManager:
             except OSError:
                 free = None
             if free is not None and free < accepted_bytes:
-                raise UploadValidationError("Not enough free disk space")
+                raise UploadStorageError("Not enough free disk space")
 
         upload_id = secrets.token_hex(8)
         now = time.time()
@@ -558,6 +617,7 @@ class UploadManager:
                     (size, digest, upload_id, relpath),
                 )
                 self._touch(conn, upload_id)
+            self.invalidate_quota_cache(session["library_id"])
 
             callback = self.on_committed
             if callback is not None:
@@ -628,14 +688,20 @@ class UploadManager:
             "files": [self._file_dict(r) for r in rows],
         }
 
-    def list_open_sessions(self, library_id: str) -> list[dict[str, Any]]:
+    def list_open_sessions(
+        self, library_id: str, *, owner_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        query = (
+            "SELECT id FROM upload_sessions "
+            "WHERE library_id = ? AND status = 'open'"
+        )
+        params: list[Any] = [str(library_id)]
+        if owner_id is not None:
+            query += " AND owner_id = ?"
+            params.append(int(owner_id))
+        query += " ORDER BY last_activity DESC"
         with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT id FROM upload_sessions "
-                "WHERE library_id = ? AND status = 'open' "
-                "ORDER BY last_activity DESC",
-                (str(library_id),),
-            ).fetchall()
+            rows = conn.execute(query, params).fetchall()
         return [self.session_status(r["id"]) for r in rows]
 
     def finish_session(self, upload_id: str) -> dict[str, Any]:

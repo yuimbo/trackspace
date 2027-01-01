@@ -578,11 +578,6 @@ run and listening pass are done.
   resume currently leaves unmatched session files pending (needs a drop-pending
   finish or per-file cancel); server-side `failed` files cannot be reset by client
   retry (`uploads.py` `_chunk_target`); chunk-level dedupe/hash verification.
-- **Upload API error contract + quota preflight.** Error bodies carry only prose
-  (`api_uploads.py`), quota/size validation maps to 400 rather than 413/507, and
-  `library_used_bytes` walks the tree on every start. Add machine-readable codes,
-  status-code semantics, a cached `GET /api/library/<id>/quota` for a pre-start
-  warning, and an owner filter on `/api/library/uploads` session listings.
 - **Legacy admin upload target choice.** The admin library's uploads now land in its
   first configured root (or a registered `users/admin/library` root when none exist);
   with multiple configured admin roots there is no target-picker UI yet.
@@ -593,8 +588,7 @@ run and listening pass are done.
   on the shared port. Gate them on `model.readOnly` too.
 - **Per-user upload concurrency/abuse limits.** User-port rate limiting exists
   globally; a single authenticated user uploading hundreds of large files can still
-  saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits and a
-  quota warning in the UI.
+  saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits.
 - **SSE disconnect detection and load-failure UI.** `ReadOnlyMiddleware` now releases
   an abandoned response slot on GC, but a closed client still holds its slot until the
   next keepalive write (25–60 s in `api_jobs.py`, `api_embeddings.py`, `api_library.py`);
