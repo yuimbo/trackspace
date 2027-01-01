@@ -175,6 +175,7 @@ function makeViews() {
   const viewModifiers = {
     render: vi.fn(),
     onDismiss: null,
+    onDismissEntry: null,
     onProximityInput: null,
     onFilterRange: null,
     onFilterModes: null,
@@ -198,6 +199,7 @@ interface Harness {
   viewModifiers: {
     render: ReturnType<typeof vi.fn>;
     onDismiss: null;
+    onDismissEntry: ((id: string, key: string) => void) | null;
     onProximityInput: null;
     onFilterRange: ((id: string, range: [number, number]) => void) | null;
     onFilterModes: ((id: string, range: [number, number]) => void) | null;
@@ -1684,5 +1686,82 @@ describe("Controller F select hotkey", () => {
     );
     expect(model.selected).toEqual(new Set(["House/a.mp3"]));
     expect(model.folder).toBe("House");
+  });
+});
+
+describe("Controller exclusion filter chips", () => {
+  const press = (key: string, shiftKey = false) =>
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key, shiftKey, bubbles: true }),
+    );
+  const exclusionMods = (h: Harness) =>
+    (h.viewModifiers.render.mock.lastCall?.[0] as {
+      id: string;
+      kind: string;
+      entries?: Array<{ key: string; glyph: string; rule?: { value: string } }>;
+    }[]).filter((m) => m.kind === "exclusions");
+
+  it("replaces the previous solo chip when another solo is applied", () => {
+    const h = makeHarness();
+    const { model, canvas } = h;
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "Techno/b.mp3", folder: "Techno" }),
+      makeTrack({ path: "Disco/c.mp3", folder: "Disco" }),
+    ]);
+    canvas.hoverTarget = { kind: "folder", prefix: "House" };
+    press("s");
+    expect(exclusionMods(h)).toHaveLength(1);
+    expect(exclusionMods(h)[0].entries?.map((e) => e.rule?.value)).toEqual([
+      "House",
+    ]);
+
+    canvas.hoverTarget = { kind: "folder", prefix: "Techno" };
+    press("s");
+    // The old solo is invalidated: exactly one combined chip with the new rule.
+    const mods = exclusionMods(h);
+    expect(mods).toHaveLength(1);
+    expect(mods[0].entries?.map((e) => e.rule?.value)).toEqual(["Techno"]);
+    expect(
+      model.allTracks.filter((t) => model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["Techno/b.mp3"]);
+  });
+
+  it("stacks combined exclusions inside one chip and removes one row at a time", () => {
+    const h = makeHarness();
+    const { model, canvas } = h;
+    model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "House/b.mp3", folder: "House" }),
+      makeTrack({ path: "House/Sub/e.mp3", folder: "House/Sub" }),
+      makeTrack({ path: "Techno/c.mp3", folder: "Techno" }),
+    ]);
+    canvas.hoverTarget = { kind: "folder", prefix: "House" };
+    press("s");
+    canvas.hoverTarget = { kind: "track", path: "House/a.mp3" };
+    press("s", true);
+    canvas.hoverTarget = { kind: "folder", prefix: "House/Sub" };
+    press("s", true);
+
+    const [mod] = exclusionMods(h);
+    expect(exclusionMods(h)).toHaveLength(1);
+    expect(mod.entries?.map((e) => [e.key, e.glyph])).toEqual([
+      ["solo", "◉"],
+      ["track:House/a.mp3", "⊘"],
+      ["folder:House/Sub", "⊘"],
+    ]);
+    expect(
+      model.allTracks.filter((t) => model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["House/b.mp3"]);
+
+    // Removing one rule revives only its target.
+    h.viewModifiers.onDismissEntry!(mod.id, "track:House/a.mp3");
+    expect(
+      model.allTracks.filter((t) => model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["House/a.mp3", "House/b.mp3"]);
+    expect(exclusionMods(h)[0].entries?.map((e) => e.key)).toEqual([
+      "solo",
+      "folder:House/Sub",
+    ]);
   });
 });

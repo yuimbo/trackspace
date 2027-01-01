@@ -10,7 +10,7 @@
 // through callbacks the controller implements. Chips are **diffed by id**, so a live
 // slider drag does not rebuild the input under the pointer.
 
-import type { ViewModifier } from "../model";
+import type { ExclusionEntry, ViewModifier } from "../model";
 import { hotkeyLabel } from "../hotkeys";
 import { chip as buildChip, chipIcon, type ChipIcon } from "../lib/chip";
 import { createKbd } from "../lib/dom";
@@ -56,6 +56,8 @@ export class ViewModifierView {
 
   /** A chip's × was pressed. */
   onDismiss: ((id: string) => void) | null = null;
+  /** One rule row's × inside a combined exclusions chip was pressed. */
+  onDismissEntry: ((id: string, key: string) => void) | null = null;
   /** A proximity chip's slider moved (live). */
   onProximityInput: ((id: string, percent: number) => void) | null = null;
   /** A filters chip's min/max slider moved (live, 0–1 model units). */
@@ -107,6 +109,16 @@ export class ViewModifierView {
           const next: [number, number] = both ? [value, value] : [0, 1];
           this.onFilterModes?.(id, next);
         }
+        return;
+      }
+      const entryBtn = target.closest<HTMLElement>(
+        "[data-modifier-dismiss-entry]",
+      );
+      if (entryBtn) {
+        const modifierId = entryBtn.closest<HTMLElement>("[data-modifier-id]")
+          ?.dataset.modifierId;
+        const key = entryBtn.dataset.modifierDismissEntry ?? "";
+        if (modifierId && key) this.onDismissEntry?.(modifierId, key);
         return;
       }
       const btn = target.closest<HTMLElement>("[data-modifier-dismiss]");
@@ -421,6 +433,12 @@ export class ViewModifierView {
     chip.addEventListener("pointerleave", () =>
       this.onChipHover?.(mod.id, false),
     );
+
+    if (mod.entries?.length) {
+      chip.classList.add("vm-exclusions");
+      this._renderExclusionEntries(chip, mod.entries);
+      return chip;
+    }
 
     const label = document.createElement("span");
     label.className = "vm-label";
@@ -1011,6 +1029,54 @@ export class ViewModifierView {
     }
   }
 
+  /** Render the stacked rule rows of one combined exclusions chip. */
+  private _renderExclusionEntries(
+    chip: HTMLElement,
+    entries: ExclusionEntry[],
+  ): void {
+    const existing = chip.querySelector<HTMLElement>("[data-vm-entries]");
+    const stack = existing ?? document.createElement("div");
+    stack.className = "vm-exclusions-stack";
+    stack.dataset.vmEntries = "";
+    stack.replaceChildren();
+    for (const entry of entries) {
+      const row = document.createElement("div");
+      row.className = "vm-exclusion-entry";
+      row.dataset.exclusionEntry = entry.key;
+      const glyph = document.createElement("span");
+      glyph.className = "vm-mark";
+      glyph.textContent = entry.glyph;
+      glyph.title = entry.label;
+      row.appendChild(glyph);
+      if (entry.rule) {
+        row.appendChild(buildChip(entry.rule));
+      } else {
+        const label = document.createElement("span");
+        label.className = "vm-label";
+        label.textContent = entry.label;
+        row.appendChild(label);
+      }
+      const detail = document.createElement("span");
+      detail.className = "vm-detail";
+      detail.textContent = entry.detail ?? "";
+      detail.hidden = !entry.detail;
+      row.appendChild(detail);
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.className = "vm-dismiss";
+      dismiss.dataset.modifierDismissEntry = entry.key;
+      dismiss.title = `Remove this filter (${entry.label})`;
+      dismiss.setAttribute(
+        "aria-label",
+        `Remove ${entry.label}: ${entry.rule?.value ?? entry.label}`,
+      );
+      dismiss.textContent = "×";
+      row.appendChild(dismiss);
+      stack.appendChild(row);
+    }
+    if (!existing) chip.replaceChildren(stack);
+  }
+
   private _updateChip(chip: HTMLElement, mod: ViewModifier): void {
     if (mod.fading) {
       chip.style.setProperty("--vm-fade-ms", `${NULL_FILTER_GRACE_MS}ms`);
@@ -1018,17 +1084,25 @@ export class ViewModifierView {
       chip.style.removeProperty("--vm-fade-ms");
     }
     chip.classList.toggle("vm-null-fading", Boolean(mod.fading));
+    if (mod.entries?.length) {
+      if (chip.querySelector("[data-vm-entries]")) {
+        this._renderExclusionEntries(chip, mod.entries);
+      }
+      return;
+    }
     const label = chip.querySelector(".vm-label");
     if (label) label.textContent = mod.label;
     const dismiss = chip.querySelector<HTMLElement>("[data-modifier-dismiss]");
     if (dismiss) dismiss.setAttribute("aria-label", `Dismiss ${mod.label}`);
-    const detail = chip.querySelector(".vm-detail") as HTMLElement;
+    const detail = chip.querySelector(".vm-detail") as HTMLElement | null;
     const filterDef =
       mod.kind === "filters" ? filterAxisDef(mod.axis) : undefined;
-    detail.textContent = mod.detail ?? "";
-    // Filter controls own their effective readout (above the handles / toggle),
-    // so the side summary is only used by non-filter chips or unknown axes.
-    detail.hidden = !mod.detail || Boolean(filterDef);
+    if (detail) {
+      detail.textContent = mod.detail ?? "";
+      // Filter controls own their effective readout (above the handles / toggle),
+      // so the side summary is only used by non-filter chips or unknown axes.
+      detail.hidden = !mod.detail || Boolean(filterDef);
+    }
     const range = chip.querySelector<HTMLInputElement>("[data-modifier-range]");
     if (range) range.value = String(mod.value ?? 100);
     if (mod.kind === "filters") {

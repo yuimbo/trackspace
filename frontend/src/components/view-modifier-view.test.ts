@@ -356,6 +356,52 @@ describe("ViewModifierView", () => {
     expect(el.querySelector(".vm-detail")?.textContent).toBe("2 tracks");
   });
 
+  it("stacks combined exclusion entries inside one chip and dismisses one row", () => {
+    const { view, el } = makeView();
+    const onDismissEntry = vi.fn();
+    view.onDismissEntry = onDismissEntry;
+    view.render([
+      mod({
+        id: "vm-9",
+        kind: "exclusions",
+        label: "Filters",
+        entries: [
+          {
+            key: "solo",
+            glyph: "◉",
+            label: "Solo",
+            rule: { value: "House", icon: "folder" },
+            detail: "10 tracks",
+          },
+          {
+            key: "folder:Techno",
+            glyph: "⊘",
+            label: "Excluded",
+            rule: { value: "Techno", icon: "folder" },
+            detail: "4 tracks",
+          },
+        ],
+      }),
+    ]);
+    const chips = el.querySelectorAll<HTMLElement>(".view-modifier");
+    expect(chips).toHaveLength(1);
+    expect(chips[0].classList.contains("vm-exclusions")).toBe(true);
+    const rows = chips[0].querySelectorAll<HTMLElement>(".vm-exclusion-entry");
+    expect(rows).toHaveLength(2);
+    expect(
+      [...rows].map((row) => [
+        row.querySelector(".vm-mark")?.textContent,
+        row.querySelector(".chip-value")?.textContent,
+        row.querySelector(".vm-detail")?.textContent,
+      ]),
+    ).toEqual([
+      ["◉", "House", "10 tracks"],
+      ["⊘", "Techno", "4 tracks"],
+    ]);
+    rows[1].querySelector<HTMLElement>("[data-modifier-dismiss-entry]")!.click();
+    expect(onDismissEntry).toHaveBeenCalledWith("vm-9", "folder:Techno");
+  });
+
   it("keeps the plain label for a chip without a rule", () => {
     const { view, el } = makeView();
     view.render([mod({ id: "vm-9", kind: "exclusions", label: "Solo" })]);

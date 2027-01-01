@@ -1,8 +1,8 @@
 import {
+  type ExclusionEntry,
   type HoverTarget,
   type Model,
   type PreviewSection,
-  type RuleChip,
   type Track,
   type TrackStructure,
   DEFAULT_EXTERNAL_OPACITY,
@@ -85,6 +85,13 @@ import { EvalToolbarView } from "./components/eval-toolbar-view";
 /** Range added per D + scroll step, at the gesture's clamped max (±0.4 → ±0.2). */
 const BLOOM_RANGE_SCROLL_STEP = 0.5;
 
+/** One active exclusion rule stored alongside its clear/target predicate. */
+interface ExclusionEntryState {
+  entry: ExclusionEntry;
+  clear: () => void;
+  active: () => boolean;
+}
+
 export { NULL_FILTER_GRACE_MS } from "./lib/filter-axes";
 
 // ═════════════════════════════════════════════════════════════
@@ -149,6 +156,9 @@ export class Controller {
     { range: [number, number]; timer: number | null }
   >();
   private _hoveredFilterChipId: string | null = null;
+  /** The single combined exclusions chip and the rules stacked inside it. */
+  private _exclusionModifierId: string | null = null;
+  private _exclusionEntries = new Map<string, ExclusionEntryState>();
   private cmdMgr: CommandManager;
   readonly hotkeyMgr = new HotkeyManager();
 
@@ -770,6 +780,8 @@ export class Controller {
     // Active-view-modifier chips: × dismisses one (the coordinator runs its
     // clear callback), the inline controls drive the same model state the panels do.
     this.viewModifiers.onDismiss = (id) => this.viewMods.dismiss(id);
+    this.viewModifiers.onDismissEntry = (id, key) =>
+      this._dismissExclusionEntry(id, key);
     this.viewModifiers.onProximityInput = (_id, percent) => {
       void this.inspect.setProximityFromChip(percent);
     };
@@ -844,13 +856,95 @@ export class Controller {
   }
 
   private _syncExclusionsModifier(): void {
-    // One chip per solo/exclude action, pushed where the action runs. When no
-    // exclusions remain — Alt+S or a chip's × cleared them all — drop the rest.
-    if (this.model.hasExclusions) return;
-    for (const mod of this.viewMods.stack.filter(
-      (x) => x.kind === "exclusions",
-    )) {
-      this.viewMods.remove(mod.id);
+    const m = this.model;
+    // Drop rules whose target was revealed or whose exclusions were cleared
+    // directly (Alt+S, a chip's ×, a replaced solo).
+    for (const [key, state] of [...this._exclusionEntries]) {
+      if (!m.hasExclusions || !state.active()) {
+        this._exclusionEntries.delete(key);
+      }
+    }
+    if (!this._exclusionEntries.size) {
+      const owned = this._exclusionModifierId;
+      this._exclusionModifierId = null;
+      if (owned) this.viewMods.remove(owned);
+      // Clean up any legacy one-chip-per-action entries too.
+      for (const mod of this.viewMods.stack.filter(
+        (x) => x.kind === "exclusions",
+      )) {
+        this.viewMods.remove(mod.id);
+      }
+      return;
+    }
+    const entries = [...this._exclusionEntries.values()].map((s) => s.entry);
+    const descriptor = {
+      kind: "exclusions" as const,
+      label: entries.length === 1 ? entries[0].label : "Filters",
+      entries,
+      glyph: undefined,
+      rule: undefined,
+      detail: undefined,
+      matches: (t: Track) => !m.isExcludedTrack(t),
+    };
+    const current = this._exclusionModifierId;
+    if (
+      current &&
+      this.viewMods.stack.some((mod) => mod.id === current)
+    ) {
+      this.viewMods.update(current, descriptor);
+    } else {
+      this._exclusionModifierId = this.viewMods.push(
+        descriptor,
+        () => this.model.clearExclusions(),
+      );
+    }
+  }
+
+  /** Add or replace one rule inside the combined exclusions chip. */
+  private _setExclusionEntry(
+    key: string,
+    entry: Omit<ExclusionEntry, "key">,
+    clear: () => void,
+    active: () => boolean,
+  ): void {
+    this._exclusionEntries.set(key, {
+      entry: { ...entry, key },
+      clear,
+      active,
+    });
+    this._syncExclusionsModifier();
+  }
+
+  /** Remove one rule from the combined exclusions chip (after revealing it). */
+  private _removeExclusionEntry(key: string): void {
+    if (!this._exclusionEntries.delete(key)) return;
+    this._syncExclusionsModifier();
+  }
+
+  /** Per-row × inside the combined exclusions chip: undo just that rule. */
+  private _dismissExclusionEntry(id: string, key: string): void {
+    if (id !== this._exclusionModifierId) return;
+    const state = this._exclusionEntries.get(key);
+    if (!state) return;
+    this._exclusionEntries.delete(key);
+    state.clear();
+    this._syncExclusionsModifier();
+  }
+
+  private _exclusionTargetKey(target: HoverTarget): string {
+    switch (target.kind) {
+      case "folder":
+        return `folder:${target.prefix}`;
+      case "cluster":
+        return `cluster:${target.resolution ?? this.model.clusterResolution}:${target.id}`;
+      case "key":
+        return `key:${target.value}`;
+      case "bpm":
+        return `bpm:${target.value}`;
+      case "track":
+        return `track:${target.path}`;
+      case "paths":
+        return `paths:${target.paths.slice().sort().join("\u0000")}`;
     }
   }
 
@@ -1318,6 +1412,8 @@ export class Controller {
     this.search.clear();
     for (const tag of [...this._nullFilters.keys()]) this._cancelNullFilter(tag);
     this._hoveredFilterChipId = null;
+    this._exclusionModifierId = null;
+    this._exclusionEntries.clear();
     this.viewMods.resetForLibrary();
     this.inspect.resetForLibrary();
     this.model.resetLibraryState();
@@ -1864,32 +1960,6 @@ export class Controller {
 
   /* ── Keyboard shortcuts ─────────────────────────────────── */
 
-  /**
-   * Canvas actions shared by the global hotkeys and the folder-row popout.
-   * Each acts on the *effective hover target* — the inspector's navigation
-   * element wins over the pointer, exactly as the hotkeys always did.
-   */
-  /** Push one visibility-filter chip (solo / exclude), with its own reverse. */
-  private _pushExclusionChip(
-    label: string,
-    glyph: string,
-    rule: RuleChip | null,
-    detail: string,
-    clear: () => void,
-  ): void {
-    this.viewMods.push(
-      {
-        kind: "exclusions",
-        label,
-        glyph,
-        rule: rule ?? undefined,
-        detail,
-        matches: (t) => !this.model.isExcludedTrack(t),
-      },
-      clear,
-    );
-  }
-
   /** A short readout of how many tracks a set covers. */
   private _countDetail(n: number): string {
     return `${n} track${n === 1 ? "" : "s"}`;
@@ -1910,19 +1980,27 @@ export class Controller {
     }
     const target = this.interaction.effectiveHoverTarget();
     if (action === "isolate-selection") {
-      // Solo is a visibility filter: each isolating press pushes its own chip (the
-      // stack reads as the history of what filtered the view), and any chip's ×
-      // clears the exclusions again. The detail counts the keep-set the press
+      // Solo replaces the whole exclusion filter: the previous solo (or any
+      // combined filter) is invalidated, so its chip is replaced rather than
+      // left behind as a stale entry. The detail counts the keep-set the press
       // actually isolated, not the hovered element's own size.
       const outcome = this.interaction.solo();
       if (outcome && m.hasExclusions) {
-        this._pushExclusionChip(
-          "Solo",
-          "◉",
-          outcome.rule,
-          this._countDetail(outcome.keep.size),
-          () => m.clearExclusions(),
-        );
+        this._exclusionEntries.clear();
+        this._exclusionEntries.set("solo", {
+          entry: {
+            key: "solo",
+            glyph: "◉",
+            label: "Solo",
+            rule: outcome.rule ?? undefined,
+            detail: this._countDetail(outcome.keep.size),
+          },
+          clear: () => m.clearExclusions(),
+          active: () => m.hasExclusions,
+        });
+        this._syncExclusionsModifier();
+      } else {
+        this._syncExclusionsModifier();
       }
       return;
     }
@@ -1944,36 +2022,49 @@ export class Controller {
     } else {
       const paths = m.hoverTargetPaths(target);
       if (paths.size === 0) return;
+      const key = this._exclusionTargetKey(target);
       if (m.pathsFullyHidden(paths)) {
         m.revealPaths(paths);
+        this._removeExclusionEntry(key);
       } else {
-        m.hidePaths(paths);
-        this._pushExclusionChip(
-          "Excluded",
-          "⊘",
-          m.hoverTargetRule(target),
-          this._countDetail(paths.size),
-          () => m.revealPaths(paths),
+        const wanted = [...paths];
+        m.hidePaths(wanted);
+        this._setExclusionEntry(
+          key,
+          {
+            glyph: "⊘",
+            label: "Excluded",
+            rule: m.hoverTargetRule(target) ?? undefined,
+            detail: this._countDetail(wanted.length),
+          },
+          () => m.revealPaths(wanted),
+          () => m.pathsFullyHidden(wanted),
         );
       }
     }
     m.saveLS();
   }
 
-  /** Hide/reveal a folder subtree and push the matching exclusion chip. */
+  /** Hide/reveal a folder subtree and add/remove its exclusion rule. */
   private _toggleFolderExclusion(prefix: string): void {
     const m = this.model;
     const target = { kind: "folder" as const, prefix };
+    const key = `folder:${prefix}`;
     if (m.folderSubtreeFullyExcluded(prefix)) {
       m.revealFolderSubtree(prefix);
+      this._removeExclusionEntry(key);
     } else {
       m.hideFolderTree(prefix);
-      this._pushExclusionChip(
-        "Excluded",
-        "⊘",
-        m.hoverTargetRule(target),
-        this._countDetail(m.hoverTargetPaths(target).size),
+      this._setExclusionEntry(
+        key,
+        {
+          glyph: "⊘",
+          label: "Excluded",
+          rule: m.hoverTargetRule(target) ?? undefined,
+          detail: this._countDetail(m.hoverTargetPaths(target).size),
+        },
         () => m.revealFolderSubtree(prefix),
+        () => m.folderSubtreeFullyExcluded(prefix),
       );
     }
     m.saveLS();

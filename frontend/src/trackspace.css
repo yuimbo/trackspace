@@ -2132,6 +2132,31 @@ input[type="range"] {
   font-size: 11px;
   line-height: 1;
 }
+/* Combined exclusions chip: individual rule rows stacked inside one chip. */
+.view-modifier.vm-exclusions {
+  padding: 3px 4px;
+}
+.view-modifier .vm-exclusions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.view-modifier .vm-exclusion-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 2px 2px 5px;
+  border-radius: 5px;
+}
+.view-modifier .vm-exclusion-entry + .vm-exclusion-entry {
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+}
+.view-modifier .vm-exclusion-entry .vm-dismiss {
+  padding: 0 2px;
+}
 /* The rule readout is the shared chip pill; let a long path ellipsize in place. */
 .view-modifier .chip {
   flex-shrink: 1;

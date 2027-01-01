@@ -1491,12 +1491,8 @@ export class CanvasInteractionController {
    */
   private _isolate(keep: Set<string>, rule: RuleChip | null): SoloOutcome | null {
     const m = this.deps.model;
-    if (m.pathsFullyHidden(keep)) {
-      m.revealThenFocusPaths(keep);
-      return { rule, keep };
-    }
-    if (m.hasVisibleTracksOutside(keep)) {
-      m.focusPaths(keep);
+    if (m.pathsFullyHidden(keep) || m.hasVisibleTracksOutside(keep)) {
+      m.focusPathsOnly(keep);
       return { rule, keep };
     }
     m.clearExclusions();

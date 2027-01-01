@@ -427,6 +427,18 @@ export interface RuleChip {
   splitValue?: boolean;
 }
 
+/** One rule row inside a combined exclusions filter chip. */
+export interface ExclusionEntry {
+  /** Stable key for the individual rule (e.g. `"folder:House"` or `"solo"`). */
+  key: string;
+  /** Action glyph (◉ solo / ⊘ excluded). */
+  glyph: string;
+  /** Action label / hover title for the glyph. */
+  label: string;
+  rule?: RuleChip;
+  detail?: string;
+}
+
 /**
  * Kinds of **active view modifier**: a reversible change to what the canvas
  * shows. Each kind is one chip in the corner stack; the chip's × and **Esc**
@@ -475,6 +487,8 @@ export interface ViewModifier {
   glyph?: string;
   /** The rule the chip filtered with, rendered in place of the plain label. */
   rule?: RuleChip;
+  /** Combined exclusions chip: its individual rules stacked inside one chip. */
+  entries?: ExclusionEntry[];
 }
 
 /**
@@ -1569,6 +1583,24 @@ export class Model extends EventBus {
     this.emit("change");
   }
 
+  /**
+   * Replace every current exclusion with "hide everything outside *keep*" in one
+   * update. Solo (**S**) is a fresh isolate, so it supersedes whatever solo or
+   * exclusion filter was active before.
+   */
+  focusPathsOnly(keep: ReadonlySet<string>): void {
+    const hidden = new Set<string>();
+    for (const t of this.allTracks) {
+      if (!this.trackInViewUnion(t)) continue;
+      if (!keep.has(t.path)) hidden.add(t.path);
+    }
+    this.hiddenPaths = hidden;
+    this.hiddenFolderPrefixes.clear();
+    this._invalidateView();
+    this._clearExclusionsIfNoneVisible();
+    this.emit("change");
+  }
+
   /** True when some visible track lies outside *keep* (isolating would hide more). */
   hasVisibleTracksOutside(keep: ReadonlySet<string>): boolean {
     for (const t of this.allTracks) {
@@ -2046,18 +2078,6 @@ export class Model extends EventBus {
     this.hiddenFolderPrefixes.clear();
     this._invalidateView();
     this.emit("change");
-  }
-
-  /**
-   * Bring back a fully excluded path set, then exclude everything outside it
-   * (single update). Used when **s** (isolate) is pressed on a hovered target that is
-   * already entirely excluded.
-   */
-  revealThenFocusPaths(paths: Iterable<string>): void {
-    const keep = new Set(paths);
-    this._mutateRevealPaths(keep);
-    this._invalidateView();
-    this.focusPaths(keep);
   }
 
   /** Un-hide *paths* (and any folder prefix covering one) without changing the rest. */
