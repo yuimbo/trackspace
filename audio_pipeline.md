@@ -531,8 +531,10 @@ legacy `clap` block is the AllMusicCaps columns.
 different global geometry (near-one-hot 519-D logits, 14-D DSP, 512-D AllMusicCaps), so
 L2 normalisation alone doesn't make `0.5` mean the same per source.
 `embeddings/source_normalization.py` fits one frozen transform per source+version from a
-deterministic reference sample: subtract reference mean direction, L2-normalise the
-centred row, scale so the sample's mean pairwise squared distance is 1. A weight then
+deterministic reference sample (the cache's canonical population for that source
+version, independent of the requesting lens/folder scope): subtract reference mean
+direction, L2-normalise the centred row, scale so the sample's mean pairwise squared
+distance is 1. A weight then
 reads as its share of typical squared distance (`d² = Σ w_s d_s²`). Centring removes the
 shared mean; the scalar aligns dispersion with a `[0.25, 4]` guard. It deliberately does
 **not** standardise columns or whiten (would distort cosine geometry and amplify sparse

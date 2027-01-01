@@ -869,6 +869,26 @@ class FeatureCache:
         except Exception:
             return False
 
+    def source_fingerprints(self, source: str, version: int = 0) -> list[str]:
+        """Sorted fingerprints with a non-empty row for *source* at *version*.
+
+        The canonical scope-independent population used to fit the frozen source
+        reference transform (see ``source_normalization``); callers must not
+        substitute their own narrower request/folder scope.
+        """
+        spec = self._spec(source)
+        try:
+            with self._conn() as conn:
+                rows = conn.execute(
+                    f"SELECT fingerprint FROM audio_features WHERE "
+                    f"{spec.version_col}=? AND length({spec.blob_col}) > 0 "
+                    "ORDER BY fingerprint",
+                    (int(version),),
+                ).fetchall()
+            return [str(row[0]) for row in rows]
+        except Exception:
+            return []
+
     def get_all(
         self, source: str, fingerprints: list[str], version: int = 0
     ) -> dict[str, np.ndarray]:

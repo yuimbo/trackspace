@@ -90,6 +90,19 @@ def test_get_all_ignores_version_in_mem_and_filters_in_sql(tmp_path):
     assert set(fc.get_all("clap", ["a", "b"], version=2)) == {"b"}
 
 
+def test_source_fingerprints_is_sorted_and_version_filtered(tmp_path):
+    fc = _mk(tmp_path)
+    fc.put("clap", "z", np.ones(4, np.float32))
+    fc.put("clap", "a", np.ones(4, np.float32))
+    fc.put("clap", "old", np.ones(4, np.float32), version=2)
+    fc.put("maest", "m", np.ones(4, np.float32))
+
+    assert fc.source_fingerprints("clap") == ["a", "z"]
+    assert fc.source_fingerprints("clap", version=2) == ["old"]
+    assert fc.source_fingerprints("clap", version=999) == []
+    assert fc.source_fingerprints("maest") == ["m"]
+
+
 def test_float16_sources_halve_blob_and_decode_to_float32(tmp_path):
     fc = _mk(tmp_path)
     rng = np.random.default_rng(0)

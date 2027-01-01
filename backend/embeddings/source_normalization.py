@@ -21,7 +21,10 @@ or standardise individual columns: that would distort the cosine geometry the
 map and clustering rely on and over-amplify sparse logit columns.
 
 The stats live in ``FeatureCache`` metadata, keyed by source version, and are
-frozen once the reference sample reaches ``REFERENCE_MAX_ROWS`` rows. While a
+frozen once the reference sample reaches ``REFERENCE_MAX_ROWS`` rows. The sample
+is drawn from the cache's canonical population for that source version (all cached
+rows, independent of the consumer's request/folder scope), so a folder anchor or
+lens subset can never define a different reference than the whole library. While a
 library is still growing toward that size, a larger sample replaces a smaller one
 (so a 10-track first run does not permanently define the space); after that the
 transform never drifts as tracks are added.
@@ -226,6 +229,45 @@ def fit_source_transform(
     return SourceTransform(mean, scale, k, int(source_version), digest)
 
 
+def _canonical_sample(
+    source: str,
+    source_version: int,
+    fingerprints: list[str],
+    source_map: Mapping[str, np.ndarray],
+    feature_cache: Any,
+) -> tuple[Mapping[str, np.ndarray], list[str]]:
+    """Return the scope-independent sample population and its fingerprints.
+
+    ``FeatureCache.source_fingerprints`` is the canonical population for the
+    source version. Caches without it (tests, lightweight stubs) fall back to the
+    caller's passed scope.
+    """
+    fallback_fps = sorted(fp for fp in fingerprints if fp in source_map)
+    lister = getattr(feature_cache, "source_fingerprints", None)
+    if not callable(lister):
+        return source_map, fallback_fps
+    try:
+        canonical_fps = sorted({str(fp) for fp in lister(source, source_version)})
+    except Exception:
+        return source_map, fallback_fps
+    if not canonical_fps:
+        return source_map, fallback_fps
+    getter = getattr(feature_cache, "get_all", None)
+    if callable(getter):
+        try:
+            rows = getter(source, canonical_fps, version=source_version)
+        except Exception:
+            rows = None
+        if rows:
+            present = [fp for fp in canonical_fps if fp in rows]
+            if present:
+                return rows, present
+    # The cache can list canonical fingerprints but not fetch them (or returned
+    # nothing): restrict caller rows to that canonical population.
+    present = [fp for fp in canonical_fps if fp in source_map]
+    return source_map, present
+
+
 def get_source_transform(
     source: str,
     source_version: int,
@@ -237,8 +279,10 @@ def get_source_transform(
 
     Returns ``None`` (plain L2 path) when the cache has no metadata surface, the
     source is excluded, or too few rows exist to fit a reference. The artifact is
-    stored under the cache's metadata table keyed by source + version; a larger
-    sample replaces a smaller one until ``REFERENCE_MAX_ROWS``, then it is frozen.
+    stored under the cache's metadata table keyed by source + version, fitted from
+    the cache's canonical population for that source version rather than the
+    caller's scope; a larger sample replaces a smaller one until
+    ``REFERENCE_MAX_ROWS``, then it is frozen.
     """
     if source in EXCLUDED_SOURCES or feature_cache is None:
         return None
@@ -259,7 +303,9 @@ def get_source_transform(
     if existing is not None and existing.count >= REFERENCE_MAX_ROWS:
         return existing
 
-    present = [fp for fp in fingerprints if fp in source_map]
+    sample_map, present = _canonical_sample(
+        source, source_version, fingerprints, source_map, feature_cache
+    )
     usable = len(present)
     if existing is not None and usable <= existing.count:
         return existing
@@ -273,7 +319,7 @@ def get_source_transform(
     else:
         sample_fps = present
     rows = np.stack(
-        [np.asarray(source_map[fp], dtype=np.float32).reshape(-1) for fp in sample_fps],
+        [np.asarray(sample_map[fp], dtype=np.float32).reshape(-1) for fp in sample_fps],
         axis=0,
     )
     transform = fit_source_transform(rows, source_version=source_version)

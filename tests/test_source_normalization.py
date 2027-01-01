@@ -21,6 +21,10 @@ class _MetaCache:
         m = self._maps.get(source, {})
         return {fp: m[fp] for fp in fingerprints if fp in m}
 
+    def source_fingerprints(self, source: str, version: int = 0) -> list[str]:
+        del version
+        return sorted(self._maps.get(source, {}))
+
     def get_meta(self, key: str):
         return self.meta.get(key)
 
@@ -56,27 +60,62 @@ def test_get_transform_fits_once_and_freezes_at_reference_max(monkeypatch):
     monkeypatch.setattr(sn, "REFERENCE_MAX_ROWS", 12)
     fps = [f"fp{i:03d}" for i in range(20)]
     rows = _rows(len(fps), 4)
-    cache = _MetaCache({"clap": {fp: rows[i] for i, fp in enumerate(fps)}})
+    clap = {fp: rows[i] for i, fp in enumerate(fps[:7])}
+    cache = _MetaCache({"clap": clap})
     key = sn._meta_key("clap", 3)
 
     # Below the minimum -> no artifact, plain L2 path.
-    t0 = sn.get_source_transform("clap", 3, fps[:7], cache._maps["clap"], cache)
+    t0 = sn.get_source_transform("clap", 3, fps[:7], clap, cache)
     assert t0 is None and key not in cache.meta
 
     # At/above the minimum -> fitted and persisted.
-    t1 = sn.get_source_transform("clap", 3, fps[:8], cache._maps["clap"], cache)
+    clap[fps[7]] = rows[7]
+    t1 = sn.get_source_transform("clap", 3, fps[:8], clap, cache)
     assert t1 is not None and t1.count == 8 and key in cache.meta
     # Same sample -> exact reuse.
-    t1_again = sn.get_source_transform(
-        "clap", 3, fps[:8], cache._maps["clap"], cache
-    )
+    t1_again = sn.get_source_transform("clap", 3, fps[:8], clap, cache)
     assert t1_again is not None and t1_again.digest == t1.digest
-    # A larger sample below the max updates the reference.
-    t2 = sn.get_source_transform("clap", 3, fps[:12], cache._maps["clap"], cache)
+    # A larger canonical population below the max updates the reference.
+    for i in range(8, 12):
+        clap[fps[i]] = rows[i]
+    t2 = sn.get_source_transform("clap", 3, fps[:8], clap, cache)
     assert t2 is not None and t2.count == 12 and t2.digest != t1.digest
     # At the max the reference is frozen: more rows no longer change it.
-    t3 = sn.get_source_transform("clap", 3, fps, cache._maps["clap"], cache)
+    for i in range(12, len(fps)):
+        clap[fps[i]] = rows[i]
+    t3 = sn.get_source_transform("clap", 3, fps, clap, cache)
     assert t3 is not None and t3.count == 12 and t3.digest == t2.digest
+
+
+def test_reference_sample_is_scope_independent(monkeypatch):
+    """Subset consumers cannot define or shift the canonical reference."""
+    sn.reset_source_normalization_cache()
+    monkeypatch.setattr(sn, "REFERENCE_MIN_ROWS", 8)
+    monkeypatch.setattr(sn, "REFERENCE_MAX_ROWS", 12)
+    fps = [f"fp{i:03d}" for i in range(16)]
+    rows = _rows(len(fps), 4)
+    cache = _MetaCache({"clap": {fp: rows[i] for i, fp in enumerate(fps)}})
+    # Folder-anchor subset first: the canonical 12-row sample still fits.
+    subset = fps[:10]
+    t_subset = sn.get_source_transform("clap", 2, subset, cache._maps["clap"], cache)
+    assert t_subset is not None and t_subset.count == 12
+    # A different scope (reordered, with rows outside the subset) reuses the
+    # same frozen transform instead of refitting from its own bigger scope.
+    t_wide = sn.get_source_transform(
+        "clap", 2, list(reversed(fps)), cache._maps["clap"], cache
+    )
+    assert t_wide is not None and t_wide.digest == t_subset.digest
+    # The sample matches fitting directly from the canonical sorted population.
+    canonical_fps = sorted(fps)
+    idx = np.linspace(
+        0, len(canonical_fps) - 1, sn.REFERENCE_MAX_ROWS
+    ).astype(np.int64)
+    expected = sn.fit_source_transform(
+        np.stack([rows[int(fp[2:])] for fp in [canonical_fps[i] for i in idx]]),
+        source_version=2,
+    )
+    assert expected is not None
+    assert t_subset.digest == expected.digest
 
 
 def test_features_and_meta_less_caches_use_plain_l2():

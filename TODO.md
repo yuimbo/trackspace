@@ -136,14 +136,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   (Wang & Isola 2020), multi-view/multi-modal representation learning, domain
   adaptation. Files: `backend/embeddings/source_normalization.py`,
   `backend/embeddings/layout_fidelity.py`.
-- [ ] **Canonical reference sample scope for source normalization.** Before a source
-  transform freezes at `REFERENCE_MAX_ROWS` (512), `get_source_transform` refits from
-  whichever consumer (projection lens scope, clustering library roots, folder
-  anchors) has more present rows, so the reference mean/scale can shift when scopes
-  differ. Fit from a canonical library-root sample (or persist the reference
-  fingerprint set) so the frozen transform has one deterministic provenance. Files:
-  `backend/embeddings/source_normalization.py`,
-  `backend/services/analysis_pipeline.py`.
 - [ ] **Run the fidelity harness on the real library and record the numbers.**
   The §8 harness is now built in `backend/embeddings/layout_fidelity.py` with unit
   coverage in `tests/test_layout_fidelity.py`: neighbourhood recall, boundary recall,
