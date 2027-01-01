@@ -1408,6 +1408,60 @@ kbd {
   position: relative;
 }
 
+/* Only the swatch preview occupies footer space. The table opens above it. */
+#key-legend {
+  flex: none;
+  margin: 0 10px;
+  padding: 0;
+  border: none;
+}
+.key-palette {
+  display: grid;
+  grid-template: repeat(2, 5px) / repeat(12, 5px);
+  grid-auto-flow: column;
+  gap: 1px;
+}
+.key-legend-panel {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: min(226px, 96%);
+  max-height: 65vh;
+  overflow: auto;
+  padding: 8px 12px;
+  background: var(--surface-panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+}
+.key-legend-panel table {
+  width: 100%;
+  text-align: left;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.key-legend-panel caption {
+  padding-bottom: 5px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+.key-legend-panel .key-swatch {
+  display: inline-block;
+  vertical-align: middle;
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+@media (max-width: 1000px) {
+  #key-legend { margin: 0 4px; }
+  .key-palette { display: none; }
+}
+
 #status-text {
   display: flex;
   align-items: center;
@@ -1761,6 +1815,33 @@ kbd {
 /* Inactive (not auditioning): the timeline stays visible but dimmed, with an
    empty fill, the playhead at the start, and no active label. */
 .tt-seek-inactive .tt-seek-track { opacity: 0.45; }
+
+/* Buffering/loading: an overlay inside the seekbar throbs until audio starts
+   decoding. Animate only this pseudo-element so markers/labels/readout text
+   never move or fade. */
+@keyframes tt-seek-throb {
+  0%, 100% { opacity: 0.4; transform: scaleY(1); }
+  50% { opacity: 1; transform: scaleY(1.7); }
+}
+.tt-seek.tt-seek-buffering .tt-seek-track {
+  opacity: 1;
+}
+.tt-seek.tt-seek-buffering .tt-seek-track::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--accent-hi);
+  pointer-events: none;
+  transform-origin: center;
+  animation: tt-seek-throb 1.05s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tt-seek.tt-seek-buffering .tt-seek-track::before {
+    animation: none;
+    opacity: 0.75;
+  }
+}
 
 /* Genres, expanded inline in the inspector: a labelled list of the track's
    Folder, the head's Projected folder, and its Cluster — all styled the same.
@@ -2984,10 +3065,14 @@ kbd {
   border-color: var(--border-strong);
   background: var(--control-surface-hover-deep);
 }
-.status-btn.active {
+.status-btn.active,
+.status-readonly {
   color: var(--accent-text);
   border-color: var(--accent-border-soft);
   background: var(--accent-surface-soft);
+}
+.status-readonly {
+  cursor: default;
 }
 .status-btn-icon {
   width: 12px;

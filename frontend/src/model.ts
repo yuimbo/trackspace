@@ -9,6 +9,7 @@ import {
   nextLensId,
   prevLensId,
   stepColorMode,
+  trackKey,
   trackTempoNorm,
   type ColorMode,
   type Lens,
@@ -144,6 +145,16 @@ export interface Track {
   /** From cached librosa features when available (after embedding/analysis pass). */
   bpm?: number | null;
   musical_key?: string | null;
+  /** Canonical file tags and optional model fallback, kept separate from analysis. */
+  embedded_key?: string | null;
+  embedded_key_turns?: number | null;
+  embedded_bpm?: number | null;
+  predicted_key?: string | null;
+  predicted_key_turns?: number | null;
+  key_fused?: boolean;
+  fused_bpm?: number;
+  catalogue_key?: string;
+  catalogue_bpm?: number;
   /** Same pipeline as embedding "Audio features"; snake_case from API. */
   audio_features?: TrackAudioFeatures | null;
 }
@@ -734,6 +745,12 @@ export class Model extends EventBus {
    */
   evalMode = false;
   /**
+   * Server read-only mode: true when this page was served by the read-only
+   * user port, false on the writable local admin port. Fixed per server; loaded
+   * from `/api/settings/read-only` and never persisted in localStorage.
+   */
+  readOnly = false;
+  /**
    * When set (eval gallery), the only paths eligible for the view: the artifact's
    * own paths that exist in the loaded library. Non-artifact library tracks are
    * filtered out so the eval universe is exactly the map's tracks.
@@ -786,6 +803,8 @@ export class Model extends EventBus {
   previewDuration = 0;
   /** True while the preview audio element is playing (in-memory only). */
   previewPlaying = false;
+  /** True while the current preview is still loading/buffering audio. */
+  previewBuffering = false;
   vp: Viewport = { ox: 0, oy: 0, zoom: 1 };
   /**
    * Client-side 3-D orbit view option; persisted. Only a projection lens with
@@ -1368,6 +1387,7 @@ export class Model extends EventBus {
 
   private _audioFeatureScalar(track: Track, axis: string): number | undefined {
     if (!isAudioFeatureAxisId(axis)) return undefined;
+    if (axis === "key" || axis === "mode") return trackKey(track).geometry?.[axis];
     const row = track.audio_features;
     if (!row) return undefined;
     const k = axis as keyof TrackAudioFeatures;
@@ -1682,7 +1702,7 @@ export class Model extends EventBus {
         return this.clusterAssignmentsAt(res).get(track.path) === target.id;
       }
       case "key":
-        return target.value !== "" && (track.musical_key ?? "") === target.value;
+        return target.value !== "" && trackKey(track).name === target.value;
       case "bpm":
         return (
           track.bpm != null &&
@@ -1808,9 +1828,9 @@ export class Model extends EventBus {
       }
       case "key": {
         const t = this.allTracks.find(
-          (tr) => tr.musical_key === target.value && tr.audio_features,
+          (tr) => trackKey(tr).name === target.value,
         );
-        const af = t?.audio_features;
+        const af = t && trackKey(t).geometry;
         return {
           value: `Key ${target.value}`,
           colors: af ? [keyColor(af.key, af.mode)] : [],
@@ -1902,9 +1922,9 @@ export class Model extends EventBus {
       }
       case "key": {
         const steps = bloomKeySteps(range);
-        const af = hovered.audio_features;
+        const { name, geometry: af } = trackKey(hovered);
         return {
-          value: `Key ${hovered.musical_key ?? "?"}${
+          value: `Key ${name ?? "?"}${
             steps ? ` ±${steps} step${steps === 1 ? "" : "s"}` : ""
           }`,
           colors: af ? [keyColor(af.key, af.mode)] : [],

@@ -22,8 +22,8 @@ legacy CLAP 12.2% / 15.8%) is not proof of better audio-cluster geometry.
 
 **Current decisions.** Combined map uses AllMusicCaps at `clap: 0.10`; Folder-head input
 `0.10`; `genre_full` stays at `clap: 0.00` until an audio-geometry
-ablation clears. Timbre, Rhythm, Mood, Harmony and Tagging maps remain MERT single-layer
-maps; MAEST genre pure MAEST; Camelot wheel and Tempo spiral deterministic DSP lenses.
+ablation clears. Timbre, Rhythm, Mood and Tagging use single MERT layers.
+Harmony blends L4 with key evidence. Camelot and Tempo are deterministic.
 AllMusicCaps already drives Tags/Describe/search and Mood axes. Correctness guard
 implemented in `b208e25`: `project_supervised_missing` skips a head whose recorded
 `source_versions` differ from current encoders (via `bundle_version_mismatches`),
@@ -76,12 +76,32 @@ input sources on clap v6 (2026-12-31).
 The source-normalisation rationale is in `audio_pipeline.md` → *Composite vector
 construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
 
+- [ ] **Check tempo estimates across genres.** Compare fast and slow subsets
+  before using section votes for the tempo spiral. The prior in
+  `backend/benchmark_tempo.py:50` favours dance tempos and could suppress
+  genuine half-time material. Check catalogue disagreements by ear and
+  retain source labels when resolving them.
+- [ ] **Handle missing Harmony/Rhythm maps in deterministic spread.** Camelot and
+  Tempo now spread same-class tracks radially from the Harmony/Rhythm map
+  positions (`frontend/src/lib/lenses.ts`, `_spreadOffsets` in
+  `frontend/src/coordinators/embedding-coordinator.ts`). On a server with MERT
+  disabled those maps are empty, so same-key/BPM tracks stack on the exact class
+  marker. Decide on a lightweight non-random fallback (e.g. per-track spread from
+  another cached embedding or a small deterministic orbit) and validate the
+  per-class radial magnitudes and neighbour-interpolation gains against real
+  libraries.
+- [ ] **Benchmark Harmony against independent keys.** Extend the January study
+  in `musical-lenses.md` with mix-family holdouts, verified major-key references,
+  and compare CNN and HPCP with the multi-excerpt MERT combiner. Major keys still
+  have only 26% agreement after fallback on held-out artists. See
+  `backend/embeddings/librosa_audio_features.py:93` and
+  `backend/embeddings/projection_config.py:522`.
 - [ ] **Validate the layer-guide lens mappings and train probe heads.** Production
   stores all 24 MERT hidden layers (`mert_l1` … `mert_l24`, `MERT_VERSION=7`) and
-  maps the guide layers to single-layer t-SNE lenses: L14→Timbre, L21→Rhythm,
-  L16→Mood, L4→Harmony, L22→Tagging; the unified Genre map combines L19+L23
+  maps the guide layers to lenses: L14→Timbre, L21→Rhythm,
+  L16→Mood, L4 + key→Harmony, L22→Tagging; the unified Genre map combines L19+L23
   (.075/.075 split of the MERT budget). The old Mood axes/Camelot wheel remain
-  separate deterministic lenses. These are raw-layer
+  separate deterministic lenses. Except for Harmony these are raw-layer
   similarity maps, not the guide's trained probes (Emotion/Chords all-layer MLPs,
   Tagging/Genre/Instrument supervised heads, LRs). Validate with listening tests
   before trusting defaults; the earlier proxy experiment still favored DSP for
@@ -227,11 +247,9 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       tuned view move between machines. Files: `frontend/src/model.ts`,
       `frontend/src/lib/lenses.ts`, `frontend/src/components/canvas-view.ts`
       (`_drawTopTabs`), `frontend/src/coordinators/options-panel.ts`.
-- [ ] **No legend for the tempo/key colour modes.** `tempoColor`/`keyColor`
-      (`frontend/src/lib/colors.ts`) reuse the lens polar geometry, but the canvas
-      gives no key for what a hue or a bright/dark shade means. Add a small legend
-      when the colour mode is tempo or key (hue = angle, brightness = radius), or
-      fade the mode back to folder when the matching guide is off screen.
+- [ ] **Tempo colour legend.** Pair the key legend in
+      `frontend/src/components/key-legend.ts` with a tempo guide that shows
+      how hue wraps at double tempo and how brightness changes with BPM.
 - [ ] **Folder action popout hover gap.** The 6 px gap between a folder row and the
       keyboard/hover action popout briefly clears `canvas.hoverTarget` when the pointer
       crosses it (restored on popout `mouseenter`). Files:
@@ -566,6 +584,12 @@ run and listening pass are done.
   `backend/embeddings/feature_cache.py`.
 
 ## P4 — Refactors, housekeeping & deferred
+
+- [ ] **User port is read-only but not authenticated.** The read-only user port
+  (`backend/services/read_only.py`) blocks mutations, but `/api/audio/...` and read
+  APIs (library listing, embeddings, search) have no login, so anyone with a tunnel
+  URL can browse and stream the whole library. If routine sharing is wanted, add an
+  access gate on the user server (`backend/app.py` `main()`).
 
 - [ ] **`services/analysis_pipeline.py` — split if it grows again** (2474 lines).
       Handlers are already one factory function per stage; the cluster store and the

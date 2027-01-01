@@ -13,6 +13,7 @@
 // Promoting a hover audition into playlist playback keeps the same audio
 // position, so hovering a playlist row and clicking it continues seamlessly.
 
+import { BufferingNoise } from "../lib/buffering-noise";
 import { PreviewStream } from "../lib/preview-stream";
 import type { PreviewSection, TrackStructure } from "../model";
 import { previewStartSeconds } from "../lib/structure";
@@ -25,6 +26,8 @@ export interface AudioPreviewState {
   path: string | null;
   owner: PlaybackSource | null;
   playing: boolean;
+  /** True while the current preview is still fetching/decoding audio. */
+  buffering: boolean;
   time: number;
   duration: number;
   section: PreviewSection | null;
@@ -105,6 +108,8 @@ export class AudioPreviewContext {
   private _path: string | null = null;
   private _owner: PlaybackSource | null = null;
   private _playing = false;
+  private _buffering = false;
+  private _noise = new BufferingNoise();
   private _time = 0;
   private _duration = 0;
   private _section: PreviewSection | null = null;
@@ -138,6 +143,23 @@ export class AudioPreviewContext {
     audio.addEventListener("ended", () => {
       if (audio === this._audio) this._onEnded();
     });
+    audio.addEventListener("waiting", () => {
+      if (audio === this._audio && this._playing) this._setBuffering(true);
+    });
+    audio.addEventListener("playing", () => {
+      if (audio === this._audio) this._setBuffering(false);
+    });
+  }
+
+  private _updateBuffering(buffering: boolean): void {
+    this._buffering = buffering;
+    this._noise.setActive(buffering);
+  }
+
+  private _setBuffering(buffering: boolean): void {
+    const changed = this._buffering !== buffering;
+    this._updateBuffering(buffering);
+    if (changed) this._emit();
   }
 
   /** Opening the system audio device can block the UI for hundreds of ms.
@@ -184,6 +206,7 @@ export class AudioPreviewContext {
       path: this._path,
       owner: this._owner,
       playing: this._playing,
+      buffering: this._buffering,
       time: this._time,
       duration: this._duration,
       section: this._section,
@@ -224,6 +247,7 @@ export class AudioPreviewContext {
   setVolume(gain: number): void {
     this.deps.audio.volume = gain;
     if (this._stream) this._stream.volume = gain;
+    this._noise.setVolume(gain);
   }
 
   /* ── Transient hover audition ───────────────────────────── */
@@ -385,6 +409,7 @@ export class AudioPreviewContext {
     if (!this._path || !this._playing) return;
     this._audio.pause();
     this._playing = false;
+    this._updateBuffering(false);
     this._emit();
   }
 
@@ -550,6 +575,7 @@ export class AudioPreviewContext {
     this._owner = owner;
     this._autoDrop = opts.autoDrop;
     this._playing = opts.play;
+    this._updateBuffering(opts.play);
     this._time = opts.resume?.time ?? 0;
     this._duration = 0;
     this._section = opts.resume?.section ?? null;
@@ -587,6 +613,7 @@ export class AudioPreviewContext {
       return;
     }
     this._playing = true;
+    this._updateBuffering(true);
     this._emit();
     this._playAudio(this._generation);
   }
@@ -600,6 +627,7 @@ export class AudioPreviewContext {
           () => {
             if (gen !== this._generation || !this._playing) return;
             this._playing = false;
+            this._updateBuffering(false);
             this._emit();
           },
         );
@@ -607,6 +635,7 @@ export class AudioPreviewContext {
     } catch {
       if (gen !== this._generation) return;
       this._playing = false;
+      this._updateBuffering(false);
       this._emit();
     }
   }
@@ -619,6 +648,7 @@ export class AudioPreviewContext {
     this._path = null;
     this._owner = null;
     this._playing = false;
+    this._updateBuffering(false);
     this._time = 0;
     this._duration = 0;
     this._section = null;
@@ -715,6 +745,7 @@ export class AudioPreviewContext {
     if (!this._path) return;
     this._pending = null;
     this._playing = false;
+    this._updateBuffering(false);
     if (this._duration > 0) this._time = this._duration;
     const state = this.state;
     this._emit();

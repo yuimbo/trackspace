@@ -5,6 +5,9 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from backend import catalogue, key_predictions
+from backend.metadata import key_fifths_mode
+
 
 def track_dict_from_read(
     path: str,
@@ -44,7 +47,7 @@ def track_dict_from_read(
                 }
             except (IndexError, TypeError, ValueError):
                 audio_features_payload = None
-    return {
+    track = {
         "path": rel_path,
         "filename": os.path.basename(path),
         "folder": folder_rel,
@@ -55,6 +58,33 @@ def track_dict_from_read(
         "musical_key": musical_key,
         "audio_features": audio_features_payload,
     }
+    # Keep measured DSP, embedded tags and optional model predictions distinct.
+    # A track can have an ID3 key even before its fingerprint or DSP is ready.
+    if "embedded_bpm" in info:
+        track["embedded_bpm"] = info["embedded_bpm"]
+    source = "embedded_key"
+    key = info.get(source)
+    if not key and isinstance(fp, str) and fp:
+        source = "predicted_key"
+        key = key_predictions.lookup(fp)
+    if isinstance(fp, str) and fp:
+        if source == "predicted_key" and key and key_predictions.fused_key(fp):
+            track["key_fused"] = True
+        pulse = key_predictions.tempo_snapshot(key_predictions.data_dir()).get(fp)
+        if pulse is not None:
+            track["fused_bpm"] = pulse
+        reference = catalogue.lookup(fp)
+        if reference.get("key") in key_predictions.LABELS:
+            track["catalogue_key"] = reference["key"]
+        tempo = reference.get("bpm")
+        if type(tempo) in (float, int) and 0 < tempo <= 400:
+            track["catalogue_bpm"] = tempo
+    parsed = key_fifths_mode(key)
+    if parsed is not None:
+        track[source] = key
+        # Same half-turn offset as audio_features.key above.
+        track[source + "_turns"] = (parsed[0] + 6) % 12 / 12
+    return track
 
 
 def build_track_list(

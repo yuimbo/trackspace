@@ -37,7 +37,10 @@ Models: AllMusicCaps (`mtg-upf/allmusiccaps_all_layers`), MAEST
   raw fingerprint. `fpcalc` resolves via `shutil.which` at import time with
   homebrew/system fallbacks (npm/concurrently can strip `/opt/homebrew/bin` from PATH).
 - Integrated into `_cached_read_all()` — computed once per file, stored with ID3 data
-  in `TrackCache`.
+  in `TrackCache`. Legacy rows refresh ID3 display tags, key and BPM on first
+  local read while preserving fingerprints. The metadata version is independent
+  of DSP and MERT. [Harmony](musical-lenses.md#resolving-key-and-comparing-estimates)
+  combines key evidence with L4 at projection time.
 - Concurrency is capped by `fpcalc_slots()` (`TRACKSPACE_FPCALC_CONCURRENCY`, default
   `min(8, max(2, cpu_count))`); the scan thread pool is sized to those slots.
 - **Cache poisoning guard:** `_cached_read_all` checks `cached.get("fingerprint")`

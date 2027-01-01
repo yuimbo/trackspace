@@ -24,7 +24,7 @@ import {
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
 import { chip as buildChip, chipIcon, type ChipParts } from "./chip";
-import { trackTempoNorm } from "./lenses";
+import { camelotCode, trackKey, trackTempoNorm } from "./lenses";
 import { clamp, clamp01 } from "./util";
 import { displayFolderPath } from "./path-presenter";
 import { el } from "./dom";
@@ -74,6 +74,8 @@ export interface TooltipSeek {
   time: number;
   duration: number;
   playing: boolean;
+  /** True while the audition is still loading/buffering audio. */
+  buffering: boolean;
   markers: StructureMarker[];
 }
 
@@ -233,6 +235,8 @@ export interface TooltipCard {
   previewPlaying: boolean;
   genre: TooltipGenre | null;
   features: TooltipBar[];
+  /** Display-only provenance. Alternate estimates must not become navigation targets. */
+  musicSources: string[];
   /** Section currently auditioned by the hover preview (highlighted chip). */
   activeSection: PreviewSection | null;
   /** Pinned inspect card; ``null`` for the plain hover card. */
@@ -283,11 +287,12 @@ export function buildHoverPreview(track: Track, m: Model): HoverPreviewCard {
   const timeline =
     structureDuration > 0 ? structureDuration : auditioning ? m.previewDuration : 0;
   const playing = auditioning && timeline > 0;
-  const previewPlaying = auditioning && m.previewPlaying;
+  const buffering = auditioning && m.previewBuffering;
   const seek: TooltipSeek = {
     time: playing ? m.previewTime : 0,
     duration: timeline,
     playing,
+    buffering,
     markers: structureMarkers(structure, timeline),
   };
   const artist = (track.artist || "").trim() || null;
@@ -297,7 +302,7 @@ export function buildHoverPreview(track: Track, m: Model): HoverPreviewCard {
     seekKey: [
       structure ? JSON.stringify(structure) : "",
       activeSection ?? "",
-      `${seek.duration}:${seek.playing ? "play" : ""}`,
+      `${seek.duration}:${seek.playing ? "play" : ""}:${seek.buffering ? "buffer" : ""}`,
     ].join("\u0001"),
     path: track.path,
     title,
@@ -305,6 +310,30 @@ export function buildHoverPreview(track: Track, m: Model): HoverPreviewCard {
     seek,
     activeSection,
   };
+}
+
+function musicSources(track: Track): string[] {
+  const { name, geometry, source } = trackKey(track);
+  const lines: string[] = [];
+  if (name) {
+    const code = geometry ? ` (${camelotCode(geometry.key, geometry.mode)})` : "";
+    lines.push(`${name}${code} · ${source}`);
+    if (track.musical_key && track.musical_key !== name)
+      lines.push(`${track.musical_key} · Audio estimate`);
+  }
+  if (track.bpm != null && Number.isFinite(track.bpm))
+    lines.push(`${Math.round(track.bpm)} BPM · Audio estimate`);
+  if (track.embedded_bpm != null && Number.isFinite(track.embedded_bpm))
+    lines.push(`${track.embedded_bpm} BPM · File tag`);
+  if (track.fused_bpm != null && Number.isFinite(track.fused_bpm))
+    lines.push(`${track.fused_bpm} BPM · Multi-excerpt estimate`);
+  const catalogue = [
+    track.catalogue_key,
+    track.catalogue_bpm != null && Number.isFinite(track.catalogue_bpm)
+      ? `${Number(track.catalogue_bpm.toFixed(2))} BPM` : undefined,
+  ].filter(Boolean);
+  if (catalogue.length) lines.push(`${catalogue.join(" · ")} · ReccoBeats`);
+  return lines;
 }
 
 function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
@@ -318,14 +347,15 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
     // Key and BPM are labels, not 0–1 magnitudes, so they render as chips.
     // The chip's ``value`` is unused.
     if (k === "key") {
-      if (!track.musical_key) continue;
+      const { name, geometry } = trackKey(track);
+      if (!name) continue;
       rows.push({
         label: m.axisDisplayName(k),
         value: 0,
-        readout: track.musical_key,
+        readout: name,
         chip: true,
-        color: row ? keyColor(row.key, row.mode) : undefined,
-        target: { kind: "key", value: track.musical_key },
+        color: geometry ? keyColor(geometry.key, geometry.mode) : undefined,
+        target: { kind: "key", value: name },
       });
       continue;
     }
@@ -383,11 +413,13 @@ export function buildTooltip(
   const timeline =
     structureDuration > 0 ? structureDuration : auditioning ? m.previewDuration : 0;
   const playing = auditioning && timeline > 0;
+  const buffering = auditioning && m.previewBuffering;
   const previewPlaying = auditioning && m.previewPlaying;
   const seek: TooltipSeek = {
     time: playing ? m.previewTime : 0,
     duration: timeline,
     playing,
+    buffering,
     markers: structureMarkers(structure, timeline),
   };
 
@@ -419,6 +451,7 @@ export function buildTooltip(
         };
 
   const features = audioFeatureRows(track, m);
+  const sources = musicSources(track);
   // Descriptions are fetched per track: if a response for another track lands
   // after another track was selected, drop it rather than label this track with it.
   const effectiveInspect: InspectState | null =
@@ -438,6 +471,7 @@ export function buildTooltip(
     track.artist,
     track.title,
     track.folder ?? "",
+    sources.join("|"),
     features.map((f) => `${f.label}:${f.readout}:${f.value}`).join("|"),
     cid ?? "",
     m.clusterResolution,
@@ -455,7 +489,7 @@ export function buildTooltip(
   const seekKey = [
     structure ? JSON.stringify(structure) : "",
     activeSection ?? "",
-    `${seek.duration}:${seek.playing ? "play" : ""}`,
+    `${seek.duration}:${seek.playing ? "play" : ""}:${seek.buffering ? "buffer" : ""}`,
   ].join("\u0001");
 
   return {
@@ -475,6 +509,7 @@ export function buildTooltip(
     seek,
     genre,
     features,
+    musicSources: sources,
     activeSection,
     previewPlaying,
     inspect: effectiveInspect,
@@ -781,6 +816,14 @@ function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
   placement.appendChild(el("div", "tt-section-title", "Placement"));
   placement.appendChild(genreList(card));
   details.appendChild(placement);
+
+  if (card.musicSources.length) {
+    const sources = el("div", "tt-block tt-music-sources");
+    sources.appendChild(el("div", "tt-section-title", "Key & tempo"));
+    for (const line of card.musicSources)
+      sources.appendChild(el("div", "tt-block-note", line));
+    details.appendChild(sources);
+  }
 
   const featureBars = card.features.filter((f) => !f.chip);
   if (featureBars.length)
@@ -1117,8 +1160,9 @@ function seekbar(
 ): HTMLElement {
   const box = el(
     "div",
-    `tt-seek${seek.playing ? "" : " tt-seek-inactive"}${transport ? " has-transport" : ""}`,
+    `tt-seek${seek.playing ? "" : " tt-seek-inactive"}${seek.buffering ? " tt-seek-buffering" : ""}${transport ? " has-transport" : ""}`,
   );
+  box.setAttribute("aria-busy", String(seek.buffering));
   if (transport) {
     const btn = el(
       "button",
@@ -1194,6 +1238,10 @@ export function updateSeekbar(
   if (box.classList.contains("tt-seek-inactive") === seek.playing) {
     box.classList.toggle("tt-seek-inactive", !seek.playing);
   }
+  if (box.classList.contains("tt-seek-buffering") !== seek.buffering) {
+    box.classList.toggle("tt-seek-buffering", seek.buffering);
+  }
+  box.setAttribute("aria-busy", String(seek.buffering));
   const markerKey =
     seek.markers
       .map((m) => `${m.section}:${m.fraction}:${m.text}`)

@@ -89,7 +89,8 @@ interactive right-panel inspector, or in sidebar rows.
 ## Pattern: hover state is view state
 
 Hover never mutates the model. `hoverTarget`, `hoveredPath` / `hoveredPathDock`
-(the card-anchor fields used by search hits and Properties rows) and `hoveredIdx`
+(the card-anchor fields shared by every non-map hover source: search hits,
+Properties/playlist rows, ranked inspector rows, cluster-tree rows) and `hoveredIdx`
 live on `CanvasView` and repaint via `scheduleDraw()`; they do not emit
 `"change"`. The model owns only the *pure matcher* and the mutations an explicit
 action (S/H/F/Shift+S) performs. This keeps a mousemove from re-rendering every

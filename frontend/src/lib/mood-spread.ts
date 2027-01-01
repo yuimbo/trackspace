@@ -55,26 +55,36 @@ function makeCdf(sorted: readonly number[]): (p: number) => number {
   };
 }
 
-function assignRanks(
-  points: readonly SpreadPoint[],
-  key: "x" | "y",
-  positions: Map<string, { x: number; y: number }>,
-): number[] {
-  const n = points.length;
-  const sorted = points
-    .map((p, i) => ({ path: p.path, value: p[key], i }))
+/** Empirical mid-rank of each value in [0, 1]; ties share their average rank. */
+export function spreadRanks(values: readonly number[]): number[] {
+  const n = values.length;
+  const out = new Array<number>(n);
+  if (!n) return out;
+  const sorted = values
+    .map((value, i) => ({ value, i }))
     .sort((a, b) => a.value - b.value || a.i - b.i);
   let start = 0;
   while (start < n) {
     let end = start + 1;
     while (end < n && sorted[end].value === sorted[start].value) end++;
     const coord = ((start + end - 1) / 2 + 0.5) / n;
-    for (let k = start; k < end; k++) {
-      positions.get(sorted[k].path)![key] = coord;
-    }
+    for (let k = start; k < end; k++) out[sorted[k].i] = coord;
     start = end;
   }
-  return sorted.map((s) => s.value);
+  return out;
+}
+
+function assignRanks(
+  points: readonly SpreadPoint[],
+  key: "x" | "y",
+  positions: Map<string, { x: number; y: number }>,
+): number[] {
+  const values = points.map((p) => p[key]);
+  const ranks = spreadRanks(values);
+  for (let i = 0; i < points.length; i++) {
+    positions.get(points[i].path)![key] = ranks[i];
+  }
+  return [...values].sort((a, b) => a - b);
 }
 
 /** Spread *points* uniformly by rank on each axis; null when there is no spread. */

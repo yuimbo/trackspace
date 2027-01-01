@@ -440,6 +440,16 @@
 
   <footer id="statusbar">
     <span id="status-text" role="status" aria-live="polite">Select a folder to begin</span>
+    <details id="key-legend" class="ds-disclosure ds-disclosure-compact hidden">
+      <summary>Key colours <span class="key-palette" aria-hidden="true"></span></summary>
+      <div class="key-legend-panel">
+        <table>
+          <caption>Relative keys share a hue. Major keys are brighter, minor keys darker.</caption>
+          <thead><tr><th scope="col">Major</th><th scope="col">Minor</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </details>
     <span id="shortcuts-hint"><kbd data-hotkey-action="toggle-shortcuts">F1</kbd> shortcuts</span>
     <!-- Tiny always-available trigger for the floating analysis popout. -->
     <button
@@ -456,6 +466,18 @@
       </svg>
       <span>Analysis</span>
     </button>
+    <!-- Read-only user port badge (hidden on the writable admin port). -->
+    <span
+      id="readonly-indicator"
+      class="status-btn status-readonly hidden"
+      title="Read-only mode is on — changes are disabled on the user port"
+    >
+      <svg class="status-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="5" y="11" width="14" height="9" rx="2" />
+        <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+      </svg>
+      <span>Read-only</span>
+    </span>
     <!-- Hover preview: a speaker toggle + volume, right-aligned. -->
     <span id="status-preview" data-hotkey-action="toggle-preview" data-hotkey-template="Hover preview streams the track under the pointer. Hold {key} + scroll to adjust the volume.">
       <label class="status-speaker" data-hotkey-title="toggle-preview">

@@ -257,13 +257,16 @@ export class Controller {
       refreshFolderTree: () => void this.folders.refresh(),
       // The selected-tracks overlay's Clusters tab mirrors the active level.
       refreshSelectionOverlay: () => this.folders.refreshSelectionOverlay(),
-      // Hovering a cluster row auditions its centroid track.
+      // Hovering a cluster row auditions its centroid track and shows the hover card.
       previewTrack: (path) => {
+        this._setHoverCard(path, false);
         if (!model.hoverPreview) return;
         const t = model.trackByPath(path);
         if (t) this._startPreview(t);
       },
       endPreview: () => {
+        this._clearHoverCard();
+        if (!model.hoverPreview) return;
         this.audio.endPreview();
         this._handlePreview();
       },
@@ -442,11 +445,15 @@ export class Controller {
         api<{ ok: boolean }>("/api/tracks/similar/warm", undefined, true),
       fitToPaths: (paths) => this.interaction.fitViewToPaths(paths),
       preview: (path) => {
+        this._setHoverCard(path, false);
         if (!model.hoverPreview) return;
         const t = model.trackByPath(path);
         if (t) this._startPreview(t);
       },
-      stopPreview: () => this._stopPreview(),
+      stopPreview: () => {
+        this._clearHoverCard();
+        this._stopPreview();
+      },
     });
     inspectorView.onInspectAction = (action, path, value) => {
       if (action === "close") {
@@ -457,6 +464,7 @@ export class Controller {
       }
       // Leaving a result-row hover resumes the selected track's preview.
       if (action === "leave") {
+        this._clearHoverCard();
         this.audio.endPreview();
         this._handlePreview();
         return;
@@ -633,14 +641,11 @@ export class Controller {
     // behaves like a canvas hover: glow the dot, show the info card, and audition
     // it. Playlist rows dock the card as a nested panel to the right.
     const setHoverTrack = (path: string, docked: boolean, audition: boolean) => {
-      const same =
-        this.canvas.hoveredPath === path &&
-        this.canvas.hoveredPathDock === docked &&
-        this.canvas.hoverTarget?.kind === "track" &&
-        this.canvas.hoverTarget.path === path;
-      if (!same) {
-        this.canvas.hoveredPath = path;
-        this.canvas.hoveredPathDock = docked;
+      this._setHoverCard(path, docked);
+      if (
+        this.canvas.hoverTarget?.kind !== "track" ||
+        this.canvas.hoverTarget.path !== path
+      ) {
         this.canvas.hoverTarget = { kind: "track", path };
         this.canvas.scheduleHoverDraw();
       }
@@ -912,7 +917,12 @@ export class Controller {
       ? this.eval.start(this._params.get("layout") ?? undefined)
       : Promise.resolve();
     try {
-      const loading = Promise.all([this.folders.refresh(), this._loadLibrary(), evalPromise]);
+      const loading = Promise.all([
+        this._loadReadOnly(),
+        this.folders.refresh(),
+        this._loadLibrary(),
+        evalPromise,
+      ]);
       // Overlap cold device setup with the library and folder requests.
       this.audio.preparePlayback();
       await loading;
@@ -938,6 +948,21 @@ export class Controller {
     this.head.start();
 
     void this.embedding.ensureAndProject();
+  }
+
+  /** Read-only user port: load the server flag and mirror it on the status bar. */
+  private async _loadReadOnly(): Promise<void> {
+    try {
+      const res = await api<{ ok: boolean; read_only: boolean }>(
+        "/api/settings/read-only",
+        undefined,
+        true,
+      );
+      this.model.readOnly = !!res.read_only;
+      this.model.emit("change");
+    } catch {
+      /* transient failure: keep the default (writable) state */
+    }
   }
 
   private async _reloadLibraryAndTree(): Promise<void> {
@@ -989,10 +1014,12 @@ export class Controller {
     const onlyTimeChanged =
       state.path === prevPath &&
       state.playing === m.previewPlaying &&
+      state.buffering === m.previewBuffering &&
       state.section === m.previewSection &&
       state.duration === m.previewDuration;
     m.previewTrackPath = state.path;
     m.previewPlaying = state.playing;
+    m.previewBuffering = state.buffering;
     m.previewSection = state.section;
     m.previewTime = state.time;
     m.previewDuration = state.duration;
@@ -1078,6 +1105,29 @@ export class Controller {
   private _startPreview(track: Track): void {
     if (!track) return;
     this.audio.preview(track.path);
+  }
+
+  /**
+   * Show the lightweight hover card for *path*: anchored at its dot, or docked
+   * in the selection dock for playlist rows. Every non-map hover source (search
+   * hits, Properties/playlist rows, ranked inspector rows, cluster-tree rows)
+   * goes through this so the card follows whichever track the pointer auditions.
+   */
+  private _setHoverCard(path: string, docked: boolean): void {
+    const cv = this.canvas;
+    if (cv.hoveredPath === path && cv.hoveredPathDock === docked) return;
+    cv.hoveredPath = path;
+    cv.hoveredPathDock = docked;
+    cv.scheduleHoverDraw();
+  }
+
+  /** Hide the hover card once no non-map hover source owns it. */
+  private _clearHoverCard(): void {
+    const cv = this.canvas;
+    if (cv.hoveredPath === null && !cv.hoveredPathDock) return;
+    cv.hoveredPath = null;
+    cv.hoveredPathDock = false;
+    cv.scheduleHoverDraw();
   }
 
   /** Play/pause the preview; starts the selected track if nothing is auditioning. */

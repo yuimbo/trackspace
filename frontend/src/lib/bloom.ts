@@ -15,7 +15,7 @@
 // HUD (`CanvasView.showBloomHud`) cannot disagree about what the range means.
 
 import type { Track } from "../model";
-import type { ColorMode } from "./lenses";
+import { trackKey, type ColorMode } from "./lenses";
 import { clamp01 } from "./util";
 
 /**
@@ -97,7 +97,7 @@ export function folderAncestor(folder: string, levels: number): string {
 
 /** Camelot-wheel fifth position (0..11) of a track's cached key, or null. */
 export function trackCamelotFifths(t: Track): number | null {
-  const af = t.audio_features;
+  const af = trackKey(t).geometry;
   if (!af) return null;
   // Minor keys sit three fifths counter-clockwise of their major tonic
   // (mirrors `camelotPolar`).

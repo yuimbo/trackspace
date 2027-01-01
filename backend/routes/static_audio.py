@@ -1,9 +1,30 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 
-from flask import Blueprint, abort, send_file, send_from_directory
+from flask import Blueprint, abort, request, send_file, send_from_directory
+
+#: Maximum bytes served for an open-ended ``Range: bytes=N-`` request. Buffering
+#: proxies (e.g. Cloudflare Quick Tunnels) hold a whole GET/206 response until it
+#: ends, so an uncapped open-ended range on a 50 MB mix stalls playback for the
+#: entire download. Capping lets the preview's range reader (mediabunny UrlSource
+#: and native <audio>) receive each chunk promptly and request the next one.
+MAX_OPEN_RANGE_BYTES = 1 << 20
+
+_OPEN_RANGE_RE = re.compile(r"^\s*bytes=(\d+)-\s*$")
+
+
+def _cap_open_range(range_header: str | None) -> str | None:
+    """Turn an open-ended ``bytes=start-`` range into a bounded chunk, if open."""
+    if not range_header:
+        return None
+    match = _OPEN_RANGE_RE.match(range_header)
+    if not match:
+        return None
+    start = int(match.group(1))
+    return f"bytes={start}-{start + MAX_OPEN_RANGE_BYTES - 1}"
 
 
 def create_static_audio_blueprint(
@@ -35,6 +56,10 @@ def create_static_audio_blueprint(
         abs_path = resolve_virtual_path(relpath)
         if not os.path.isfile(abs_path):
             abort(404)
+        capped = _cap_open_range(request.headers.get("Range"))
+        if capped:
+            # send_file's make_conditional reads HTTP_RANGE from the environ.
+            request.environ["HTTP_RANGE"] = capped
         response = send_file(abs_path, mimetype="audio/mpeg")
         # Hover preloading warms this URL in a detached element; let the shared
         # playback element reuse the cached bytes instead of re-downloading.

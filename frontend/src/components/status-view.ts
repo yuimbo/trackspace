@@ -20,9 +20,11 @@ export class StatusView {
     { sep: HTMLElement; content: HTMLElement }
   >;
   private _panelHtml = "";
+  private _readOnlyBadge: HTMLElement | null = null;
 
   constructor() {
     this.$el = document.getElementById("status-text")!;
+    this._readOnlyBadge = document.getElementById("readonly-indicator");
     this._panel = document.createElement("div");
     this._panel.id = "status-detail-panel";
     this._panel.className = "status-detail-panel";
@@ -314,6 +316,10 @@ ${maestError}
 
   update(model: Model): void {
     this._model = model;
+
+    if (this._readOnlyBadge) {
+      this._readOnlyBadge.classList.toggle("hidden", !model.readOnly);
+    }
 
     const baseText = model.selected.size
       ? `${model.selected.size} selected  ·  ${model.tracks.length} tracks`

@@ -24,9 +24,11 @@ from backend.routes.api_library import create_api_library_blueprint
 from backend.routes.api_layout_evaluation import create_api_layout_evaluation_blueprint
 from backend.routes.api_supervised import create_api_supervised_blueprint
 from backend.routes.api_search import create_api_search_blueprint
+from backend.routes.api_settings import create_api_settings_blueprint
 from backend.routes.api_similar import create_api_similar_blueprint
 from backend.routes.api_structure import create_api_structure_blueprint
 from backend.routes.static_audio import create_static_audio_blueprint
+from backend.services.read_only import register_read_only_guard
 from backend.services.request_validation import ApiValidationError
 
 log = logging.getLogger(__name__)
@@ -189,6 +191,8 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
     app = Flask(__name__, static_folder=None, template_folder=template_folder)
     _register_error_handlers(app)
     _register_compression(app)
+    register_read_only_guard(app)
+    app.register_blueprint(create_api_settings_blueprint())
     caption_cache = CaptionEmbeddingCache()
     app.register_blueprint(
         create_api_embeddings_blueprint(

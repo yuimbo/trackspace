@@ -28,6 +28,7 @@ from .allmusiccaps import (
     _load_audio_segments,
 )
 from .feature_encoding import FEATURE_ENCODING_VERSION, encode_feature_vector
+from .harmony import HARMONY_SOURCES, HARMONY_VERSION, harmony_block
 from .layout_revision import GAUGE_3D_VERSION
 from .mert_layers import MERT_LAYER_SOURCES
 from .lens_gauge import (
@@ -677,6 +678,7 @@ def _gather_composite_vecs(
 
     paths: list[str] = []
     fp_order: list[str] = []
+    harmony_infos = [] if sources == HARMONY_SOURCES else None
     for t in track_infos:
         fp = t.get("fingerprint")
         if not fp:
@@ -684,6 +686,8 @@ def _gather_composite_vecs(
         if all(fp in source_maps.get(s, {}) for s in required):
             paths.append(t["path"])
             fp_order.append(fp)
+            if harmony_infos is not None:
+                harmony_infos.append(t)
 
     if not paths:
         return paths, np.empty((0, 0), dtype=np.float32), 0, 0, "", "", {}
@@ -723,12 +727,25 @@ def _gather_composite_vecs(
     if transform_tokens:
         versions_token = f"{versions_token}|{','.join(transform_tokens)}"
 
+    tonal = None
+    if harmony_infos is not None:
+        tonal = harmony_block(
+            harmony_infos,
+            lambda missing: _fetch_source_map("features", feature_cache, missing),
+        )
+        versions_token += f"|{HARMONY_VERSION}"
+
     comp_key = _composite_param_key(
         paths, sources, mask, blend, weights, versions_token
     )
     comp_config = _composite_config_token(
         sources, mask, blend, weights, versions_token
     )
+    if tonal is not None:
+        # Tags belong to paths, never to the shared per-fingerprint row cache.
+        digest = hashlib.sha256(tonal.tobytes())
+        digest.update("\0".join(fp_order).encode())
+        comp_key += f"|{digest.hexdigest()}"
     cached = _tier_cache_get(_composite_cache, comp_key)
     if cached is not None:
         _p, _mat, _cd, _clo, _spans = cached
@@ -770,6 +787,8 @@ def _gather_composite_vecs(
                     )
                 )
         block = np.stack(rows, axis=0)
+        if tonal is not None:
+            block = np.column_stack((block, tonal))
         if weight != 1.0:
             block = (block * float(np.sqrt(weight))).astype(np.float32)
 
@@ -1404,9 +1423,18 @@ def compute_projection(
             # The fit cache keys on the vector config (not the track set), so an
             # embedding fitted for the same sources/mask/weighting is reused and
             # only newly added tracks are transformed into it.
+            fit_paths = inp.paths
+            if sources == HARMONY_SOURCES:
+                # The incremental fit indexes by track identity. Treat a retag
+                # as a new row without forfeiting reuse for the entire library.
+                fps = {t["path"]: t.get("fingerprint") for t in track_infos}
+                fit_paths = [
+                    f"{p}\0{fps[p]}\0{row.tobytes().hex()}"
+                    for p, row in zip(inp.paths, inp.mat[:, -3:])
+                ]
             coords = _project_tsne(
                 inp.mat_proj,
-                paths=inp.paths,
+                paths=fit_paths,
                 config_key=inp.tsne_config,
                 cache_fit=cache_fit and not isolated_fit,
                 feature_cache=feature_cache,

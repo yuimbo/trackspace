@@ -11,6 +11,7 @@ import {
   lerpPos,
   SCOPE_OPEN_SCALE,
 } from "./embedding-coordinator";
+import { keyColor } from "../lib/colors";
 import { SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
 
@@ -773,6 +774,34 @@ describe("EmbeddingCoordinator projection fetch", () => {
     coord.syncLensChrome();
     expect($preset.value).toBe("custom");
     expect($nIter.value).toBe("300");
+  });
+
+  it("shows a single legend in key mode and closes it on colour changes", () => {
+    document.body.insertAdjacentHTML("beforeend", `
+      <details id="key-legend" class="hidden">
+        <summary>Key colours <span class="key-palette"></span></summary>
+        <table><tbody></tbody></table>
+      </details>`);
+    const { model, coord } = makeHarness(projectionRoute);
+    const legend = document.querySelector<HTMLDetailsElement>("#key-legend")!;
+    model.colorMode = "key";
+    coord.syncLensChrome();
+    expect(legend.classList.contains("hidden")).toBe(false);
+    legend.open = true;
+    coord.syncLensChrome();
+    expect(legend.open).toBe(true);
+    expect(legend.querySelectorAll(".key-palette .key-swatch")).toHaveLength(24);
+    const rows = legend.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(12);
+    expect(rows[0].children[0].textContent).toBe("1B · B");
+    expect(rows[7].children[0].textContent).toBe("8B · C");
+    expect(rows[7].children[1].textContent).toBe("8A · Am");
+    const swatch = rows[7].children[1].firstElementChild as HTMLElement;
+    expect(swatch.style.backgroundColor).toBe(keyColor(0.75, 0));
+    model.colorMode = "tempo";
+    coord.syncLensChrome();
+    expect(legend.classList.contains("hidden")).toBe(true);
+    expect(legend.open).toBe(false);
   });
 
   it("hides the Advanced disclosure when all of its folds are hidden", () => {
@@ -2102,6 +2131,46 @@ describe("EmbeddingCoordinator lens switching", () => {
     await coord.switchToLens("camelot");
     expect(model.embeddingPositions.has("c.mp3")).toBe(true);
     expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(0);
+  });
+
+  it("spreads same-key Camelot tracks with Harmony map positions", async () => {
+    const { model, coord, fetchSpy } = makeHarness((url) => {
+      if (url.includes("lens=harmony")) {
+        return {
+          positions: [
+            { path: "a.mp3", x: 0.2, y: 0.5 },
+            { path: "b.mp3", x: 0.4, y: 0.5 },
+          ],
+          revision: "harmony-1",
+        };
+      }
+      return {};
+    });
+    vi.spyOn(model, "saveLS").mockImplementation(() => {});
+    const feats = {
+      tempo: 0.5,
+      key: 0.5,
+      mode: 1,
+      energy: 0.5,
+      danceability: 0.5,
+    };
+    model.setAllTracks([
+      { path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "", audio_features: feats },
+      { path: "b.mp3", filename: "b.mp3", folder: "", artist: "", title: "", audio_features: feats },
+    ]);
+    await coord.switchToLens("camelot");
+    expect(fetchCalls(fetchSpy, "/api/embeddings/projection")).toBe(1);
+    const call = fetchSpy.mock.calls.find(([u]) =>
+      String(u).startsWith("/api/embeddings/projection"),
+    );
+    expect(String(call![0])).toContain("lens=harmony");
+    const a = model.embeddingPositions.get("a.mp3")!;
+    const b = model.embeddingPositions.get("b.mp3")!;
+    // C major sits on the +x axis; the global range normalisation gives ±0.05.
+    expect(a.y).toBeCloseTo(0.5, 9);
+    expect(b.y).toBeCloseTo(0.5, 9);
+    expect(a.x).toBeCloseTo(0.91 - 0.05, 6);
+    expect(b.x).toBeCloseTo(0.91 + 0.05, 6);
   });
 
   it("is a no-op when switchToLens targets the current lens", async () => {

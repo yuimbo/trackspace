@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { spreadPoints } from "./mood-spread";
+import { spreadPoints, spreadRanks } from "./mood-spread";
+
+describe("spreadRanks", () => {
+  it("normalises values to even mid-ranks and averages ties", () => {
+    expect(spreadRanks([0.4, 0.1, 0.2, 0.3])).toEqual([0.875, 0.125, 0.375, 0.625]);
+    expect(spreadRanks([0.2, 0.2, 0.8])).toEqual([1 / 3, 1 / 3, 5 / 6]);
+    expect(spreadRanks([])).toEqual([]);
+  });
+});
 
 describe("spreadPoints", () => {
   it("spreads each axis evenly and keeps independent orders", () => {

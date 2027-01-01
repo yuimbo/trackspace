@@ -60,6 +60,20 @@ describe("streaming hover audio", () => {
     expect(last().start).toBeCloseTo(30.065);
   });
 
+  it("signals waiting on load/rebuffer and playing when a buffer starts", () => {
+    const { stream, emit, nodes, ctx } = harness();
+    const events: string[] = [];
+    stream.addEventListener("waiting", () => events.push("waiting"));
+    stream.addEventListener("playing", () => events.push("playing"));
+    emit("pcm");
+    expect(events).toEqual(["playing"]);
+    ctx.currentTime = 10.5;
+    nodes[0].onended!();
+    expect(events).toEqual(["playing", "waiting"]);
+    emit("pcm");
+    expect(events).toEqual(["playing", "waiting", "playing"]);
+  });
+
   it("drops stale PCM and errors after a seek or track switch", () => {
     const { stream, emit, last, nodes, error } = harness();
     const before = last().id;

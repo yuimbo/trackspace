@@ -728,9 +728,16 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
   request's query, so an older overlapping request's phase is ignored. The background
   `layout` prefetch is **not** shown on the canvas (only in the status bar), so
   background work never looks like the shown view is computing.
-- The deterministic lenses are a pure function of the cached audio features and are
-  computed client-side with no server round-trip. They draw their guide under the
-  dots: the Camelot rings + key labels, or the tempo spiral.
+- The deterministic lenses compute their base positions client-side from cached audio
+  features. To keep same-key / same-BPM tracks from stacking, they fetch the Harmony
+  (Camelot) or Rhythm (tempo) map layout once per track set and build two orthogonal
+  embedding axes per class: the contrastive lateral axis toward neighbouring class
+  sets and its orthogonal subjective axis. Both are rank-normalised across the class
+  with the same empirical mid-rank helper as Mood axes spread, filling the local cell
+  in 2D rather than a thin tendril. The lateral rank fills the Voronoi half-gap
+  (up to 50 % toward each neighbour marker); the orthogonal rank spans ±`0.05` /
+  `0.04` map-space radial variation, every class at full range. They draw their
+  guide under the dots: the Camelot rings + key labels, or the tempo spiral.
 - Canvas positions come from the selected lens; tracks without embedding data are
   **hidden**.
 - Mode transitions animate: positions lerp over ~340 ms via `canvas.animPositions`.
@@ -1061,12 +1068,15 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   to the selected track instead of stopping audio. Active selection-playlist playback
   suppresses the selection fallback (`PlaylistCoordinator.blocksPreview`), and **M**
   off still stops everything.
-- **A search hit behaves like a track.** Hovering a result row glows its dot
-  (`canvas.hoverTarget` = `{kind: "track", path}`), auditions it, and shows the
-  same info **card** a canvas hover would, anchored at its dot — so a result reads
-  as "this track, here", not a detached list row. The controller implements it in
-  `onHoverTrack` / `onHoverEnd`; `CanvasView.hoveredPath` owns the card anchor.
-  The Properties panel's rows share the same seam.
+- **A non-map hover source behaves like a track hover.** Hovering a search hit,
+  Properties/playlist row, ranked inspector result row or cluster-tree row glows
+  its dot (`canvas.hoverTarget`), auditions it, and shows the same info **card** a
+  canvas hover would, anchored at its dot — so a result reads as "this track,
+  here", not a detached list row. The controller owns the card fields through
+  `_setHoverCard` / `_clearHoverCard`; `CanvasView.hoveredPath` /
+  `hoveredPathDock` own the card anchor (playlist rows dock it). The card follows
+  the hovered row independent of the **M** hover-preview toggle; only the
+  audition is gated by `hoverPreview`.
 - Structure is **fetched lazily on first hover** (`/api/tracks/structure?paths=…`,
   silent, deduped per path) and cached on `model.trackStructure`. A missing row is
   the normal "not analysed yet" case; the preview keeps its fallback position and
@@ -1246,9 +1256,10 @@ same seam as `SearchCoordinator`:
   the track is selected and again when the toggle flips.
 - **Result row** — click focuses it: select alone (which re-opens the inspector on
   it), fit the view, audition it (only when hover preview is on). **Hovering** a row
-  glows that track in the map (`{kind: "track", path}` hover target) and auditions it
-  immediately, like a canvas hover. Leaving the inspector (`mouseleave`) or
-  selecting another row stops the audition.
+  glows that track in the map (`{kind: "track", path}` hover target), shows the
+  hover card anchored at its dot, and auditions it immediately, like a canvas
+  hover. Leaving the inspector (`mouseleave`) or selecting another row clears the
+  card and stops the audition.
 - **Describe** — rendered alongside Navigate (flattened, no tabs): the wrapped pill
   list of zero-shot phrases AllMusicCaps ranks closest to the track
   (`GET /api/tracks/describe?path=…&limit=…`, `DESCRIBE_K`). Each term is a **search

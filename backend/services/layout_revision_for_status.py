@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from backend.embeddings.coverage import CachedSourceMaps, eligible_paths_for_projection
+from backend.embeddings.harmony import HARMONY_SOURCES, harmony_digest
 from backend.embeddings.layout_revision import compute_layout_revision
 from backend.embeddings.projection_config import (
     FROZEN_SOURCES,
@@ -129,6 +130,8 @@ def layout_revision_for_projection(
         if s not in required and float(effective_weights.get(s, 0.0)) != 0.0
     )
     coverage_digest = optional_coverage_digest(infos, maps, eligible, optional)
+    if sources == HARMONY_SOURCES:
+        coverage_digest = harmony_digest(infos, eligible, maps.features)
     method = getattr(proj, "method", "hierarchical")
     return compute_layout_revision(
         eligible_paths=eligible,

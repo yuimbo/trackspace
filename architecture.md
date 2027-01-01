@@ -305,6 +305,18 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   `/api/tracks/move`. The frontend's `api()` / `postJSON` read
   `error` from the JSON body into the toast, so messages must stay client-safe (never
   include a traceback or absolute paths).
+- **The server runs two ports, with read-only enforced server-side on the user port.**
+  `main()` serves the same Flask app on the admin port (`--port`, default 5111,
+  always bound to `127.0.0.1`, writable) and the user port (`--user-port`, default
+  5112, bound to `--host`, for sharing/tunnels). Only the user server wraps the app
+  in `ReadOnlyMiddleware` (`services/read_only.py`), which tags requests in the WSGI
+  environ; a `before_request` guard rejects every non-GET/HEAD/OPTIONS request on
+  that port with a JSON 403 except the read-only POST allowlist (describe, centroid,
+  subset projection, similarity warm-up, head compare). `GET /api/settings/read-only`
+  reports which port served the page, and the status bar shows a non-interactive
+  "Read-only" badge on the user port. There is no toggle and no persisted flag.
+  This is an accidental-edit guard for shared sessions, not authentication — audio
+  and read APIs remain public on the tunnel URL.
 - **Analysis reads are read-only over `FeatureCache`.** `/api/search` (AllMusicCaps text
   ranking; the frontend merges local metadata text matching with it),
   `/api/tracks/describe` (GET one track: zero-shot phrase ranking + semantic coordinates

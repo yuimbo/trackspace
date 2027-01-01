@@ -2579,7 +2579,6 @@ export class AnalysisCoordinator {
           this.deps.canvas.hoverTarget = target;
           this._scheduleClusterHoverDraw();
         }
-        if (!m.hoverPreview) return;
         const centroid = m.clusterCentroidPathAt(node.resolution, node.cluster);
         if (centroid) {
           this._clusterPreviewPath = centroid;

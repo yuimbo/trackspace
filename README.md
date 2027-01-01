@@ -30,7 +30,10 @@ pip install -r requirements.txt
 python -m backend.app /path/to/your/music --trust-remote-code --allow-download
 ```
 
-Open <http://127.0.0.1:5111>. Add more folders with **+** in the Folders sidebar; roots
+Open <http://127.0.0.1:5111> (the writable **admin** port, bound to loopback). The same
+process also serves a **read-only user** port on <http://127.0.0.1:5112> (`--user-port`,
+`--host`) for sharing — point a tunnel at that port; every mutating request there is
+rejected server-side. Add more folders with **+** in the Folders sidebar; roots
 persist in `data/roots.json`. Analysis runs in the background and the map fills in as
 embeddings arrive.
 
@@ -53,6 +56,12 @@ setup lives in `requirements-cuda.txt`.
 
 - **Explore musical maps** — switch lenses with `E`: Genre (default), Timbre, Rhythm,
   Mood, Mood axes, Harmony, Camelot wheel, Tagging and Tempo spiral; toggle 3-D with `3`.
+- **Explore compatible keys** — Harmony blends sound and key proximity. Camelot wheel
+  gives fixed key positions. Select a track to compare the file tags with audio
+  analysis. An optional [local key model](musical-lenses.md#resolving-key-and-comparing-estimates)
+  can fill gaps using cached MERT embeddings. The [catalogue and multi-excerpt
+  tools](musical-lenses.md#catalogue-and-multi-excerpt-comparison) compare key and
+  BPM estimates in the inspector. Only the explicit catalogue fetch uses the network.
 - **Organise without leaving the map** — drag a selection onto a folder to move its
   files, and sort unsorted folders with the folder head.
 - **Search by sound or text** — one box for title/artist/folder and descriptions like
@@ -67,6 +76,24 @@ setup lives in `requirements-cuda.txt`.
 - Press `F1` for the full shortcut overlay.
 
 ![Tempo spiral lens](screenshots/tempo-spiral.png)
+
+## Check a folder for duplicate recordings
+
+Install FFmpeg alongside Chromaprint, then run this offline scan from the project root.
+
+```bash
+.venv/bin/python -m backend.find_duplicates "/path/to/music"
+```
+
+Each output line is a JSON pair of paths to review. The scan reads MP3, WAV, FLAC,
+M4A and OGG files recursively and recomputes full fingerprints each run. It never
+changes files or library caches. Errors go to stderr and give a nonzero exit status.
+
+The scan tolerates small encoding differences. It compares raw Chromaprint frames,
+then checks aligned mono waveforms in two-second windows. It skips short (under
+30 seconds) and low-variation audio and rejects duration differences over 250 ms.
+It can miss duplicates with padding or edits. Very similar masters can still match,
+so listen before removing anything.
 
 ## How it works
 

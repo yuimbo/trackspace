@@ -20,11 +20,12 @@
 // coordinator is unit-testable without the DOM-heavy component classes.
 
 import { Model, type Billboard, type MapPos, type Scope, type Track, DEFAULT_CLUSTER_WEIGHTS, formatSourceWeight, scopeContains, scopeHalfExtents } from "../model";
-import { type Lens, type MoodAxisOption, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, moodAxisLabel, musicalLensId, lensWaitSources, lensWeights } from "../lib/lenses";
+import { type Lens, type MoodAxisOption, type SpreadAnchor, type SpreadOffsets, GENRE_FULL_LENS, GENRE_FULL_SOURCES, GENRE_FULL_WEIGHTS, getLens, moodAxisLabel, musicalLensId, lensWaitSources, lensWeights, embeddingSpreadOffsets } from "../lib/lenses";
 import { alignScopeLayout, SCOPE_VIEW_MARGIN } from "../lib/procrustes";
 import { toast } from "../lib/toast";
 import { api, postJSON } from "../lib/api";
 import { placeAt } from "../lib/dom";
+import { syncKeyLegend } from "../components/key-legend";
 import { spreadPoints } from "../lib/mood-spread";
 import { clamp } from "../lib/util";
 import type { EvalDims } from "../lib/layout-eval";
@@ -147,6 +148,23 @@ function _parseBoundedOverride(
 interface CachedLayout {
   revision: string;
   positions: Map<string, MapPos>;
+}
+
+/** One deterministic lens's embedding-derived radial spread, cached per track set. */
+interface SpreadCacheEntry {
+  tracksRef: readonly Track[];
+  trackCount: number;
+  value: SpreadOffsets | null;
+  promise: Promise<SpreadOffsets>;
+}
+
+function _hasSharedSpreadClass(anchors: readonly { cls: string }[]): boolean {
+  const seen = new Set<string>();
+  for (const anchor of anchors) {
+    if (seen.has(anchor.cls)) return true;
+    seen.add(anchor.cls);
+  }
+  return false;
 }
 
 /** Fixed deterministic coordinates plus any selection metadata they carry. */
@@ -292,6 +310,8 @@ export class EmbeddingCoordinator {
   private _projectionFetchPending = false;
   /** Query-string → {revision, positions} map so A→B→A revisits are instant. */
   private _layoutCache = new Map<string, CachedLayout>();
+  /** Deterministic lens id → radial spread offsets from its embedding map. */
+  private _spreadCache = new Map<string, SpreadCacheEntry>();
   /** Query-string → effective projection settings (cheap, never evicts a fit). */
   private _settingsCache = new Map<string, ProjectionSettings>();
   /** Monotonic id so a slow settings fetch cannot overwrite a newer lens/view. */
@@ -560,6 +580,7 @@ export class EmbeddingCoordinator {
    */
   invalidateLayoutCache(): void {
     this._layoutCache.clear();
+    this._spreadCache.clear();
     this._fixedMaps.clear();
     this.invalidateWeightJacobian();
   }
@@ -1859,14 +1880,67 @@ export class EmbeddingCoordinator {
     }
     if (!positions) return;
     this._settleProjection(seq);
+    let spread: SpreadOffsets | undefined;
+    if (lens.compute && lens.spreadSource) {
+      spread = await this._spreadOffsets(lens);
+      if (!this._projectionSeq.isCurrent(seq) || m.lens() !== lens) return;
+    }
     if (lens.compute) {
       for (const t of m.allTracks) {
-        const p = lens.compute(t);
+        const p = lens.compute(t, spread);
         if (p) positions.set(t.path, p);
       }
     }
     m.embeddingsReady = true;
     this._applyPositions(positions);
+  }
+
+  /** Embedding-derived radial offsets for a deterministic lens, cached per track set. */
+  private _spreadOffsets(lens: Lens): Promise<SpreadOffsets> {
+    if (!lens.spreadSource || !lens.spreadAnchor || !lens.spreadRadius) {
+      return Promise.resolve(new Map());
+    }
+    const tracks = this.deps.model.allTracks;
+    const cached = this._spreadCache.get(lens.id);
+    if (cached && cached.tracksRef === tracks && cached.trackCount === tracks.length) {
+      return cached.promise;
+    }
+    const anchorOf = lens.spreadAnchor;
+    const anchors: ({ path: string } & SpreadAnchor)[] = [];
+    for (const t of tracks) {
+      const anchor = anchorOf(t);
+      if (anchor) anchors.push({ path: t.path, ...anchor });
+    }
+    const source = getLens(lens.spreadSource);
+    const radius = lens.spreadRadius;
+    const interpolation = lens.spreadInterpolation ?? 0;
+    const raw: Promise<SpreadOffsets> = _hasSharedSpreadClass(anchors)
+      ? this._fetchLensPositions(source, true).then((embedding) =>
+          embeddingSpreadOffsets(anchors, embedding, radius, interpolation),
+        )
+      : Promise.resolve(new Map());
+    const entry: SpreadCacheEntry = {
+      tracksRef: tracks,
+      trackCount: tracks.length,
+      value: null,
+      promise: Promise.resolve(new Map()),
+    };
+    entry.promise = raw
+      .then((value) => {
+        entry.value = value;
+        return value;
+      })
+      .catch(() => {
+        this._spreadCache.delete(lens.id);
+        return new Map();
+      });
+    this._spreadCache.set(lens.id, entry);
+    return entry.promise;
+  }
+
+  /** Already-resolved spread for synchronous deterministic scope resizes. */
+  private _resolvedSpread(lens: Lens): SpreadOffsets | undefined {
+    return this._spreadCache.get(lens.id)?.value ?? undefined;
   }
 
   /** The coverage row for a lens source, or undefined when it has none. */
@@ -2395,6 +2469,7 @@ export class EmbeddingCoordinator {
     if (tsne) tsne.classList.toggle("hidden", lens.kind !== "projection");
     const tuning = document.getElementById("projection-tuning-fold");
     if (tuning) tuning.classList.toggle("hidden", lens.kind !== "projection");
+    syncKeyLegend(m.colorMode === "key" && !m.evalMode);
     // The confident gate only exists while predicted-folder colouring is active.
     const confident = document.getElementById("head-confident-fold");
     if (confident) confident.classList.toggle("hidden", m.colorMode !== "head");
@@ -2602,9 +2677,10 @@ export class EmbeddingCoordinator {
     if (lens.kind !== "projection" && lens.compute) {
       // Deterministic lenses compute locally and instantly: no server fit.
       const inScope = this._scopeMembers(next);
+      const spread = lens.spreadSource ? this._resolvedSpread(lens) : undefined;
       const raw = new Map<string, MapPos>();
       for (const t of inScope) {
-        const p = lens.compute(t);
+        const p = lens.compute(t, spread);
         if (p) raw.set(t.path, p);
       }
       m.scopePositions = this._mapIntoScope(raw, next);
@@ -2865,8 +2941,11 @@ export class EmbeddingCoordinator {
     let raw = new Map<string, MapPos>();
     try {
       if (lens.compute) {
+        const spread = lens.spreadSource
+          ? await this._spreadOffsets(lens)
+          : undefined;
         for (const t of inScope) {
-          const p = lens.compute(t);
+          const p = lens.compute(t, spread);
           if (p) raw.set(t.path, p);
         }
       } else if (isProjection) {
@@ -3033,11 +3112,16 @@ export class EmbeddingCoordinator {
    *  uses, so toggling 3-D with a scope open hits the cache. */
   private async _fetchLensPositions(
     lens: Lens,
+    silent = false,
   ): Promise<Map<string, MapPos>> {
     const qs = this._projectionQueryString(undefined, lens, 2);
     const cached = this._layoutCache.get(qs);
     if (cached) return new Map(cached.positions);
-    const raw = await api<unknown>(`/api/embeddings/projection?${qs}`);
+    const raw = await api<unknown>(
+      `/api/embeddings/projection?${qs}`,
+      undefined,
+      silent,
+    );
     const { positions, revision } = parseProjectionResponse(raw);
     const out = toPositionMap(positions);
     if (revision) this._layoutCachePut(qs, { revision, positions: out });

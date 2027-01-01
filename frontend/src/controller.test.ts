@@ -370,6 +370,70 @@ describe("Controller playlist hover", () => {
   });
 });
 
+describe("Controller non-map hover card", () => {
+  it("shows the hover card for a hovered inspector result row and clears it on leave", async () => {
+    const h = makeHarness();
+    h.model.hoverPreview = true;
+    const start = vi
+      .spyOn(h.ctrl as unknown as { _startPreview(t: unknown): void }, "_startPreview")
+      .mockImplementation(() => {});
+    const internals = h.ctrl as unknown as {
+      inspect: { action(action: string, path: string): Promise<void> };
+    };
+    await internals.inspect.action("hover", "a.mp3");
+    expect(h.canvas.hoveredPath).toBe("a.mp3");
+    expect(h.canvas.hoveredPathDock).toBe(false);
+    expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
+
+    const onAction = (
+      h.inspector as unknown as {
+        onInspectAction?: (action: string, path: string) => void;
+      }
+    ).onInspectAction!;
+    onAction("leave", "a.mp3");
+    expect(h.canvas.hoveredPath).toBeNull();
+  });
+
+  it("shows the hover card for a hovered cluster-tree row and clears it on leave", () => {
+    const h = makeHarness();
+    h.model.hoverPreview = true;
+    const start = vi
+      .spyOn(h.ctrl as unknown as { _startPreview(t: unknown): void }, "_startPreview")
+      .mockImplementation(() => {});
+    const deps = (
+      h.ctrl as unknown as {
+        analysis: {
+          deps: { previewTrack?(path: string): void; endPreview?(): void };
+        };
+      }
+    ).analysis.deps;
+    deps.previewTrack!("a.mp3");
+    expect(h.canvas.hoveredPath).toBe("a.mp3");
+    expect(h.canvas.hoveredPathDock).toBe(false);
+    expect(start).toHaveBeenCalledWith(h.model.trackByPath("a.mp3"));
+
+    deps.endPreview!();
+    expect(h.canvas.hoveredPath).toBeNull();
+  });
+
+  it("shows the hover card from a list hover even when preview playback is off", async () => {
+    const h = makeHarness();
+    h.model.hoverPreview = false;
+    const start = vi
+      .spyOn(h.ctrl as unknown as { _startPreview(t: unknown): void }, "_startPreview")
+      .mockImplementation(() => {});
+    const internals = h.ctrl as unknown as {
+      inspect: { action(action: string, path: string): Promise<void> };
+      analysis: { deps: { previewTrack?(path: string): void } };
+    };
+    await internals.inspect.action("hover", "a.mp3");
+    expect(h.canvas.hoveredPath).toBe("a.mp3");
+    internals.analysis.deps.previewTrack!("b.mp3");
+    expect(h.canvas.hoveredPath).toBe("b.mp3");
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
 describe("Controller playback glow", () => {
   it("repaints the glow when a transient hover preview becomes audible", () => {
     const h = makeHarness();
@@ -976,6 +1040,39 @@ describe("Controller eval read-only write guard", () => {
     dragToFolder(canvas, "House");
     await flush();
     expect(a.folder).toBe("House");
+  });
+});
+
+describe("Controller server read-only mode", () => {
+  it("loads the read-only flag from the serving port", async () => {
+    const h = makeHarness();
+    let readOnly = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: () =>
+            Promise.resolve(
+              url === "/api/settings/read-only"
+                ? { ok: true, read_only: readOnly }
+                : { ok: true },
+            ),
+        }),
+      ),
+    );
+    const internals = h.ctrl as unknown as {
+      _loadReadOnly(): Promise<void>;
+    };
+
+    await internals._loadReadOnly();
+    expect(h.model.readOnly).toBe(true);
+
+    readOnly = false;
+    await internals._loadReadOnly();
+    expect(h.model.readOnly).toBe(false);
   });
 });
 

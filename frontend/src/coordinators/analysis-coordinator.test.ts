@@ -1156,6 +1156,45 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(scheduleDraw).toHaveBeenCalled();
   });
 
+  it("reports the centroid track on hover even when preview playback is off", async () => {
+    const previewTrack = vi.fn();
+    const model = new Model();
+    const coord = new AnalysisCoordinator({
+      model,
+      status: { update: vi.fn() },
+      scheduleDraw: vi.fn(),
+      canvas: { hoverTarget: null },
+      previewTrack,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        Promise.resolve(
+          jsonResponse(
+            String(input).startsWith("/api/clusters")
+              ? {
+                  available: true,
+                  revision: "r",
+                  resolution: 1.5,
+                  resolutions: [1.5],
+                  assignments: { "a.mp3": 7, "b.mp3": 7, "c.mp3": 9 },
+                  names: { "7": "Techno" },
+                  sizes: { "7": 2, "9": 1 },
+                  centroid_paths: { "7": "a.mp3", "9": "c.mp3" },
+                }
+              : {},
+          ),
+        ),
+      ),
+    );
+    await coord.fetchClusters();
+    const items = document.querySelectorAll<HTMLElement>(
+      "#cluster-list .cluster-item",
+    );
+    items[0].dispatchEvent(new Event("mouseenter"));
+    expect(previewTrack).toHaveBeenCalledWith("a.mp3");
+  });
+
   it("auditions the centroid track on cluster row hover and ends it on leave", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const previewTrack = vi.fn();

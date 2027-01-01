@@ -46,6 +46,7 @@ import {
   moodAxisLabel,
   scopeLenses,
   spiralGuide,
+  trackKey,
   trackTempoNorm,
   type ColorMode,
 } from "../lib/lenses";
@@ -130,6 +131,12 @@ const MIN_ZOOM = 0.1;
 const TOP_TABS_BOTTOM = 50;
 /** Horizontal edge clearance (px) for canvas chrome tab rows. */
 const TAB_EDGE_PAD = 6;
+/** Tab row metrics (px): side padding, gap between tabs, and tab height. */
+const TAB_PAD_X = 9;
+const TAB_GAP = 6;
+const TAB_H = 20;
+/** Gap between the lens row and the trailing 3-D toggle. */
+const TAB_VIEW_GAP = 14;
 /** Gap (px) kept between the top tab rows and the View options panel. */
 const VIEW_OPTIONS_GAP = 12;
 /** Fallback reserve (px) for the View options panel when it cannot be measured. */
@@ -498,6 +505,7 @@ export class CanvasView {
     previewTrackPath: string | null;
     previewSection: PreviewSection | null;
     previewDuration: number;
+    previewBuffering: boolean;
     card: HoverPreviewCard;
   } | null = null;
   /** Identity of the rendered seekbar portion (metadata / preview state). */
@@ -550,6 +558,8 @@ export class CanvasView {
   private _canvasRect: DOMRect | null = null;
   /** Cached width reserved by the View options panel for the top tabbers. */
   private _viewOptionsReserve: number | null = null;
+  /** Cached left inset reserved by a sidebar overlaying the tab band. */
+  private _sidebarReserve: number | null = null;
   lassoPoints: [number, number][] = [];
   boxSel: BoxSel | null = null;
   /** True while a lasso/box drag is in intersect (AND) mode — shown in cyan. */
@@ -2793,7 +2803,7 @@ export class CanvasView {
         break;
       }
       case "key": {
-        const af = track.audio_features;
+        const af = trackKey(track).geometry;
         if (af) {
           const hit = this._keyColorCache.get(track.path);
           if (hit && hit.key === af.key && hit.mode === af.mode) return hit.color;
@@ -3466,11 +3476,34 @@ export class CanvasView {
   /** Re-measure chrome overlays after a DOM layout change (inspector open/close). */
   invalidateChromeLayout(): void {
     this._viewOptionsReserve = null;
+    this._sidebarReserve = null;
+  }
+
+  /**
+   * Leftmost x the top tab rows may use: clear of the sidebar when it overlays
+   * the top of the canvas.
+   */
+  private _topTabsLeftLimit(): number {
+    if (this._sidebarReserve !== null) return this._sidebarReserve;
+    const sidebar = document.getElementById("sidebar");
+    if (!sidebar || sidebar.classList.contains("hidden")) {
+      this._sidebarReserve = TAB_EDGE_PAD;
+      return this._sidebarReserve;
+    }
+    const rect = sidebar.getBoundingClientRect();
+    const canvasRect = this.$canvas.getBoundingClientRect();
+    const overlaysTop =
+      rect.height > 0 && rect.top - canvasRect.top < TOP_TABS_BOTTOM;
+    this._sidebarReserve = overlaysTop
+      ? Math.max(TAB_EDGE_PAD, rect.right - canvasRect.left + TAB_EDGE_PAD)
+      : TAB_EDGE_PAD;
+    return this._sidebarReserve;
   }
 
   /**
    * Rightmost x the top tab rows may use: the canvas edge, minus the visible
-   * View options panel (and a gap) so the tabbers never run under it.
+   * View options panel (and a gap) only when it actually overlays the tab band,
+   * so the tabbers never run under it.
    */
   private _topTabsRightLimit(w: number): number {
     const edgeLimit = Math.max(TAB_EDGE_PAD, w - TAB_EDGE_PAD);
@@ -3487,6 +3520,12 @@ export class CanvasView {
     }
     const rect = opts.getBoundingClientRect();
     const canvasRect = this.$canvas.getBoundingClientRect();
+    const overlaysTop =
+      rect.height > 0 && rect.top - canvasRect.top < TOP_TABS_BOTTOM;
+    if (!overlaysTop) {
+      this._viewOptionsReserve = 0;
+      return edgeLimit;
+    }
     const measured =
       rect.width > 0 && canvasRect.width > 0
         ? Math.max(0, canvasRect.right - rect.left)
@@ -3501,34 +3540,39 @@ export class CanvasView {
     const m = this.model;
     // Eval maps have no lenses or colour modes; the toolbar owns the controls.
     if (m.evalMode) return;
+    const left = this._topTabsLeftLimit();
     const right = this._topTabsRightLimit(w);
-    this.lensTabs = this._drawTabs(
-      availableLenses(m.genreFullEnabled),
-      m.activeBaseLensId(),
-      w / 2,
-      16,
-      { minX: TAB_EDGE_PAD, maxX: right, hotkey: hotkeyLabel("toggle-view") },
-    );
+    const center = (left + right) / 2;
+    const lenses = availableLenses(m.genreFullEnabled);
     // The 3-D toggle tab sits just right of the lens row. It highlights while
     // the client-side orbit is armed even on a lens that cannot show it (only a
     // projection lens is actually 3-D), so the toggle state is always visible.
-    const ctx = this.ctx;
-    ctx.font = "11px monospace";
-    const viewTabW = ctx.measureText("3D").width + 18;
-    const lastLens = this.lensTabs.at(-1);
+    // Lens row + toggle are centred together as one group.
+    const lensW = this._tabsRowWidth(lenses.map((t) => t.label));
+    const viewTabW = this._tabsRowWidth(VIEW_TABS.map((t) => t.label));
+    const gap = lenses.length ? TAB_VIEW_GAP : 0;
+    const groupW = lensW + gap + viewTabW;
+    const groupX = Math.max(left, Math.min(right - groupW, center - groupW / 2));
+    this.lensTabs = this._drawTabs(
+      lenses,
+      m.activeBaseLensId(),
+      groupX + lensW / 2,
+      16,
+      { minX: left, maxX: right, hotkey: hotkeyLabel("toggle-view") },
+    );
     this.viewTabs = this._drawTabs(
       VIEW_TABS,
       m.view3d.on ? "3d" : "",
-      lastLens ? lastLens.x1 + 14 + viewTabW / 2 : w / 2,
+      groupX + lensW + gap + viewTabW / 2,
       16,
-      { minX: TAB_EDGE_PAD, maxX: right, hotkey: "3" },
+      { minX: left, maxX: right, hotkey: "3" },
     );
     this.colorTabs = this._drawTabs(
       colorModeTabs(),
       m.colorMode,
-      w / 2,
+      center,
       40,
-      { minX: TAB_EDGE_PAD, maxX: right, hotkey: hotkeyLabel("toggle-clusters") },
+      { minX: left, maxX: right, hotkey: hotkeyLabel("toggle-clusters") },
     );
     // The selection-bloom cursor is a second marker on the colour row, separate
     // from the active-mode highlight: **D** moves it, a colour-tab click sets
@@ -3586,8 +3630,10 @@ export class CanvasView {
         return track.bpm != null && Number.isFinite(track.bpm)
           ? [`${Math.round(track.bpm)} BPM`]
           : null;
-      case "key":
-        return track.musical_key ? [track.musical_key] : null;
+      case "key": {
+        const { name } = trackKey(track);
+        return name ? [name] : null;
+      }
     }
   }
 
@@ -3691,38 +3737,49 @@ export class CanvasView {
     return tokenAlpha("--canvas-chip-text-strong", 0.92);
   }
 
+  /** Total width of a tab row with *labels*, in the tab font. */
+  private _tabsRowWidth(labels: readonly string[]): number {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = "11px monospace";
+    const total =
+      labels.reduce(
+        (sum, label) => sum + ctx.measureText(label).width + TAB_PAD_X * 2,
+        0,
+      ) + Math.max(0, TAB_GAP * (labels.length - 1));
+    ctx.restore();
+    return total;
+  }
+
   /**
    * Draw a horizontal row of tabs centred at *(cx, cy)* (clamped inside the
    * optional horizontal bounds) and return their screen rects so a click can be
    * routed back to the coordinator.
    */
   private _drawTabs(
-    tabs: readonly { id: string; label: string }[],
+    tabs: readonly { id: string; label: string; description?: string }[],
     activeId: string,
     cx: number,
     cy: number,
     opts: { minX?: number; maxX?: number; hotkey?: string } = {},
   ): TabHit[] {
     const ctx = this.ctx;
-    const padX = 9;
-    const gap = 6;
-    const h = 20;
     ctx.save();
     ctx.font = "11px monospace";
     const widths = tabs.map(
-      (t) => ctx.measureText(t.label).width + padX * 2,
+      (t) => ctx.measureText(t.label).width + TAB_PAD_X * 2,
     );
     const total =
-      widths.reduce((a, b) => a + b, 0) + Math.max(0, gap * (tabs.length - 1));
+      widths.reduce((a, b) => a + b, 0) + Math.max(0, TAB_GAP * (tabs.length - 1));
     const minX = opts.minX ?? -Infinity;
     const maxX = opts.maxX ?? Infinity;
     let x = Math.max(minX, Math.min(maxX - total, cx - total / 2));
-    const y = cy - h / 2;
+    const y = cy - TAB_H / 2;
     const hits: TabHit[] = [];
     tabs.forEach((tab, i) => {
       const w = widths[i];
       const active = tab.id === activeId;
-      this._roundRect(x, y, w, h, 5);
+      this._roundRect(x, y, w, TAB_H, 5);
       ctx.fillStyle = active ? cssToken("--canvas-tab-bg-active") : tokenAlpha("--canvas-tab-bg", 0.86);
       ctx.fill();
       ctx.lineWidth = 1;
@@ -3733,10 +3790,11 @@ export class CanvasView {
       ctx.fillStyle = active ? cssToken("--canvas-tab-text-active") : tokenAlpha("--canvas-tab-text", 0.9);
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(tab.label, x + w / 2, y + h / 2 + 0.5);
-      const title = opts.hotkey ? `${tab.label} (${opts.hotkey})` : tab.label;
-      hits.push({ id: tab.id, x0: x, y0: y, x1: x + w, y1: y + h, title });
-      x += w + gap;
+      ctx.fillText(tab.label, x + w / 2, y + TAB_H / 2 + 0.5);
+      const label = opts.hotkey ? `${tab.label} (${opts.hotkey})` : tab.label;
+      const title = tab.description ? `${label} — ${tab.description}` : label;
+      hits.push({ id: tab.id, x0: x, y0: y, x1: x + w, y1: y + TAB_H, title });
+      x += w + TAB_GAP;
     });
     ctx.restore();
     return hits;
@@ -3822,7 +3880,8 @@ export class CanvasView {
       c.structure === structure &&
       c.previewTrackPath === m.previewTrackPath &&
       c.previewSection === m.previewSection &&
-      c.previewDuration === m.previewDuration
+      c.previewDuration === m.previewDuration &&
+      c.previewBuffering === m.previewBuffering
     ) {
       card = c.card;
     } else {
@@ -3834,6 +3893,7 @@ export class CanvasView {
         previewTrackPath: m.previewTrackPath,
         previewSection: m.previewSection,
         previewDuration: m.previewDuration,
+        previewBuffering: m.previewBuffering,
         card,
       };
     }

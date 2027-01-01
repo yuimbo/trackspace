@@ -96,7 +96,10 @@ export class PreviewStream extends EventTarget implements AudioElementLike {
     this.exhausted = false;
     this.origin = Infinity;
     this.scheduled = this.nextUpdate = 0;
-    if (!this.paused) this.send({ kind: "seek", start: this.offset });
+    if (!this.paused) {
+      this.dispatchEvent(new Event("waiting"));
+      this.send({ kind: "seek", start: this.offset });
+    }
   }
 
   private receive(data: Reply) {
@@ -120,12 +123,15 @@ export class PreviewStream extends EventTarget implements AudioElementLike {
         this.offset = this.currentTime;
         this.origin = this.scheduled = now + 0.035;
       }
+      const wasEmpty = this.sources.size === 0;
       source.start(this.scheduled);
       this.sources.add(source);
       this.scheduled += buffer.duration;
+      if (wasEmpty) this.dispatchEvent(new Event("playing"));
       source.onended = () => {
         this.sources.delete(source);
         if (!this.sources.size && this.exhausted) return this.finish();
+        if (!this.sources.size) this.dispatchEvent(new Event("waiting"));
         if (this.context.currentTime >= this.nextUpdate) {
           this.nextUpdate = this.context.currentTime + 0.2;
           this.send({ kind: "more", until: this.currentTime + 1 });

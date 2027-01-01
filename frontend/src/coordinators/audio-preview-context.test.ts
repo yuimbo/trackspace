@@ -102,6 +102,39 @@ describe("AudioPreviewContext", () => {
     expect(audio.play).not.toHaveBeenCalled();
   });
 
+  it("reports buffering until playback starts and during a mid-track wait", () => {
+    const { audio, ctx } = makeContext();
+    ctx.playSelection("a.mp3");
+    expect(ctx.state).toMatchObject({ path: "a.mp3", playing: true, buffering: true });
+    audio.loadMetadata(100);
+    expect(ctx.state.buffering).toBe(true);
+    audio.emit("playing");
+    expect(ctx.state.buffering).toBe(false);
+    audio.emit("waiting");
+    expect(ctx.state.buffering).toBe(true);
+    audio.emit("playing");
+    expect(ctx.state.buffering).toBe(false);
+    ctx.pause();
+    expect(ctx.state.buffering).toBe(false);
+  });
+
+  it("plays the buffering noise bed until playback starts", () => {
+    const { audio, ctx } = makeContext();
+    const noise = { setActive: vi.fn(), setVolume: vi.fn() };
+    (ctx as unknown as { _noise: typeof noise })._noise = noise;
+    ctx.setVolume(0.3);
+    expect(noise.setVolume).toHaveBeenCalledWith(0.3);
+
+    ctx.playSelection("a.mp3");
+    expect(noise.setActive).toHaveBeenLastCalledWith(true);
+    audio.emit("playing");
+    expect(noise.setActive).toHaveBeenLastCalledWith(false);
+    audio.emit("waiting");
+    expect(noise.setActive).toHaveBeenLastCalledWith(true);
+    ctx.pause();
+    expect(noise.setActive).toHaveBeenLastCalledWith(false);
+  });
+
   it("cancels a pending retarget when the pointer returns to the playing track", () => {
     const { audio, ctx } = makeContext();
     hover(ctx, "a.mp3");

@@ -24,7 +24,7 @@ from backend.runtime_logging import configure_runtime_logging
 
 from watchdog.observers import Observer
 
-from backend.metadata import read_all
+from backend.metadata import METADATA_VERSION, read_all
 from backend.fingerprint import compute_fingerprint, fpcalc_slots
 from backend import audio_features
 from backend import embeddings
@@ -120,6 +120,7 @@ from backend.services.virtual_paths import (
 )
 from backend.factory import TrackspaceBlueprintDeps, create_app
 from backend.fs_watch import FilesystemWatchDeps, TrackspaceFilesystemHandler
+from backend.services.read_only import ReadOnlyMiddleware
 from backend.sse import sse_response
 from backend.trackspace_state import PKG_DIR, TrackspaceState
 
@@ -549,13 +550,18 @@ def build_app(
         cold start) share one in-flight read instead of each spawning fpcalc.
         """
         try:
-            mtime = os.path.getmtime(path)
+            stat = os.stat(path)
+            mtime = stat.st_mtime
         except OSError:
             return read_all(path)
 
         cached = state.track_cache.get(path, mtime)
-        if cached is not None and cached.get("fingerprint"):
-            return cached
+        current = cached is not None and cached.get("metadata_version") == METADATA_VERSION
+        if cached and cached.get("fingerprint"):
+            # A migration alone should not hydrate an online-only file. Keep
+            # the previous metadata until the file becomes local again.
+            if current or (stat.st_size and getattr(stat, "st_blocks", None) == 0):
+                return cached
 
         from concurrent.futures import Future
 
@@ -571,10 +577,20 @@ def build_app(
         if not leader:
             return inflight.result()
         try:
-            data = cached if cached is not None else read_all(path)
+            # Refresh legacy ID3 rows inside the same single-flight guard as
+            # fpcalc. The path + mtime still identifies the same recording.
+            data = dict(cached or {})
+            if not current:
+                updated = read_all(path)
+                if cached is not None:
+                    # Preserve existing display tags on unreadable legacy files.
+                    for field in ("artist", "title"):
+                        if not updated.get(field) and cached.get(field):
+                            updated[field] = cached[field]
+                data.update(updated)
             if not data.get("fingerprint"):
                 data["fingerprint"] = compute_fingerprint(path)
-            if data.get("fingerprint") or cached is None:
+            if data.get("fingerprint") or not current:
                 state.track_cache.put(path, mtime, data)
             inflight.set_result(data)
             return data
@@ -679,10 +695,10 @@ def build_app(
                 batch, read_fn=_cached_read_all, executor=state.thread_pool,
             ):
                 rel_path = _virtual_from_abs(p)
-                infos.append({
-                    "path": rel_path,
-                    "fingerprint": info.get("fingerprint"),
-                })
+                track = {"path": rel_path, "fingerprint": info.get("fingerprint")}
+                if info.get("embedded_key"):
+                    track["embedded_key"] = info["embedded_key"]
+                infos.append(track)
         infos.sort(key=lambda t: t["path"])
         return infos
 
@@ -1394,8 +1410,24 @@ def main():
         default=None,
         help="Optional initial music root (otherwise use persisted roots only; no implicit cwd)",
     )
-    parser.add_argument("-p", "--port", type=int, default=5111)
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument(
+        "-p",
+        "--port",
+        type=int,
+        default=5111,
+        help="Local admin port (writable, bound to 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--user-port",
+        type=int,
+        default=5112,
+        help="Shared user port (forced read-only), e.g. the cloudflared target",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host for the read-only user port (the admin port is always loopback)",
+    )
     parser.add_argument("--no-clap", action="store_true",
                         help="Skip eager AllMusicCaps model loading at startup")
     parser.add_argument("--no-maest", action="store_true",
@@ -1425,6 +1457,8 @@ def main():
         help="Allow fetching uncached MERT weights; default keeps local_files_only.",
     )
     args = parser.parse_args()
+    if args.user_port == args.port:
+        parser.error("--user-port must differ from --port")
 
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
     configure_runtime_logging()
@@ -1655,9 +1689,35 @@ def main():
         print("Audio feature pipeline warm.")
     threading.Thread(target=_bg_warm_audio_features, daemon=True).start()
 
+    from werkzeug.serving import make_server
+
+    admin_server = make_server("127.0.0.1", args.port, app, threaded=True)
+    user_server = make_server(
+        args.host,
+        args.user_port,
+        ReadOnlyMiddleware(app),
+        threaded=True,
+    )
+    print(f"Trackspace admin (writable): http://127.0.0.1:{args.port}")
+    print(f"Trackspace user (read-only): http://{args.host}:{args.user_port}")
+    threading.Thread(
+        target=admin_server.serve_forever,
+        daemon=True,
+        name="trackspace-admin",
+    ).start()
+    threading.Thread(
+        target=user_server.serve_forever,
+        daemon=True,
+        name="trackspace-user",
+    ).start()
     try:
-        app.run(host=args.host, port=args.port, debug=True, use_reloader=False)
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
     finally:
+        admin_server.shutdown()
+        user_server.shutdown()
         state.workers.stop_all()
 
 

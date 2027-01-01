@@ -18,7 +18,7 @@ import {
   setDirAnchors,
   tempoColor,
 } from "../lib/colors";
-import { trackTempoNorm } from "../lib/lenses";
+import { trackKey, trackTempoNorm } from "../lib/lenses";
 import {
   clusterTracksByKey,
   clusterTracksByTempo,
@@ -2071,10 +2071,9 @@ export class FolderTreeCoordinator {
     const nameCounts = new Map<string, number>();
     const byFifth = new Map<number, string>();
     for (const t of cluster) {
-      if (t.musical_key)
-        nameCounts.set(t.musical_key, (nameCounts.get(t.musical_key) ?? 0) + 1);
+      const { name, geometry: af } = trackKey(t);
+      if (name) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
       const f = trackCamelotFifths(t);
-      const af = t.audio_features;
       if (f !== null && af && !byFifth.has(f))
         byFifth.set(f, keyColor(af.key, af.mode));
     }

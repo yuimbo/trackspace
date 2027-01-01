@@ -14,10 +14,10 @@ versions, not the tab id, saved scopes or preset migration.
 | **Rhythm** (`rhythm`) | projection | `MUSICAL_PROJECTIONS["rhythm"]` → `mert_l21` (Beat) | t-SNE fit over the MERT L21 similarity space |
 | **Mood** (`mood`) | projection | `MUSICAL_PROJECTIONS["mood"]` → `mert_l16` (Mood/theme) | t-SNE fit over the MERT L16 similarity space |
 | **Mood axes** (`mood_axes`) | deterministic | pooled AllMusicCaps vectors (legacy cache key `clap`) | `/api/lenses/mood`: two AllMusicCaps-v6-calibrated contrasts, fixed percentiles |
-| **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4` (Key) | t-SNE fit over the MERT L4 similarity space |
-| **Camelot wheel** (`camelot`) | deterministic | cached `features` key/mode | client-side Camelot wheel (`camelot_xy`) |
+| **Harmony** (`harmony`) | projection | `MUSICAL_PROJECTIONS["harmony"]` → `mert_l4` (Key) | Calibrated L4 with a source-weighted key vector |
+| **Camelot wheel** (`camelot`) | deterministic | file tag, local model or DSP | client-side Camelot wheel (`camelot_xy`); same-key points spread radially from Harmony map positions |
 | **Tagging** (`tagging`) | projection | `MUSICAL_PROJECTIONS["tagging"]` → `mert_l22` (Tagging) | t-SNE fit over the MERT L22 similarity space |
-| **Tempo spiral** (`tempo`) | deterministic | cached `features` tempo | client-side spiral |
+| **Tempo spiral** (`tempo`) | deterministic | cached `features` tempo | client-side spiral; same-BPM points spread radially from Rhythm map positions |
 
 The unified **Genre** map (`genre_full`) combines the genre blocks: MAEST
 logits/embedding/layer-7, **MERT L19 + L23** (the .15 MERT budget split .075/.075),
@@ -30,14 +30,158 @@ keeps its durable ids (`clap` for Timbre, `rhythm`, plus the named ids) and warm
 the same `ProjectionLens` specs; legacy `sources=clap`/`sources=rhythm` requests
 still parse as source-block projections.
 
-**MERT layers are learned similarity spaces, not key-labelled geometry.** MERT L4
-is not the 12-key Camelot plane: Harmony is an unlabelled t-SNE map over L4, while
-the deterministic key-labelled wheel stays available as **Camelot wheel**
-(`camelot`). **Mood axes** uses the AllMusicCaps-v6-calibrated fixed contrast view
-(legacy cache key `clap`; previously CLAP-calibrated).
-Aligning L4 to key labels or training the guide's supervised probe heads
-(Emotion/Chords all-layer MLPs) is not implemented; all 24 layer vectors are now
-stored so those probes can be trained later.
+**Harmony** combines learned similarity with key proximity. **Camelot wheel**
+gives fixed, labelled positions, and **Tempo spiral** fixed tempo positions.
+Tracks sharing a key (Camelot class) or rounded BPM class take their per-class
+mean embedding position out of the Harmony/Rhythm map coordinates. The nearest
+populated classes on either side of the ordered key/tempo axis provide a
+contrastive Fisher lateral axis (`Sw⁻¹` centroid difference in the same embedding
+map, between the two neighbour sets or the class and its sole neighbour); the
+orthogonal embedding axis carries subjective variation. Both orthogonal axes are
+rank-normalised across the class with the same empirical mid-rank spread as the
+Mood axes (`lib/mood-spread.ts`), filling the local class cell in 2D instead of
+a thin tendril. The lateral signed rank maps onto the angular interval, reaching
+up to 50 % of the distance to the neighbour marker on each side (the full Voronoi
+half-gap between adjacent key/BPM markers, so neighbouring classes meet without
+overlapping); the orthogonal rank maps onto the radial subjective spread of
+±`0.05` Camelot / ±`0.04` tempo in map space. Every populated class uses the full
+range, so an outlier class cannot flatten the rest. Singleton classes and missing
+map positions keep the fixed marker. **Mood axes** uses the AllMusicCaps-v6-calibrated fixed contrast
+view (legacy cache key `clap`). The guide's all-layer Emotion and Chords MLPs
+remain separate research options.
+
+### Resolving key and comparing estimates
+
+With Key colouring active, open **Key colours** in the footer to see all 12
+Camelot pairs. Relative major and minor keys share a hue. Major keys are brighter.
+
+The map, key colour, navigation and inspector prefer a valid ID3 key, followed
+by an accepted multi-excerpt key, a pooled MERT prediction, then the audio estimate. Trackspace reads
+standard, Camelot and Open Key notation without writing to music files. The
+inspector preserves disagreements for review. File BPM is a comparison value.
+The tempo spiral still follows the cached audio estimate.
+
+Harmony requires MERT L4. After reference calibration, the backend appends the
+unit direction of (cos θ, sin θ, ±0.45), with θ on the Camelot wheel and the
+last coordinate separating modes. Length is 0.26 for tags, 0.20 for local model
+estimates, 0.12 for DSP and zero without a key. These are design weights.
+The map can rotate and local neighbourhoods can cross key boundaries.
+This applies to single-source `mert_l4` projections, including prefetch.
+The revision, composite and incremental fit account for path-specific keys.
+Raw embeddings and cached audio features are unchanged.
+
+To evaluate a library with cached MERT v7 and ID3 metadata, run
+`python -m backend.benchmark_keys`. Add `--export` to replace
+`data/key_predictions.json` with scores for untagged fingerprints, then restart
+the backend. Use `TRACKSPACE_DATA_DIR` for a different library. Repeat after
+significant library changes. Removing both key snapshots and restarting restores
+DSP fallback for all untagged files. No training runs on the request path.
+
+Add `--map-size 1000` for a controlled comparison of three fresh openTSNE
+projections on the same held-out artists. The L4 baseline uses sound alone.
+The hidden-tag condition uses training-only predictions and DSP fallback.
+The visible-tag condition measures visual consistency with the labels supplied
+to the map. All three report exact and compatible neighbours at k=10 and the
+fraction of original calibrated L4 neighbours retained. This comparison uses
+flat t-SNE to isolate the key vectors from the production hierarchy.
+
+| January run, 1,000 artist-held-out tracks | Exact | Compatible | L4 retention |
+|---|---:|---:|---:|
+| L4 | 30.1% | 49.9% | 37.6% |
+| Hidden tags, predictions with DSP fallback | 35.2% | 57.0% | 37.1% |
+| Visible file tags | 52.7% | 79.3% | 31.4% |
+
+The hidden-tag row evaluates transfer to artists absent from training. Actual
+untagged tracks may differ systematically from tagged tracks.
+
+The CLI groups by trimmed, case-folded artist string (seed 42, 25% of groups
+held out), skipping missing artists for evaluation. Each recording contributes
+one file in sorted path order. Training requires all 24 keys. The class-balanced
+logistic model uses unit L4 rows. Export refits using all tagged rows. A unique
+top score of at least 0.5 selects a prediction. Scores are uncalibrated.
+The weighted metric credits exact (1), either fifth (0.5), relative (0.3) and
+parallel (0.2) keys. BPM tolerance is 4%.
+
+January run on 14,245 files with current L4 included 11,391 ID3 key labels and
+5,055 BPM values. Among 2,188 held-out recordings (291 major), exact label
+agreement was 40.3% DSP, 56.6% model, 54.8% model with DSP fallback. For the
+1,607 accepted predictions agreement was 66.9%. With fallback, major agreement
+was 26.1% and minor 59.3%. Artist aliases and remixes can cross the split.
+The production ID3 parser and file ordering differ from the earlier exploratory
+metadata scan below.
+
+In a separate 1,000-track check (first tagged fingerprints from the shuffled
+sample below, fresh calibration, hierarchical 2D), exact key agreement across
+ten neighbours rose from 31.4% to 60.6%, compatible agreement from 52.1% to
+86.9%. The fraction of original high-dimensional L4 neighbours retained in 2D
+fell from 28.4% to 22.7%. This measures visual grouping using the tags supplied
+to the layout. It cannot establish tag accuracy.
+
+### Catalogue and multi-excerpt comparison
+
+These commands run offline unless explicitly given `--fetch`. Run from the
+project root with the backend environment active. Restart the backend after
+replacing snapshots. The inspector compares the sources in **Key & tempo**.
+Only the local key estimates participate in fallback for untagged tracks.
+The tempo spiral and BPM navigation still use the cached audio detector.
+
+| Command | Result |
+|---|---|
+| `python -m backend.benchmark_keys --fusion --map-size 1000 --export` | Tests the local key combiner and writes untagged scores to `fused_keys.json`. Keep `key_predictions.json` for fallback. |
+| `python -m backend.benchmark_tempo --limit 15000 --workers 8 --export` | Analyses up to 15,000 BPM-tagged tracks and replaces `fused_tempo.json` with accepted section estimates. Add `--include-untagged` to include unlabelled files. |
+| `python -m backend.catalogue --fetch` | Sends validated ID3 recording codes to ReccoBeats and saves matches and misses to `reccobeats.json`. |
+| `python -m backend.catalogue` | Re-evaluates the local catalogue snapshot without network requests. |
+
+**Catalogue privacy and matching.** [ReccoBeats](https://reccobeats.com/docs/apis/get-audio-features)
+receives up to 40 ISRCs per request. This reveals which recordings are being
+queried. No audio, file names, fingerprints, user credentials or paths are sent.
+The app never syncs on startup. The CLI uses exact recording IDs from TSRC or
+TXXX:ISRC and discards conflicting results for a given code. It checkpoints
+each batch with UTC retrieval times, waits between batches and handles rate
+limits. Repeat with `--fetch --refresh` to replace known results. See the
+[provider terms](https://reccobeats.com/docs/documentation/terms-of-service)
+before redistribution. The catalogue labels and file tags can both contain
+algorithmic estimates and may share sources.
+
+**Key.** The classifier scores each candidate key using pooled MERT L4,
+mean/min/max across up to three cached L4 excerpts, and agreement with the DSP
+estimate or a musically related key. A second artist split within the training
+set teaches the combiner how much to trust the sources. The outer artist test
+set stays unseen. The fusion snapshot uses the same 0.5 minimum score as the
+pooled model, which remains the fallback before DSP. On 2,188 held-out tracks,
+exact agreement moved from 54.84% to 55.30% (15 gains, 5 losses). Major-key
+agreement fell from 26.12% to 25.77%. In the hidden-tag map check, exact
+neighbours rose from 35.22% to 35.88% while compatible neighbours fell from
+56.97% to 56.00%. This is a small, mixed change. The snapshots together cover
+1,619 untagged recordings, including 29 additional predictions.
+
+**Tempo.** Three windows of up to 20 seconds centred at 20%, 50% and 80% of
+the track vote using spectral flux and autocorrelation. Two windows must agree
+within 2% of the median. A prior favours tempos near 125 BPM. Tracks under
+36 seconds, weak pulses and disputed votes can abstain. Comparisons use the
+original estimate on abstention. The export currently covers the selected
+sample only. Smaller exports replace earlier runs.
+
+**Matched catalogue benchmark.** The library contained 1,903 unique ISRCs
+across 1,912 of 14,245 recordings. The service supplied both fields for 1,549.
+On the 1,512 with key tags, the catalogue matched 13.96% exactly and the
+original chroma detector matched 43.06%. On the 384 matched tracks within the
+artist holdout, all three methods were scored against the same hidden labels.
+BPM uses the 1,388 recordings with both an embedded BPM and a catalogue BPM.
+
+| Comparison | Previous approach | Multi-excerpt with fallback | ReccoBeats |
+|---|---:|---:|---:|
+| Exact key, held-out artists | 53.65% | 53.91% | 14.32% |
+| BPM within 4% | 83.07% | 91.14% | 92.36% |
+| BPM allowing half/double | 91.64% | 96.76% | 98.34% |
+
+Across **all 5,055** tagged tempos, section voting accepted 4,941 recordings.
+Agreement rose from 74.58% to 81.15%, or 91.26% to 92.34% allowing half/double.
+Half-tempo disagreements fell from 355 to 112. These figures measure label
+agreement. The catalogue subset already had stronger baseline BPM agreement
+and its results should not be extrapolated to the rest of the library.
+
+### Mood axes
 
 Mood axes default to two calibrated `AXES` contrasts:
 
@@ -206,3 +350,111 @@ Tests: `tests/test_musical_lenses.py`, `tests/test_mert.py`,
 `tests/test_embedding_bundle.py`, `tests/test_supervised.py` (stale-head layout/cluster
 invalidation guard), `frontend/src/lib/lenses.test.ts`, `frontend/src/model.test.ts`,
 `frontend/src/coordinators/embedding-coordinator.test.ts`.
+
+## Earlier Harmony experiments (January 2027)
+
+For predictable key geography, use **Camelot**. The original Harmony used MERT L4 similarity
+(`backend/embeddings/projection_config.py:522`). Colouring used the independently
+estimated key (`frontend/src/components/canvas-view.ts:2803`). The standalone DSP
+path targets a centred 20 s excerpt at 22.05 kHz. The shared path takes a supplied
+excerpt. Both average STFT chroma over time and pick the strongest correlation with
+24 rotated Krumhansl–Kessler profiles (`backend/embeddings/librosa_audio_features.py:93`).
+This discards the winning margin and any changes between sections. Even a flat
+profile can fall through to C major. Sparse percussion, tuning drift and competing
+tonal centres deserve an uncertain state.
+
+### Local experiment
+
+14,427 fingerprints with MERT v7 and features v9, sorted by fingerprint then
+shuffled with NumPy default_rng(42). First 3,000 for neighbourhoods. Each track
+votes equally over ten nearest other tracks. Compatible means exact, adjacent
+fifth in the same mode, or relative major/minor. Both columns use DSP estimates.
+
+| Representation | Exact | Compatible incl. exact |
+|---|---:|---:|
+| Random uniform 2D | 6.0% | 19.7% |
+| Unit L1 | 18.8% | 35.6% |
+| Unit L4 | 19.6% | 37.2% |
+| Unit L14 | 8.5% | 21.7% |
+| Unit L21 | 12.0% | 27.7% |
+| L4 projected | 17.9% | 35.7% |
+| 5% key projected | 50.3% | 86.5% |
+| 20% key projected | 93.0% | 100.0% |
+
+Euclidean openTSNE, perplexity 30, seed 42, four jobs. This is a standalone
+simulation. Production preprocessing, track selection and saved coordinates can
+differ. Concatenate sqrt(1-w) times unit L4 with sqrt(w) times a unit vector
+formed from (cos θ, sin θ, ±0.45), with θ advancing by fifths, minor shifted
+back three steps and mode setting the sign. Weights depend on embedding spread.
+The 20% run nearly partitions the library by construction. A free t-SNE fit
+cannot promise wheel order even when neighbourhoods agree.
+
+Across all 14,427 tracks, five contiguous folds after shuffle, RidgeClassifier
+(alpha 0.1) on unit embeddings predicted exact DSP labels at 43.8% L1, 43.3%
+L4, 38.6% L14 and 41.7% L21 (most frequent class 11.1%). Different mixes may
+cross folds. A learned readout can recover information that raw distances obscure.
+Training on DSP predictions also learns their mistakes.
+
+### Detector and reference design
+
+Compare the existing path, [madmom CNN](https://madmom.readthedocs.io/en/v0.16.1/modules/features/key.html)
+and [Essentia HPCP](https://essentia.upf.edu/reference/streaming_KeyExtractor.html)
+with tuning correction and EDM profiles. Use identical windows first, then test
+three tonal sections per track. Preserve per-window scores, tuning and abstentions
+in an independently versioned cache. Check model redistribution terms first.
+[Published AllConv results, Table 2](https://ismir2018.ircam.fr/doc/pdfs/7_Paper.pdf#page=5)
+vary from 67.9% exact on GiantSteps to 79.9% on Billboard and 95.2% on classical.
+These figures describe the paper's model and splits. [GiantSteps](https://github.com/GiantSteps/giantsteps-key-dataset)
+is especially relevant for dance music, but its original labels come from corrections.
+
+Use artist and mix-family holdouts. Report exact key, [weighted key score](https://mir-eval.readthedocs.io/latest/api/key.html),
+coverage and calibration separately by reference source. Keep a manually checked
+subset including disagreements. Fit a small regularised classifier over cached
+L1–L4 excerpts and compare its calibrated probabilities with DSP and CNN outputs.
+For mapping, average Camelot vectors over the predicted probabilities, allowing
+ambiguous tracks to exert less pull. Compare key agreement **against held-out
+references** alongside original L4 neighbour retention and listening tests.
+
+[ReccoBeats](https://reccobeats.com/docs/apis/get-audio-features) accepts ISRC
+and Spotify IDs. The external-library snapshot has 717 distinct nonempty ISRCs,
+with unknown local overlap. [GetSongBPM](https://getsongbpm.com/api) requires
+a backlink. Make lookup opt-in, verify mix title and duration, store provenance
+and retrieval date subject to provider terms, and preserve manual overrides.
+Never evaluate a fusion using the same metadata as both input and reference.
+
+### Embedded metadata check
+
+Read one accessible local file per cached fingerprint under configured roots,
+matching modification time within 10 ms and skipping unallocated files. Of
+14,245 files, 11,415 supplied a key (standard notation, Camelot or Open Key)
+and 5,024 had a positive numeric BPM. TKEY/initialkey and equivalent fields
+do not establish who supplied the value. No publisher verification or remote
+lookup was performed. Different releases of a fingerprint can carry other tags.
+
+* Cached DSP matched 4,523 keys exactly (39.6%) and 5,684 tonics (49.8%).
+  BPM agreed within 4% for 3,754 (74.7%), or 4,577 (91.1%) allowing half/double.
+* 9,965 key references were minor. A five-fold ridge model trained directly on
+  these tags scored 63.9%, 64.2%, 58.4% and 62.2% on L1, L4, L14 and L21.
+  **None got a single major key exactly right.** Report mode-specific recall.
+* On the first 3,000 tagged fingerprints in shuffled order, before projection,
+  L4 neighbours shared the embedded key 36.8% of the time (55.9% compatible).
+  Adding 5% DSP key gave 38.5% (58.2% compatible), and 20% gave 38.5% (57.3%).
+  The large improvement in colour agreement overstates the independent benefit.
+
+Using those same 3,000 as a fixed test set and training on the remaining 8,415
+(unit L4, logistic regression C=100), exact agreement was:
+
+| Method | Overall | Major (381) | Minor (2,619) |
+|---|---:|---:|---:|
+| Cached DSP | 39.0% | 22.6% | 41.4% |
+| Logistic | 62.8% | 19.2% | 69.1% |
+| Class-balanced logistic | 57.9% | 33.9% | 61.4% |
+
+Using balanced predictions in the 5% and 20% blends yielded 42.8% and 47.3%
+exact neighbour agreement with tags (63.8% and 65.1% compatible) before
+projection. The test tags were excluded from training. These exploratory splits
+do not control for artist or remixes. On a separate sampling procedure (first
+1,000 readable tagged-header MP3s in cache order, first 100 key-labelled matches
+in shuffled fingerprint order), madmom CNN on the standalone excerpt matched
+46 tags vs 42 for cached DSP. Samples can overlap. This small difference does
+not establish a winner.

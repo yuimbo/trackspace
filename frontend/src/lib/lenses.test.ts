@@ -3,18 +3,26 @@ import type { Track } from "../model";
 import {
   BPM_HI,
   BPM_LO,
+  CAMELOT_SPREAD_RADIUS,
+  TEMPO_SPREAD_RADIUS,
   availableLenses,
   bpmSpiralXY,
   camelotGuide,
+  camelotCode,
+  camelotSpreadAnchor,
+  trackKey,
   camelotPosition,
   camelotXY,
   getLens,
   lensWaitSources,
   lensWeights,
   nextLensId,
+  NEIGHBOR_SPREAD_INTERPOLATION,
   prevLensId,
+  embeddingSpreadOffsets,
   scopeLenses,
   spiralGuide,
+  tempoSpreadAnchor,
   tempoSpiralPosition,
   BUILTIN_LENSES,
   GENRE_FULL_LENS,
@@ -56,6 +64,29 @@ const KEY_TURNS: Record<string, number> = {
 };
 
 const keyTurn = (k: string) => (KEY_TURNS[k] / 12 + 0.5) % 1;
+
+describe("track key resolution", () => {
+  it("uses mapped tags before predictions, then audio, including zero turns", () => {
+    const raw = track({ musical_key: "G", audio_features: feats(keyTurn("G"), 1, 0.3) });
+    const model = { ...raw, predicted_key: "Am", predicted_key_turns: keyTurn("A") };
+    const tag = { ...model, embedded_key: "F#", embedded_key_turns: keyTurn("F#") };
+    expect(trackKey(tag).name).toBe("F#");
+    expect(trackKey(model).name).toBe("Am");
+    expect(trackKey(raw).name).toBe("G");
+    expect(trackKey({ ...tag, embedded_key_turns: null }).name).toBe("Am");
+    expect(camelotPosition(tag)).toEqual(camelotPosition(track({ audio_features: feats(0, 1, 0) })));
+    expect(camelotPosition(model)).toEqual(camelotPosition(track({ audio_features: feats(keyTurn("A"), 0, 0) })));
+    expect(camelotPosition(track({ embedded_key: "F#", embedded_key_turns: 0 }))).toEqual(camelotPosition(tag));
+  });
+
+  it("pairs relative keys and wraps the Camelot numbering", () => {
+    expect(camelotCode(keyTurn("C"), 1)).toBe("8B");
+    expect(camelotCode(keyTurn("A"), 0)).toBe("8A");
+    expect(camelotCode(keyTurn("E"), 1)).toBe("12B");
+    expect(camelotCode(keyTurn("B"), 1)).toBe("1B");
+    expect(camelotCode(0, 0)).toBe("11A");
+  });
+});
 
 describe("lens registry", () => {
   it("E cycles the built-ins and wraps", () => {
@@ -294,13 +325,302 @@ describe("canvas guides", () => {
   });
 });
 
+describe("embedding radial spread", () => {
+  it("centres each class, projects onto the radial axis, and normalises each class range", () => {
+    const anchors = [
+      { path: "a", cls: "C", angle: 0 },
+      { path: "b", cls: "C", angle: 0 },
+      { path: "c", cls: "G", angle: Math.PI / 2 },
+      { path: "d", cls: "G", angle: Math.PI / 2 },
+    ];
+    const embedding = new Map([
+      ["a", { x: 0.2, y: 0.5 }],
+      ["b", { x: 0.4, y: 0.5 }],
+      ["c", { x: 0.5, y: 0.6 }],
+      ["d", { x: 0.5, y: 0.7 }],
+    ]);
+    const offsets = embeddingSpreadOffsets(anchors, embedding, 0.05);
+    // Each class uses the full radial range; an outlier class cannot shrink the rest.
+    expect(offsets.get("a")!.dx).toBeCloseTo(-0.05, 12);
+    expect(offsets.get("a")!.dy).toBe(0);
+    expect(offsets.get("b")!.dx).toBeCloseTo(0.05, 12);
+    expect(offsets.get("b")!.dy).toBe(0);
+    expect(offsets.get("c")!.dx).toBeCloseTo(0, 12);
+    expect(offsets.get("c")!.dy).toBeCloseTo(-0.05, 12);
+    expect(offsets.get("d")!.dx).toBeCloseTo(0, 12);
+    expect(offsets.get("d")!.dy).toBeCloseTo(0.05, 12);
+  });
+
+  it("projects only along the radial direction", () => {
+    const anchors = [
+      { path: "a", cls: "C", angle: 0 },
+      { path: "b", cls: "C", angle: 0 },
+    ];
+    const embedding = new Map([
+      ["a", { x: 0.2, y: 0.1 }],
+      ["b", { x: 0.4, y: 0.9 }],
+    ]);
+    const offsets = embeddingSpreadOffsets(anchors, embedding, 0.05);
+    expect(offsets.get("a")!.dy).toBe(0);
+    expect(offsets.get("b")!.dy).toBe(0);
+  });
+
+  it("leaves a singleton class at zero offset", () => {
+    const offsets = embeddingSpreadOffsets(
+      [{ path: "a", cls: "C", angle: 0 }],
+      new Map([["a", { x: 0.3, y: 0.7 }]]),
+      0.05,
+    );
+    expect(offsets.get("a")).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it("keeps the Camelot key angle while spreading along its radius", () => {
+    const a = track({ path: "a.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const b = track({ path: "b.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const anchors = [a, b].map((t) => {
+      const anchor = camelotSpreadAnchor(t)!;
+      return { path: t.path, ...anchor };
+    });
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map([
+        [a.path, { x: 0.2, y: 0.3 }],
+        [b.path, { x: 0.4, y: 0.3 }],
+      ]),
+      CAMELOT_SPREAD_RADIUS,
+    );
+    const base = camelotXY(keyTurn("C"), 1);
+    const pa = camelotPosition(a, spread)!;
+    const pb = camelotPosition(b, spread)!;
+    expect(polar(pa).angle).toBeCloseTo(polar(base).angle, 6);
+    expect(polar(pb).angle).toBeCloseTo(polar(base).angle, 6);
+    expect(Math.hypot(pa.x - base.x, pa.y - base.y)).toBeCloseTo(
+      CAMELOT_SPREAD_RADIUS,
+      6,
+    );
+    expect(pa.x).toBeLessThan(base.x);
+    expect(pb.x).toBeGreaterThan(base.x);
+  });
+
+  it("keeps the tempo angle while spreading along the spiral radius", () => {
+    const a = track({ path: "a.mp3", audio_features: feats(0, 1, 0.5) });
+    const b = track({ path: "b.mp3", audio_features: feats(0, 1, 0.5) });
+    const anchors = [a, b].map((t) => {
+      const anchor = tempoSpreadAnchor(t)!;
+      return { path: t.path, ...anchor };
+    });
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map([
+        [a.path, { x: 0.4, y: 0.5 }],
+        [b.path, { x: 0.2, y: 0.5 }],
+      ]),
+      TEMPO_SPREAD_RADIUS,
+    );
+    const base = bpmSpiralXY(0.5);
+    const pa = tempoSpiralPosition(a, spread)!;
+    const pb = tempoSpiralPosition(b, spread)!;
+    expect(polar(pa).angle).toBeCloseTo(polar(base).angle, 6);
+    expect(polar(pb).angle).toBeCloseTo(polar(base).angle, 6);
+    expect(Math.hypot(pa.x - base.x, pa.y - base.y)).toBeCloseTo(
+      TEMPO_SPREAD_RADIUS,
+      6,
+    );
+    expect(pa).not.toEqual(pb);
+  });
+
+  it("interpolates slightly toward neighbouring keys along their contrastive axis", () => {
+    const prev = track({ path: "f.mp3", audio_features: feats(keyTurn("F"), 1, 0.5) });
+    const a = track({ path: "ca.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const b = track({ path: "cb.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const next = track({ path: "g.mp3", audio_features: feats(keyTurn("G"), 1, 0.5) });
+    const anchors = [prev, a, b, next].map((t) => ({
+      path: t.path,
+      ...camelotSpreadAnchor(t)!,
+    }));
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map([
+        [prev.path, { x: 0, y: 0.5 }],
+        [a.path, { x: 0.3, y: 0.5 }],
+        [b.path, { x: 0.5, y: 0.5 }],
+        [next.path, { x: 0.8, y: 0.5 }],
+      ]),
+      0,
+      NEIGHBOR_SPREAD_INTERPOLATION,
+    );
+    const base = camelotXY(keyTurn("C"), 1);
+    const baseAngle = polar(base).angle;
+    const pa = camelotPosition(a, spread)!;
+    const pb = camelotPosition(b, spread)!;
+    // a leans toward F (prev), b toward G (next); neither crosses the marker.
+    expect(polar(pa).angle).toBeLessThan(baseAngle);
+    expect(polar(pb).angle).toBeGreaterThan(baseAngle);
+    expect(polar(pa).angle - baseAngle).toBeGreaterThan(-(2 * Math.PI) / 12);
+    expect(polar(pb).angle - baseAngle).toBeLessThan((2 * Math.PI) / 12);
+    expect(spread.get(prev.path)).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it("rank-normalises lateral interpolation even when embedding projections bunch up", () => {
+    const prev = track({ path: "f.mp3", audio_features: feats(keyTurn("F"), 1, 0.5) });
+    const a = track({ path: "ca.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const b = track({ path: "cb.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const c = track({ path: "cc.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const next = track({ path: "g.mp3", audio_features: feats(keyTurn("G"), 1, 0.5) });
+    const anchors = [prev, a, b, c, next].map((t) => ({
+      path: t.path,
+      ...camelotSpreadAnchor(t)!,
+    }));
+    // The three C tracks are almost identical in the embedding map.
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map([
+        [prev.path, { x: 0, y: 0.5 }],
+        [a.path, { x: 0.399, y: 0.5 }],
+        [b.path, { x: 0.4, y: 0.5 }],
+        [c.path, { x: 0.401, y: 0.5 }],
+        [next.path, { x: 0.8, y: 0.5 }],
+      ]),
+      0,
+      NEIGHBOR_SPREAD_INTERPOLATION,
+    );
+    const base = camelotXY(keyTurn("C"), 1);
+    const pa = camelotPosition(a, spread)!;
+    const pb = camelotPosition(b, spread)!;
+    const pc = camelotPosition(c, spread)!;
+    // Middle rank stays centred; the two extremes spread evenly to both sides.
+    expect(pb.x).toBeCloseTo(base.x, 12);
+    expect(pb.y).toBeCloseTo(base.y, 12);
+    expect(pa.x).toBeCloseTo(pc.x, 12);
+    expect(pb.y - pa.y).toBeCloseTo(pc.y - pb.y, 12);
+    expect(pa.y).toBeLessThan(base.y);
+    expect(pc.y).toBeGreaterThan(base.y);
+  });
+
+  it("fills the local class cell in 2D with orthogonal rank-spread axes", () => {
+    const prev = track({ path: "f.mp3", audio_features: feats(keyTurn("F"), 1, 0.5) });
+    const lo = track({ path: "lo.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const hi = track({ path: "hi.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const a = track({ path: "a.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const b = track({ path: "b.mp3", audio_features: feats(keyTurn("C"), 1, 0.5) });
+    const next = track({ path: "g.mp3", audio_features: feats(keyTurn("G"), 1, 0.5) });
+    const anchors = [prev, lo, hi, a, b, next].map((t) => ({
+      path: t.path,
+      ...camelotSpreadAnchor(t)!,
+    }));
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map([
+        [prev.path, { x: 0, y: 0.5 }],
+        [next.path, { x: 0.8, y: 0.5 }],
+        // Four current-class points spanning both lateral (x) and orthogonal (y) axes.
+        [lo.path, { x: 0.3, y: 0.2 }],
+        [hi.path, { x: 0.3, y: 0.8 }],
+        [a.path, { x: 0.5, y: 0.2 }],
+        [b.path, { x: 0.5, y: 0.8 }],
+      ]),
+      CAMELOT_SPREAD_RADIUS,
+      NEIGHBOR_SPREAD_INTERPOLATION,
+    );
+    const base = camelotXY(keyTurn("C"), 1);
+    const pa = camelotPosition(a, spread)!;
+    const pb = camelotPosition(b, spread)!;
+    const plo = camelotPosition(lo, spread)!;
+    const phi = camelotPosition(hi, spread)!;
+    // Orthogonal rank controls radial direction; lateral rank controls angle.
+    expect(plo.x).toBeLessThan(base.x);
+    expect(phi.x).toBeGreaterThan(base.x);
+    expect(pa.x).toBeLessThan(base.x);
+    expect(pb.x).toBeGreaterThan(base.x);
+    expect(plo.y).toBeLessThan(base.y);
+    expect(phi.y).toBeLessThan(base.y);
+    expect(pa.y).toBeGreaterThan(base.y);
+    expect(pb.y).toBeGreaterThan(base.y);
+  });
+
+  it("interpolates tempo toward the nearest populated neighbouring BPM classes", () => {
+    const tempoNorm = 0.5;
+    const step = 1 / (BPM_HI - BPM_LO);
+    const a = track({ path: "ta.mp3", audio_features: feats(0, 1, tempoNorm) });
+    const b = track({ path: "tb.mp3", audio_features: feats(0, 1, tempoNorm) });
+    const far = track({
+      path: "far.mp3",
+      audio_features: feats(0, 1, tempoNorm + 3 * step),
+    });
+    const anchors = [a, b, far].map((t) => ({
+      path: t.path,
+      ...tempoSpreadAnchor(t)!,
+    }));
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map([
+        [a.path, { x: 0.3, y: 0.5 }],
+        [b.path, { x: 0.5, y: 0.5 }],
+        [far.path, { x: 0.8, y: 0.5 }],
+      ]),
+      0,
+      NEIGHBOR_SPREAD_INTERPOLATION,
+    );
+    const base = bpmSpiralXY(tempoNorm);
+    const pb = tempoSpiralPosition(b, spread)!;
+    expect(pb).not.toEqual(base);
+    const farBase = bpmSpiralXY(tempoNorm + 3 * step);
+    expect(Math.hypot(pb.x - base.x, pb.y - base.y)).toBeLessThan(
+      Math.hypot(farBase.x - base.x, farBase.y - base.y),
+    );
+  });
+
+  it("interpolates tempo toward neighbouring BPM classes", () => {
+    const tempoNorm = 0.5;
+    const bpm = tempoNorm * (BPM_HI - BPM_LO) + BPM_LO;
+    const step = 1 / (BPM_HI - BPM_LO);
+    const low = track({
+      path: "low.mp3",
+      audio_features: feats(0, 1, tempoNorm - step),
+    });
+    const a = track({ path: "ta.mp3", audio_features: feats(0, 1, tempoNorm) });
+    const b = track({ path: "tb.mp3", audio_features: feats(0, 1, tempoNorm) });
+    const high = track({
+      path: "high.mp3",
+      audio_features: feats(0, 1, tempoNorm + step),
+    });
+    const anchors = [low, a, b, high].map((t) => ({
+      path: t.path,
+      ...tempoSpreadAnchor(t)!,
+    }));
+    const spread = embeddingSpreadOffsets(
+      anchors,
+      new Map([
+        [low.path, { x: 0, y: 0.5 }],
+        [a.path, { x: 0.3, y: 0.5 }],
+        [b.path, { x: 0.5, y: 0.5 }],
+        [high.path, { x: 0.8, y: 0.5 }],
+      ]),
+      0,
+      NEIGHBOR_SPREAD_INTERPOLATION,
+    );
+    const base = bpmSpiralXY(tempoNorm);
+    const pa = tempoSpiralPosition(a, spread)!;
+    const pb = tempoSpiralPosition(b, spread)!;
+    expect(pa).not.toEqual(base);
+    expect(pb).not.toEqual(base);
+    expect(pa).not.toEqual(pb);
+    // Shift magnitude stays a small fraction of one BPM step along the spiral.
+    const oneBpm = bpmSpiralXY(tempoNorm + step);
+    const stepDist = Math.hypot(oneBpm.x - base.x, oneBpm.y - base.y);
+    expect(Math.hypot(pa.x - base.x, pa.y - base.y)).toBeLessThan(stepDist);
+    expect(Math.hypot(pb.x - base.x, pb.y - base.y)).toBeLessThan(stepDist);
+    expect(Math.round(bpm)).toBeGreaterThan(0);
+  });
+});
+
 describe("deterministic positions", () => {
   it("returns null without cached features", () => {
     expect(camelotPosition(track())).toBeNull();
     expect(tempoSpiralPosition(track())).toBeNull();
   });
 
-  it("is stable across calls (path-hashed jitter)", () => {
+  it("is stable across calls", () => {
     const t = track({ audio_features: feats(0.5, 1, 0.5) });
     expect(camelotPosition(t)).toEqual(camelotPosition(t));
     expect(tempoSpiralPosition(t)).toEqual(tempoSpiralPosition(t));

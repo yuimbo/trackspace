@@ -255,6 +255,26 @@ describe("buildTooltip", () => {
     expect(after.seekKey).not.toBe(before.seekKey);
   });
 
+  it("marks the seekbar as buffering while the preview loads", () => {
+    const m = new Model();
+    m.trackStructure = new Map([["a.mp3", structure({ peak_start: 64, duration: 256 })]]);
+    m.previewTrackPath = "a.mp3";
+    m.previewBuffering = true;
+    const loading = buildTooltip(makeTrack(), m);
+    expect(loading.seek.buffering).toBe(true);
+    const host = document.createElement("div");
+    renderTooltip(host, loading);
+    expect(host.querySelector(".tt-seek")?.classList.contains("tt-seek-buffering")).toBe(true);
+    expect(host.querySelector(".tt-seek")?.getAttribute("aria-busy")).toBe("true");
+
+    m.previewBuffering = false;
+    const ready = buildTooltip(makeTrack(), m);
+    expect(ready.seekKey).not.toBe(loading.seekKey);
+    updateSeekbar(host, ready.seek, ready.activeSection);
+    expect(host.querySelector(".tt-seek")?.classList.contains("tt-seek-buffering")).toBe(false);
+    expect(host.querySelector(".tt-seek")?.getAttribute("aria-busy")).toBe("false");
+  });
+
   it("has no inspect state for the plain hover card", () => {
     const card = buildTooltip(makeTrack(), new Model());
     expect(card.inspect).toBeNull();
@@ -349,6 +369,49 @@ describe("buildTooltip", () => {
 });
 
 describe("renderTooltip", () => {
+  it("uses the tagged key for navigation and compares both estimates in the inspector", () => {
+    const m = new Model();
+    const t = makeTrack({
+      embedded_key: "Am", embedded_key_turns: 0.75, embedded_bpm: 64.5,
+      musical_key: "C", bpm: 129,
+      audio_features: { key: 0.5, mode: 1, tempo: 0.36, energy: 0.7, danceability: 0.6 },
+    });
+    const card = buildTooltip(t, m, pinned());
+    const key = card.features.find((f) => f.label === "Key")!;
+    expect(key.readout).toBe("Am");
+    expect(key.color).toBe(keyColor(0.75, 0));
+    expect(m.trackMatchesHoverTarget(t, key.target!)).toBe(true);
+    expect(m.trackMatchesHoverTarget(t, { kind: "key", value: "C" })).toBe(false);
+    const host = document.createElement("div");
+    renderTooltip(host, card);
+    const notes = host.querySelector(".tt-music-sources")!;
+    expect(notes.textContent).toContain("Am (8A) · File tag");
+    expect(notes.textContent).toContain("C · Audio estimate");
+    expect(notes.textContent).toContain("129 BPM · Audio estimate");
+    expect(notes.textContent).toContain("64.5 BPM · File tag");
+    expect(notes.querySelector("[data-hover-target]")).toBeNull();
+    expect(buildTooltip({ ...t, embedded_bpm: 99 }, m, pinned()).key).not.toBe(card.key);
+  });
+
+  it("keeps catalogue and section estimates visible without changing navigation", () => {
+    const t = makeTrack({
+      predicted_key: "Am", predicted_key_turns: 0.75, key_fused: true,
+      fused_bpm: 120.5, catalogue_key: "Em", catalogue_bpm: 121.012,
+    });
+    const card = buildTooltip(t, new Model(), pinned());
+    expect(card.musicSources).toEqual([
+      "Am (8A) · Multi-excerpt model", "120.5 BPM · Multi-excerpt estimate",
+      "Em · 121.01 BPM · ReccoBeats",
+    ]);
+    expect(card.features[0].target).toEqual({ kind: "key", value: "Am" });
+  });
+
+  it("shows a model key before the audio estimate arrives", () => {
+    const card = buildTooltip(makeTrack({ predicted_key: "C", predicted_key_turns: 0.5 }), new Model(), pinned());
+    expect(card.musicSources).toEqual(["C (8B) · Library model"]);
+    expect(card.features[0].target).toEqual({ kind: "key", value: "C" });
+  });
+
   it("renders seekbar markers, the active label, and stat bars", () => {
     const m = new Model();
     m.trackStructure = new Map([

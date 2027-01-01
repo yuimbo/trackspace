@@ -136,6 +136,22 @@ describe("StatusView analysis progress", () => {
     expect(statusText()).not.toContain("loading 1/10");
   });
 
+  it("shows the read-only badge only on the read-only user port", () => {
+    document.body.innerHTML = `
+      <span id="status-text"></span>
+      <span id="readonly-indicator" class="hidden">Read-only</span>
+    `;
+    const view = new StatusView();
+    const model = new Model();
+    const badge = document.getElementById("readonly-indicator")!;
+    view.update(model);
+    expect(badge.classList.contains("hidden")).toBe(true);
+
+    model.readOnly = true;
+    view.update(model);
+    expect(badge.classList.contains("hidden")).toBe(false);
+  });
+
   it("shows a note while the head's predictions are being fetched", () => {
     const view = new StatusView();
     const model = new Model();

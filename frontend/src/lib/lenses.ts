@@ -7,13 +7,14 @@
 //   MAEST pair) so each embedding space can be inspected on its own.
 // - **deterministic** — a pure function of the cached audio features, computed
 //   locally (Camelot wheel, Tempo) or by a batched server read (Mood). Harmony
-//   is a learned projection (MERT L4), not the key-labelled Camelot wheel.
+//   combines MERT L4 similarity with musical key.
 //
 // Presets (a base lens plus tweaked display options) live on the model, not here;
 // this module is the built-in registry and the deterministic geometry.
 
 import type { Track } from "../model";
 import { clamp } from "./util";
+import { spreadRanks } from "./mood-spread";
 import featureGeometry from "./feature-geometry.json";
 
 // Feature geometry constants live in ``feature-geometry.json`` (shared with the
@@ -81,16 +82,50 @@ export interface LensPreset {
   clusterResolution: number;
 }
 
+/** Radial spread offset in [0,1]² map coordinates. */
+export interface SpreadOffset {
+  dx: number;
+  dy: number;
+}
+
+export type SpreadOffsets = ReadonlyMap<string, SpreadOffset>;
+
+/** Class anchor used to project an embedding residual onto a radial direction. */
+export interface SpreadAnchor {
+  /** Canonical class key (Camelot key or rounded BPM). */
+  cls: string;
+  /** Polar angle of the class's fixed key/tempo position. */
+  angle: number;
+  /** Fixed polar position of the track's key/tempo marker. */
+  polar?: Polar;
+  /** Ordered class coordinate (Camelot spoke or rounded BPM). */
+  axis?: number;
+  /** Wrap period for a cyclic axis (12 keys); omitted for linear BPM. */
+  axisPeriod?: number;
+  /** Fixed polar position ±*steps* classes along the key/tempo axis. */
+  polarAtStep?: (steps: number) => Polar;
+}
+
 export interface Lens {
   id: string;
   label: string;
   kind: LensKind;
+  /** Extra guidance in the canvas tab's hover text. */
+  description?: string;
   /** Backend owns the sources and weights of a named musical projection. */
   musical?: boolean;
   /** Explicit blocks for legacy projections and Genre. */
   sources?: readonly string[];
   /** Deterministic lenses: [0,1]² position, or null when the track lacks features. */
-  compute?: (t: Track) => { x: number; y: number } | null;
+  compute?: (t: Track, spread?: SpreadOffsets) => { x: number; y: number } | null;
+  /** Projection lens whose map positions spread same-class deterministic points. */
+  spreadSource?: "rhythm" | "harmony";
+  /** Maximum radial displacement, in [0,1]² map coordinates. */
+  spreadRadius?: number;
+  /** Maximum fraction of a neighbour step used for contrastive interpolation. */
+  spreadInterpolation?: number;
+  /** Canonical key/tempo class and radial angle for one track. */
+  spreadAnchor?: (t: Track) => SpreadAnchor | null;
   /** Canvas guide drawn under the dots. */
   guide?: "camelot" | "spiral" | "mood";
   /** Fixed coordinates from cached audio features on the server. */
@@ -111,24 +146,369 @@ export function moodAxisLabel(axis: MoodAxisOption): string {
   return `${cap(axis.pos)} ↔ ${cap(axis.neg)}`;
 }
 
-/** Deterministic hash → [0, 1), so same-key tracks spread stably across runs. */
-function _hash01(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+/** Old jitter disc radii; the embedding spread keeps the same map-space size. */
+export const CAMELOT_SPREAD_RADIUS = 0.05;
+export const TEMPO_SPREAD_RADIUS = 0.04;
+/** Max fraction of a neighbour half-gap filled by lateral spread (0.5 = Voronoi width). */
+export const NEIGHBOR_SPREAD_INTERPOLATION = 0.5;
+
+/** Canonical key class, Camelot angle and ordered wheel coordinate. */
+export function camelotSpreadAnchor(t: Track): SpreadAnchor | null {
+  const af = trackKey(t).geometry;
+  if (!af) return null;
+  const polar = camelotPolar(af.key, af.mode);
+  const cls = camelotCode(af.key, af.mode);
+  const spoke = Number(cls.slice(0, -1)) - 1;
+  const minor = cls.endsWith("A");
+  return {
+    cls,
+    angle: polar.angle,
+    polar,
+    axis: (minor ? 12 : 0) + spoke,
+    axisPeriod: 12,
+    polarAtStep: (steps) => camelotPolar(af.key + steps / 12, af.mode),
+  };
+}
+
+/** Canonical rounded-BPM class, spiral angle and ordered tempo coordinate. */
+export function tempoSpreadAnchor(t: Track): SpreadAnchor | null {
+  const tnorm = trackTempoNorm(t);
+  if (tnorm == null) return null;
+  const bpm = Math.max(tnorm * (BPM_HI - BPM_LO) + BPM_LO, 1e-6);
+  const polar = bpmSpiralPolar(tnorm);
+  const rounded = Math.round(bpm);
+  return {
+    cls: String(rounded),
+    angle: polar.angle,
+    polar,
+    axis: rounded,
+    polarAtStep: (steps) =>
+      bpmSpiralPolar((rounded + steps - BPM_LO) / (BPM_HI - BPM_LO)),
+  };
+}
+
+interface SpreadSample {
+  path: string;
+  angle: number;
+  x: number;
+  y: number;
+  polar?: Polar;
+  axis?: number;
+  axisPeriod?: number;
+  polarAtStep?: (steps: number) => Polar;
+}
+
+interface SpreadClass {
+  axis: number;
+  axisPeriod?: number;
+  samples: SpreadSample[];
+}
+
+function _centroid(samples: readonly SpreadSample[]): { x: number; y: number } {
+  let x = 0;
+  let y = 0;
+  for (const s of samples) {
+    x += s.x;
+    y += s.y;
   }
-  return ((h >>> 0) % 100000) / 100000;
+  return { x: x / samples.length, y: y / samples.length };
+}
+
+function _polarXY(p: Polar): { x: number; y: number } {
+  return {
+    x: 0.5 + 0.5 * p.radius * Math.cos(p.angle),
+    y: 0.5 + 0.5 * p.radius * Math.sin(p.angle),
+  };
 }
 
 /**
- * Small stable offset so tracks sharing a key/tempo do not stack on one pixel.
- * Deterministic (path hash), so the layout does not shuffle between frames.
+ * Contrastive axis between two neighbouring classes in the embedding map.
+ *
+ * Fisher discriminant direction ``Sw⁻¹ (mu_b - mu_a)``: the eigenvector that
+ * maximises mean separation relative to pooled within-class scatter, with a
+ * small ridge so a sparse/collinear class pair falls back gracefully to the
+ * centroid-difference direction.
  */
-function _jitter(t: Track, radius: number): { x: number; y: number } {
-  const a = 2 * Math.PI * _hash01(t.path + "|a");
-  const r = radius * Math.sqrt(_hash01(t.path + "|r"));
-  return { x: r * Math.cos(a), y: r * Math.sin(a) };
+function _contrastAxis(
+  a: readonly SpreadSample[],
+  b: readonly SpreadSample[],
+): { ux: number; uy: number; separation: number } | null {
+  const ma = _centroid(a);
+  const mb = _centroid(b);
+  const dx = mb.x - ma.x;
+  const dy = mb.y - ma.y;
+  const dist = Math.hypot(dx, dy);
+  if (!(dist > 1e-12)) return null;
+
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (const [group, mean] of [
+    [a, ma],
+    [b, mb],
+  ] as const) {
+    for (const s of group) {
+      const rx = s.x - mean.x;
+      const ry = s.y - mean.y;
+      sxx += rx * rx;
+      sxy += rx * ry;
+      syy += ry * ry;
+    }
+  }
+  const ridge = 1e-6 * (sxx + syy + 1e-12);
+  sxx += ridge;
+  syy += ridge;
+  const det = sxx * syy - sxy * sxy;
+
+  let ux = dx / dist;
+  let uy = dy / dist;
+  if (det > 1e-18) {
+    const ix = (syy * dx - sxy * dy) / det;
+    const iy = (-sxy * dx + sxx * dy) / det;
+    const norm = Math.hypot(ix, iy);
+    if (norm > 1e-12) {
+      ux = ix / norm;
+      uy = iy / norm;
+    }
+  }
+  if (dx * ux + dy * uy < 0) {
+    ux = -ux;
+    uy = -uy;
+  }
+  const separation = dx * ux + dy * uy;
+  if (!(separation > 1e-12)) return null;
+  return { ux, uy, separation };
+}
+
+interface SpreadPlan {
+  latUx: number;
+  latUy: number;
+  radUx: number;
+  radUy: number;
+  hasPrev: boolean;
+  hasNext: boolean;
+  prevSteps: number;
+  nextSteps: number;
+}
+
+/** Uniform mid-ranks → signed [-1, 1] with the endpoints reaching ±1. */
+function _signedRanks(ranks: readonly number[]): number[] {
+  const n = ranks.length;
+  if (n <= 1) return ranks.map(() => 0);
+  const span = 0.5 - 0.5 / n;
+  return ranks.map((r) => (Math.abs(r - 0.5) < 1e-12 ? 0 : (r - 0.5) / span));
+}
+
+/**
+ * Embedding-derived spread for same-class deterministic points.
+ *
+ * Two orthogonal embedding-space axes per class — the contrastive lateral axis
+ * toward neighbouring key/BPM sets and its orthogonal subjective axis — are each
+ * rank-normalised to an even signed distribution (the same empirical mid-rank
+ * spread as the Mood axes). This fills the local class cell in 2D instead of
+ * projecting everything onto one thin tendril:
+ *
+ * - lateral rank maps onto the angular key/tempo interval, up to *neighborGain*
+ *   of the distance to the nearest neighbour marker on each side (default 0.5
+ *   fills the Voronoi half-gap between adjacent classes);
+ * - orthogonal rank maps onto the radial subjective offset, ±*maxOffset*.
+ *
+ * When a class has no populated neighbours, its local tangent/radial frame is
+ * used, and lateral spread still fills one class step if the anchor can place
+ * it. Singleton classes and missing map positions keep the fixed marker.
+ */
+export function embeddingSpreadOffsets(
+  anchors: readonly ({ path: string } & SpreadAnchor)[],
+  embedding: ReadonlyMap<string, { x: number; y: number }>,
+  maxOffset: number,
+  neighborGain = 0,
+): Map<string, SpreadOffset> {
+  const out = new Map<string, SpreadOffset>();
+  if (!(maxOffset > 0) && !(neighborGain > 0)) return out;
+
+  const groups = new Map<string, SpreadSample[]>();
+  for (const anchor of anchors) {
+    const p = embedding.get(anchor.path);
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    let group = groups.get(anchor.cls);
+    if (!group) {
+      group = [];
+      groups.set(anchor.cls, group);
+    }
+    group.push({
+      path: anchor.path,
+      angle: anchor.angle,
+      x: p.x,
+      y: p.y,
+      polar: anchor.polar,
+      axis: anchor.axis,
+      axisPeriod: anchor.axisPeriod,
+      polarAtStep: anchor.polarAtStep,
+    });
+    out.set(anchor.path, { dx: 0, dy: 0 });
+  }
+
+  const plans = new Map<SpreadSample[], SpreadPlan>();
+  const fallbackPlan = (samples: SpreadSample[]): SpreadPlan => {
+    const angle = samples[0].angle;
+    return {
+      latUx: -Math.sin(angle),
+      latUy: Math.cos(angle),
+      radUx: Math.cos(angle),
+      radUy: Math.sin(angle),
+      hasPrev: false,
+      hasNext: false,
+      prevSteps: 0,
+      nextSteps: 0,
+    };
+  };
+  for (const samples of groups.values()) {
+    plans.set(samples, fallbackPlan(samples));
+  }
+
+  // Ordered neighbour sets along the key/tempo axis.
+  const families = new Map<string, SpreadClass[]>();
+  for (const samples of groups.values()) {
+    const first = samples[0];
+    if (
+      first.axis == null ||
+      !Number.isFinite(first.axis) ||
+      !first.polar ||
+      !first.polarAtStep
+    ) {
+      continue;
+    }
+    const period = first.axisPeriod;
+    const familyKey =
+      period && period > 0
+        ? `${period}:${Math.floor(first.axis / period)}`
+        : "linear";
+    let family = families.get(familyKey);
+    if (!family) {
+      family = [];
+      families.set(familyKey, family);
+    }
+    family.push({ axis: first.axis, axisPeriod: period, samples });
+  }
+
+  for (const family of families.values()) {
+    family.sort((a, b) => a.axis - b.axis);
+    const period = family[0].axisPeriod;
+    const cyclic = period && period > 0 ? period : null;
+    for (let i = 0; i < family.length; i++) {
+      const current = family[i];
+      const samples = current.samples;
+      let prev: SpreadClass | null = null;
+      let next: SpreadClass | null = null;
+      let prevSteps = 0;
+      let nextSteps = 0;
+      if (cyclic) {
+        let minPrev = Infinity;
+        let minNext = Infinity;
+        for (let j = 0; j < family.length; j++) {
+          if (j === i) continue;
+          const other = family[j];
+          const dNext =
+            (((other.axis - current.axis) % cyclic) + cyclic) % cyclic;
+          const dPrev =
+            (((current.axis - other.axis) % cyclic) + cyclic) % cyclic;
+          if (dNext > 0 && dNext < minNext) {
+            minNext = dNext;
+            next = other;
+          }
+          if (dPrev > 0 && dPrev < minPrev) {
+            minPrev = dPrev;
+            prev = other;
+          }
+        }
+        nextSteps = minNext;
+        prevSteps = minPrev;
+      } else {
+        if (i > 0) {
+          prev = family[i - 1];
+          prevSteps = current.axis - prev.axis;
+        }
+        if (i + 1 < family.length) {
+          next = family[i + 1];
+          nextSteps = next.axis - current.axis;
+        }
+      }
+      const hasPrev = prev !== null && prevSteps > 0;
+      const hasNext =
+        next !== null && nextSteps > 0 && (next !== prev || !hasPrev);
+      if (!hasPrev && !hasNext) continue;
+
+      const axis =
+        hasPrev && hasNext
+          ? _contrastAxis(prev!.samples, next!.samples)
+          : hasNext
+            ? _contrastAxis(samples, next!.samples)
+            : _contrastAxis(samples, prev!.samples);
+      const plan = plans.get(samples)!;
+      plan.hasPrev = hasPrev;
+      plan.hasNext = hasNext;
+      plan.prevSteps = hasPrev ? prevSteps : 0;
+      plan.nextSteps = hasNext ? nextSteps : 0;
+      if (axis) {
+        plan.latUx = axis.ux;
+        plan.latUy = axis.uy;
+        plan.radUx = -axis.uy;
+        plan.radUy = axis.ux;
+      }
+    }
+  }
+
+  for (const samples of groups.values()) {
+    const plan = plans.get(samples)!;
+    const mean = _centroid(samples);
+    const latProj = samples.map(
+      (s) => (s.x - mean.x) * plan.latUx + (s.y - mean.y) * plan.latUy,
+    );
+    const radProj = samples.map(
+      (s) => (s.x - mean.x) * plan.radUx + (s.y - mean.y) * plan.radUy,
+    );
+    const latU = _signedRanks(spreadRanks(latProj));
+    const radU = _signedRanks(spreadRanks(radProj));
+    for (let idx = 0; idx < samples.length; idx++) {
+      const s = samples[idx];
+      let dx = 0;
+      let dy = 0;
+      if (maxOffset > 0) {
+        const u = radU[idx];
+        if (Math.abs(u) > 1e-9) {
+          dx += u * maxOffset * Math.cos(s.angle);
+          dy += u * maxOffset * Math.sin(s.angle);
+        }
+      }
+      if (neighborGain > 0 && s.polar && s.polarAtStep) {
+        const u = latU[idx];
+        if (Math.abs(u) > 1e-9) {
+          let step: number;
+          if (plan.hasPrev && plan.hasNext) {
+            step = u >= 0 ? plan.nextSteps : -plan.prevSteps;
+          } else if (plan.hasNext) {
+            step = u >= 0 ? plan.nextSteps : -plan.nextSteps;
+          } else if (plan.hasPrev) {
+            step = u >= 0 ? -plan.prevSteps : plan.prevSteps;
+          } else {
+            step = u >= 0 ? 1 : -1;
+          }
+          const base = _polarXY(s.polar);
+          const target = _polarXY(s.polarAtStep(step));
+          const w = Math.abs(u) * neighborGain;
+          dx += w * (target.x - base.x);
+          dy += w * (target.y - base.y);
+        }
+      }
+      if (dx === 0 && dy === 0) continue;
+      const prevOffset = out.get(s.path)!;
+      out.set(s.path, {
+        dx: prevOffset.dx + dx,
+        dy: prevOffset.dy + dy,
+      });
+    }
+  }
+  return out;
 }
 
 /** Camelot wheel: major outer ring, minor inner ring rotated 3 fifths (90°). */
@@ -138,6 +518,14 @@ export function camelotPolar(keyTurns: number, mode: number): Polar {
   const a = minor ? angle - MINOR_FIFTHS_OFFSET * ((2 * Math.PI) / 12) : angle;
   const r = minor ? CAMELOT_MINOR_RADIUS : CAMELOT_MAJOR_RADIUS;
   return { angle: a, radius: r };
+}
+
+/** C major is 8B. Its relative minor, A minor, shares that spoke as 8A. */
+export function camelotCode(keyTurns: number, mode: number): string {
+  const fifth = Math.round((keyTurns - 0.5) * 12);
+  const minor = mode < 0.5;
+  const spoke = (fifth - (minor ? MINOR_FIFTHS_OFFSET : 0) + 7 + 12) % 12;
+  return `${spoke + 1}${minor ? "A" : "B"}`;
 }
 
 export function camelotXY(keyTurns: number, mode: number): { x: number; y: number } {
@@ -171,22 +559,46 @@ export function trackTempoNorm(t: Track): number | null {
   return tnorm != null && Number.isFinite(tnorm) ? tnorm : null;
 }
 
-/** Camelot position for a track, or null when it has no cached features. */
-export function camelotPosition(t: Track): { x: number; y: number } | null {
-  const af = t.audio_features;
+/** Keep the displayed name, wheel geometry and source together. Raw analysis
+ * remains available for comparison even when a file tag overrides it. */
+export function trackKey(t: Track) {
+  if (t.embedded_key && t.embedded_key_turns != null && Number.isFinite(t.embedded_key_turns)) {
+    return {
+      name: t.embedded_key, source: "File tag",
+      geometry: { key: t.embedded_key_turns, mode: t.embedded_key.endsWith("m") ? 0 : 1 },
+    };
+  }
+  if (t.predicted_key && t.predicted_key_turns != null && Number.isFinite(t.predicted_key_turns)) {
+    return {
+      name: t.predicted_key, source: t.key_fused ? "Multi-excerpt model" : "Library model",
+      geometry: { key: t.predicted_key_turns, mode: t.predicted_key.endsWith("m") ? 0 : 1 },
+    };
+  }
+  return { name: t.musical_key, source: "Audio estimate", geometry: t.audio_features };
+}
+
+/** Camelot position also works before audio analysis when the file has a key. */
+export function camelotPosition(
+  t: Track,
+  spread?: SpreadOffsets,
+): { x: number; y: number } | null {
+  const af = trackKey(t).geometry;
   if (!af) return null;
   const p = camelotXY(af.key, af.mode);
-  const j = _jitter(t, 0.05);
-  return { x: p.x + j.x, y: p.y + j.y };
+  const offset = spread?.get(t.path);
+  return offset ? { x: p.x + offset.dx, y: p.y + offset.dy } : p;
 }
 
 /** Tempo-spiral position for a track, or null when it has no tempo. */
-export function tempoSpiralPosition(t: Track): { x: number; y: number } | null {
+export function tempoSpiralPosition(
+  t: Track,
+  spread?: SpreadOffsets,
+): { x: number; y: number } | null {
   const tnorm = trackTempoNorm(t);
   if (tnorm == null) return null;
   const p = bpmSpiralXY(tnorm);
-  const j = _jitter(t, 0.04);
-  return { x: p.x + j.x, y: p.y + j.y };
+  const offset = spread?.get(t.path);
+  return offset ? { x: p.x + offset.dx, y: p.y + offset.dy } : p;
 }
 
 /** Camelot major key names by circle-of-fifths position (mirrors the backend). */
@@ -222,10 +634,24 @@ export const BUILTIN_LENSES: readonly Lens[] = [
   { id: "rhythm", label: "Rhythm", kind: "projection", musical: true },
   { id: "mood", label: "Mood", kind: "projection", musical: true },
   { id: "mood_axes", label: "Mood axes", kind: "deterministic", positionsUrl: "/api/lenses/mood", guide: "mood" },
-  { id: "harmony", label: "Harmony", kind: "projection", musical: true },
-  { id: "camelot", label: "Camelot wheel", kind: "deterministic", compute: camelotPosition, guide: "camelot" },
+  {
+    id: "harmony", label: "Harmony", kind: "projection", musical: true,
+    description: "Groups tracks by sound and compatible keys. Choose Camelot wheel for fixed key positions.",
+  },
+  {
+    id: "camelot", label: "Camelot wheel", kind: "deterministic", compute: camelotPosition, guide: "camelot",
+    spreadSource: "harmony", spreadRadius: CAMELOT_SPREAD_RADIUS,
+    spreadInterpolation: NEIGHBOR_SPREAD_INTERPOLATION,
+    spreadAnchor: camelotSpreadAnchor,
+    description: "Major keys on the outer ring, relative minors on the inner ring. Neighbouring keys are a fifth apart.",
+  },
   { id: "tagging", label: "Tagging", kind: "projection", musical: true },
-  { id: "tempo", label: "Tempo spiral", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral" },
+  {
+    id: "tempo", label: "Tempo spiral", kind: "deterministic", compute: tempoSpiralPosition, guide: "spiral",
+    spreadSource: "rhythm", spreadRadius: TEMPO_SPREAD_RADIUS,
+    spreadInterpolation: NEIGHBOR_SPREAD_INTERPOLATION,
+    spreadAnchor: tempoSpreadAnchor,
+  },
 ];
 
 /**
