@@ -646,10 +646,10 @@ def test_worker_completes_successful_batch_with_one_bulk_call(tmp_path) -> None:
     assert queue.stats("maest").done == 3
 
 
-def test_empty_claim_skips_the_write_transaction(q: JobQueue) -> None:
-    """An idle worker poll must not take SQLite's write lock."""
+def _record_statements(queue: JobQueue) -> list[str]:
+    """Record every SQL statement a queue issues through its connections."""
     statements: list[str] = []
-    real_conn = q._conn
+    real_conn = queue._conn
 
     class _Recording:
         def __init__(self, inner):
@@ -668,7 +668,13 @@ def test_empty_claim_skips_the_write_transaction(q: JobQueue) -> None:
         def __getattr__(self, name):
             return getattr(self._inner._conn, name)
 
-    q._conn = lambda: _Recording(real_conn())
+    queue._conn = lambda: _Recording(real_conn())
+    return statements
+
+
+def test_empty_claim_skips_the_write_transaction(q: JobQueue) -> None:
+    """An idle worker poll must not take SQLite's write lock."""
+    statements = _record_statements(q)
 
     assert q.claim("maest", limit=2) == []
     assert any(s.startswith("SELECT 1 FROM JOBS") for s in statements)
@@ -684,30 +690,7 @@ def test_empty_claim_skips_the_write_transaction(q: JobQueue) -> None:
 
 def test_idle_reclaim_skips_the_write_transaction(q: JobQueue) -> None:
     """A reclaimer tick with no expired lease must not take SQLite's write lock."""
-    statements: list[str] = []
-
-    class _Recording:
-        def __init__(self, inner):
-            self._inner = inner
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return self._inner.__exit__(*exc)
-
-        def execute(self, sql, params=()):
-            statements.append(sql.strip().upper())
-            return self._inner._conn.execute(sql, params)
-
-        def __getattr__(self, name):
-            return getattr(self._inner._conn, name)
-
-    def record(queue: JobQueue) -> None:
-        real_conn = queue._conn
-        queue._conn = lambda: _Recording(real_conn())
-
-    record(q)
+    statements = _record_statements(q)
 
     # Nothing running at all.
     assert q.reclaim_expired() == 0
@@ -726,10 +709,47 @@ def test_idle_reclaim_skips_the_write_transaction(q: JobQueue) -> None:
     expired = JobQueue(q._db_path, lease_seconds=-1.0)
     expired.enqueue_many("maest", [("expired-k", {"path": "/m/e.mp3"})])
     expired.claim("maest", limit=1)
-    record(expired)
-    statements.clear()
+    expired_statements = _record_statements(expired)
     assert expired.reclaim_expired() == 1
+    assert any(s.startswith("BEGIN IMMEDIATE") for s in expired_statements)
+
+
+def test_noop_maintenance_calls_skip_the_write_transaction(q: JobQueue) -> None:
+    """Retry/purge/drop with nothing to do must not take SQLite's write lock."""
+    statements = _record_statements(q)
+
+    for call in (
+        lambda: q.retry_failed(),
+        lambda: q.retry_failed("maest"),
+        lambda: q.purge_done(),
+        lambda: q.purge_done("maest", older_than=60.0),
+        lambda: q.drop_kind("maest"),
+    ):
+        statements.clear()
+        assert call() == 0
+        assert any(s.startswith("SELECT 1 FROM JOBS") for s in statements)
+        assert not any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+
+    # With matching rows each call still opens the IMMEDIATE transaction and mutates.
+    one_shot = JobQueue(q._db_path, max_attempts=1)
+    one_shot.enqueue_many("maest", [("a", {}), ("b", {})])
+    one_shot.fail(one_shot.claim("maest")[0], "boom")
+    one_shot.complete(one_shot.claim("maest")[0])
+
+    statements = _record_statements(one_shot)
+    assert one_shot.retry_failed("maest") == 1
     assert any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+    assert one_shot.stats("maest").pending == 1
+
+    statements.clear()
+    assert one_shot.purge_done("maest") == 1
+    assert any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+    assert one_shot.stats("maest").done == 0
+
+    statements.clear()
+    assert one_shot.drop_kind("maest") == 1
+    assert any(s.startswith("BEGIN IMMEDIATE") for s in statements)
+    assert one_shot.stats("maest").total == 0
 
 
 def test_worker_default_idle_sleep_is_raised(q: JobQueue) -> None:

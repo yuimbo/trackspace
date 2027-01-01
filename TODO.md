@@ -259,12 +259,6 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       waiting and stop sharing workers with scans. Files:
       `backend/routes/api_embeddings.py`, `backend/trackspace_state.py`,
       `backend/services/projection_priority.py`.
-- [ ] **Extend the queue read pre-check to other no-op maintenance calls.**
-      `reclaim_expired` and `claim` now pre-check before `BEGIN IMMEDIATE`, but
-      `retry_failed`, `purge_done`, and `drop_kind` still open a write transaction even
-      when there is nothing to change (e.g. repeated UI retry clicks), and each call
-      opens a fresh connection. Add the same read-only pre-check where periodic/no-op
-      callers exist. Files: `backend/jobs/queue.py`, `backend/jobs/worker.py`.
 - [ ] **Skip the reclaimer tick when no local worker is busy.** Startup already calls
       `reclaim_all_running()` and one server owns `jobs.db`, so the periodic reclaimer
       exists for wedged local tasks; when `WorkerPool.any_busy()` is false even the

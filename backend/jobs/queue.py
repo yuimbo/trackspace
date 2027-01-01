@@ -394,6 +394,17 @@ class JobQueue:
             self._prioritize_memo[memo_key] = (self._epoch, wanted)
         return changed
 
+    @staticmethod
+    def _has_rows(conn: sqlite3.Connection, where: str, params: Sequence[Any]) -> bool:
+        """Read-only existence check used to skip no-op write transactions."""
+        return (
+            conn.execute(
+                f"SELECT 1 FROM jobs WHERE {where} LIMIT 1",
+                params,
+            ).fetchone()
+            is not None
+        )
+
     # ── claim / complete ──────────────────────────────────────
 
     def claim(self, kind: str, limit: int = 1) -> list[Job]:
@@ -408,10 +419,7 @@ class JobQueue:
             # Cheap read pre-check before taking the write lock. Idle workers
             # poll claim() on their idle timeout; without this every idle tick
             # issued BEGIN IMMEDIATE and contended with active writers.
-            if conn.execute(
-                "SELECT 1 FROM jobs WHERE kind=? AND state='pending' LIMIT 1",
-                (kind,),
-            ).fetchone() is None:
+            if not self._has_rows(conn, "kind=? AND state='pending'", (kind,)):
                 return []
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
@@ -581,11 +589,11 @@ class JobQueue:
             # server issued BEGIN IMMEDIATE on every tick and contended with
             # active writers. The UPDATE's WHERE below still re-checks under
             # the lock, so expiry remains atomic.
-            if conn.execute(
-                "SELECT 1 FROM jobs WHERE state='running' "
-                "AND lease_expires IS NOT NULL AND lease_expires < ? LIMIT 1",
+            if not self._has_rows(
+                conn,
+                "state='running' AND lease_expires IS NOT NULL AND lease_expires < ?",
                 (now,),
-            ).fetchone() is None:
+            ):
                 return 0
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute(
@@ -783,7 +791,12 @@ class JobQueue:
     def retry_failed(self, kind: str | None = None) -> int:
         """Reset ``failed`` jobs to ``pending`` with a fresh attempt budget."""
         now = time.time()
+        where = "state='failed'" if kind is None else "state='failed' AND kind=?"
+        params: tuple[Any, ...] = () if kind is None else (kind,)
         with self._conn() as conn:
+            # Repeated UI retry clicks with nothing failed must stay read-only.
+            if not self._has_rows(conn, where, params):
+                return 0
             conn.execute("BEGIN IMMEDIATE")
             if kind is None:
                 cur = conn.execute(
@@ -805,7 +818,14 @@ class JobQueue:
     def purge_done(self, kind: str | None = None, older_than: float = 0.0) -> int:
         """Delete completed rows. Keeps the table small over long sessions."""
         cutoff = time.time() - max(0.0, older_than)
+        where = "state='done' AND updated_at < ?"
+        params: list[Any] = [cutoff]
+        if kind is not None:
+            where += " AND kind=?"
+            params.append(kind)
         with self._conn() as conn:
+            if not self._has_rows(conn, where, params):
+                return 0
             conn.execute("BEGIN IMMEDIATE")
             if kind is None:
                 cur = conn.execute(
@@ -824,6 +844,8 @@ class JobQueue:
     def drop_kind(self, kind: str) -> int:
         """Remove every job of one kind (e.g. after a version bump)."""
         with self._conn() as conn:
+            if not self._has_rows(conn, "kind=?", (kind,)):
+                return 0
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute("DELETE FROM jobs WHERE kind=?", (kind,))
             n = cur.rowcount or 0

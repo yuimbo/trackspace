@@ -1153,7 +1153,9 @@ expired worker cannot clobber the new owner. Startup calls `reclaim_all_running(
 server owns `jobs.db`), interrupting every `running` row from a previous process even if
 its lease hasn't expired. The shared reclaimer's `reclaim_expired()` runs a read-only
 pre-check for an expired running lease before `BEGIN IMMEDIATE`, so an idle server's
-periodic tick takes no write lock (the UPDATE still re-checks under the lock). Reviving
+periodic tick takes no write lock (the UPDATE still re-checks under the lock). The same
+pre-check covers `claim`, `retry_failed`, `purge_done`, and `drop_kind` when their
+WHERE clause matches no rows. Reviving
 a terminal row refreshes its payload, so a re-enqueued singleton (e.g. `supervise` with
 different folders) doesn't run stale.
 

@@ -246,10 +246,12 @@ helpers, workers, and blueprints around it.
   falling back to a fresh walk when the cache callbacks are not wired (tests) or the
   cache hook fails.
 - **Idle queue polling does not take SQLite's write lock.** `JobQueue.claim` runs a
-  read-only `SELECT 1 … LIMIT 1` pre-check for pending work and
-  `JobQueue.reclaim_expired` does the same for an expired running lease before
-  `BEGIN IMMEDIATE` (the UPDATE still re-checks under the lock), and the worker's
-  fallback idle sleep is 5 s (`wake()` still starts enqueued work immediately).
+  read-only `SELECT 1 … LIMIT 1` pre-check for pending work,
+  `JobQueue.reclaim_expired` does the same for an expired running lease, and the
+  maintenance calls (`retry_failed`, `purge_done`, `drop_kind`) skip `BEGIN IMMEDIATE`
+  when their WHERE matches nothing (the UPDATE/DELETE still re-checks under the lock),
+  and the worker's fallback idle sleep is 5 s (`wake()` still starts enqueued work
+  immediately).
 - **Projection fits run off the request thread, with one slot per 3-D pair.** The
   projection route submits the fit + Nyström placement to the injected shared executor
   (`state.thread_pool`) and awaits the result, preserving the synchronous HTTP contract.
