@@ -252,20 +252,63 @@ def test_named_cheap_cases_map_modes_and_exaggerations():
         b.CaseSpec("bad", basis_mode="legacy")
 
 
+def test_default_layout_mode_is_production_hierarchical():
+    assert b.DEFAULT_PROJECTION_METHOD == "hierarchical"
+    assert b.CaseSpec("native").resolved_layout_mode == "hierarchical"
+    assert b.CaseSpec("flat", layout_mode="tsne").resolved_layout_mode == "tsne"
+    # Flat-only engine/theta knobs imply the flat fit.
+    assert b.CaseSpec("bh", engine="bh").resolved_layout_mode == "tsne"
+    assert b.CaseSpec("theta07", engine="bh", theta=0.7).resolved_layout_mode == "tsne"
+    with pytest.raises(ValueError, match="unknown layout mode"):
+        b.CaseSpec("bad", layout_mode="umap")
+    with pytest.raises(ValueError, match="flat t-SNE knobs"):
+        b.CaseSpec("bad", layout_mode="hierarchical", engine="bh")
+
+
+def test_parse_cases_layout_mode_switch():
+    flat = b._parse_cases("flat", None)[0]
+    assert flat.name == "flat" and flat.layout_mode == "tsne"
+    # The CLI default applies to cases that do not pin a layout; engine/theta
+    # cases stay on the flat fit.
+    cases = b._parse_cases("native,centroids,bh,theta07,flat", None, "tsne")
+    by_name = {c.name: c for c in cases}
+    assert by_name["native"].resolved_layout_mode == "tsne"
+    assert by_name["centroids"].resolved_layout_mode == "tsne"
+    assert by_name["bh"].resolved_layout_mode == "tsne"
+    assert by_name["theta07"].resolved_layout_mode == "tsne"
+    assert by_name["flat"].resolved_layout_mode == "tsne"
+    # Default stays production hierarchical for non-pinned cases.
+    assert b._parse_cases("native", None)[0].resolved_layout_mode == "hierarchical"
+    with pytest.raises(ValueError, match="unknown layout mode"):
+        b._parse_cases("native", None, "umap")
+
+
 def test_resolved_engines_match_production_auto_rule():
-    auto = b.CaseSpec("native")
-    engines_2d = b._engines(auto, 2, 15_571)
+    flat = b.CaseSpec("flat", layout_mode="tsne")
+    engines_2d = b._engines(flat, 2, 15_571)
     assert engines_2d[-1] == {"level": "tsne_final", "count": 15_571, "engine": "fft"}
     assert any(e["engine"] == "bh" for e in engines_2d[:-1])
     # 3-D pins BH even above the auto-FFT row count.
-    assert all(e["engine"] == "bh" for e in b._engines(auto, 3, 15_571))
+    assert all(e["engine"] == "bh" for e in b._engines(flat, 3, 15_571))
     # An explicit FFT is skipped for 3-D, never run.
     assert b._skip_reason(b.CaseSpec("fft", engine="fft"), 3)
     # The auto note follows the resolved engines, not a fixed 15k assumption.
-    notes_2d = b._case_notes(auto, 2, engines_2d, False)
+    notes_2d = b._case_notes(flat, 2, engines_2d, False)
     assert any("full-data level uses FFT" in n for n in notes_2d)
-    notes_bh = b._case_notes(auto, 2, b._engines(auto, 2, 20), False)
+    notes_bh = b._case_notes(flat, 2, b._engines(flat, 2, 20), False)
     assert any("every level resolves to Barnes-Hut" in n for n in notes_bh)
+
+    # Hierarchical only statically resolves the final full-data pass.
+    auto = b.CaseSpec("native")
+    assert b._engines(auto, 2, 15_571) == [
+        {"level": "tsne_final", "count": 15_571, "engine": "fft"}
+    ]
+    assert b._engines(auto, 3, 15_571) == [
+        {"level": "tsne_final", "count": 15_571, "engine": "bh"}
+    ]
+    assert any("hierarchical layout" in n for n in b._case_notes(
+        auto, 2, b._engines(auto, 2, 15_571), False
+    ))
 
 
 def _fake_input(
@@ -680,11 +723,26 @@ def test_data_driven_folders_apply_without_clap_for_genre(monkeypatch):
     assert not np.array_equal(inp.mat_proj, inp.mat)
 
 
-def test_perform_fit_forwards_recipe_final_budget(monkeypatch):
-    seen = {}
+def test_perform_fit_routes_default_hierarchical_and_flat_opt_in(monkeypatch):
+    seen: dict[str, dict] = {}
+    flat_seen: dict = {}
 
-    def fake_fit_tsne(reduced, *, dims, tsne_n_iter, tsne_early_exaggeration_iter, **kwargs):
+    def fake_fit_hierarchical(
+        reduced, *, dims, tsne_n_iter, tsne_early_exaggeration_iter, **kwargs
+    ):
         seen.update(
+            dims=dims,
+            n_iter=tsne_n_iter,
+            early=tsne_early_exaggeration_iter,
+            kwargs=kwargs,
+        )
+        kwargs["on_timings"]({"tsne_final": 0.5, "fit": 0.5})
+        return object(), np.zeros((len(reduced), dims), dtype=np.float32)
+
+    def fake_fit_tsne(
+        reduced, *, dims, tsne_n_iter, tsne_early_exaggeration_iter, **kwargs
+    ):
+        flat_seen.update(
             dims=dims,
             n_iter=tsne_n_iter,
             early=tsne_early_exaggeration_iter,
@@ -692,13 +750,36 @@ def test_perform_fit_forwards_recipe_final_budget(monkeypatch):
         )
         return object(), np.zeros((len(reduced), dims), dtype=np.float32)
 
+    monkeypatch.setattr(b, "_fit_hierarchical", fake_fit_hierarchical)
     monkeypatch.setattr(b, "_fit_tsne", fake_fit_tsne)
+    mat = np.zeros((8, 3), dtype=np.float32)
+
+    # The default ("native") case is the production hierarchical fit.
     spec = b.CaseSpec("native", tsne_n_iter=50, tsne_early_exaggeration_iter=0)
-    out = b._perform_fit(np.zeros((8, 3), dtype=np.float32), 2, spec)
+    out = b._perform_fit(mat, 2, spec)
     assert out.coords.shape == (8, 2)
+    assert out.stages["tsne_final"] == pytest.approx(0.5)
     assert seen["n_iter"] == 50
     assert seen["early"] == 0
     assert seen["kwargs"]["n_jobs"] == -1
+    assert not flat_seen
+
+    # Explicit flat case routes through the flat multilevel fit with the knobs.
+    flat = b.CaseSpec(
+        "flat",
+        layout_mode="tsne",
+        engine="bh",
+        theta=0.7,
+        tsne_n_iter=60,
+        tsne_early_exaggeration_iter=10,
+    )
+    out = b._perform_fit(mat, 2, flat)
+    assert out.coords.shape == (8, 2)
+    assert flat_seen["n_iter"] == 60
+    assert flat_seen["early"] == 10
+    assert flat_seen["kwargs"]["n_jobs"] == -1
+    assert flat_seen["kwargs"]["negative_gradient_method"] == "bh"
+    assert flat_seen["kwargs"]["theta"] == pytest.approx(0.7)
 
 
 # ── folder on/off comparison gallery ─────────────────────────────────────────

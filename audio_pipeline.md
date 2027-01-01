@@ -548,7 +548,9 @@ full-data pass smooths seams. `_fit_hierarchical` finishes with an openTSNE
 `TSNEEmbedding`, so the fit cache and `.transform` incremental placement are unchanged.
 Scope refinement keeps the single PCA→t-SNE `local_focus` path. The hierarchy is exposed
 in the eval gallery (`hierarchy-tree` set) and `backend/benchmark_hierarchical_layout.py`;
-it ran faster than the flat chain with similar recall (tables: `layout-evaluation.md` →
+`backend/benchmark_production_projection.py` defaults to this hierarchical fit and keeps
+the flat chain as the opt-in `flat` case / `--layout-mode tsne`. It ran faster than the
+flat chain with similar recall (tables: `layout-evaluation.md` →
 *Hierarchical cluster-tree prototype*).
 
 **Flat t-SNE opt-in.** Barnes-Hut below 5,000 rows per level, FFT from 5,000

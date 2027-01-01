@@ -3,16 +3,16 @@
 
 The existing ``benchmark_layout_scaling`` intentionally refuses libraries at or
 above 10k tracks and fits the evaluation recipes. Production is different: it
-uses the ``genre_full`` recipe, folder-semantic weighting, and openTSNE's
-multilevel sample-init chain, so at the live ~15.6k-track scope its 2-D final
-level resolves to FFT while 3-D stays Barnes-Hut. This tool measures that exact
+uses the ``genre_full`` recipe, folder-semantic weighting, and the hierarchical
+k-means cluster-tree layout (``_fit_hierarchical``, the app default). The flat
+multilevel t-SNE chain (``_fit_tsne``) remains available as an opt-in case
+(``--cases flat`` or ``--layout-mode tsne``). This tool measures either production
 path — same recipe registry, same composite gather / semantic weighting
-(``prepare_projection_input``), same production PCA width and multilevel
-schedule — without touching MP3 tags, the production layout cache, the
-in-flight t-SNE fit cache, or the gallery artifacts. The JSON checkpoint under
-``--output`` is the intended application write. The optional
-``--gallery-output`` writes the paired 2-D/3-D folder on/off comparison gallery
-described below. The cache constructors may
+(``prepare_projection_input``), same production PCA width — without touching MP3
+tags, the production layout cache, the in-flight t-SNE fit cache, or the gallery
+artifacts. The JSON checkpoint under ``--output`` is the intended application
+write. The optional ``--gallery-output`` writes the paired 2-D/3-D folder on/off
+comparison gallery described below. The cache constructors may
 create schema/metadata/WAL and the track cache may warm its in-process LRU, so
 do not describe the run as filesystem-read-only; no cache rows, tags, layouts,
 or in-flight fits are written.
@@ -33,9 +33,10 @@ What is measured (all wall clock, seconds):
   call is warm.
 * ``pca`` — production ``_pca_reduce`` at ``TRACKSPACE_OPENTSNE_PCA_DIM``
   (default 50).
-* ``fit`` — one production ``_fit_tsne`` multilevel fit, stage-split by the
-  shared ``fit_multilevel`` timings (``tsne_level*`` / ``tsne_expand`` /
-  ``tsne_final``).
+* ``fit`` — one production fit: the hierarchical default ``_fit_hierarchical``
+  (``hierarchy_build`` / ``coarse`` / ``level*`` / ``expand`` / ``tsne_final``)
+  or the opt-in flat ``_fit_tsne`` multilevel chain (``tsne_level*`` /
+  ``tsne_expand`` / ``tsne_final``), per the case's layout mode.
 * ``pipeline_estimate`` — this case's prepare + PCA + fit. This is *not* an HTTP
   request and is not a cold end-to-end claim: it excludes queueing, Nyström
   placement, the weight Jacobian (only requested by ``jacobian=1``), and the 3-D
@@ -58,6 +59,11 @@ Usage::
         --cases native,threads4,threads8,threads16 --dims 2,3 \
         --scope all --recipe genre_full --repeats 2 \
         --output data/layout-evaluation/production-benchmark.json
+
+Layout mode defaults to the production hierarchical fit; use ``--cases flat``
+(or ``--layout-mode tsne``) for the flat multilevel t-SNE comparison. Engine and
+theta cases (``bh``, ``fft``, ``thetaNN``) are flat-only knobs and always run the
+flat fit.
 
 Folder-on cases are the production default. The CLAP text tower is lazy: it is
 loaded only when the recipe gives CLAP a positive weight or supplies semantic
@@ -138,12 +144,14 @@ from backend.embeddings.layout_evaluation import (
 from backend.embeddings.layout_fidelity import neighbourhood_recall
 from backend.embeddings.multilevel_tsne import resolve_fraction_schedule
 from backend.embeddings.projection_backends import (
+    _fit_hierarchical,
     _fit_tsne,
     _opentsne_max_points,
     _opentsne_pca_dim,
     _pca_reduce,
 )
 from backend.embeddings.projection_config import (
+    DEFAULT_PROJECTION_METHOD,
     FROZEN_SOURCE_WEIGHTS,
     OPENTSNE_COARSE_EARLY_EXAGGERATION_ITER,
     OPENTSNE_COARSE_ITERATION_BUDGET,
@@ -152,6 +160,7 @@ from backend.embeddings.projection_config import (
     OPENTSNE_MULTILEVEL_FRACTIONS,
     OPENTSNE_PERPLEXITY_GAMMA,
     OPENTSNE_PERPLEXITY_START_FRACTION,
+    PROJECTION_MAP_METHODS,
     PROJECTION_RECIPE_IDS,
     PROJECTION_RECIPE_VERSION,
 )
@@ -198,6 +207,7 @@ GALLERY_IDS = {
     "off-exag15": "off_exag15",
     "off-exag2": "off_exag2",
     "centroids-exag15": "centroids_exag15",
+    "flat": "flat",
 }
 GALLERY_LABELS = {
     "folder_on": "Folder weighting on",
@@ -207,6 +217,7 @@ GALLERY_LABELS = {
     "off_exag15": "Folder off, final exaggeration 1.5",
     "off_exag2": "Folder off, final exaggeration 2",
     "centroids_exag15": "Folder basis: centroids, final exaggeration 1.5",
+    "flat": "Flat t-SNE layout (opt-in)",
 }
 
 #: Short labels for the two quality measures; the actual helpers are imported.
@@ -228,6 +239,10 @@ class CaseSpec:
     final_exaggeration: float | None = None
     #: Folder-basis solver: ``none`` / ``full`` / ``centroids`` / ``approx``.
     basis_mode: str = "full"
+    #: Layout mode: ``hierarchical`` (production default) or ``tsne`` (flat
+    #: opt-in). ``None`` follows the production default, except that the flat-only
+    #: engine/theta knobs imply the flat fit.
+    layout_mode: str | None = None
     #: Recipe final-fit budget, filled from ``ProjectionParams`` before a run.
     tsne_n_iter: int = 250
     tsne_early_exaggeration_iter: int = 150
@@ -238,6 +253,28 @@ class CaseSpec:
                 f"unknown basis mode {self.basis_mode!r} "
                 f"(allowed: {', '.join(BASIS_MODES)})"
             )
+        if self.layout_mode is not None:
+            if self.layout_mode not in PROJECTION_MAP_METHODS:
+                raise ValueError(
+                    f"unknown layout mode {self.layout_mode!r} "
+                    f"(allowed: {', '.join(PROJECTION_MAP_METHODS)})"
+                )
+            if self.layout_mode != "tsne" and (
+                self.engine is not None or self.theta is not None
+            ):
+                raise ValueError(
+                    "engine/theta are flat t-SNE knobs; "
+                    "layout_mode='hierarchical' does not accept them"
+                )
+
+    @property
+    def resolved_layout_mode(self) -> str:
+        """The layout the case actually fits."""
+        if self.layout_mode is not None:
+            return self.layout_mode
+        if self.engine is not None or self.theta is not None:
+            return "tsne"
+        return DEFAULT_PROJECTION_METHOD
 
     @property
     def folders(self) -> bool:
@@ -290,6 +327,7 @@ class GalleryCapture:
     timings: dict[str, float]
     basis_mode: str = "full"
     final_exaggeration: float | None = None
+    layout_mode: str = DEFAULT_PROJECTION_METHOD
 
 
 #: Explicit names keep the digit strings unambiguous: ``off-exag15`` is 1.5,
@@ -297,6 +335,7 @@ class GalleryCapture:
 #: (``exag15`` → 15, not 1.5). Named cases win because they are matched first.
 NAMED_CASES: dict[str, CaseSpec] = {
     "native": CaseSpec("native", basis_mode="full"),
+    "flat": CaseSpec("flat", layout_mode="tsne"),
     "folders-off": CaseSpec("folders-off", basis_mode="none"),
     "centroids": CaseSpec("centroids", basis_mode="centroids"),
     "approx": CaseSpec("approx", basis_mode="approx"),
@@ -312,15 +351,29 @@ NAMED_CASES: dict[str, CaseSpec] = {
 }
 
 
-def _parse_cases(raw: str | None, threads: str | None) -> list[CaseSpec]:
+def _parse_cases(
+    raw: str | None,
+    threads: str | None,
+    layout_mode: str | None = None,
+) -> list[CaseSpec]:
     """Parse ``--cases`` plus the convenience ``--threads`` list.
 
-    Recognised named cases: ``native`` (full folder basis), ``folders-off``
-    (no folder weighting), ``centroids``, ``approx``, ``off-exag15``,
-    ``off-exag2`` and ``centroids-exag15``. Legacy dynamic forms remain:
-    ``threadsN``, ``bh``, ``fft``, ``thetaNN`` (``theta07`` → 0.7) and
-    ``exagN`` (``exag2`` → 2.0, ``exag15`` → 15.0 — use the named case for 1.5).
+    Recognised named cases: ``native`` (full folder basis, production layout),
+    ``flat`` (flat multilevel t-SNE opt-in), ``folders-off`` (no folder
+    weighting), ``centroids``, ``approx``, ``off-exag15``, ``off-exag2`` and
+    ``centroids-exag15``. Legacy dynamic forms remain: ``threadsN``, ``bh``,
+    ``fft``, ``thetaNN`` (``theta07`` → 0.7) and ``exagN`` (``exag2`` → 2.0,
+    ``exag15`` → 15.0 — use the named case for 1.5).
+
+    *layout_mode* is the ``--layout-mode`` default for cases that do not pin a
+    layout; ``None`` means the production default (hierarchical). Flat-only
+    engine/theta cases always stay on the flat fit.
     """
+    if layout_mode is not None and layout_mode not in PROJECTION_MAP_METHODS:
+        raise ValueError(
+            f"unknown layout mode {layout_mode!r} "
+            f"(allowed: {', '.join(PROJECTION_MAP_METHODS)})"
+        )
     names = [p.strip().lower() for p in (raw or "").split(",") if p.strip()]
     if threads:
         names.extend(f"threads{p.strip()}" for p in threads.split(",") if p.strip())
@@ -369,10 +422,17 @@ def _parse_cases(raw: str | None, threads: str | None) -> list[CaseSpec]:
             spec = CaseSpec(name, final_exaggeration=value)
         else:
             raise ValueError(
-                f"unknown case {name!r} (known: native, folders-off, centroids, "
-                "approx, off-exag15, off-exag2, centroids-exag15, threadsN, "
-                "bh, fft, thetaNN, exagN)"
+                f"unknown case {name!r} (known: native, flat, folders-off, "
+                "centroids, approx, off-exag15, off-exag2, centroids-exag15, "
+                "threadsN, bh, fft, thetaNN, exagN)"
             )
+        if (
+            layout_mode is not None
+            and spec.layout_mode is None
+            and spec.engine is None
+            and spec.theta is None
+        ):
+            spec = replace(spec, layout_mode=layout_mode)
         specs.append(spec)
     return specs
 
@@ -424,7 +484,17 @@ def _schedule_for(n: int) -> list[tuple[int, int, int, float | None]]:
 
 
 def _engines(spec: CaseSpec, dims: int, n: int) -> list[dict[str, Any]]:
-    """Per-level resolved engine evidence (the final full-data level included)."""
+    """Resolved engine evidence for the fits the case actually runs.
+
+    The flat multilevel chain reports one entry per coarse/final level. The
+    hierarchical layout's cluster levels are resolved from the tree, so only the
+    final full-data pass is statically known here.
+    """
+    if spec.resolved_layout_mode == "hierarchical":
+        return [
+            {"level": "tsne_final", "count": int(n),
+             "engine": _resolved_engine(spec, dims, n)}
+        ]
     out: list[dict[str, Any]] = []
     for i, (count, *_rest) in enumerate(_schedule_for(n)):
         out.append(
@@ -441,10 +511,12 @@ def _engines(spec: CaseSpec, dims: int, n: int) -> list[dict[str, Any]]:
 def _perform_fit(
     reduced: np.ndarray, dims: int, spec: CaseSpec
 ) -> FitOutcome:
-    """Run exactly one production multilevel fit with the case's knobs.
+    """Run exactly one production fit with the case's knobs.
 
-    Threads are bounded with ``threadpoolctl`` *around* the fit and the wall
-    clock starts inside that context, so setup is not attributed to the fit.
+    Hierarchical (the app default) routes through ``_fit_hierarchical``; flat
+    routes through the multilevel ``_fit_tsne`` chain. Threads are bounded with
+    ``threadpoolctl`` *around* the fit and the wall clock starts inside that
+    context, so setup is not attributed to the fit.
     """
     import threadpoolctl
 
@@ -463,17 +535,28 @@ def _perform_fit(
     with context:
         threadpool_info = threadpoolctl.threadpool_info()
         t0 = time.perf_counter()
-        _embedding, coords = _fit_tsne(
-            reduced,
-            dims=dims,
-            tsne_n_iter=spec.tsne_n_iter,
-            tsne_early_exaggeration_iter=spec.tsne_early_exaggeration_iter,
-            n_jobs=n_jobs,
-            negative_gradient_method=spec.engine,
-            theta=spec.theta,
-            final_exaggeration=spec.final_exaggeration,
-            on_timings=_on_timings,
-        )
+        if spec.resolved_layout_mode == "hierarchical":
+            _embedding, coords = _fit_hierarchical(
+                reduced,
+                dims=dims,
+                tsne_n_iter=spec.tsne_n_iter,
+                tsne_early_exaggeration_iter=spec.tsne_early_exaggeration_iter,
+                n_jobs=n_jobs,
+                final_exaggeration=spec.final_exaggeration,
+                on_timings=_on_timings,
+            )
+        else:
+            _embedding, coords = _fit_tsne(
+                reduced,
+                dims=dims,
+                tsne_n_iter=spec.tsne_n_iter,
+                tsne_early_exaggeration_iter=spec.tsne_early_exaggeration_iter,
+                n_jobs=n_jobs,
+                negative_gradient_method=spec.engine,
+                theta=spec.theta,
+                final_exaggeration=spec.final_exaggeration,
+                on_timings=_on_timings,
+            )
         wall = time.perf_counter() - t0
     return FitOutcome(
         coords=np.asarray(coords, dtype=np.float32),
@@ -629,6 +712,7 @@ def run_benchmark(
                     "dims": d,
                     "folders": spec.folders,
                     "basis_mode": spec.basis_mode,
+                    "layout_mode": spec.resolved_layout_mode,
                     "skipped": reason,
                 }
                 case_out[str(d)] = skipped
@@ -676,6 +760,7 @@ def run_benchmark(
                 "dims": d,
                 "folders": spec.folders,
                 "basis_mode": spec.basis_mode,
+                "layout_mode": spec.resolved_layout_mode,
                 "metric_reference": metric_reference,
                 "requested": {
                     "threads": spec.threads,
@@ -683,6 +768,7 @@ def run_benchmark(
                     "theta": spec.theta,
                     "final_exaggeration": spec.final_exaggeration,
                     "basis_mode": spec.basis_mode,
+                    "layout_mode": spec.resolved_layout_mode,
                 },
                 "input": {
                     "tracks": len(inp.paths),
@@ -694,7 +780,11 @@ def run_benchmark(
                     "folder_weighting": inp.folder_weighting,
                     "basis_mode": inp.basis_mode,
                 },
-                "schedule": [list(level) for level in _schedule_for(len(inp.paths))],
+                "schedule": (
+                    []
+                    if spec.resolved_layout_mode == "hierarchical"
+                    else [list(level) for level in _schedule_for(len(inp.paths))]
+                ),
                 "engines": engines,
                 "theta_effective": spec.theta is not None
                 and any(e["engine"] == "bh" for e in engines),
@@ -725,9 +815,16 @@ def _case_notes(
     metric_reference: str = "own",
 ) -> list[str]:
     notes: list[str] = []
+    layout_mode = spec.resolved_layout_mode
     if dims == 3:
         notes.append("3-D pins Barnes-Hut; the production request also fits a 2-D reference for the gauge (excluded here).")
-    if spec.engine is None and dims == 2:
+    if layout_mode == "hierarchical":
+        notes.append(
+            "hierarchical layout (production default): cluster-tree build, coarse "
+            "centroid pass, per-level refinement, jitter expansion, then the "
+            "full-data smoothing pass; there is no multilevel fraction schedule."
+        )
+    elif spec.engine is None and dims == 2:
         final_engine = engines[-1]["engine"] if engines else "bh"
         if final_engine == "fft":
             notes.append(
@@ -1022,18 +1119,21 @@ def _gallery_revision(
     seed: int,
     source_weights: dict[str, float],
     versions: dict[str, Any],
+    layout_mode: str = DEFAULT_PROJECTION_METHOD,
 ) -> str:
     """Stable identity of one gallery artifact.
 
     Canonical JSON (sorted keys, fixed separators) over the control dataset
     fingerprint, the artifact's own input fingerprint, the *actual* basis
-    parameters (never the CLI alias), the effective late exaggeration, dimension,
-    seed, weights, the production recipe version and the effective environment.
+    parameters (never the CLI alias), the layout mode, the effective late
+    exaggeration, dimension, seed, weights, the production recipe version and the
+    effective environment.
     """
     payload = {
         "dataset_fingerprint": dataset_fp,
         "input_fingerprint": input_fp,
         "basis_mode": basis_mode,
+        "layout_mode": layout_mode,
         "final_exaggeration": _effective_final_exaggeration(final_exaggeration),
         "dims": dims,
         "seed": seed,
@@ -1192,6 +1292,7 @@ def write_comparison_gallery(
                 built["recipes"][rid].update(
                     {
                         "folder_basis_mode": extra["folder_basis_mode"],
+                        "layout_mode": extra["layout_mode"],
                         "final_exaggeration": extra["final_exaggeration"],
                         "final_exaggeration_effective": _effective_final_exaggeration(
                             extra["final_exaggeration"]
@@ -1275,6 +1376,7 @@ def write_comparison_gallery(
                 seed=seed,
                 source_weights=weights,
                 versions=env_versions,
+                layout_mode=capture.layout_mode,
             )
             artifact = {
                 "id": rid,
@@ -1288,6 +1390,7 @@ def write_comparison_gallery(
                     "label": label,
                     "scale_folders": capture.basis_mode != "none",
                     "folder_basis_mode": capture.basis_mode,
+                    "layout_mode": capture.layout_mode,
                     "final_exaggeration": capture.final_exaggeration,
                     "final_exaggeration_effective": _effective_final_exaggeration(
                         capture.final_exaggeration
@@ -1324,6 +1427,7 @@ def write_comparison_gallery(
                 "dims": d,
                 "group": case_id,
                 "folder_basis_mode": capture.basis_mode,
+                "layout_mode": capture.layout_mode,
                 "final_exaggeration": capture.final_exaggeration,
                 "prepare_warm": bool(capture.timings.get("prepare_warm", False)),
             }
@@ -1354,6 +1458,7 @@ def write_comparison_gallery(
                 "case": case,
                 "artifact_id": GALLERY_IDS[case],
                 "folder_basis_mode": prepared[(case, 2)].basis_mode,
+                "layout_mode": prepared[(case, 2)].layout_mode,
                 "final_exaggeration": prepared[(case, 2)].final_exaggeration,
                 "final_exaggeration_effective": _effective_final_exaggeration(
                     prepared[(case, 2)].final_exaggeration
@@ -1370,6 +1475,7 @@ def write_comparison_gallery(
     manifest["production"] = {
         "recipe": recipe_id,
         "recipe_version": PROJECTION_RECIPE_VERSION,
+        "layout_mode": DEFAULT_PROJECTION_METHOD,
         "tsne_n_iter": int(params.tsne_n_iter),
         "tsne_early_exaggeration_iter": int(params.tsne_early_exaggeration_iter),
     }
@@ -1501,9 +1607,19 @@ def main() -> None:
         default=None,
         help=(
             "Comma-separated cases (default native,threads4,threads8,threads16). "
-            "Named: native (full basis), folders-off, centroids, approx, "
+            "Named: native (full basis, production hierarchical layout), flat "
+            "(flat multilevel t-SNE opt-in), folders-off, centroids, approx, "
             "off-exag15, off-exag2, centroids-exag15; plus threadsN, bh, fft, "
             "thetaNN, exagN."
+        ),
+    )
+    parser.add_argument(
+        "--layout-mode",
+        choices=PROJECTION_MAP_METHODS,
+        default=None,
+        help=(
+            "Layout default for cases that do not pin one; default is the "
+            "production hierarchical fit. Engine/theta cases stay flat."
         ),
     )
     parser.add_argument("--threads", default=None, help="Convenience comma-separated capped thread counts, e.g. 4,8,16")
@@ -1549,7 +1665,7 @@ def main() -> None:
         logging.getLogger(__name__).setLevel(logging.DEBUG)
 
     try:
-        cases = _parse_cases(args.cases, args.threads)
+        cases = _parse_cases(args.cases, args.threads, args.layout_mode)
         dims = _parse_dims(args.dims)
         if args.gallery_output:
             _validate_gallery_request(cases, dims, args.sizes)
@@ -1680,6 +1796,7 @@ def main() -> None:
                 "repeats": args.repeats,
                 "dims": dims,
                 "metric_reference": args.metric_reference,
+                "default_layout_mode": args.layout_mode or DEFAULT_PROJECTION_METHOD,
                 "cases": [
                     {
                         "name": c.name,
@@ -1689,6 +1806,7 @@ def main() -> None:
                         "final_exaggeration": c.final_exaggeration,
                         "folders": c.folders,
                         "basis_mode": c.basis_mode,
+                        "layout_mode": c.resolved_layout_mode,
                     }
                     for c in cases
                 ],
@@ -1749,6 +1867,10 @@ def main() -> None:
                 "is 0; genre_full folder directions are data-driven.",
                 "Exaggeration changes the t-SNE objective; cluster compactness is "
                 "not automatically better fidelity.",
+                "Layout mode defaults to the production hierarchical cluster-tree "
+                "fit (_fit_hierarchical); the flat case / --layout-mode tsne runs "
+                "the opt-in multilevel _fit_tsne chain. Engine and theta cases "
+                "always run the flat fit.",
             ],
         }
         os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
@@ -1831,6 +1953,7 @@ def main() -> None:
                     },
                     basis_mode=spec.basis_mode,
                     final_exaggeration=spec.final_exaggeration,
+                    layout_mode=spec.resolved_layout_mode,
                 )
 
             run_benchmark(

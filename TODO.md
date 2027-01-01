@@ -453,10 +453,14 @@ neighbourhood sweeps) are not re-listed; measured conclusions live in
       anchored/local refinement with fixed external context and deterministic
       global reconciliation; measure replay drift, search-to-item and boundary
       recall before enabling local computation.
-- [ ] **Production-projection benchmark default.** `backend/benchmark_production_projection.py`
-      still measures the flat `_fit_tsne` opt-in after the hierarchical default
-      switch; add a layout-mode/case switch (or route its default through
-      `_fit_hierarchical`) so its "production" label matches the app default.
+- [ ] **Production-projection benchmark basis default.** The layout default now
+      matches production (`_fit_hierarchical`), but `native`/`threadsN`/`exagN`
+      still use the legacy exact-SVD `full` folder basis at boost 6 / depth 3;
+      production uses the centroid-only basis at boost 2.4 / depth 3
+      (`FROZEN_FOLDER_BASIS_MODE`/`FROZEN_FOLDER_BOOST`). Route the default cases
+      through the production folder params (or rename `native`) so prepare timing
+      and gallery provenance match the app default without passing `--cases
+      centroids`.
 - [ ] **Hierarchy benchmark multi-seed + full-catalog repeats.** Run
       `backend/benchmark_hierarchical_layout.py` over seeds 42/43/47 and repeats,
       including `genre_full`, worst cross-boundary queries and retained affinity

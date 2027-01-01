@@ -320,19 +320,24 @@ skipped.
 
 ### Production projection benchmark (`backend/benchmark_production_projection.py`)
 
-Bounded benchmark of the **flat t-SNE opt-in path** at any library size: canonical
-recipe → composite gather + folder-semantic weighting → production PCA50 →
-multilevel `_fit_tsne`. (The hierarchy is benchmarked separately by
+Bounded benchmark of the **production projection fit** at any library size: canonical
+recipe → composite gather + folder-semantic weighting → production PCA50 → the
+production hierarchical cluster-tree layout (`_fit_hierarchical`, the app default).
+The flat multilevel `_fit_tsne` chain stays available through `--cases flat` or
+`--layout-mode tsne`; engine/theta cases (`bh`, `fft`, `thetaNN`) always run flat.
+(The hierarchy is also benchmarked separately by
 `backend/benchmark_hierarchical_layout.py` below.) It records weighted/unweighted
 prepare, `basis_estimate` (a difference estimate, not an isolated timer), PCA,
 per-stage fit timings, resolved engines, threadpool settings and fidelity. It
 writes no MP3 tags, production layouts, or in-flight fits; cache constructors may
 create schema/metadata/WAL. `pipeline_estimate = prepare + PCA + fit` excludes
 HTTP, queue wait, Nyström placement, the weight Jacobian, and the 3-D reference fit.
+The `native` case still uses the legacy `full` folder basis; pass `--cases
+centroids` (or the production folder params) for today's centroid-only input.
 
 ```bash
 .venv/bin/python -m backend.benchmark_production_projection \
-  --cases native,folders-off,bh,theta07,theta09,exag2,exag4 \
+  --cases native,centroids,flat,folders-off,bh,theta07,theta09,exag2,exag4 \
   --dims 2,3 --scope all --recipe genre_full --repeats 3 \
   --output data/layout-evaluation/production-axes.json
 ```
