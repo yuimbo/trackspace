@@ -46,6 +46,7 @@ const viewModifiers = new ViewModifierView(
   document.getElementById("view-modifiers")!,
 );
 
+let library!: LibraryCoordinator;
 const ctrl = new Controller(
   model,
   canvas,
@@ -53,12 +54,13 @@ const ctrl = new Controller(
   status,
   search,
   viewModifiers,
+  () => library.refreshIngestProblems(),
 );
 // Resolve the active library before the controller starts its own fetches so
 // every request/stream is scoped to it. Library clicks switch in place through
 // Controller.switchLibrary instead of reloading the page.
 const flushStatus = throttle(() => status.update(model), 100);
-const library = new LibraryCoordinator({
+library = new LibraryCoordinator({
   onSelectLibrary: (id) => ctrl.switchLibrary(id),
   onRefreshTracks: (opts) => ctrl.refreshTracks(opts),
   onUploadProgress: (progress) => {

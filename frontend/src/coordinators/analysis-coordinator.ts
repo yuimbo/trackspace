@@ -90,6 +90,8 @@ export interface AnalysisDeps {
   previewTrack?(path: string): void;
   /** End a cluster-row hover audition, restoring any suspended primary. */
   endPreview?(): void;
+  /** Ingest/transcode queue activity changed; let upload status re-check failures. */
+  onIngestActivity?(): void;
 }
 
 /** Shape of ``GET /api/clusters``. */
@@ -1813,6 +1815,7 @@ export class AnalysisCoordinator {
       // counters. Refresh them as each batch lands so the panel tracks the
       // status bar's progress instead of staying at its last drain snapshot.
       if (d.kind && d.kind !== "layout") void this.fetchCoverage();
+      if (d.kind === "ingest") this.deps.onIngestActivity?.();
     }) as EventListener);
 
     es.addEventListener("stage_progress", ((e: MessageEvent) => {
@@ -1902,6 +1905,7 @@ export class AnalysisCoordinator {
         };
         void this._progressFlush.call();
       }
+      if (d.kind === "ingest" && d.ok === false) this.deps.onIngestActivity?.();
     }) as EventListener);
 
     es.addEventListener("drained", ((e: MessageEvent) => {
@@ -1914,6 +1918,7 @@ export class AnalysisCoordinator {
         /* malformed event: fall through to the authoritative status check */
       }
       if (drainedKind === "layout") return;
+      if (drainedKind === "ingest") this.deps.onIngestActivity?.();
       // Workers drain per kind, and every per-track drain queues the next
       // library-wide stage, so only a fully idle queue ends the whole run.
       void this.refreshQueueStatus().then(() => {

@@ -53,6 +53,7 @@ from backend.jobs import (
     KIND_CLAP,
     KIND_CLUSTER,
     KIND_FEATURES,
+    KIND_INGEST,
     KIND_LAYOUT,
     KIND_MAEST,
     KIND_MERT,
@@ -2968,6 +2969,16 @@ def enqueue_library_work(
     have_clap = presence.get("clap", set())
     have_clap_segments = presence.get("clap_segments", set())
     have_structure = presence.get("structure", set())
+
+    if KIND_INGEST in kinds:
+        items = [(t["path"], _track_job_payload(t["path"])) for t in infos]
+        queued[KIND_INGEST] = queue.enqueue_many(
+            KIND_INGEST,
+            items,
+            priority=40,
+            requeue_terminal=True,
+            requeue_failed=revive_failed,
+        )
 
     if KIND_SCAN in kinds:
         items = [(t["path"], _track_job_payload(t["path"])) for t in infos]

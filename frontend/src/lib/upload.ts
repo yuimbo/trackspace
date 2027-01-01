@@ -329,6 +329,44 @@ export interface UploadFileSnapshot {
   error?: string;
 }
 
+/** One failed-track row from ``GET /api/analysis/problems``. */
+export interface IngestProblemRow {
+  path: string;
+  kinds: string[];
+  errors: string[];
+}
+
+export interface UploadIngestFailure {
+  relpath: string;
+  error: string;
+}
+
+/**
+ * Correlate committed upload relpaths with failed ingest/transcode jobs.
+ * Job keys are virtual paths (root id + relpath), so match either the exact
+ * path or the path with its leading root-id segment stripped.
+ */
+export function ingestFailuresForRelpaths(
+  relpaths: Iterable<string>,
+  problems: IngestProblemRow[],
+): UploadIngestFailure[] {
+  const wanted = new Set(relpaths);
+  if (!wanted.size) return [];
+  const failed = new Map<string, string>();
+  for (const problem of problems) {
+    if (!problem.kinds?.includes("ingest")) continue;
+    const path = problem.path ?? "";
+    const slash = path.indexOf("/");
+    const candidates = slash > 0 ? [path, path.slice(slash + 1)] : [path];
+    const relpath = candidates.find((c) => wanted.has(c));
+    if (!relpath || failed.has(relpath)) continue;
+    failed.set(relpath, problem.errors?.[0] || "Import failed");
+  }
+  return [...wanted]
+    .filter((relpath) => failed.has(relpath))
+    .map((relpath) => ({ relpath, error: failed.get(relpath)! }));
+}
+
 export interface UploadSnapshot {
   libraryId: string;
   state: UploadJobState;

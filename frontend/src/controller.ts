@@ -190,6 +190,7 @@ export class Controller {
     statusView: StatusView,
     searchView: SearchView,
     viewModifierView: ViewModifierView,
+    onIngestActivity?: () => void,
   ) {
     this.model = model;
     this.canvas = canvasView;
@@ -329,6 +330,7 @@ export class Controller {
         this.audio.endPreview();
         this._handlePreview();
       },
+      ...(onIngestActivity ? { onIngestActivity } : {}),
     });
 
     this.embedding = new EmbeddingCoordinator({

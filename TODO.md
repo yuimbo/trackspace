@@ -579,10 +579,6 @@ run and listening pass are done.
   `library_used_bytes` walks the tree on every start. Add machine-readable codes,
   status-code semantics, a cached `GET /api/library/<id>/quota` for a pre-start
   warning, and an owner filter on `/api/library/uploads` session listings.
-- **Surface ingest/transcode failures on the upload.** Lossless→MP3 failures land
-  in the job queue and Broken files list, but the upload result only says "analysis
-  continues". Correlate committed relpaths with ingest job failures or link the
-  Status upload section to the failed ingest rows.
 - **Legacy admin upload target choice.** The admin library's uploads now land in its
   first configured root (or a registered `users/admin/library` root when none exist);
   with multiple configured admin roots there is no target-picker UI yet.

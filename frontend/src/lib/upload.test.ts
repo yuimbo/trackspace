@@ -3,6 +3,7 @@ import {
   CHUNK_SIZE,
   UploadJob,
   backoffDelay,
+  ingestFailuresForRelpaths,
   isAudioPath,
   matchLatestOpenSession,
   normalizeRelpath,
@@ -17,6 +18,52 @@ import {
 function makeFile(name: string, size: number): File {
   return new File([new Uint8Array(size)], name);
 }
+
+describe("upload ingest failure correlation", () => {
+  it("matches failed ingest virtual paths against committed relpaths", () => {
+    const failures = ingestFailuresForRelpaths(
+      ["Album/song.flac", "Album/ok.mp3", "Other/failed.wav"],
+      [
+        {
+          path: "r1/Album/song.flac",
+          kinds: ["ingest"],
+          errors: ["Transcode failed"],
+        },
+        {
+          path: "r1/Album/ok.mp3",
+          kinds: ["maest"],
+          errors: ["not ingest"],
+        },
+        {
+          path: "r1/Other/failed.wav",
+          kinds: ["ingest"],
+          errors: ["Transcoding unavailable: ffmpeg is not installed"],
+        },
+        {
+          path: "r1/Unrelated/track.flac",
+          kinds: ["ingest"],
+          errors: ["not in upload"],
+        },
+      ],
+    );
+    expect(failures).toEqual([
+      { relpath: "Album/song.flac", error: "Transcode failed" },
+      {
+        relpath: "Other/failed.wav",
+        error: "Transcoding unavailable: ffmpeg is not installed",
+      },
+    ]);
+  });
+
+  it("returns nothing when no ingest failure matches", () => {
+    expect(
+      ingestFailuresForRelpaths(["Album/song.flac"], [
+        { path: "r1/Album/song.flac", kinds: ["features"], errors: ["decode"] },
+      ]),
+    ).toEqual([]);
+    expect(ingestFailuresForRelpaths([], [])).toEqual([]);
+  });
+});
 
 function makeEntry(relpath: string, size: number) {
   const file = makeFile(relpath.split("/").pop() || relpath, size);

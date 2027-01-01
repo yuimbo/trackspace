@@ -11,6 +11,7 @@ from backend.embeddings.feature_cache import FeatureCache
 from backend.jobs import (
     KIND_CLAP,
     KIND_FEATURES,
+    KIND_INGEST,
     KIND_MAEST,
     KIND_MERT,
     KIND_STRUCTURE,
@@ -56,6 +57,25 @@ def test_ingest_clusters_only_when_no_vector_work_is_pending() -> None:
     assert should_enqueue_cluster_after_ingest({}, _stats(maest=2)) is False
     # A file that needed no analysis at all (caches already present) clusters now.
     assert should_enqueue_cluster_after_ingest({}, idle) is True
+
+
+def test_enqueue_library_work_can_retry_ingest_jobs(tmp_path) -> None:
+    deps = _deps(tmp_path)
+    queue = JobQueue(str(tmp_path / "jobs.db"))
+    infos = [{"path": "r/song.flac", "fingerprint": "fp-a"}]
+
+    queued = enqueue_library_work(queue, infos, deps=deps, kinds=(KIND_INGEST,))
+    assert queued[KIND_INGEST] == 1
+    jobs = queue.claim(KIND_INGEST, limit=5)
+    assert [j.path for j in jobs] == ["r/song.flac"]
+    queue.fail(jobs[0], "Transcode failed", retry=False)
+    assert queue.stats(KIND_INGEST).failed == 1
+
+    revived = enqueue_library_work(
+        queue, infos, deps=deps, kinds=(KIND_INGEST,), revive_failed=True
+    )
+    assert revived[KIND_INGEST] == 1
+    assert [j.path for j in queue.claim(KIND_INGEST, limit=5)] == ["r/song.flac"]
 
 
 def test_supervised_waits_for_all_of_its_inputs() -> None:

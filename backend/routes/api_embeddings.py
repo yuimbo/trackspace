@@ -29,6 +29,7 @@ from backend.embeddings.projection_config import (
 from backend.jobs import (
     KIND_CLAP,
     KIND_FEATURES,
+    KIND_INGEST,
     KIND_MAEST,
     KIND_MERT,
     KIND_STRUCTURE,
@@ -68,6 +69,7 @@ log = logging.getLogger(__name__)
 #: ``mert`` is only enqueued when the server opted into genre_full; a retrigger
 #: for it on a disabled server simply enqueues nothing.
 RETRIGGER_STAGES: tuple[str, ...] = (
+    KIND_INGEST,
     KIND_FEATURES,
     KIND_STRUCTURE,
     KIND_MAEST,
@@ -571,14 +573,21 @@ def create_api_embeddings_blueprint(
         """Tracks that cannot be analysed: no fingerprint, or a terminal job failure.
 
         The coverage panel shows only *counts*; this is the actionable list behind them,
-        so a damaged file can be found, re-encoded, or deleted. Only live analysis
-        stages on tracks still in the library count: bookkeeping failures (preview
-        matching) and stale rows for removed/moved files are not broken tracks.
+        so a damaged file can be found, re-encoded, or deleted. Only live ingestion
+        and analysis stages on tracks still in the library count: bookkeeping failures
+        (preview matching) and stale rows for removed/moved files are not broken tracks.
         """
         infos = _cached_infos("", True)
         present_paths = {t["path"] for t in infos}
         unfingerprinted = [t["path"] for t in infos if not t.get("fingerprint")]
-        analysis_kinds = {KIND_FEATURES, KIND_STRUCTURE, KIND_MAEST, KIND_MERT, KIND_CLAP}
+        analysis_kinds = {
+            KIND_INGEST,
+            KIND_FEATURES,
+            KIND_STRUCTURE,
+            KIND_MAEST,
+            KIND_MERT,
+            KIND_CLAP,
+        }
         by_path: dict[str, dict[str, Any]] = {}
         for f in job_queue.failures(None, limit=1000):
             if f["kind"] not in analysis_kinds or f["key"] not in present_paths:

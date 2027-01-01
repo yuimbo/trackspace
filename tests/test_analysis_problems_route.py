@@ -73,23 +73,31 @@ def test_problems_lists_unfingerprinted_and_failed_tracks():
     client = _client(
         infos=[
             {"path": "a.mp3", "fingerprint": "fp1"},
-            {"path": "b.mp3", "fingerprint": None},
+            {"path": "b.flac", "fingerprint": "fp2"},
+            {"path": "c.mp3", "fingerprint": None},
         ],
         failures=[
             {"kind": "structure", "key": "a.mp3", "attempts": 3, "error": "decode failed", "at": 0.0},
             {"kind": "maest", "key": "a.mp3", "attempts": 3, "error": "no embedding", "at": 0.0},
+            {"kind": "ingest", "key": "b.flac", "attempts": 3, "error": "Transcode failed", "at": 0.0},
         ],
     )
     body = client.get("/api/analysis/problems").get_json()
     assert body["ok"] is True
-    assert body["unfingerprinted"] == ["b.mp3"]
-    # Failures are aggregated per path, one entry per kind.
+    assert body["unfingerprinted"] == ["c.mp3"]
+    # Failures are aggregated per path, one entry per kind; ingest/transcode
+    # failures on uploaded lossless sources are actionable here too.
     assert body["failed"] == [
         {
             "path": "a.mp3",
             "kinds": ["structure", "maest"],
             "errors": ["decode failed", "no embedding"],
-        }
+        },
+        {
+            "path": "b.flac",
+            "kinds": ["ingest"],
+            "errors": ["Transcode failed"],
+        },
     ]
 
 
@@ -129,3 +137,26 @@ def test_generate_paths_restricts_to_those_tracks():
         json={"folder": "", "recursive": True, "stages": ["structure"], "paths": ["b.mp3"]},
     )
     assert seen["paths"] == ["b.mp3"]
+
+
+def test_generate_accepts_ingest_retry_for_a_track():
+    seen: dict[str, object] = {}
+
+    def enqueue(*, infos, kinds, **_k):
+        seen["paths"] = [t["path"] for t in infos]
+        seen["kinds"] = kinds
+        return {}
+
+    client = _client(
+        infos=[{"path": "a.flac", "fingerprint": "fp1"}],
+        failures=[
+            {"kind": "ingest", "key": "a.flac", "attempts": 3, "error": "Transcode failed", "at": 0.0}
+        ],
+        enqueue=enqueue,
+    )
+    res = client.post(
+        "/api/embeddings/generate",
+        json={"folder": "", "recursive": True, "stages": ["ingest"], "paths": ["a.flac"]},
+    )
+    assert res.status_code == 200
+    assert seen == {"paths": ["a.flac"], "kinds": ("ingest",)}

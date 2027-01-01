@@ -1211,12 +1211,13 @@ produced per track, and the way to re-run one stage.
   `force: true`. Every retrigger confirms first (`window.confirm`). The durable queue
   then reports progress in the status bar and the on-canvas pill as usual.
 - **Broken files.** `AnalysisCoordinator.fetchProblems()` reads
-  `/api/analysis/problems` (unfingerprinted tracks + per-path terminal job failures) and
-  renders a collapsible **Broken files (N)** list under the coverage bars. A row click
-  selects the track and fits the view to it; `↗` reveals its folder in Finder; `↻` retries
-  just that track's failed stages (`POST /api/embeddings/generate` with `paths: [path]`,
-  which restricts the enqueue to that track). This is where a damaged file that can never be
-  analysed is found and dealt with.
+  `/api/analysis/problems` (unfingerprinted tracks + per-path terminal job failures,
+  including `ingest` lossless→MP3 transcode failures) and renders a collapsible
+  **Broken files (N)** list under the coverage bars. A row click selects the track and
+  fits the view to it; `↗` reveals its folder in Finder; `↻` retries just that track's
+  failed stages (`POST /api/embeddings/generate` with `paths: [path]`, which restricts
+  the enqueue to that track, including an `ingest` retry). This is where a damaged file
+  that can never be analysed is found and dealt with.
 - **Every long-running process must show progress.** The status bar and the canvas
   pill render the queue's per-stage counts and the library-wide `stage` phases; the
   overlay (`#loading-bar`) and the centre canvas pill (`_drawCenterStatusPill`) render
@@ -1253,7 +1254,9 @@ produced per track, and the way to re-run one stage.
   Committed files are merged into the track list incrementally (debounced while
   `importedCount` grows) so new tracks and streaming draft dots appear without a
   full library reset; the terminal refresh updates folders and re-ensures the
-  projection.
+  projection. The upload result correlates committed relpaths with failed
+  `ingest`/transcode jobs (refreshed on ingest queue activity) and names the failed
+  files with their errors, pointing to **Broken files** for retry.
 
 ## Folder head (analysis panel)
 

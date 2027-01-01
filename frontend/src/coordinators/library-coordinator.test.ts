@@ -890,6 +890,57 @@ describe("Non-blocking upload flow", () => {
     expect(lastProgress?.state).toBe("completed");
   });
 
+  it("surfaces failed ingest/transcode jobs for committed files on the upload result", async () => {
+    const transport = makeTransport();
+    const onIngestRequests: string[] = [];
+    const { coord } = makeHarness(
+      alicePayload(),
+      (url) => {
+        if (url.startsWith("/api/analysis/problems")) {
+          onIngestRequests.push(url);
+          return {
+            ok: true,
+            unfingerprinted: [],
+            failed: [
+              {
+                path: "r1/song.flac",
+                kinds: ["ingest"],
+                errors: ["Transcode failed"],
+              },
+            ],
+          };
+        }
+        return { ok: true };
+      },
+      { active: "lib-alice", transport },
+    );
+    await coord.init();
+    $<HTMLElement>(".library-row[data-library-id='lib-alice'] .library-settings-btn").click();
+    $<HTMLElement>("#library-settings-popout .library-upload-btn").click();
+    const file = new File(["abc"], "song.flac");
+    Object.defineProperty(file, "webkitRelativePath", {
+      value: "song.flac",
+      configurable: true,
+    });
+    const input = $<HTMLInputElement>("#upload-folder-input");
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() =>
+      expect($("#upload-staged-summary").textContent).toContain("1 audio file"),
+    );
+    $("#upload-start-btn").click();
+    await vi.waitFor(() =>
+      expect($("#upload-result").textContent).toContain("failed to import"),
+    );
+    const result = $("#upload-result");
+    expect(result.textContent).toContain("song.flac (Transcode failed)");
+    expect(result.textContent).toContain("Broken files");
+    expect(result.dataset.tone).toBe("error");
+    expect(onIngestRequests.some((url) => url.includes("library=lib-alice"))).toBe(
+      true,
+    );
+  });
+
   it("debounces incremental track refresh while files commit and runs a final refresh at completion", async () => {
     let releaseSecond!: () => void;
     const transport = makeTransport({

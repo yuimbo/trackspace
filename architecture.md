@@ -497,9 +497,10 @@ legacy library.
   (`services/analysis_pipeline.py`) under the shared `allmusiccaps.inference_lock`.
 - **`/api/analysis/problems` is the actionable counterpart to the coverage counts.**
   It lists tracks fpcalc cannot fingerprint at all plus per-path terminal job failures
-  (aggregated across kinds), so the UI can surface damaged files behind a short coverage
-  bar. `/api/embeddings/generate` accepts a `paths` list to restrict an enqueue to
-  specific tracks (the per-row retry).
+  (aggregated across kinds, including `ingest` lossless→MP3 transcode failures), so the UI
+  can surface damaged files behind a short coverage bar. `/api/embeddings/generate`
+  accepts a `paths` list to restrict an enqueue to specific tracks (the per-row retry,
+  including `stages: ["ingest"]` to retry a failed transcode).
 
 ---
 

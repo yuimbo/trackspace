@@ -28,9 +28,11 @@ import {
   createFetchUploadTransport,
   entriesFromFileList,
   formatBytes,
+  ingestFailuresForRelpaths,
   matchLatestOpenSession,
   prepareSelection,
   toUploadProgressView,
+  type IngestProblemRow,
   type PreparedSelection,
   type RawFileEntry,
   type UploadJobState,
@@ -203,6 +205,9 @@ export class LibraryCoordinator {
   private _uploadRefreshFinal = false;
   private _uploadRefreshInFlight = false;
   private _uploadRowEls = new Map<string, HTMLElement>();
+  private _ingestProblems: IngestProblemRow[] = [];
+  private _ingestProblemsInFlight = false;
+  private _ingestProblemsPending = false;
 
   private readonly _beforeUnload = (e: BeforeUnloadEvent): void => {
     if (!this._uploadActive()) return;
@@ -1289,6 +1294,8 @@ export class LibraryCoordinator {
     this._staged = null;
     this._openSessions = [];
     this._uploadRowEls.clear();
+    this._ingestProblems = [];
+    this._ingestProblemsPending = false;
     this._deps.onUploadProgress?.(null);
     byId<HTMLElement>("upload-setup")?.classList.remove("hidden");
     byId<HTMLElement>("upload-setup")?.classList.remove("drop-active");
@@ -1601,6 +1608,7 @@ export class LibraryCoordinator {
         this._uploadRefreshCount = snapshot.importedCount;
         this._maybeRefreshTracks(true);
       }
+      if (snapshot.importedCount > 0) this.refreshIngestProblems();
       if (snapshot.state === "completed") {
         if (snapshot.importedCount > 0) {
           toast(
@@ -1619,6 +1627,58 @@ export class LibraryCoordinator {
         );
       }
     }
+  }
+
+  /**
+   * Refetch failed ingest/transcode jobs for the active upload target so the
+   * upload result can name any committed file whose conversion failed.
+   */
+  refreshIngestProblems(): void {
+    const libraryId = this._uploadLibraryId;
+    const snapshot = this._uploadSnapshot;
+    if (!libraryId || !snapshot) return;
+    if (!snapshot.files.some((f) => f.status === "done")) return;
+    if (this._ingestProblemsInFlight) {
+      this._ingestProblemsPending = true;
+      return;
+    }
+    void this._fetchIngestProblems(libraryId);
+  }
+
+  private async _fetchIngestProblems(libraryId: string): Promise<void> {
+    this._ingestProblemsInFlight = true;
+    try {
+      const d = await api<{ failed?: IngestProblemRow[] }>(
+        `/api/analysis/problems?library=${encodeURIComponent(libraryId)}`,
+        undefined,
+        true,
+      );
+      if (this._uploadLibraryId !== libraryId) return;
+      this._ingestProblems = d.failed ?? [];
+      if (this._uploadSnapshot) this._renderUploadProgress(this._uploadSnapshot);
+    } catch {
+      /* transient; the next ingest event retries */
+    } finally {
+      this._ingestProblemsInFlight = false;
+      if (this._ingestProblemsPending) {
+        this._ingestProblemsPending = false;
+        this.refreshIngestProblems();
+      }
+    }
+  }
+
+  private _ingestFailureNote(
+    failures: Array<{ relpath: string; error: string }>,
+  ): string {
+    if (!failures.length) return "";
+    const shown = failures
+      .slice(0, 3)
+      .map((f) => `${f.relpath} (${f.error})`);
+    const more =
+      failures.length > shown.length
+        ? ` and ${failures.length - shown.length} more`
+        : "";
+    return ` ${failures.length} file${failures.length === 1 ? "" : "s"} failed to import or convert: ${shown.join("; ")}${more}. See Broken files below to retry.`;
   }
 
   private _emitUploadProgress(snapshot: UploadSnapshot | null): void {
@@ -1671,6 +1731,10 @@ export class LibraryCoordinator {
       extras.push(`${this._staged.ignored.length} non-audio ignored`);
     }
     const extraText = extras.length ? ` (${extras.join(", ")})` : "";
+    const ingestFailures = ingestFailuresForRelpaths(
+      snapshot.files.filter((f) => f.status === "done").map((f) => f.relpath),
+      this._ingestProblems,
+    );
 
     if (result) {
       let text = "";
@@ -1700,10 +1764,19 @@ export class LibraryCoordinator {
           snapshot.importedCount === 1 ? "" : "s"
         } will be kept; unfinished upload data is discarded.`;
       }
+      const terminal =
+        snapshot.state === "completed" ||
+        snapshot.state === "failed" ||
+        snapshot.state === "cancelled";
+      if (terminal && ingestFailures.length) {
+        text += this._ingestFailureNote(ingestFailures);
+      }
       result.textContent = text;
       result.classList.toggle("hidden", !text);
       result.dataset.tone =
-        snapshot.authRequired || snapshot.state === "failed"
+        snapshot.authRequired ||
+        snapshot.state === "failed" ||
+        (terminal && ingestFailures.length > 0)
           ? "error"
           : snapshot.state === "cancelled"
             ? "muted"
