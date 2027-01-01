@@ -48,6 +48,7 @@ def test_build_app_accepts_injected_state(tmp_path):
         assert set(app.extensions["trackspace_lifecycle"]) == {
             "load_roots_state",
             "schedule_root_watch",
+            "sync_user_roots",
             "backfill_purged_analysis",
             "backfill_mert_analysis",
             "backfill_clap_analysis",
@@ -85,6 +86,57 @@ def test_build_app_default_genre_on_but_mert_explicit_off(tmp_path):
         # MERT is off: no MERT worker was registered by the bare build_app.
         worker_kinds = set(state.workers._workers)
         assert KIND_MERT not in worker_kinds
+    finally:
+        state.thread_pool.shutdown(wait=False)
+
+
+def test_user_libraries_registered_after_startup_are_watched(tmp_path):
+    """Registering a user after boot starts watching their library root once."""
+    from backend.app import build_app
+    from backend.trackspace_state import TrackspaceState
+
+    class FakeObserver:
+        def __init__(self):
+            self.scheduled = []
+            self.unscheduled = []
+
+        def schedule(self, handler, path, recursive=False):
+            watch = (path, recursive)
+            self.scheduled.append(watch)
+            return watch
+
+        def unschedule(self, watch):
+            self.unscheduled.append(watch)
+
+    state = TrackspaceState.create(data_dir=str(tmp_path / "data"))
+    try:
+        app = build_app(state)
+        observer = FakeObserver()
+        state.observer = observer
+        client = app.test_client()
+
+        res = client.post(
+            "/api/auth/register",
+            json={"username": "alice", "password": "hunter2!"},
+        )
+        assert res.status_code == 200
+        alice_dir = os.path.join(state.users_dir, "alice", "library")
+        assert observer.scheduled == [(alice_dir, True)]
+        assert len(state.root_watches) == 1
+
+        # Registering another user watches only the new root; re-syncing does
+        # not duplicate existing watches.
+        res = client.post(
+            "/api/auth/register",
+            json={"username": "bob", "password": "hunter2!"},
+        )
+        assert res.status_code == 200
+        bob_dir = os.path.join(state.users_dir, "bob", "library")
+        assert observer.scheduled == [(alice_dir, True), (bob_dir, True)]
+        sync = app.extensions["trackspace_lifecycle"]["sync_user_roots"]
+        assert sync() == []
+        assert observer.scheduled == [(alice_dir, True), (bob_dir, True)]
+        assert len(state.root_watches) == 2
     finally:
         state.thread_pool.shutdown(wait=False)
 

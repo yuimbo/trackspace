@@ -207,6 +207,8 @@ class TrackspaceBlueprintDeps:
     users: Any = None
     library_registry: Any = None
     uploads: Any = None
+    #: Register user-library roots and watch newly added ones.
+    sync_user_roots: Callable[[], list[str]] | None = None
     #: Optional scope filter: root ids belonging to the selected library.
     scoped_root_ids: Callable[[], set[str]] | None = None
 
@@ -250,7 +252,11 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
     app.register_blueprint(create_api_settings_blueprint())
     if deps.users is not None and deps.library_registry is not None:
         app.register_blueprint(
-            create_api_auth_blueprint(users=deps.users, registry=deps.library_registry)
+            create_api_auth_blueprint(
+                users=deps.users,
+                registry=deps.library_registry,
+                sync_user_roots=deps.sync_user_roots,
+            )
         )
         app.register_blueprint(
             create_api_libraries_blueprint(

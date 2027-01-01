@@ -107,9 +107,18 @@ def _validation_field(message: str) -> str | None:
 
 
 def create_api_auth_blueprint(
-    *, users: UserStore, registry: LibraryRegistry
+    *,
+    users: UserStore,
+    registry: LibraryRegistry,
+    sync_user_roots: Any = None,
 ) -> Blueprint:
     bp = Blueprint("api_auth", __name__)
+
+    def _sync_roots() -> None:
+        if callable(sync_user_roots):
+            sync_user_roots()
+        else:
+            registry.register_user_libraries()
 
     @bp.route("/api/auth/session")
     def api_auth_session():
@@ -130,9 +139,9 @@ def create_api_auth_blueprint(
         except UserValidationError as exc:
             message = str(exc)
             return _auth_error(message, field=_validation_field(message))
-        # Create the library directory + register its root immediately.
+        # Create the library directory + register and watch its root immediately.
         registry.ensure_user_dirs(created["username"])
-        registry.register_user_libraries()
+        _sync_roots()
         user = {"id": created["id"], "username": created["username"]}
         login_user(user)
         payload = _session_payload(users, user)

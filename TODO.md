@@ -555,12 +555,6 @@ run and listening pass are done.
 
 ### Multi-user follow-ups (Jan 2027)
 
-- **Watch roots created after startup.** `LibraryRegistry.register_user_libraries()`
-  adds a new user's root to `state.roots`, but `_schedule_root_watch` only runs in
-  `main()` at boot (and `/api/roots/add`), so a freshly registered user's directory
-  is not watched until restart. Upload commits enqueue `ingest` directly, so this only
-  affects files dropped into `users/<name>/library/` outside the app. Hook
-  registration/root-watch in one lifecycle helper.
 - **Admin user management UI/API.** `UserStore.delete_user` / `set_password` exist but
   have no endpoints or admin UI (list users, reset password, delete/rename library,
   disk usage per user). Deleting a user should also remove or archive

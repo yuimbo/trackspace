@@ -382,7 +382,6 @@ def build_app(
         state.users_dir
         or os.path.join(os.path.dirname(os.path.abspath(state.data_dir)), "users"),
     )
-    registry.register_user_libraries()
     uploads = UploadManager(state.data_dir, registry, users)
 
     _lib_sig_lock = threading.Lock()
@@ -579,6 +578,28 @@ def build_app(
             log.exception("Watchdog: failed to unschedule root watch for %s", root_id)
 
 
+    def _sync_user_library_roots(*, rebuild: bool = False) -> list[str]:
+        """Register user-library roots and watch any newly added ones.
+
+        Shared by boot, user registration and roots reload so a root registered
+        after startup is watched like a boot-time root. Idempotent: roots
+        already watched are skipped by ``_schedule_root_watch``.
+        """
+        added = (
+            registry.rebuild_after_roots_load()
+            if rebuild
+            else registry.register_user_libraries()
+        )
+        for rid in added:
+            _schedule_root_watch(rid)
+        return added
+
+
+    # Initial registration happens here (after ``_sync_user_library_roots`` is
+    # defined); the observer does not exist yet, so watches are started by main().
+    _sync_user_library_roots()
+
+
     def _save_roots_state() -> None:
         # roots.json is the legacy admin library's persistent root list; user
         # library roots live in users.db + users/<name>/library and must not
@@ -600,7 +621,8 @@ def build_app(
 
     def _load_roots_state(default_root: str | None) -> None:
         # roots_load replaces state.roots with the persisted legacy roots;
-        # registry.rebuild_after_roots_load then re-adds every user library root.
+        # _sync_user_library_roots(rebuild=True) then re-adds and watches every
+        # user library root.
         roots_load(
             state.roots,
             state.roots_state_path,
@@ -608,7 +630,7 @@ def build_app(
             temp_roots=state.temp_roots,
             root_roles=state.root_roles,
         )
-        registry.rebuild_after_roots_load()
+        _sync_user_library_roots(rebuild=True)
 
 
     def _root_and_rel_from_virtual(vpath: str) -> tuple[str, str]:
@@ -1685,6 +1707,7 @@ def build_app(
             on_view_projected=_prefetch_views,
             users=users,
             library_registry=registry,
+            sync_user_roots=_sync_user_library_roots,
             scoped_root_ids=_scoped_root_ids,
             uploads=uploads,
             analysis_deps=ANALYSIS_DEPS,
@@ -1705,6 +1728,7 @@ def build_app(
     app.extensions["trackspace_lifecycle"] = {
         "load_roots_state": _load_roots_state,
         "schedule_root_watch": _schedule_root_watch,
+        "sync_user_roots": _sync_user_library_roots,
         "backfill_purged_analysis": _backfill_purged_analysis,
         "backfill_mert_analysis": _backfill_mert_analysis,
         "backfill_clap_analysis": _backfill_clap_analysis,
