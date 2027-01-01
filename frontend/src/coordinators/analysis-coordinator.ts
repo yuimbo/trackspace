@@ -34,8 +34,21 @@ import { DEFAULT_PROJECTION_TUNING } from "../lib/projection-tuning";
 import { api, postJSON } from "../lib/api";
 import { visibleClusterTree } from "../lib/cluster-tree";
 import { clamp, confirmAction } from "../lib/util";
-import { CoalescedTask, SseSubscription, throttle } from "../lib/async";
-import { actionButton, renderClusterName, renderSelectedTotalCount } from "../lib/dom";
+import {
+  CoalescedTask,
+  SseSubscription,
+  clearOnNewTimer,
+  throttle,
+} from "../lib/async";
+import {
+  actionButton,
+  createKbd,
+  placeAt,
+  renderClusterName,
+  renderSelectedTotalCount,
+} from "../lib/dom";
+import { hotkeyLabel } from "../hotkeys";
+import type { FolderCanvasAction } from "./folder-tree-coordinator";
 
 export interface AnalysisDeps {
   model: Model;
@@ -90,6 +103,8 @@ export interface AnalysisDeps {
   previewTrack?(path: string): void;
   /** End a cluster-row hover audition, restoring any suspended primary. */
   endPreview?(): void;
+  /** Run a hover-dependent canvas action from the cluster-row action popout. */
+  runCanvasAction?(action: FolderCanvasAction): void;
   /** Ingest/transcode queue activity changed; let upload status re-check failures. */
   onIngestActivity?(): void;
 }
@@ -228,6 +243,14 @@ export class AnalysisCoordinator {
   private _clusterPreviewPath: string | null = null;
   /** Pending delayed clear for the hovered cluster row (cancelled on next enter). */
   private _clusterHoverLeaveTimer = 0;
+  /** Cluster-row action popout state (mirrors the folder-row toolbar). */
+  private _actionsEl: HTMLElement | null = null;
+  private _actionsRow: HTMLElement | null = null;
+  private _actionsTarget: HoverTarget | null = null;
+  private _actionsKey = "";
+  private _actionsKeyboard = false;
+  private _actionsHide = clearOnNewTimer();
+  private _actionsBound = false;
   /** Cached rendered row handles keyed by `resolution:cluster`. */
   private _clusterRows = new Map<
     string,
@@ -366,6 +389,7 @@ export class AnalysisCoordinator {
       });
     }
 
+    this._bindClusterActions();
     this._renderWeightSliders();
     this._renderGenreWeightSliders();
     this._bindGenreWeightActions();
@@ -1659,23 +1683,6 @@ export class AnalysisCoordinator {
     }
   }
 
-  /** Apply model.clusterResolution to the active level and both sliders. */
-  syncClusterResolutionFromModel(): void {
-    const m = this.deps.model;
-    const list = m.clusterResolutions;
-    if (!list.length) {
-      this._syncResolutionSliders();
-      return;
-    }
-    const target = this._nearestResolution(list, m.clusterResolution);
-    if (target !== m.clusterResolution) m.clusterResolution = target;
-    if (!this._applyClusterLevel(target)) {
-      this._syncResolutionSliders();
-      this.deps.refreshSelectionOverlay?.();
-      void this.fetchClusters();
-    }
-  }
-
   /** Commit a granularity drag and revert any temporary cluster-colour preview. */
   finishClusterResolutionDrag(): void {
     const m = this.deps.model;
@@ -2265,12 +2272,12 @@ export class AnalysisCoordinator {
   /** Render the microgenre hierarchy across every resolution. */
   private _renderClusterPanel(): void {
     const m = this.deps.model;
-    const $meta = document.getElementById("cluster-meta");
     const $list = document.getElementById("cluster-list");
-    if (!$meta || !$list) return;
+    if (!$list) return;
 
     // Rows are recreated below, so no mouseleave fires for a row that was
     // hovered across a re-render; drop the stale highlight explicitly.
+    this._hideClusterActions();
     if (this._clusterHoverLeaveTimer) {
       window.clearTimeout(this._clusterHoverLeaveTimer);
       this._clusterHoverLeaveTimer = 0;
@@ -2285,17 +2292,291 @@ export class AnalysisCoordinator {
     }
 
     if (!m.clustersAvailable) {
-      $meta.textContent = this._clusterUnavailableReason();
       $list.replaceChildren();
       return;
     }
 
-    const n = m.clusterNames.size || m.clusterSizes.size;
-    $meta.textContent = `${n} clusters at resolution ${m.clusterResolution}`;
     $list.replaceChildren();
     this._clusterRows.clear();
     this._renderClusterNodes($list, visibleClusterTree(m));
     this._applyClusterHighlights();
+  }
+
+  /* ── Cluster-row action popout ───────────────────────────── */
+
+  /** Same floating toolbar as folder rows: select / isolate / fit / exclude. */
+  private _bindClusterActions(): void {
+    if (this._actionsBound) return;
+    this._actionsBound = true;
+    let el = document.getElementById("cluster-actions");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "cluster-actions";
+      el.className = "folder-actions cluster-actions hidden";
+      el.setAttribute("role", "menu");
+      el.setAttribute("aria-label", "Cluster actions");
+      document.body.appendChild(el);
+    }
+    this._actionsEl = el;
+    el.addEventListener("mouseenter", () => {
+      this._cancelClusterHideActions();
+      if (this._clusterHoverLeaveTimer) {
+        window.clearTimeout(this._clusterHoverLeaveTimer);
+        this._clusterHoverLeaveTimer = 0;
+      }
+      if (this._actionsTarget) {
+        if (this.deps.canvas.hoverTarget !== this._actionsTarget) {
+          this.deps.canvas.hoverTarget = this._actionsTarget;
+          this._scheduleClusterHoverDraw();
+        }
+        if (this._clusterPreviewPath) {
+          this.deps.previewTrack?.(this._clusterPreviewPath);
+        }
+      }
+    });
+    el.addEventListener("mouseleave", () => {
+      this._scheduleClusterHideActions();
+      if (this._actionsTarget) {
+        this._scheduleClusterHoverLeave(this._actionsTarget);
+      }
+    });
+    el.addEventListener("click", (e) => this._onClusterActionClick(e));
+    el.addEventListener("keydown", (e) => this._onClusterActionsKeydown(e));
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !this._actionsRow) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const row = this._actionsRow;
+      const restore =
+        this._actionsKeyboard ||
+        this._actionsEl?.contains(document.activeElement);
+      this._hideClusterActions();
+      if (restore) this._focusClusterLabel(row);
+    });
+    window.addEventListener(
+      "scroll",
+      (e) => {
+        if (!this._actionsRow) return;
+        const target = e.target;
+        if (
+          target === document ||
+          target === window ||
+          (target instanceof Node && target.contains(this._actionsRow))
+        ) {
+          this._hideClusterActions();
+        }
+      },
+      true,
+    );
+    window.addEventListener("resize", () => this._hideClusterActions());
+  }
+
+  private _showClusterActions(
+    row: HTMLElement,
+    target: HoverTarget,
+    opts: { focus?: boolean } = {},
+  ): void {
+    if (!this._actionsEl) this._bindClusterActions();
+    if (!this._actionsEl) return;
+    this._cancelClusterHideActions();
+    if (this._actionsRow && this._actionsRow !== row) {
+      this._setClusterRowMenuExpanded(this._actionsRow, false);
+    }
+    this._actionsRow = row;
+    this._actionsTarget = target;
+    this._actionsKeyboard = !!opts.focus;
+    this._renderClusterActions();
+    this._actionsEl.classList.remove("hidden");
+    this._setClusterRowMenuExpanded(row, true);
+    placeAt(this._actionsEl, row.getBoundingClientRect(), { side: "right" });
+    if (opts.focus) this._focusClusterAction(0);
+  }
+
+  private _clusterActionButtons(): HTMLButtonElement[] {
+    return Array.from(
+      this._actionsEl?.querySelectorAll<HTMLButtonElement>(
+        ".folder-action-btn:not(:disabled)",
+      ) ?? [],
+    );
+  }
+
+  private _focusClusterAction(index: number): void {
+    const btns = this._clusterActionButtons();
+    if (!btns.length) return;
+    const n = btns.length;
+    btns[((index % n) + n) % n].focus();
+  }
+
+  private _focusClusterLabel(row: HTMLElement | null): void {
+    row?.querySelector<HTMLElement>(".folder-label")?.focus();
+  }
+
+  private _setClusterRowMenuExpanded(row: HTMLElement, expanded: boolean): void {
+    row
+      .querySelector<HTMLElement>(".folder-label")
+      ?.setAttribute("aria-expanded", String(expanded));
+  }
+
+  private _onClusterActionsKeydown(e: KeyboardEvent): void {
+    if (!this._actionsRow) return;
+    const btns = this._clusterActionButtons();
+    const active = document.activeElement as HTMLButtonElement | null;
+    const index = active ? btns.indexOf(active) : -1;
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusClusterAction(index < 0 ? 0 : index + 1);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusClusterAction(index < 0 ? -1 : index - 1);
+        break;
+      case "Home":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusClusterAction(0);
+        break;
+      case "End":
+        e.preventDefault();
+        e.stopPropagation();
+        this._focusClusterAction(-1);
+        break;
+      case "Escape":
+      case "Tab": {
+        e.preventDefault();
+        e.stopPropagation();
+        const row = this._actionsRow;
+        this._hideClusterActions();
+        this._focusClusterLabel(row);
+        break;
+      }
+    }
+  }
+
+  private _clusterActionDefs(): Array<{
+    action: FolderCanvasAction;
+    glyph: string;
+    label: string;
+    hotkey: string;
+  }> {
+    return [
+      {
+        action: "focus-folder",
+        glyph: "◆",
+        label: "Select tracks",
+        hotkey: hotkeyLabel("focus-folder"),
+      },
+      {
+        action: "isolate-selection",
+        glyph: "◉",
+        label: "Isolate",
+        hotkey: hotkeyLabel("isolate-selection"),
+      },
+      {
+        action: "fit-view",
+        glyph: "⤢",
+        label: "Fit view",
+        hotkey: hotkeyLabel("fit-view"),
+      },
+      {
+        action: "exclude-selection",
+        glyph: "⊘",
+        label: "Exclude",
+        hotkey: hotkeyLabel("exclude-selection"),
+      },
+    ];
+  }
+
+  private _renderClusterActions(): void {
+    if (!this._actionsEl) return;
+    const defs = this._clusterActionDefs();
+    const key = JSON.stringify(defs);
+    if (key === this._actionsKey && this._actionsEl.childElementCount > 0) {
+      return;
+    }
+    this._actionsKey = key;
+    this._actionsEl.replaceChildren();
+    for (const def of defs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "folder-action-btn";
+      btn.dataset.clusterAction = def.action;
+      btn.setAttribute("role", "menuitem");
+      btn.setAttribute("aria-label", def.label);
+      const glyph = document.createElement("span");
+      glyph.className = "folder-action-glyph";
+      glyph.textContent = def.glyph;
+      btn.appendChild(glyph);
+      const label = document.createElement("span");
+      label.className = "folder-action-label";
+      label.textContent = def.label;
+      btn.appendChild(label);
+      if (def.hotkey) btn.appendChild(createKbd(def.hotkey, "folder-action-hotkey"));
+      this._actionsEl.appendChild(btn);
+    }
+  }
+
+  private _onClusterActionClick(e: MouseEvent): void {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>(
+      "[data-cluster-action]",
+    );
+    if (!btn || !this._actionsRow) return;
+    e.stopPropagation();
+    const action = btn.dataset.clusterAction as FolderCanvasAction;
+    const row = this._actionsRow;
+    const target = this._actionsTarget;
+    const fromKeyboard =
+      this._actionsKeyboard ||
+      Boolean(this._actionsEl?.contains(document.activeElement));
+    this._hideClusterActions();
+    if (fromKeyboard) this._focusClusterLabel(row);
+    if (target) this.deps.canvas.hoverTarget = target;
+    this.deps.runCanvasAction?.(action);
+  }
+
+  private _scheduleClusterHideActions(): void {
+    if (this._actionsKeyboard) return;
+    this._actionsHide.set(() => this._hideClusterActions(), 150);
+  }
+
+  private _cancelClusterHideActions(): void {
+    this._actionsHide.cancel();
+  }
+
+  private _hideClusterActions(): void {
+    this._cancelClusterHideActions();
+    if (this._actionsRow) {
+      this._setClusterRowMenuExpanded(this._actionsRow, false);
+    }
+    this._actionsRow = null;
+    this._actionsTarget = null;
+    this._actionsKeyboard = false;
+    this._actionsEl?.classList.add("hidden");
+  }
+
+  private _scheduleClusterHoverLeave(target: HoverTarget): void {
+    if (this._clusterHoverLeaveTimer) {
+      window.clearTimeout(this._clusterHoverLeaveTimer);
+    }
+    this._clusterHoverLeaveTimer = window.setTimeout(() => {
+      this._clusterHoverLeaveTimer = 0;
+      const latest = this.deps.canvas.hoverTarget;
+      if (latest?.kind !== "cluster" || target.kind !== "cluster") return;
+      if (
+        latest.id !== target.id ||
+        latest.resolution !== target.resolution
+      ) {
+        return;
+      }
+      this.deps.canvas.hoverTarget = null;
+      this._scheduleClusterHoverDraw();
+      if (this._clusterPreviewPath) {
+        this._clusterPreviewPath = null;
+        this.deps.endPreview?.();
+      }
+    }, CLUSTER_HOVER_LEAVE_GRACE_MS);
   }
 
   /** Counts of *paths* per tree-node key (resolution:cluster) at every level. */
@@ -2551,6 +2832,8 @@ export class AnalysisCoordinator {
       row.className = "folder-row cluster-item";
       row.dataset.cluster = String(node.cluster);
       row.dataset.resolution = String(node.resolution);
+      const color = clusterColor(node.cluster, node.resolution);
+      row.style.setProperty("--folder-color", color);
       const shared =
         node.overlap < node.size
           ? ` · ${node.overlap} shared with parent`
@@ -2582,25 +2865,33 @@ export class AnalysisCoordinator {
         });
         row.appendChild(toggle);
       } else {
-        const spacer = document.createElement("span");
-        spacer.className = "folder-arrow";
-        spacer.textContent = "\u2003";
-        row.appendChild(spacer);
+        const dot = document.createElement("span");
+        dot.className = "folder-dot";
+        row.appendChild(dot);
       }
-
-      const sw = document.createElement("span");
-      sw.className = "folder-swatch";
-      sw.style.background = clusterColor(node.cluster, node.resolution);
 
       const label = document.createElement("span");
       label.className = "folder-label";
       label.setAttribute("role", "button");
+      label.setAttribute("aria-haspopup", "menu");
+      label.setAttribute("aria-controls", "cluster-actions");
       label.tabIndex = 0;
       renderClusterName(
         label,
         node.display_name || node.name || `Cluster ${node.cluster}`,
       );
+      const target: HoverTarget = {
+        kind: "cluster",
+        id: node.cluster,
+        resolution: node.resolution,
+      };
       label.addEventListener("keydown", (e) => {
+        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+          e.preventDefault();
+          e.stopPropagation();
+          this._showClusterActions(row, target, { focus: true });
+          return;
+        }
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
         e.stopPropagation();
@@ -2613,7 +2904,7 @@ export class AnalysisCoordinator {
       count.dataset.sig = `0/${node.size}`;
       renderSelectedTotalCount(count, 0, node.size);
 
-      row.append(sw, label, count);
+      row.append(label, count);
       this._clusterRows.set(key, {
         row,
         count,
@@ -2623,11 +2914,6 @@ export class AnalysisCoordinator {
 
       // Hover glows this node's members at any depth; click selects its members
       // at that depth without changing the active granularity.
-      const target: HoverTarget = {
-        kind: "cluster",
-        id: node.cluster,
-        resolution: node.resolution,
-      };
       row.addEventListener("mouseenter", () => {
         if (this._clusterHoverLeaveTimer) {
           window.clearTimeout(this._clusterHoverLeaveTimer);
@@ -2649,32 +2935,32 @@ export class AnalysisCoordinator {
           this._clusterPreviewPath = centroid;
           this.deps.previewTrack?.(centroid);
         }
+        this._showClusterActions(row, target);
       });
-      row.addEventListener("mouseleave", () => {
+      row.addEventListener("mouseleave", (e) => {
         const current = this.deps.canvas.hoverTarget;
         const wasHovered =
           current?.kind === "cluster" &&
           current.id === node.cluster &&
           current.resolution === node.resolution;
-        if (!wasHovered) return;
-        if (this._clusterHoverLeaveTimer) {
-          window.clearTimeout(this._clusterHoverLeaveTimer);
-        }
-        this._clusterHoverLeaveTimer = window.setTimeout(() => {
-          this._clusterHoverLeaveTimer = 0;
-          const latest = this.deps.canvas.hoverTarget;
-          const stillHovered =
-            latest?.kind === "cluster" &&
-            latest.id === node.cluster &&
-            latest.resolution === node.resolution;
-          if (!stillHovered) return;
-          this.deps.canvas.hoverTarget = null;
-          this._scheduleClusterHoverDraw();
-          if (this._clusterPreviewPath) {
-            this._clusterPreviewPath = null;
-            this.deps.endPreview?.();
+        const to = (e as MouseEvent).relatedTarget as Node | null;
+        if (to && this._actionsEl?.contains(to)) {
+          // Crossing onto the action popout keeps the row's hover alive.
+          this._cancelClusterHideActions();
+          if (this._clusterHoverLeaveTimer) {
+            window.clearTimeout(this._clusterHoverLeaveTimer);
+            this._clusterHoverLeaveTimer = 0;
           }
-        }, CLUSTER_HOVER_LEAVE_GRACE_MS);
+          return;
+        }
+        this._scheduleClusterHideActions();
+        if (!wasHovered) return;
+        this._scheduleClusterHoverLeave(target);
+      });
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._showClusterActions(row, target);
       });
       row.addEventListener("click", () =>
         this._selectCluster(node.cluster, node.resolution),

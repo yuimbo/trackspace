@@ -359,6 +359,8 @@ export class Controller {
         this.audio.endPreview();
         this._handlePreview();
       },
+      // The cluster-row action popout runs the same canvas actions as folders.
+      runCanvasAction: (action) => this._runCanvasAction(action),
       ...(onIngestActivity ? { onIngestActivity } : {}),
     });
 

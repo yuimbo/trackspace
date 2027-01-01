@@ -80,7 +80,6 @@ function makeKind(overrides: Partial<QueueKindStatus> = {}): QueueKindStatus {
 
 const PANEL_HTML = `
   <div id="toast-container"></div>
-  <div id="cluster-meta"></div>
   <ul id="cluster-list"></ul>
   <div id="view-options" class="view-options hidden">
     <div id="head-confident-fold" class="view-option hidden">
@@ -143,6 +142,7 @@ interface Harness {
   };
   coord: AnalysisCoordinator;
   fetchSpy: ReturnType<typeof vi.fn>;
+  runCanvasAction: ReturnType<typeof vi.fn>;
 }
 
 function makeTrack(path: string): Track {
@@ -163,6 +163,7 @@ function makeHarness(
   const applyApproximateWeights = vi.fn(() => true);
   const invalidateWeightJacobian = vi.fn();
   const restoreExactWeightBaseline = vi.fn(() => true);
+  const runCanvasAction = vi.fn();
   const canvas = {
     hoverTarget: null as HoverTarget | null,
     hoveredIdx: -1,
@@ -178,6 +179,7 @@ function makeHarness(
     applyApproximateWeights,
     invalidateWeightJacobian,
     restoreExactWeightBaseline,
+    runCanvasAction,
     head,
   });
   const fetchSpy = vi.fn((input: RequestInfo | URL) =>
@@ -197,6 +199,7 @@ function makeHarness(
     coord,
     fetchSpy,
     restoreExactWeightBaseline,
+    runCanvasAction,
   };
 }
 
@@ -587,6 +590,48 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(model.clusterAssignments.get("b.mp3")).toBe(2);
     expect(scheduleDraw).toHaveBeenCalled();
     expect(document.querySelectorAll("#cluster-list .cluster-item")).toHaveLength(2);
+  });
+
+  it("shows the row action popout on cluster hover and runs the shared canvas actions", async () => {
+    const { coord, runCanvasAction } = makeHarness((url) =>
+      url.startsWith("/api/clusters")
+        ? {
+            available: true,
+            revision: "r",
+            resolution: 0.4,
+            resolutions: [0.4],
+            assignments: { "a.mp3": 1 },
+            names: { "1": "House" },
+            sizes: { "1": 1 },
+            centroid_paths: { "1": "a.mp3" },
+          }
+        : {},
+    );
+    await coord.fetchClusters();
+    const row = document.querySelector<HTMLElement>(
+      "#cluster-list .cluster-item",
+    )!;
+    expect(row.querySelector(".folder-swatch")).toBeNull();
+    expect(row.querySelector(".folder-dot")).not.toBeNull();
+    expect(row.style.getPropertyValue("--folder-color")).not.toBe("");
+    row.dispatchEvent(new Event("mouseenter"));
+    const actions = document.getElementById("cluster-actions")!;
+    expect(actions.classList.contains("hidden")).toBe(false);
+    expect(
+      [...actions.querySelectorAll("[data-cluster-action]")].map(
+        (b) => (b as HTMLElement).dataset.clusterAction,
+      ),
+    ).toEqual([
+      "focus-folder",
+      "isolate-selection",
+      "fit-view",
+      "exclude-selection",
+    ]);
+    actions
+      .querySelector<HTMLElement>('[data-cluster-action="isolate-selection"]')!
+      .click();
+    expect(runCanvasAction).toHaveBeenCalledWith("isolate-selection");
+    expect(actions.classList.contains("hidden")).toBe(true);
   });
 
   it("renders the slash-separated cluster term in a secondary span", async () => {
@@ -986,9 +1031,7 @@ describe("AnalysisCoordinator cluster fetch", () => {
     expect(model.clustersAvailable).toBe(false);
     expect(model.clusterAssignments.size).toBe(0);
     expect(model.clusterNames.size).toBe(0);
-    expect(document.getElementById("cluster-meta")!.textContent).toContain(
-      "rebuilding",
-    );
+    expect(document.getElementById("cluster-list")!.children).toHaveLength(0);
   });
 
   it("updates availability controls without rebuilding View options unless colouring falls back", async () => {

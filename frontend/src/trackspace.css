@@ -1780,10 +1780,6 @@ input[type="range"] {
   opacity: 1;
   background: var(--surface-tint);
 }
-.folder-row-create .folder-swatch {
-  opacity: 0.35;
-}
-
 .folder-rename-input {
   flex: 1;
   min-width: 0;
@@ -2658,14 +2654,21 @@ input[type="range"] {
 }
 .folder-tune {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
   margin-top: 4px;
   font-size: 11px;
   width: 100%;
 }
+.folder-tune > span {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .folder-tune input[type="range"] {
-  width: 100%;
+  flex: 1;
+  width: auto;
+  min-width: 0;
   margin: 0;
 }
 
@@ -4932,16 +4935,7 @@ kbd {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 6px 6px 6px;
-}
-
-.cluster-meta {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--fg-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  padding: 6px 4px 6px;
 }
 
 .cluster-list {
@@ -4958,17 +4952,11 @@ kbd {
 }
 .cluster-item { cursor: pointer; }
 .cluster-toggle {
-  padding: 3px 0;
-  font-size: 10px;
-  line-height: inherit;
-  color: var(--fg-dim);
   background: transparent;
   border: none;
-  border-radius: 4px;
   cursor: pointer;
 }
 .cluster-toggle:hover {
-  color: var(--text-primary);
   background: var(--surface-tint);
 }
 .cluster-children {
