@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Model, type Track } from "./model";
+import {
+  Model,
+  normalizeDescribePhrases,
+  type Track,
+} from "./model";
 import {
   DEFAULT_PERSPECTIVE,
   MAX_PERSPECTIVE,
@@ -1227,6 +1231,34 @@ describe("Model projection tuning persistence", () => {
     expect(m3.projectionTuning.featuresMask).toBe("111111");
     expect(m3.projectionTuning.coarseLevels).toBe(16);
     expect(m3.projectionTuning.scaleFolders).toBe(true);
+  });
+});
+
+describe("Model custom Describe phrases", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("persists the custom phrase list across reloads", () => {
+    const m = new Model();
+    m.describePhrases = ["mysig låt", "dark rave"];
+    m.saveLS();
+    const m2 = new Model();
+    m2.loadLS();
+    expect(m2.describePhrases).toEqual(["mysig låt", "dark rave"]);
+  });
+
+  it("trims, bounds and dedupes stored phrases case-insensitively", () => {
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({
+        describePhrases: ["  mysig låt ", "MYSIG LÅT", "", 42, "x".repeat(81), "dark"],
+      }),
+    );
+    const m = new Model();
+    m.loadLS();
+    expect(m.describePhrases).toEqual(["mysig låt", "dark"]);
+
+    const many = Array.from({ length: 40 }, (_, i) => `phrase ${i}`);
+    expect(normalizeDescribePhrases(many)).toHaveLength(32);
   });
 });
 

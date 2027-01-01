@@ -83,7 +83,11 @@ export interface InspectCoordinatorDeps {
     k: number,
   ): Promise<SimilarResponse>;
   /** Fetch the zero-shot AllMusicCaps descriptions (injectable so tests avoid `fetch`). */
-  fetchDescribe(path: string, limit: number): Promise<DescribeResponse>;
+  fetchDescribe(
+    path: string,
+    limit: number,
+    phrases: string[],
+  ): Promise<DescribeResponse>;
   /** Fetch a steered ranking + track-specific suggestions. */
   fetchSteer(
     path: string,
@@ -116,8 +120,10 @@ export class InspectCoordinator {
   private _proximitySeq = latestSeq();
   /** Path whose descriptions loaded successfully (avoids repeated fetches). */
   private _describePath: string | null = null;
-  /** One shared describe fetch per path. */
+  /** One shared describe fetch per path + phrase set. */
   private _describeFlight = keyedInFlight<string, DescribeResponse>();
+  /** Monotonic describe id: a stale response never overwrites newer phrases. */
+  private _describeSeq = latestSeq();
   /** Slider direction: keep the closest (near) or the furthest (anti-track). */
   private _rankMode: "near" | "far" = "near";
   /** Error from the last full-ranking fetch, shown when the slider has no data. */
@@ -142,6 +148,7 @@ export class InspectCoordinator {
       // Deselecting/closing the inspector ends any audition it owned.
       this.deps.stopPreview(path);
       this._describePath = null;
+      this._describeSeq.next();
       this._steerSeq.next();
       // A proximity filter outlives the inspector as a view modifier, so its
       // direction must survive; only an unfiltered inspector resets to nearest.
@@ -311,12 +318,15 @@ export class InspectCoordinator {
    */
   private async ensureDescribe(path: string): Promise<void> {
     if (this._describePath === path) return;
-    if (this._describeFlight.has(path)) return;
+    const phrases = [...this.deps.model.describePhrases];
+    const flightKey = `${path}\u0000${phrases.join("\u0000")}`;
+    if (this._describeFlight.has(flightKey)) return;
+    const seq = this._describeSeq.next();
     this.deps.view.setInspect({ describe: emptyDescribe(path, true) });
     let res: DescribeResponse;
     try {
-      res = await this._describeFlight.run(path, () =>
-        this.deps.fetchDescribe(path, DESCRIBE_K),
+      res = await this._describeFlight.run(flightKey, () =>
+        this.deps.fetchDescribe(path, DESCRIBE_K, phrases),
       );
     } catch (err) {
       res = {
@@ -324,6 +334,7 @@ export class InspectCoordinator {
         error: err instanceof Error ? err.message : "Describe lookup failed",
       };
     }
+    if (!this._describeSeq.isCurrent(seq)) return;
     if (!res.ok) {
       this.deps.view.setInspect({
         describe: {
@@ -343,6 +354,12 @@ export class InspectCoordinator {
         coordinates: res.coordinates ?? [],
       },
     });
+  }
+
+  /** Re-rank Describe after the user's custom phrase list changed. */
+  async refreshDescribe(path: string): Promise<void> {
+    this._describePath = null;
+    await this.ensureDescribe(path);
   }
 
   private async rank(path: string, mode: "near" | "far"): Promise<void> {

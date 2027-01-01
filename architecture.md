@@ -288,15 +288,20 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   best-matching segment and reports its `section` fraction, falling back to the pooled
   audio vector when segments are unavailable; POST `paths` list: the same against the
   selection's unit-mean AllMusicCaps centroid with no localization, partial over tracks
-  without embeddings),
+  without embeddings; its candidate bank combines the built-in `FACET_BANK`, atomic
+  style labels from the current cluster levels (`Library` facet), and optional user
+  phrases sent as repeated GET `phrases` args or a POST `phrases` list (`Custom` facet);
+  duplicate texts are dropped case-insensitively),
+
   `/api/tracks/structure` (cached intro/drop/break + genre-spanning flag, plus the
   header-probed duration), `/api/tracks/steer` (directional `unit(seed + alpha *
   direction)` ranking + track-specific suggestion axes), and `/api/tracks/similar`
   (nearest/anti-track over the composite vectors) never re-encode a track's *audio*
   on a request thread. `/api/search`, `/api/tracks/describe` and `/api/tracks/steer`
   run only the AllMusicCaps text tower, under
-  `allmusiccaps.inference_lock`; describe's phrase bank/axis directions are encoded once
-  per process (`embeddings/clap_describe.PromptBank` / `AxisDirections`) and its
+  `allmusiccaps.inference_lock`; describe's base bank/axis directions are encoded once
+  per process and each distinct prompt tuple (library/custom phrases) is cached in a
+  bounded LRU by `embeddings/clap_describe.PromptBankCache` / `AxisDirections`, and its
   text coordinates use the reference in `AXES`. Repetitive and static use
   `segment_zscores` on complete stacks, averaging valid scores for selections; they stay
   whole-track rather than choosing a best segment.

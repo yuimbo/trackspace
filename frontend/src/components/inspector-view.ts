@@ -26,6 +26,8 @@ export class InspectorView {
   onHoverTarget: ((target: HoverTarget | null) => void) | null = null;
   onSeek: ((path: string, fraction: number) => void) | null = null;
   onSearchTerm: ((term: string) => void) | null = null;
+  onDescribePhraseAdd: ((phrase: string) => void) | null = null;
+  onDescribePhraseRemove: ((phrase: string) => void) | null = null;
   onSteer:
     | ((
         path: string,
@@ -171,6 +173,17 @@ export class InspectorView {
 
   private _onClick(e: MouseEvent): void {
     const t = e.target as HTMLElement;
+    const removePhrase = t.closest<HTMLElement>("[data-describe-phrase-remove]");
+    if (removePhrase) {
+      this.onDescribePhraseRemove?.(
+        removePhrase.dataset.describePhraseRemove ?? "",
+      );
+      return;
+    }
+    if (t.closest("[data-describe-phrase-add]")) {
+      this._addDescribePhrase();
+      return;
+    }
     const term = t.closest<HTMLElement>("[data-search-term]");
     if (term) {
       this.onSearchTerm?.(term.dataset.searchTerm!);
@@ -253,9 +266,25 @@ export class InspectorView {
   private _onKeyDown(e: KeyboardEvent): void {
     if (e.key !== "Enter") return;
     const target = e.target as HTMLElement;
+    if (target.closest?.("[data-describe-phrase-input]")) {
+      e.preventDefault();
+      this._addDescribePhrase();
+      return;
+    }
     if (!target.closest?.("[data-steer-toward]")) return;
     e.preventDefault();
     this._runSteer();
+  }
+
+  /** Submit the custom Describe phrase input, if non-empty. */
+  private _addDescribePhrase(): void {
+    const input = this.$el.querySelector<HTMLInputElement>(
+      "[data-describe-phrase-input]",
+    );
+    const phrase = input?.value.trim() ?? "";
+    if (!phrase) return;
+    if (input) input.value = "";
+    this.onDescribePhraseAdd?.(phrase);
   }
 
   /** Send the current steering controls to the coordinator. */

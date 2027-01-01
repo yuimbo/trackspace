@@ -1208,13 +1208,16 @@ same seam as `SearchCoordinator`:
   with weak matches; the top phrase is always kept. A phrase localized to one of the
   track's cached segments (its best-matching excerpt) carries a compact section badge
   (`20%`, the segment centre as a fraction of duration); a pooled-only hit has none.
-  The `PromptBank`
-  (`embeddings/clap_describe.py`) is a fixed candidate bank — AllMusicCaps has no text
-  decoder, so these are ranked candidates, not generated text. The fetch is lazy (a
-  newly selected track loads it) and cached per path; the state carries the path it
-  belongs to, so a late response for a previous track is never shown on the current
-  inspector. The panel shows "Asking AllMusicCaps…" while loading and an inline error
-  note on failure.
+  AllMusicCaps has no text decoder, so these are ranked candidates, not generated text:
+  the built-in bank is extended with the library's cluster style labels and the user's
+  own phrases. The Describe block carries a compact custom-phrase editor (add/remove
+  chips below the ranked pills); phrases are persisted in the model's `localStorage`
+  (`describePhrases`, bounded/deduped) and sent as repeated `phrases` args, so editing
+  them re-ranks the current track in any language. The fetch is lazy (a newly selected
+  track loads it) and cached per path + phrase set; the state carries the path and
+  stale-sequence guard, so a late response for a previous track or old phrase set is
+  never shown on the current inspector. The panel shows "Asking AllMusicCaps…" while
+  loading and an inline error note on failure.
 - **Coordinates** — the track's position on the contrastive semantic axes
   (`dark <-> bright`, …), rendered in the inspector's Coordinates block as a
   **bipolar track**: both pole names above a track with the leaning pole highlighted

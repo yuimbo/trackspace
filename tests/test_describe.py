@@ -11,14 +11,19 @@ import pytest
 from flask import Flask
 
 from backend.embeddings.clap_describe import (
+    FACET_CUSTOM,
     FACET_GENRE,
+    FACET_LIBRARY,
     FACET_MOOD,
     Axis,
     AxisDirections,
     Prompt,
     PromptBank,
+    PromptBankCache,
     centroid_vector,
+    cluster_name_candidates,
     coordinates,
+    merge_prompts,
     rank_descriptions,
 )
 from backend.factory import _register_error_handlers
@@ -164,6 +169,70 @@ def test_prompt_bank_returns_none_when_encoder_unavailable():
     assert bank.matrix(lambda texts: None) is None
 
 
+def test_merge_prompts_keeps_base_cues_and_appends_library_and_custom():
+    base = (Prompt(FACET_GENRE, "a techno track", (0.5, "a kick")),)
+    merged = merge_prompts(
+        base,
+        library_names=("Deep House", "deep house", "A Techno Track"),
+        custom_phrases=("mysig låt", "Deep House", "  "),
+    )
+    assert [(p.facet, p.text) for p in merged] == [
+        (FACET_GENRE, "a techno track"),
+        (FACET_LIBRARY, "Deep House"),
+        (FACET_CUSTOM, "mysig låt"),
+    ]
+    assert merged[0].cue == (0.5, "a kick")
+
+
+def test_cluster_name_candidates_splits_joins_dedupes_and_skips_generic():
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(
+        levels=[
+            SimpleNamespace(
+                names={0: "Deep House / House", 1: "Techno", 2: "Cluster 4"}
+            ),
+            SimpleNamespace(names={0: "House", 3: "Trance / Deep House"}),
+        ]
+    )
+    assert cluster_name_candidates(result) == (
+        "Deep House",
+        "House",
+        "Techno",
+        "Trance",
+    )
+    assert cluster_name_candidates(None) == ()
+
+
+def test_prompt_bank_cache_reuses_encoded_tuples_and_evicts_lru():
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.ones((len(texts), 2), dtype=np.float32)
+
+    prompts_a = _PROMPTS
+    prompts_b = merge_prompts(_PROMPTS, custom_phrases=("b",))
+    prompts_c = merge_prompts(_PROMPTS, custom_phrases=("c",))
+    cache = PromptBankCache(max_entries=2)
+
+    first = cache.matrix(prompts_a, embed)
+    second = cache.matrix(prompts_a, embed)
+    assert first is second
+    assert len(calls) == 1
+
+    cache.matrix(prompts_b, embed)
+    assert len(calls) == 2
+    # Touching prompts_a keeps it; prompts_b is the LRU entry and is evicted by c.
+    cache.matrix(prompts_a, embed)
+    cache.matrix(prompts_c, embed)
+    assert len(calls) == 3
+    cache.matrix(prompts_a, embed)
+    assert len(calls) == 3
+    cache.matrix(prompts_b, embed)
+    assert len(calls) == 4
+
+
 # ─── coordinates ──────────────────────────────────────────
 
 
@@ -306,7 +375,7 @@ class _FakeCache:
         return {fp: src[fp] for fp in fps if fp in src}
 
 
-def _client(*, clap=None, cache=None, fingerprint: str | None = "fp-a"):
+def _client(*, clap=None, cache=None, fingerprint: str | None = "fp-a", clusters=None):
     bp = create_api_describe_blueprint(
         clap_mod=clap or _FakeClap(),
         feature_cache=cache or _FakeCache(),
@@ -315,6 +384,7 @@ def _client(*, clap=None, cache=None, fingerprint: str | None = "fp-a"):
         cached_read_all=lambda p: {"fingerprint": fingerprint} if fingerprint else {},
         bank=PromptBank(_PROMPTS),
         axis_directions=AxisDirections(_AXES),
+        clusters=clusters,
     )
     return _app(bp).test_client()
 
@@ -469,6 +539,84 @@ def test_describe_text_encoder_failure_is_503():
     r = c.get("/api/tracks/describe?path=a.mp3")
     assert r.status_code == 503
     assert r.get_json()["ok"] is False
+
+
+def test_describe_ranks_library_cluster_names_as_candidates():
+    from types import SimpleNamespace
+
+    clusters = SimpleNamespace(
+        get=lambda: SimpleNamespace(
+            levels=[SimpleNamespace(names={0: "Deep House / House"})]
+        )
+    )
+    c = _client(clusters=clusters)
+    body = c.get("/api/tracks/describe?path=a.mp3").get_json()
+    assert body["ok"] is True
+    assert body["n_descriptions"] == 4
+    assert any(
+        r["text"] == "Deep House" and r["facet"] == FACET_LIBRARY
+        for r in body["results"]
+    )
+
+
+def test_describe_accepts_repeated_custom_phrases_on_get():
+    c = _client()
+    r = c.get(
+        "/api/tracks/describe",
+        query_string=[("path", "a.mp3"), ("phrases", "my vibe"), ("phrases", "my vibe")],
+    )
+    body = r.get_json()
+    assert body["ok"] is True
+    assert body["n_descriptions"] == 3
+    assert any(
+        r["text"] == "my vibe" and r["facet"] == FACET_CUSTOM
+        for r in body["results"]
+    )
+
+
+def test_describe_accepts_custom_phrases_on_selection_post():
+    c = _client()
+    body = c.post(
+        "/api/tracks/describe",
+        json={"paths": ["a.mp3"], "phrases": ["my vibe"]},
+    ).get_json()
+    assert body["ok"] is True
+    assert any(
+        r["text"] == "my vibe" and r["facet"] == FACET_CUSTOM
+        for r in body["results"]
+    )
+
+
+def test_describe_caches_encoded_prompts_per_phrase_set():
+    clap = _FakeClap()
+    c = _client(clap=clap)
+    c.get("/api/tracks/describe?path=a.mp3&phrases=my+vibe")
+    encoded = len(clap.queries)
+    c.get("/api/tracks/describe?path=a.mp3&phrases=my+vibe")
+    assert len(clap.queries) == encoded
+    c.get("/api/tracks/describe?path=a.mp3&phrases=other+vibe")
+    assert len(clap.queries) == encoded + 1
+
+
+def test_describe_rejects_too_many_custom_phrases():
+    c = _client()
+    r = c.get(
+        "/api/tracks/describe",
+        query_string=[("path", "a.mp3")]
+        + [("phrases", f"phrase {i}") for i in range(33)],
+    )
+    assert r.status_code == 400
+    assert "too many" in r.get_json()["error"]
+
+
+def test_describe_rejects_too_long_custom_phrase():
+    c = _client()
+    r = c.get(
+        "/api/tracks/describe",
+        query_string=[("path", "a.mp3"), ("phrases", "x" * 81)],
+    )
+    assert r.status_code == 400
+    assert "too long" in r.get_json()["error"]
 
 
 # ─── selection centroid ───────────────────────────────────

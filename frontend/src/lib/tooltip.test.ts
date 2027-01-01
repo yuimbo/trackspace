@@ -842,6 +842,36 @@ describe("renderTooltip", () => {
     expect(host.querySelector(".tt-inspector-grid .tt-col-explore")).not.toBeNull();
   });
 
+  it("renders editable custom describe phrases and keys the card on them", () => {
+    const m = new Model();
+    m.describePhrases = ["mysig låt"];
+    const state = {
+      ...pinned(),
+      describe: {
+        path: "a.mp3",
+        busy: false,
+        message: null,
+        results: [],
+        coordinates: [],
+      },
+    };
+    const host = document.createElement("div");
+    const card = buildTooltip(makeTrack(), m, state);
+    renderTooltip(host, card);
+    expect(host.querySelector(".tt-describe-phrase")?.textContent).toContain(
+      "mysig låt",
+    );
+    expect(
+      host.querySelector<HTMLElement>("[data-describe-phrase-remove]")?.dataset
+        .describePhraseRemove,
+    ).toBe("mysig låt");
+    expect(host.querySelector("[data-describe-phrase-input]")).not.toBeNull();
+    expect(host.querySelector("[data-describe-phrase-add]")).not.toBeNull();
+
+    m.describePhrases = ["mysig låt", "mörk rave"];
+    expect(buildTooltip(makeTrack(), m, state).key).not.toBe(card.key);
+  });
+
   it("shows section badges on localized describe terms and coordinates", () => {
     const host = document.createElement("div");
     renderTooltip(

@@ -17,6 +17,7 @@ import {
   type Track,
   type TrackAudioFeatures,
   LIBROSA_FEATURE_AXIS_IDS,
+  MAX_DESCRIBE_PHRASE_LEN,
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
 import { chip as buildChip, type ChipParts } from "./chip";
@@ -76,7 +77,7 @@ export interface TooltipSeek {
 /** One zero-shot phrase AllMusicCaps ranked for the track (a phrase bank candidate). */
 export interface DescribeResult {
   text: string;
-  /** Bank facet the phrase belongs to (Genre / Mood / …). */
+  /** Facet the phrase belongs to (Genre / Mood / … / Library / Custom). */
   facet: string;
   score: number;
   /** Best-matching segment centre as a fraction of track duration, or null when pooled. */
@@ -233,6 +234,8 @@ export interface TooltipCard {
   activeSection: PreviewSection | null;
   /** Pinned inspect card; ``null`` for the plain hover card. */
   inspect: InspectState | null;
+  /** User-added Describe phrases shown as editable chips in the inspector. */
+  describePhrases: string[];
   /** ``inspect.results`` resolved against the loaded library for display. */
   results: ResultRow[];
   /** ``inspect.steer.results`` resolved against the loaded library. */
@@ -430,6 +433,7 @@ export function buildTooltip(
     projectedFolder ?? "",
     projectedNote ?? "",
     m.clusterRevision ?? "",
+    m.describePhrases.join("\u0001"),
     effectiveInspect ? inspectKey(effectiveInspect) : "",
     effectiveInspect?.steer ? steerKey(effectiveInspect.steer) : "",
     previewPlaying ? "playing" : "paused",
@@ -462,6 +466,7 @@ export function buildTooltip(
     activeSection,
     previewPlaying,
     inspect: effectiveInspect,
+    describePhrases: [...m.describePhrases],
     results,
     steerResults,
   };
@@ -725,7 +730,7 @@ export function renderTooltip(host: HTMLElement, card: TooltipCard): void {
     root.appendChild(
       seekbar(card.seek, card.activeSection, { playing: card.previewPlaying }),
     );
-    root.appendChild(describeBlock(card.inspect.describe));
+    root.appendChild(describeBlock(card.inspect.describe, card.describePhrases));
     root.appendChild(inspectorBody(card, card.inspect));
     host.replaceChildren(root);
     return;
@@ -856,8 +861,8 @@ function similarTracksBlock(
   return block;
 }
 
-/** Describe block: clickable AllMusicCaps character phrases. */
-function describeBlock(describe: DescribeState): HTMLElement {
+/** Describe block: clickable AllMusicCaps character phrases + custom phrase editor. */
+function describeBlock(describe: DescribeState, phrases: string[]): HTMLElement {
   const block = el("div", "tt-block tt-describe");
   const head = el("div", "tt-block-head");
   head.appendChild(el("div", "tt-section-title", "Describe"));
@@ -886,6 +891,49 @@ function describeBlock(describe: DescribeState): HTMLElement {
     }
   }
   block.appendChild(terms);
+
+  const custom = el("div", "tt-describe-custom");
+  if (phrases.length) {
+    const list = el("div", "tt-describe-phrases");
+    for (const phrase of phrases) {
+      const item = el("span", "tt-describe-phrase");
+      const text = el(
+        "button",
+        "tt-describe-phrase-text",
+        phrase,
+      ) as HTMLButtonElement;
+      text.type = "button";
+      text.dataset.searchTerm = phrase;
+      item.appendChild(text);
+      const remove = el(
+        "button",
+        "tt-describe-phrase-remove",
+        "×",
+      ) as HTMLButtonElement;
+      remove.type = "button";
+      remove.dataset.describePhraseRemove = phrase;
+      remove.setAttribute("aria-label", `Remove phrase ${phrase}`);
+      item.appendChild(remove);
+      list.appendChild(item);
+    }
+    custom.appendChild(list);
+  }
+  const add = el("div", "tt-describe-add");
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "tt-describe-phrase-input";
+  input.dataset.describePhraseInput = "";
+  input.placeholder = "Add a phrase…";
+  input.maxLength = MAX_DESCRIBE_PHRASE_LEN;
+  input.setAttribute("aria-label", "Add a description phrase");
+  add.appendChild(input);
+  const addBtn = el("button", "tt-describe-phrase-add", "Add") as HTMLButtonElement;
+  addBtn.type = "button";
+  addBtn.dataset.describePhraseAdd = "";
+  addBtn.setAttribute("aria-label", "Add description phrase");
+  add.appendChild(addBtn);
+  custom.appendChild(add);
+  block.appendChild(custom);
   return block;
 }
 

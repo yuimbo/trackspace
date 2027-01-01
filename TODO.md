@@ -155,12 +155,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   polar around an energy×dance axis) against the §8 fidelity harness — only keep it
   if neighbourhood recall improves. Files:
   `backend/embeddings/feature_encoding.py`, `tests/`.
-- [ ] **AllMusicCaps description bank is fixed and English-only.** `FACET_BANK`
-      (`backend/embeddings/clap_describe.py`) is a ~160-phrase curated
-      DJ/electronic list, so the Describe tab only surfaces phrases it contains
-      and never this library's own vocabulary. A user-extensible bank, or ranking
-      the library's tags/cluster names as candidates, would make it reflect the
-      collection.
 - [ ] **The semantic axes are hand-authored and reference-calibrated.** `AXES`
       carries a mean/std/reliability fitted on AllMusicCaps v6 vectors from the
       499-track / 21-genre evaluation cohort; the wider live library may drift.
@@ -305,6 +299,14 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       (b) `build_track_infos_fn` is still uncached at `api_jobs` / `api_similar` /
       `api_imprint` / `api_search` / `api_supervised` fan-out (predictions now reuse
       `track_infos_cached`).
+- [ ] **Describe prompt encoding re-encodes the whole bank on phrase edits.**
+      `PromptBankCache` (`backend/embeddings/clap_describe.py`) keys the encoded matrix
+      on the exact prompt tuple, so adding/removing one custom phrase encodes the full
+      base + library + custom list again on the request thread (under
+      `inference_lock`). Cache per-caption text embeddings (including blended cue
+      captions) and assemble the matrix for each tuple so only new captions encode.
+      Why: custom-phrase editing currently serialises behind a ~200+ prompt forward
+      pass. Files: `backend/embeddings/clap_describe.py`, `tests/test_describe.py`.
 - [ ] **Structure pool sizing.** The `structure` stage defaults to
   `min(8, max(4, cpu_budget // 2))` threads (`TRACKSPACE_STRUCTURE_WORKERS`).
   Sweep the worker count on the real library and confirm threads stay ahead of a

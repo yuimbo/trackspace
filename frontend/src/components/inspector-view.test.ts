@@ -62,6 +62,36 @@ describe("InspectorView", () => {
     );
   });
 
+  it("adds, removes and searches custom describe phrases", () => {
+    const onAdd = vi.fn();
+    const onRemove = vi.fn();
+    const onTerm = vi.fn();
+    view.onDescribePhraseAdd = onAdd;
+    view.onDescribePhraseRemove = onRemove;
+    view.onSearchTerm = onTerm;
+
+    const input = host.querySelector<HTMLInputElement>(
+      "[data-describe-phrase-input]",
+    )!;
+    input.value = "  mysig låt ";
+    host.querySelector<HTMLElement>("[data-describe-phrase-add]")!.click();
+    expect(onAdd).toHaveBeenCalledWith("mysig låt");
+    expect(input.value).toBe("");
+
+    input.value = "mörk rave";
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(onAdd).toHaveBeenLastCalledWith("mörk rave");
+
+    model.describePhrases = ["mysig låt"];
+    view.render();
+    host.querySelector<HTMLElement>(".tt-describe-phrase-text")!.click();
+    expect(onTerm).toHaveBeenCalledWith("mysig låt");
+    host.querySelector<HTMLElement>("[data-describe-phrase-remove]")!.click();
+    expect(onRemove).toHaveBeenCalledWith("mysig låt");
+  });
+
   it("routes close, focus and describe-term actions", () => {
     const onAction = vi.fn();
     const onTerm = vi.fn();

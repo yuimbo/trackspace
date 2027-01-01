@@ -7,6 +7,7 @@ import {
   type TrackStructure,
   DEFAULT_EXTERNAL_OPACITY,
   isFullFilterRange,
+  normalizeDescribePhrases,
   previewGain,
 } from "./model";
 import { DEFAULT_PERSPECTIVE } from "./lib/camera3d";
@@ -400,12 +401,18 @@ export class Controller {
           undefined,
           true,
         ),
-      fetchDescribe: (path, limit) =>
-        api<DescribeResponse>(
-          `/api/tracks/describe?path=${encodeURIComponent(path)}&limit=${limit}`,
+      fetchDescribe: (path, limit, phrases) => {
+        const params = new URLSearchParams({
+          path,
+          limit: String(limit),
+        });
+        for (const phrase of phrases) params.append("phrases", phrase);
+        return api<DescribeResponse>(
+          `/api/tracks/describe?${params.toString()}`,
           undefined,
           true,
-        ),
+        );
+      },
       fetchSteer: (path, toward, away, alpha) => {
         const params = new URLSearchParams({
           path,
@@ -461,6 +468,15 @@ export class Controller {
     inspectorView.onSearchTerm = (term) => {
       this.leftPanel.setTab("search");
       this.searchView.setQuery(term);
+    };
+    inspectorView.onDescribePhraseAdd = (phrase) => {
+      this._updateDescribePhrases([...this.model.describePhrases, phrase]);
+    };
+    inspectorView.onDescribePhraseRemove = (phrase) => {
+      const key = phrase.toLowerCase();
+      this._updateDescribePhrases(
+        this.model.describePhrases.filter((p) => p.toLowerCase() !== key),
+      );
     };
     // Clicking or dragging the inspector seekbar seeks the audition and resumes it.
     inspectorView.onSeek = (path, fraction) => this._seekPreview(path, fraction);
@@ -735,6 +751,23 @@ export class Controller {
     } else {
       this.viewMods.push({ kind: "external", ...patch }, () => {});
     }
+  }
+
+  /** Persist the user's custom Describe phrases and re-rank the inspected track. */
+  private _updateDescribePhrases(next: string[]): void {
+    const phrases = normalizeDescribePhrases(next);
+    const current = this.model.describePhrases;
+    if (
+      phrases.length === current.length &&
+      phrases.every((phrase, i) => phrase === current[i])
+    ) {
+      return;
+    }
+    this.model.describePhrases = phrases;
+    this.model.emit("change");
+    this.model.saveLS();
+    const path = this.inspector.state?.path;
+    if (path) void this.inspect.refreshDescribe(path);
   }
 
   /** Opt in/out of refitting the layout with external tracks (persisted). */

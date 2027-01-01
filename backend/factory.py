@@ -239,6 +239,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             embedding_version=deps.embedding_version,
             resolve_virtual_path=deps.resolve_virtual_path,
             cached_read_all=deps.cached_read_all,
+            clusters=deps.clusters,
         )
     )
     app.register_blueprint(

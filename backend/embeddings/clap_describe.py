@@ -27,7 +27,8 @@ from __future__ import annotations
 import logging
 import math
 import threading
-from collections.abc import Callable, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -46,6 +47,8 @@ FACET_LOW_END = "Low-end"
 FACET_INSTRUMENT = "Instruments"
 FACET_VOCAL = "Vocals"
 FACET_USE = "Use"
+FACET_LIBRARY = "Library"
+FACET_CUSTOM = "Custom"
 
 
 @dataclass(frozen=True)
@@ -315,6 +318,75 @@ def _flat_bank(facet_bank: dict[str, tuple[str, ...]]) -> tuple[Prompt, ...]:
 
 
 PROMPT_BANK: tuple[Prompt, ...] = _flat_bank(FACET_BANK)
+
+
+def cluster_name_candidates(result: Any, limit: int = 256) -> tuple[str, ...]:
+    """Atomic style labels from a clustering result's level names, deduplicated.
+
+    Cluster names are joined with ``" / "`` (e.g. ``"Deep House / House"``); each
+    part is a library style label, so splitting them keeps the candidates usable as
+    short search terms. Generic ``"Cluster N"`` fallbacks are skipped.
+    """
+    if result is None:
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for level in getattr(result, "levels", ()):
+        for raw in getattr(level, "names", {}).values():
+            for part in str(raw).split(" / "):
+                text = part.strip()
+                if not text:
+                    continue
+                lowered = text.casefold()
+                if lowered in seen:
+                    continue
+                if lowered.startswith("cluster ") and lowered[8:].isdigit():
+                    continue
+                seen.add(lowered)
+                out.append(text)
+                if len(out) >= limit:
+                    return tuple(out)
+    return tuple(out)
+
+
+def merge_prompts(
+    base: Sequence[Prompt],
+    *,
+    library_names: Iterable[str] = (),
+    custom_phrases: Iterable[str] = (),
+) -> tuple[Prompt, ...]:
+    """Combine the built-in bank with library labels and user phrases.
+
+    The base bank keeps its cues and order; library labels are ranked under
+    ``Library`` and user-supplied phrases under ``Custom``. Duplicates are dropped
+    case-insensitively, so adding a library style or custom phrase that already
+    exists never changes the matrix shape for that term.
+    """
+    out: list[Prompt] = []
+    seen: set[str] = set()
+    for prompt in base:
+        key = prompt.text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(prompt)
+
+    def extend(facet: str, texts: Iterable[str]) -> None:
+        for raw in texts:
+            if not isinstance(raw, str):
+                continue
+            text = raw.strip()
+            if not text:
+                continue
+            key = text.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(Prompt(facet, text))
+
+    extend(FACET_LIBRARY, library_names)
+    extend(FACET_CUSTOM, custom_phrases)
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -598,6 +670,43 @@ class PromptBank:
                 mat[index] = (1 - weight) * mat[index] + weight * mat[extra]
             self._matrix = l2_normalize(mat[:len(self.prompts)])
         return self._matrix
+
+
+class PromptBankCache:
+    """Bounded process-lifetime cache of prompt banks keyed by the exact prompt tuple.
+
+    The base bank is encoded once; a request with library labels or user phrases gets
+    its own ``PromptBank`` keyed on the resulting tuple, so repeated descriptions with
+    the same phrases never re-encode the text tower. The least-recently-used entry is
+    evicted past *max_entries* to bound memory as custom phrases change.
+    """
+
+    def __init__(self, base: PromptBank | None = None, max_entries: int = 16) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._banks: OrderedDict[tuple[Prompt, ...], PromptBank] = OrderedDict()
+        if base is not None:
+            self._banks[tuple(base.prompts)] = base
+        self._lock = threading.Lock()
+
+    def bank(self, prompts: Sequence[Prompt]) -> PromptBank:
+        key = tuple(prompts)
+        with self._lock:
+            existing = self._banks.get(key)
+            if existing is not None:
+                self._banks.move_to_end(key)
+                return existing
+            bank = PromptBank(key)
+            self._banks[key] = bank
+            while len(self._banks) > self._max_entries:
+                self._banks.popitem(last=False)
+            return bank
+
+    def matrix(
+        self,
+        prompts: Sequence[Prompt],
+        embed_fn: Callable[[list[str]], np.ndarray | None],
+    ) -> np.ndarray | None:
+        return self.bank(prompts).matrix(embed_fn)
 
 
 class AxisDirections:

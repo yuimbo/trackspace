@@ -8,7 +8,10 @@ non-structural axes score the cached per-segment vectors and keep the best segme
 (with its ``section`` fraction); the pooled vector is the fallback when segments are
 missing, and multi-track selection centroids stay pooled.
 
-The text bank is encoded once per process by ``clap_describe.PromptBank``; the request
+The candidate bank is the built-in ``PROMPT_BANK`` plus the library's cluster style
+labels (``Library`` facet) and optional user-supplied ``phrases`` (``Custom`` facet,
+accepted as repeated GET query args or an optional POST field). Each distinct prompt
+tuple is encoded once per process by ``clap_describe.PromptBankCache``; the request
 thread only scores the cached matrix. That scoring needs no accelerator, and the one-time
 encode runs under ``clap.inference_lock`` inside ``generate_text_embeddings`` — the same
 serialisation the search route uses, so this adds no new concurrency risk.
@@ -28,13 +31,17 @@ from backend.embeddings.clap_describe import (
     track_stability,
     AxisDirections,
     PromptBank,
+    PromptBankCache,
     centroid_vector,
+    cluster_name_candidates,
     coordinates,
+    merge_prompts,
     rank_descriptions,
 )
 from backend.services.request_validation import (
     ApiValidationError,
     opt_int,
+    opt_str_list,
     parse_json_body,
     require_str,
     require_str_list,
@@ -48,6 +55,8 @@ DEFAULT_COORDINATES = 6
 MAX_COORDINATES = 12
 MAX_PATH_LEN = 1024
 MAX_SELECTION_PATHS = 20000
+MAX_CUSTOM_PHRASES = 32
+MAX_PHRASE_LEN = 80
 #: Cosine floor for a phrase to be worth showing. Below this the match is noise,
 #: so the list is short rather than padded; the top phrase is always kept, so a
 #: track with only weak matches still shows its best one.
@@ -80,6 +89,32 @@ def _audio_vectors(
     return out
 
 
+def _validated_phrases(values: list[Any]) -> list[str]:
+    """Trim, bound and dedupe user-supplied description phrases."""
+    if len(values) > MAX_CUSTOM_PHRASES:
+        raise ApiValidationError(
+            f"field 'phrases' has too many items (max {MAX_CUSTOM_PHRASES})"
+        )
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            raise ApiValidationError("field 'phrases' must be a list of strings")
+        text = value.strip()
+        if len(text) > MAX_PHRASE_LEN:
+            raise ApiValidationError(
+                f"field 'phrases' item is too long (max {MAX_PHRASE_LEN})"
+            )
+        if not text:
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+    return out
+
+
 def create_api_describe_blueprint(
     *,
     clap_mod: Any,
@@ -89,15 +124,19 @@ def create_api_describe_blueprint(
     cached_read_all: Callable[[str], dict[str, Any]],
     bank: PromptBank | None = None,
     axis_directions: AxisDirections | None = None,
+    clusters: Any = None,
+    prompt_cache: PromptBankCache | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_describe", __name__)
     prompt_bank = bank or PromptBank()
+    bank_cache = prompt_cache or PromptBankCache(prompt_bank)
     axes = axis_directions or AxisDirections()
 
     @bp.route("/api/tracks/describe", methods=["GET", "POST"])
     def api_describe():
         selection = request.method == "POST"
         paths: list[str] = []
+        custom_phrases: list[str] = []
         if selection:
             data = parse_json_body()
             raw_paths = require_str_list(
@@ -111,10 +150,14 @@ def create_api_describe_blueprint(
             paths = list(dict.fromkeys(p.strip() for p in raw_paths if p.strip()))
             if not paths:
                 raise ApiValidationError("field 'paths' must not be empty")
+            custom_phrases = _validated_phrases(
+                opt_str_list(data, "phrases", max_items=MAX_CUSTOM_PHRASES)
+            )
             limit = opt_int(data, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
             path = ""
         else:
             path = require_str(request.args, "path", max_len=MAX_PATH_LEN).strip()
+            custom_phrases = _validated_phrases(request.args.getlist("phrases"))
             limit = opt_int(request.args, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_LIMIT)
             paths = [path]
         assert limit is not None  # a default was supplied
@@ -126,6 +169,13 @@ def create_api_describe_blueprint(
                 or "AllMusicCaps model is still loading — try again shortly"
             )
             return jsonify({"ok": False, "error": error}), 503
+
+        cluster_result = clusters.get() if clusters is not None else None
+        prompts = merge_prompts(
+            prompt_bank.prompts,
+            library_names=cluster_name_candidates(cluster_result),
+            custom_phrases=custom_phrases,
+        )
 
         fps: list[str] = []
         for p in paths:
@@ -149,7 +199,7 @@ def create_api_describe_blueprint(
                         "coordinates": [],
                         "described": 0,
                         "total_tracks": len(paths),
-                        "n_descriptions": len(prompt_bank.prompts),
+                        "n_descriptions": len(prompts),
                     }
                 )
             audio = centroid_vector(ordered)
@@ -188,7 +238,7 @@ def create_api_describe_blueprint(
                     pos_map = {}
                 seg_pos = pos_map.get(fp)
 
-        matrix = prompt_bank.matrix(clap_mod.generate_text_embeddings)
+        matrix = bank_cache.matrix(prompts, clap_mod.generate_text_embeddings)
         if matrix is None:
             return jsonify({"ok": False, "error": "AllMusicCaps text encoder unavailable"}), 503
 
@@ -198,7 +248,7 @@ def create_api_describe_blueprint(
                 rank_descriptions(
                     audio,
                     matrix,
-                    prompt_bank.prompts,
+                    prompts,
                     limit,
                     segments=seg_vecs,
                     positions=seg_pos,
@@ -238,7 +288,7 @@ def create_api_describe_blueprint(
             "ok": True,
             "results": results,
             "coordinates": coords,
-            "n_descriptions": len(prompt_bank.prompts),
+            "n_descriptions": len(prompts),
         }
         if selection:
             body["described"] = len(ordered)

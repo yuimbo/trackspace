@@ -635,6 +635,31 @@ export function sanitizeExternalOpacity(value?: number): number {
   return Math.min(EXTERNAL_OPACITY_MAX, Math.max(EXTERNAL_OPACITY_MIN, value));
 }
 
+// ─── Describe phrases ────────────────────────────────────────
+
+/** Max user-added description phrases (matches the server's validation bound). */
+export const MAX_DESCRIBE_PHRASES = 32;
+/** Max characters in one user-added description phrase. */
+export const MAX_DESCRIBE_PHRASE_LEN = 80;
+
+/** Trim, bound and case-insensitively dedupe stored/user description phrases. */
+export function normalizeDescribePhrases(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of values) {
+    if (typeof raw !== "string") continue;
+    const text = raw.trim();
+    if (!text || text.length > MAX_DESCRIBE_PHRASE_LEN) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= MAX_DESCRIBE_PHRASES) break;
+  }
+  return out;
+}
+
 // ─── Model ───────────────────────────────────────────────────
 /** Plain Set whose mutators report changes via a callback (kept non-enumerable). */
 function trackedSelection(value: Iterable<string>, onChange: () => void): Set<string> {
@@ -813,6 +838,11 @@ export class Model extends EventBus {
 
   /** Calibrated semantic contrasts the backend exposes for the Mood axes lens. */
   moodAxisOptions: MoodAxisOption[] = [];
+  /**
+   * User-added AllMusicCaps description phrases (any language/dialect), ranked
+   * alongside the built-in bank and library cluster labels. Persisted.
+   */
+  describePhrases: string[] = [];
   /** Selected positive-pole ids for the Mood axes x (horizontal) and y (vertical). */
   moodXAxis = "melancholic";
   moodYAxis = "loungy";
@@ -2196,6 +2226,7 @@ export class Model extends EventBus {
         layoutMode: this.layoutMode,
         perplexity: this.perplexity,
         projectionTuning: this.projectionTuning,
+        describePhrases: this.describePhrases,
         moodXAxis: this.moodXAxis,
         moodYAxis: this.moodYAxis,
         moodSpread: this.moodSpread,
@@ -2225,6 +2256,9 @@ export class Model extends EventBus {
           typeof rawPv === "number" && Number.isFinite(rawPv) && rawPv > 0
             ? Math.min(1, rawPv)
             : DEFAULT_PREVIEW_VOLUME;
+        this.describePhrases = normalizeDescribePhrases(
+          (d as { describePhrases?: unknown }).describePhrases,
+        );
         if (typeof (d as { moodXAxis?: unknown }).moodXAxis === "string") {
           this.moodXAxis = (d as { moodXAxis: string }).moodXAxis;
         }

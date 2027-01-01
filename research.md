@@ -7,7 +7,8 @@ offline layout evaluation, and the offline genre-space benchmark.
 
 **Search / describe.** The production audio+text model is **AllMusicCaps** (legacy cache key
 `clap`; CC BY-NC-SA 4.0). Text search uses `GET /api/search` and track descriptions use
-`/api/tracks/describe`. Retrieval demo: `python -m backend.experiments.search_eval.demo`
+`/api/tracks/describe`; its candidate bank combines the built-in captions, the library's
+cluster style labels, and user-added custom phrases. Retrieval demo: `python -m backend.experiments.search_eval.demo`
 (port 5112, reads `data/search_eval/demo.json`). See `audio_pipeline.md` for details.
 
 **Localized describe coordinates.** Single-track `/api/tracks/describe` scores each

@@ -217,7 +217,10 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
   axes against the cached segments, keeping each phrase/axis's best-matching segment and
   tagging it with that segment's `section` fraction; the pooled mean is the fallback when
   segments are unavailable (and remains the basis for multi-track selection centroids and
-  the structural repetitive/static axes). A pooled row without segments is re-queued once.
+  the structural repetitive/static axes). Describe candidates are the built-in caption
+  bank plus library cluster style labels and optional user phrases; the encoded prompt
+  matrix is cached per exact prompt tuple (`PromptBankCache`, bounded LRU). A pooled row
+  without segments is re-queued once.
 - **Queue stage.** `KIND_CLAP` drains one job per track through `make_clap_handler`
   (label "AllMusicCaps analysis"). The handler calls
   `allmusiccaps.analyze_batch_segments` (one batched forward per chunk inside

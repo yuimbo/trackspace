@@ -554,7 +554,7 @@ describe("InspectCoordinator", () => {
       },
     );
     await h.coord.action("open", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DESCRIBE_K);
+    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DESCRIBE_K, []);
     expect(lastInspect(h.view)).toMatchObject({
       describe: {
         path: "a.mp3",
@@ -563,5 +563,31 @@ describe("InspectCoordinator", () => {
         coordinates: [{ pole: "dark", percentile: 0.98, section: 0.8 }],
       },
     });
+  });
+
+  it("sends custom Describe phrases and refreshes when they change", async () => {
+    const h = makeHarness(
+      { ok: true, results: [] },
+      {
+        ok: true,
+        results: [{ text: "mysig låt", facet: "Custom", score: 0.4 }],
+        coordinates: [],
+      },
+    );
+    h.model.describePhrases = ["mysig låt"];
+    await h.coord.action("open", "a.mp3");
+    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DESCRIBE_K, [
+      "mysig låt",
+    ]);
+
+    h.model.describePhrases = ["mysig låt", "mörk rave"];
+    await h.coord.refreshDescribe("a.mp3");
+    expect(h.fetchDescribe).toHaveBeenLastCalledWith("a.mp3", DESCRIBE_K, [
+      "mysig låt",
+      "mörk rave",
+    ]);
+    expect(lastInspect(h.view).describe?.results).toEqual([
+      { text: "mysig låt", facet: "Custom", score: 0.4 },
+    ]);
   });
 });

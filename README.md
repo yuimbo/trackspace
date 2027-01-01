@@ -58,7 +58,8 @@ setup lives in `requirements-cuda.txt`.
 - **Search by sound or text** — one box for title/artist/folder and descriptions like
   "warm dub techno".
 - **Find similar & describe** — nearest / anti-tracks and phrase descriptions for a
-  track or selection.
+  track or selection, with your own custom phrases alongside the built-in bank and
+  library labels.
 - **Sort an unsorted folder** — train the folder head on your own folder structure,
   then review and apply an undoable move plan (or imprint an external folder).
 - **Listen while you browse** — hover preview (drop/break/intro sections) and a

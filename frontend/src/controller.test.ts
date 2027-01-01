@@ -661,6 +661,34 @@ describe("Controller inspector actions", () => {
     expect(steer).toHaveBeenCalledWith("a.mp3", "more guitary", null, 0.6);
   });
 
+  it("persists custom Describe phrases and refreshes the inspected track", () => {
+    const h = makeHarness();
+    const internals = h.ctrl as unknown as {
+      inspect: { refreshDescribe(path: string): Promise<void> };
+    };
+    const refresh = vi
+      .spyOn(internals.inspect, "refreshDescribe")
+      .mockResolvedValue();
+    (h.inspector as unknown as { state: { path?: string } | null }).state = {
+      path: "a.mp3",
+    };
+    const callbacks = h.inspector as unknown as {
+      onDescribePhraseAdd: (p: string) => void;
+      onDescribePhraseRemove: (p: string) => void;
+    };
+    callbacks.onDescribePhraseAdd("  mysig låt ");
+    expect(h.model.describePhrases).toEqual(["mysig låt"]);
+    expect(refresh).toHaveBeenCalledWith("a.mp3");
+    expect(
+      JSON.parse(localStorage.getItem("trackspace")!).describePhrases,
+    ).toEqual(["mysig låt"]);
+
+    callbacks.onDescribePhraseAdd("MYSIG LÅT");
+    expect(h.model.describePhrases).toEqual(["mysig låt"]);
+    callbacks.onDescribePhraseRemove("mysig låt");
+    expect(h.model.describePhrases).toEqual([]);
+  });
+
   it("routes the inspector Move-to-predicted action", () => {
     const h = makeHarness();
     const internals = h.ctrl as unknown as {
