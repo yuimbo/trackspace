@@ -404,8 +404,8 @@ export class Controller {
       setSelectionBloom: (mode) => this.analysis.applySelectionBloom(mode),
       adjustBloomRange: (factor) => this._adjustBloomRange(factor),
       commitBloomRange: () => this.model.saveLS(),
-      adjustProximity: (factor, hoveredPath) =>
-        void this.inspect.adjustProximity(factor, hoveredPath),
+      adjustProximity: (factor, hoveredPath, cursor) =>
+        void this.inspect.adjustProximity(factor, hoveredPath, cursor),
       // Viewport moves (focus/homing) tween on the shared canvas frame.
       tweenViewport: (target) => this.embedding.tweenViewport(target),
       // The scope's lens is switched from its on-canvas tab bar.
@@ -467,6 +467,7 @@ export class Controller {
       model,
       view: inspectorView,
       viewMods: this.viewMods,
+      mapView: this.canvas,
       fetchSimilar: (path, mode, k, paths, offset) => {
         const params = new URLSearchParams({ path, mode });
         if (k === PROXIMITY_ALL) params.set("all", "1");
@@ -555,6 +556,14 @@ export class Controller {
     inspectorView.onSearchTerm = (term) => {
       this.leftPanel.setTab("search");
       this.searchView.setQuery(term);
+    };
+    // Map-native proximity widget: its slider/toggle drive the same proximity
+    // filter as the chip and inspector, keeping one source of truth.
+    this.canvas.onProximityWidgetPercent = (percent) => {
+      void this.inspect.setProximityPercent(percent);
+    };
+    this.canvas.onProximityWidgetMode = (mode) => {
+      void this.inspect.setProximityMode(mode);
     };
     // Clicking or dragging the inspector seekbar seeks the audition and resumes it.
     inspectorView.onSeek = (path, fraction) => this._seekPreview(path, fraction);

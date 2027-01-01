@@ -3796,3 +3796,96 @@ describe("CanvasView glow-only hover redraw", () => {
     expect(draw).toHaveBeenCalled();
   });
 });
+
+
+describe("CanvasView proximity widget", () => {
+  let origGetContext: typeof HTMLCanvasElement.prototype.getContext;
+
+  beforeEach(() => {
+    document.body.innerHTML =
+      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div>';
+    const fake = makeFakeCtx();
+    origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      fake.ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = origGetContext;
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  function makeCanvas(): CanvasView {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    const cv = new CanvasView(m);
+    cv.positions = [{ idx: 0, sx: 120, sy: 240, depth: 1 }];
+    return cv;
+  }
+
+  it("shows a cursor slider and anchors a pill on the track", () => {
+    const cv = makeCanvas();
+    const onPercent = vi.fn();
+    const onMode = vi.fn();
+    cv.onProximityWidgetPercent = onPercent;
+    cv.onProximityWidgetMode = onMode;
+    cv.showProximityWidget({
+      path: "a.mp3",
+      label: "a.mp3",
+      percent: 60,
+      mode: "near",
+      cursor: { x: 30, y: 40 },
+    });
+    const hud = document.getElementById("proximity-hud")!;
+    const anchor = document.getElementById("proximity-anchor")!;
+    expect(hud.classList.contains("hidden")).toBe(false);
+    expect(hud.style.left).toBe("44px");
+    expect(hud.style.top).toBe("54px");
+    expect(hud.querySelector(".proximity-hud-mode")?.textContent).toBe("Nearest");
+    expect(hud.querySelector(".proximity-hud-value")?.textContent).toBe("60%");
+    const range = hud.querySelector<HTMLInputElement>(".proximity-hud-range")!;
+    expect(range.value).toBe("60");
+    expect(anchor.classList.contains("hidden")).toBe(false);
+    expect(anchor.textContent).toBe("a.mp3 · Nearest 60%");
+    expect(anchor.style.left).toBe("120px");
+    expect(anchor.style.top).toBe("240px");
+
+    // Slider and mode button report intent without mutating anything directly.
+    range.value = "25";
+    range.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(onPercent).toHaveBeenCalledWith(25);
+    expect(hud.querySelector(".proximity-hud-value")?.textContent).toBe("25%");
+    hud.querySelector<HTMLButtonElement>(".proximity-hud-mode")!.click();
+    expect(onMode).toHaveBeenCalledWith("far");
+
+    // A redraw re-anchors the pill to the track's new screen position.
+    cv.positions = [{ idx: 0, sx: 200, sy: 310, depth: 1 }];
+    (cv as unknown as { _positionProximityAnchor(): void })._positionProximityAnchor();
+    expect(anchor.style.left).toBe("200px");
+    expect(anchor.style.top).toBe("310px");
+
+    cv.hideProximityWidget();
+    expect(hud.classList.contains("hidden")).toBe(true);
+    expect(anchor.classList.contains("hidden")).toBe(true);
+  });
+
+  it("switches the mode button label and percent readout for anti-track", () => {
+    const cv = makeCanvas();
+    cv.showProximityWidget({
+      path: "a.mp3",
+      label: "a.mp3",
+      percent: 35,
+      mode: "far",
+      cursor: { x: 10, y: 10 },
+    });
+    const hud = document.getElementById("proximity-hud")!;
+    expect(hud.querySelector(".proximity-hud-mode")?.textContent).toBe(
+      "Anti-track",
+    );
+    expect(hud.querySelector(".proximity-hud-value")?.textContent).toBe("35%");
+    expect(document.getElementById("proximity-anchor")?.textContent).toBe(
+      "a.mp3 · Anti-track 35%",
+    );
+  });
+});

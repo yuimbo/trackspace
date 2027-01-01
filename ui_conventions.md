@@ -1008,6 +1008,8 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
 - **Search** — `SearchCoordinator` (one chip, refreshed in place per query).
 - **Proximity** — `InspectCoordinator`: the distance slider pushes a chip whose inline
   slider still works after the card closes, and whose clear reveals every track it hid.
+  The map-native A+scroll widget (cursor slider + track-anchored pill) mirrors the same
+  filter while it is open and hides when the chip is cleared.
   Its anchor is the current selection: a multi-selection ranks from the selection
   centroid (`GET /api/tracks/similar?paths=…`, switching to `POST /api/tracks/similar`
   with a JSON `paths` list when the encoded GET URL would exceed the safe budget),
@@ -1312,7 +1314,14 @@ same seam as `SearchCoordinator`:
   adjusts the filter percent (starting one from 100 %), anchored to the hovered track
   when one is under the pointer and otherwise to the active filter or selection; its
   shortcut is shown in the hover tooltip on the Show nearest/farthest label and on the
-  proximity chip's slider title. The slider is
+  proximity chip's slider title. Over the map it is the **map-native proximity search**:
+  the first scroll immediately runs the ranking around the hovered track and opens two
+  pieces of chrome — an interactive slider beside the cursor (`#proximity-hud`, with a
+  Nearest / Anti-track toggle) and a small pill anchored above the reference track's dot
+  (`#proximity-anchor`), re-anchored each frame through pan/zoom/motion. Both read the
+  same `InspectCoordinator` proximity state and disappear with the filter (100 %,
+  chip `×`, Esc, or library switch); the `proximity` view-modifier chip stays the
+  persistent readout/dismiss affordance. The slider is
   excluded from the card's re-render key, so dragging does not rebuild the input
   under the pointer. Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst
   applies the first step at once and the last on the trailing edge, so the filter

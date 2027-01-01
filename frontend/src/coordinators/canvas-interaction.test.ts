@@ -199,11 +199,16 @@ function wheelEvent(opts: WheelEventInit & XY = {}): WheelEvent {
   });
   if (x !== undefined) Object.defineProperty(ev, "offsetX", { value: x });
   if (y !== undefined) Object.defineProperty(ev, "offsetY", { value: y });
-  // happy-dom does not carry modifier state through the WheelEvent init dict.
+  // happy-dom does not carry modifier state or pointer coords through the
+  // WheelEvent init dict.
   if (opts.ctrlKey !== undefined)
     Object.defineProperty(ev, "ctrlKey", { value: opts.ctrlKey });
   if (opts.metaKey !== undefined)
     Object.defineProperty(ev, "metaKey", { value: opts.metaKey });
+  if (opts.clientX !== undefined)
+    Object.defineProperty(ev, "clientX", { value: opts.clientX });
+  if (opts.clientY !== undefined)
+    Object.defineProperty(ev, "clientY", { value: opts.clientY });
   return ev;
 }
 
@@ -1025,14 +1030,15 @@ describe("CanvasInteractionController gesture state", () => {
     document.dispatchEvent(
       new KeyboardEvent("keydown", { code: "KeyA", bubbles: true }),
     );
-    canvas.$canvas.dispatchEvent(wheelEvent({ x: 20, y: 20, deltaY: -100 }));
+    canvas.$canvas.dispatchEvent(
+      wheelEvent({ x: 20, y: 20, deltaY: -100, clientX: 33, clientY: 44 }),
+    );
     expect(deps.adjustProximity).toHaveBeenCalledTimes(1);
-    expect(
-      (deps.adjustProximity as ReturnType<typeof vi.fn>).mock.calls[0][0],
-    ).toBeGreaterThan(1);
-    expect(
-      (deps.adjustProximity as ReturnType<typeof vi.fn>).mock.calls[0][1],
-    ).toBe("a.mp3");
+    const call = (deps.adjustProximity as ReturnType<typeof vi.fn>).mock
+      .calls[0];
+    expect(call[0]).toBeGreaterThan(1);
+    expect(call[1]).toBe("a.mp3");
+    expect(call[2]).toEqual({ x: 33, y: 44 });
     document.dispatchEvent(
       new KeyboardEvent("keyup", { code: "KeyA", bubbles: true }),
     );

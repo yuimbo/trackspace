@@ -80,6 +80,10 @@ interface Harness {
   fetchSteer: ReturnType<typeof vi.fn>;
   warmRanking: ReturnType<typeof vi.fn>;
   viewMods: ReturnType<typeof makeViewMods>;
+  mapView: {
+    showProximityWidget: ReturnType<typeof vi.fn>;
+    hideProximityWidget: ReturnType<typeof vi.fn>;
+  };
   coord: InspectCoordinator;
 }
 
@@ -114,10 +118,15 @@ function makeHarness(
   const fetchSteer = vi.fn(async () => steer);
   const warmRanking = vi.fn(async () => ({ ok: true }));
   const viewMods = makeViewMods();
+  const mapView = {
+    showProximityWidget: vi.fn(),
+    hideProximityWidget: vi.fn(),
+  };
   const coord = new InspectCoordinator({
     model,
     view: view as unknown as InspectViewLike,
     viewMods: viewMods.sink,
+    mapView,
     fetchSimilar,
     fetchDescribe,
     fetchSteer,
@@ -137,6 +146,7 @@ function makeHarness(
     fetchSteer,
     warmRanking,
     viewMods,
+    mapView,
     coord,
   };
 }
@@ -869,5 +879,90 @@ describe("InspectCoordinator", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(h.warmRanking).toHaveBeenCalledTimes(2);
+  });
+
+  it("A+scroll opens the map proximity widget at the hovered track and cursor", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
+    setTracks(h);
+    // factor 0.6 → 100 + (0.6 - 1) * 25 = 90 %
+    expect(h.coord.adjustProximity(0.6, "a.mp3", { x: 12, y: 34 })).toBe(true);
+    expect(h.mapView.showProximityWidget).toHaveBeenCalledWith({
+      path: "a.mp3",
+      label: "a.mp3",
+      percent: 90,
+      mode: "near",
+      cursor: { x: 12, y: 34 },
+    });
+    await flush();
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "near", PROXIMITY_ALL);
+    expect(h.viewMods.stack).toHaveLength(1);
+    expect(h.viewMods.stack[0]).toMatchObject({
+      kind: "proximity",
+      label: "a.mp3",
+      value: 90,
+    });
+  });
+
+  it("the map proximity slider and near/anti toggle update the filter", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
+    setTracks(h);
+    h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
+    await flush();
+    await h.coord.setProximityPercent(40);
+    expect(h.mapView.showProximityWidget).toHaveBeenLastCalledWith({
+      path: "a.mp3",
+      label: "a.mp3",
+      percent: 40,
+      mode: "near",
+      cursor: { x: 5, y: 6 },
+    });
+    // Nearest 40 % of 3 ranked → b, c; d is hidden.
+    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(true);
+    expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(false);
+
+    await h.coord.setProximityMode("far");
+    expect(h.mapView.showProximityWidget).toHaveBeenLastCalledWith({
+      path: "a.mp3",
+      label: "a.mp3",
+      percent: 40,
+      mode: "far",
+      cursor: { x: 5, y: 6 },
+    });
+    // Anti-track 40 % keeps the furthest two: c, d; b is hidden.
+    expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(true);
+    expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(false);
+    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(false);
+    expect(h.viewMods.stack[0]).toMatchObject({ detail: "anti-track 40%" });
+  });
+
+  it("hides the map proximity widget when the chip is dismissed or reaches 100 %", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
+    setTracks(h);
+    h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
+    await flush();
+    h.mapView.hideProximityWidget.mockClear();
+
+    await h.coord.setProximityPercent(100);
+    expect(h.mapView.hideProximityWidget).toHaveBeenCalledTimes(1);
+    expect(h.viewMods.stack).toEqual([]);
+
+    // Reopen a filter (after the throttle window), then dismiss its chip:
+    // cleanup reaches the map widget.
+    h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    h.mapView.hideProximityWidget.mockClear();
+    h.viewMods.sink.dismiss(h.viewMods.stack[0].id);
+    expect(h.mapView.hideProximityWidget).toHaveBeenCalledTimes(1);
+    expect(h.viewMods.stack).toEqual([]);
+  });
+
+  it("hides the map proximity widget on library reset", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
+    setTracks(h);
+    h.coord.adjustProximity(0.6, "a.mp3", { x: 5, y: 6 });
+    await flush();
+    h.mapView.hideProximityWidget.mockClear();
+    h.coord.resetForLibrary();
+    expect(h.mapView.hideProximityWidget).toHaveBeenCalledTimes(1);
   });
 });

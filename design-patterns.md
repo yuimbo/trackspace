@@ -228,7 +228,9 @@ size.
   above the status bar, under an **Active viewport filters:** heading). Each chip has
   a label, an optional detail readout, and a `×` — unless it is a **permanent** view
   filter (the external visibility chip), which has no `×` and is never popped. A
-  `proximity` chip exposes its slider inline; a `filters` chip exposes a compact
+  `proximity` chip exposes its slider inline (the A+scroll map gesture additionally
+  opens a transient cursor slider and a track-anchored pill for the same modifier,
+  both owned by `InspectCoordinator`'s proximity path); a `filters` chip exposes a compact
   min/max range slider pair inline (its `range` descriptor in 0–1 model units, clamped
   to the axis domain); an `external` chip exposes its refit toggle inline and its label
   is itself the show/hide control — the chip is the control, not just a status light.

@@ -78,11 +78,28 @@ export interface InspectViewLike {
   clearInspect(): void;
 }
 
+/** State of the map-native proximity search widget (anchored pill + cursor slider). */
+export interface ProximityMapWidgetState {
+  path: string;
+  label: string;
+  percent: number;
+  mode: "near" | "far";
+  cursor?: { x: number; y: number };
+}
+
+/** The map surface the proximity search renders on (structural for tests). */
+export interface ProximityMapViewLike {
+  showProximityWidget(state: ProximityMapWidgetState): void;
+  hideProximityWidget(): void;
+}
+
 export interface InspectCoordinatorDeps {
   model: Model;
   view: InspectViewLike;
   /** The active-view-modifier stack: the proximity filter is one chip. */
   viewMods: ViewModifierSink;
+  /** Optional map surface for the A+scroll proximity widget. */
+  mapView?: ProximityMapViewLike;
   /**
    * Fetch a ranking (injectable so tests avoid `fetch`). *paths* is present for
    * a multi-selection centroid query; *path* remains the reference track.
@@ -161,6 +178,10 @@ export class InspectCoordinator {
   private _proximityPaths: string[] | null = null;
   /** Last applied proximity percent, so a direction flip can refresh the chip. */
   private _proximityPercent = 100;
+  /** Query shown by the map-native proximity widget, or null when hidden. */
+  private _widgetQuery: ProximityQuery | null = null;
+  /** Last pointer position the cursor-adjacent proximity slider followed. */
+  private _widgetCursor: { x: number; y: number } | null = null;
   /** Monotonic steering request id: stale responses never overwrite newer ones. */
   private _steerSeq = latestSeq();
   /** Monotonic similar-results id: stale pages never append to another track. */
@@ -575,6 +596,7 @@ export class InspectCoordinator {
           busy: false,
           message: this._rankingError ?? "No ranking available",
         });
+        if (!this._proximityModifierId) this._hideWidget();
       }
       return;
     }
@@ -668,9 +690,15 @@ export class InspectCoordinator {
   /**
    * **A + scroll** changes the nearest/farthest filter percent. Anchors to the
    * hovered track when one is supplied, otherwise to the active filter or the
-   * current selection; starts a filter from 100 % when none exists yet.
+   * current selection; starts a filter from 100 % when none exists yet. When a
+   * hovered track or cursor is supplied it also opens the map-native proximity
+   * widget, with the slider following *cursor* and the pill anchored on the track.
    */
-  adjustProximity(factor: number, hoveredPath?: string | null): boolean {
+  adjustProximity(
+    factor: number,
+    hoveredPath?: string | null,
+    cursor?: { x: number; y: number } | null,
+  ): boolean {
     const m = this.deps.model;
     let query: ProximityQuery | null = null;
     if (hoveredPath && m.trackByPath(hoveredPath)) {
@@ -683,17 +711,27 @@ export class InspectCoordinator {
       if (!anchor) return false;
       query = this._queryForSelection(anchor);
     }
-    return this._nudgeProximity(query, factor);
+    return this._nudgeProximity(query, factor, cursor);
   }
 
-  private _nudgeProximity(query: ProximityQuery, factor: number): boolean {
+  private _nudgeProximity(
+    query: ProximityQuery,
+    factor: number,
+    cursor?: { x: number; y: number } | null,
+  ): boolean {
     const next = clamp(
       this._proximityPercent + (factor - 1) * PROXIMITY_SCROLL_STEP,
       0,
       100,
     );
-    if (Math.abs(next - this._proximityPercent) < 0.01) return true;
+    const changed = Math.abs(next - this._proximityPercent) >= 0.01;
+    if (!changed && !this._proximityModifierId && !this._widgetQuery) {
+      return true;
+    }
     this._proximityPercent = next;
+    if (next < 100 || this._proximityModifierId) {
+      this._showWidget(query, next, cursor);
+    }
     void this._scheduleProximity(query, next);
     return true;
   }
@@ -706,6 +744,56 @@ export class InspectCoordinator {
     const query = this._activeQuery();
     if (!query) return;
     await this._scheduleProximity(query, percent);
+  }
+
+  /** The map-native proximity slider moved: apply around its anchored query. */
+  async setProximityPercent(percent: number): Promise<void> {
+    const query = this._widgetQuery ?? this._activeQuery();
+    if (!query) return;
+    const p = clamp(percent, 0, 100);
+    this._proximityPercent = p;
+    if (p < 100) this._showWidget(query, p);
+    await this._scheduleProximity(query, p);
+  }
+
+  /** Flip the map-native proximity widget between nearest and anti-track. */
+  async setProximityMode(mode: "near" | "far"): Promise<void> {
+    if (mode === this._rankMode) return;
+    this._rankMode = mode;
+    const query = this._widgetQuery ?? this._activeQuery();
+    if (!query) return;
+    const p = this._proximityPercent;
+    this.deps.view.setInspect({ mode });
+    if (p < 100) this._showWidget(query, p);
+    if (p >= 100) return;
+    await this._reapplyProximity(query);
+  }
+
+  /** Paint/update the map-native proximity widget around *query*. */
+  private _showWidget(
+    query: ProximityQuery,
+    percent: number,
+    cursor?: { x: number; y: number } | null,
+  ): void {
+    this._widgetQuery = query;
+    if (cursor) this._widgetCursor = cursor;
+    if (!this.deps.mapView) return;
+    const label =
+      this.deps.model.trackByPath(query.path)?.filename ?? query.path;
+    this.deps.mapView.showProximityWidget({
+      path: query.path,
+      label,
+      percent: clamp(percent, 0, 100),
+      mode: this._rankMode,
+      cursor: this._widgetCursor ?? undefined,
+    });
+  }
+
+  /** Remove the map-native proximity widget and forget its anchor/cursor. */
+  private _hideWidget(): void {
+    this._widgetQuery = null;
+    this._widgetCursor = null;
+    this.deps.mapView?.hideProximityWidget();
   }
 
   /**
@@ -743,6 +831,8 @@ export class InspectCoordinator {
         () => this._clearProximity(),
       );
     }
+    // Keep an already-open map widget in sync with the applied filter.
+    if (this._widgetQuery) this._showWidget(query, p);
   }
 
   /** Drop the proximity chip without re-applying the filter. */
@@ -753,6 +843,7 @@ export class InspectCoordinator {
     this._proximityPaths = null;
     this._proximityPercent = 100;
     if (id) this.deps.viewMods.remove(id);
+    this._hideWidget();
   }
 
   /** Reveal every track the proximity slider hid and drop its chip. */

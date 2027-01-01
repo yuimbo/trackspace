@@ -85,6 +85,16 @@ export interface DotPosition {
   depth: number;
 }
 
+/** State rendered by the map-native proximity widget (A+scroll). */
+export interface ProximityWidgetState {
+  path: string;
+  label: string;
+  percent: number;
+  mode: "near" | "far";
+  /** Last pointer position for the cursor-adjacent slider. */
+  cursor?: { x: number; y: number };
+}
+
 /**
  * A track's resolved world position: a cube position, or a sphere-scope member's
  * flat ``billboard`` layout (see ``MapPos``). ``from``/``mix`` describe an
@@ -494,6 +504,10 @@ export class CanvasView {
   previewClock: (() => number) | null = null;
   /** Fires when the map's hover highlight state changes (connected row lists). */
   onHoverHighlightChange: (() => void) | null = null;
+  /** Map-native proximity widget: slider moved (live percent 0–100). */
+  onProximityWidgetPercent: ((percent: number) => void) | null = null;
+  /** Map-native proximity widget: nearest / anti-track mode toggled. */
+  onProximityWidgetMode: ((mode: "near" | "far") => void) | null = null;
   /** Last hover state broadcast to connected lists, to dedupe draw frames. */
   private _hoverHighlightKey = "";
   private _lastHoverTarget: HoverTarget | null = null;
@@ -516,6 +530,10 @@ export class CanvasView {
   private _seekKey = "";
   /** Anchor of the hovered track captured during this frame's scatter. */
   private _frameAnchor: { path: string; sx: number; sy: number } | null = null;
+  /** Map-native proximity widget state (A+scroll); null while hidden. */
+  private _proximityWidget: ProximityWidgetState | null = null;
+  private _proximityHud: HTMLElement | null = null;
+  private _proximityAnchor: HTMLElement | null = null;
   /** Memoized tempo/key dot colours (OKLCH conversion is expensive per frame). */
   private _tempoColorCache = new Map<string, { tnorm: number; color: string }>();
   private _keyColorCache = new Map<
@@ -1212,6 +1230,7 @@ export class CanvasView {
       this._paintFrame(reuse);
     } finally {
       this._drawnCrispKey = this._hoverCrispKey();
+      this._positionProximityAnchor();
       this._endDrawFrame();
       this._syncPulseLoop();
     }
@@ -4013,6 +4032,134 @@ export class CanvasView {
       key,
       setTimeout(() => hud!.classList.add("hidden"), 700) as unknown as number,
     );
+  }
+
+  /* ── Map-native proximity widget (A+scroll) ─────────────── */
+
+  /**
+   * Show/update the map-native proximity search: an interactive slider beside
+   * the cursor and a small pill anchored to the reference track's dot. The
+   * view stays dumb: it renders *state* and reports intent through
+   * `onProximityWidgetPercent` / `onProximityWidgetMode`.
+   */
+  showProximityWidget(state: ProximityWidgetState): void {
+    this._proximityWidget = state;
+    const { hud, anchor, range, value, mode } = this._ensureProximityWidget();
+    const pct = Math.round(clamp01(state.percent / 100) * 100);
+    const modeLabel = state.mode === "far" ? "Anti-track" : "Nearest";
+    mode.textContent = modeLabel;
+    mode.title =
+      state.mode === "far"
+        ? "Showing the furthest tracks — click for nearest"
+        : "Showing the nearest tracks — click for anti-track";
+    value.textContent = `${pct}%`;
+    range.value = String(pct);
+    anchor.textContent = `${state.label} · ${modeLabel} ${pct}%`;
+    hud.classList.remove("hidden");
+    if (state.cursor) {
+      hud.style.left = `${state.cursor.x + 14}px`;
+      hud.style.top = `${state.cursor.y + 14}px`;
+    }
+    anchor.classList.remove("hidden");
+    this._positionProximityAnchor();
+  }
+
+  /** Hide the map-native proximity widget (filter cleared / library switched). */
+  hideProximityWidget(): void {
+    this._proximityWidget = null;
+    this._proximityHud?.classList.add("hidden");
+    this._proximityAnchor?.classList.add("hidden");
+  }
+
+  private _ensureProximityWidget(): {
+    hud: HTMLElement;
+    anchor: HTMLElement;
+    range: HTMLInputElement;
+    value: HTMLElement;
+    mode: HTMLButtonElement;
+  } {
+    if (!this._proximityHud) {
+      const hud = document.createElement("div");
+      hud.id = "proximity-hud";
+      hud.className = "proximity-hud hidden";
+      const head = document.createElement("div");
+      head.className = "proximity-hud-head";
+      const mode = document.createElement("button");
+      mode.type = "button";
+      mode.className = "proximity-hud-mode";
+      mode.addEventListener("click", () => {
+        const next = this._proximityWidget?.mode === "far" ? "near" : "far";
+        this.onProximityWidgetMode?.(next);
+      });
+      const value = document.createElement("span");
+      value.className = "proximity-hud-value";
+      head.append(mode, value);
+      const range = document.createElement("input");
+      range.type = "range";
+      range.min = "0";
+      range.max = "100";
+      range.step = "1";
+      range.className = "proximity-hud-range";
+      range.setAttribute("aria-label", "Neighbourhood size");
+      range.title = "Neighbourhood size: keep the closest (or furthest) tracks";
+      range.addEventListener("input", () => {
+        const pct = Number(range.value);
+        value.textContent = `${pct}%`;
+        this.onProximityWidgetPercent?.(pct);
+      });
+      hud.append(head, range);
+      document.body.appendChild(hud);
+      this._proximityHud = hud;
+    }
+    if (!this._proximityAnchor) {
+      const anchor = document.createElement("div");
+      anchor.id = "proximity-anchor";
+      anchor.className = "proximity-anchor hidden";
+      document.body.appendChild(anchor);
+      this._proximityAnchor = anchor;
+    }
+    return {
+      hud: this._proximityHud,
+      anchor: this._proximityAnchor,
+      range: this._proximityHud.querySelector<HTMLInputElement>(
+        ".proximity-hud-range",
+      )!,
+      value: this._proximityHud.querySelector<HTMLElement>(
+        ".proximity-hud-value",
+      )!,
+      mode: this._proximityHud.querySelector<HTMLButtonElement>(
+        ".proximity-hud-mode",
+      )!,
+    };
+  }
+
+  /** Keep the anchored pill above its track dot as the map pans/zooms/animates. */
+  private _positionProximityAnchor(): void {
+    const anchor = this._proximityAnchor;
+    const state = this._proximityWidget;
+    if (!anchor || !state) return;
+    const idx = this.model.tracks.findIndex((t) => t.path === state.path);
+    if (idx < 0) {
+      anchor.classList.add("hidden");
+      return;
+    }
+    let p: { sx: number; sy: number } | undefined = this.positions.find(
+      (dot) => dot.idx === idx,
+    );
+    if (!p) {
+      const track = this.model.tracks[idx];
+      const pos = this.worldPosForTrack(track);
+      if (!pos) {
+        anchor.classList.add("hidden");
+        return;
+      }
+      const [sx, sy] = this.w2s(pos.wx, pos.wy);
+      p = { sx, sy };
+    }
+    const rect = this.$canvas.getBoundingClientRect();
+    anchor.classList.remove("hidden");
+    anchor.style.left = `${rect.left + p.sx}px`;
+    anchor.style.top = `${rect.top + p.sy}px`;
   }
 
   clearHover(): void {

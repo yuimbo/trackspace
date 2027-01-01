@@ -163,8 +163,13 @@ export interface CanvasInteractionDeps {
   /** Persist the bloom range after a D + scroll gesture ends. */
   commitBloomRange(): void;
   /** Scale the nearest/farthest proximity filter by *factor* (**A + scroll**),
-   * anchored to *hoveredPath* when a track is hovered. */
-  adjustProximity(factor: number, hoveredPath?: string | null): void;
+   * anchored to *hoveredPath* when a track is hovered; *cursor* positions the
+   * map-native proximity slider. */
+  adjustProximity(
+    factor: number,
+    hoveredPath?: string | null,
+    cursor?: { x: number; y: number },
+  ): void;
 }
 
 export class CanvasInteractionController {
@@ -1030,15 +1035,19 @@ export class CanvasInteractionController {
       return;
     }
 
-    // A + scroll adjusts the nearest/farthest proximity filter, anchored to the
-    // hovered track when one is under the pointer (or docked in the hover card).
+    // A + scroll runs the nearest/farthest proximity search immediately,
+    // anchored to the hovered track when one is under the pointer (or docked in
+    // the hover card), with the slider following the cursor.
     if (this._proximityArmed) {
       this._proximityGestureUsed = true;
       const factor = Math.exp(clamp(-dy / 600, -0.4, 0.4));
       const hovered =
         cv.hoveredPath ??
         (cv.hoveredIdx >= 0 ? m.tracks[cv.hoveredIdx]?.path ?? null : null);
-      this.deps.adjustProximity(factor, hovered);
+      this.deps.adjustProximity(factor, hovered, {
+        x: e.clientX,
+        y: e.clientY,
+      });
       return;
     }
 

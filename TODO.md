@@ -211,14 +211,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   cadence. Files: `frontend/src/coordinators/embedding-coordinator.ts`,
   `backend/routes/api_embeddings.py`, `backend/embeddings/layout.py`.
 
-- [ ] **Map-native nearest-search hotkey.** Explore a modifier + scroll over a track that
-      runs the nearest/anti-track search immediately, shows the proximity slider next to the
-      cursor, and anchors a small widget on the track (keeping the existing view-modifier
-      proximity chip). Reuse `InspectCoordinator`'s proximity path; files:
-      `frontend/src/coordinators/canvas-interaction.ts`,
-      `frontend/src/components/canvas-view.ts`,
-      `frontend/src/coordinators/inspect-coordinator.ts`,
-      `frontend/src/components/view-modifier-view.ts`.
 - [ ] **Lens preset JSON export/import.** Saved views persist only in this browser;
       a small JSON export/import in the saved-views menu would let a tuned view move
       between machines. Files: `frontend/src/coordinators/embedding-coordinator.ts`
