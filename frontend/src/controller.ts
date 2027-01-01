@@ -670,6 +670,14 @@ export class Controller {
     this.viewModifiers.onProximityInput = (_id, percent) => {
       void this.inspect.setProximityFromChip(percent);
     };
+    this.viewModifiers.onFilterRange = (id, range) => {
+      const tag = [...this.filterModifierIds].find(([, cid]) => cid === id)?.[0];
+      if (!tag) return;
+      const lo = clamp01(Math.min(range[0], range[1]));
+      const hi = clamp01(Math.max(range[0], range[1]));
+      m.setFilterRange(tag, [lo, hi]);
+      m.saveLS();
+    };
     this.viewModifiers.onExternalRefit = (_id, checked) =>
       this._setExternalRefit(checked);
     this.viewModifiers.onExternalToggle = () => {
@@ -713,9 +721,10 @@ export class Controller {
     for (const tag of tags) {
       const [lo, hi] = m.filterRanges[tag];
       const detail = `${Math.round(lo * 100)}–${Math.round(hi * 100)}%`;
+      const range: [number, number] = [lo, hi];
       const id = this.filterModifierIds.get(tag);
       if (id) {
-        this.viewMods.update(id, { detail });
+        this.viewMods.update(id, { detail, range });
       } else {
         this.filterModifierIds.set(
           tag,
@@ -724,6 +733,7 @@ export class Controller {
               kind: "filters",
               label: m.axisDisplayName(tag),
               detail,
+              range,
               matches: (t) => m.passesFilterTag(t, tag),
             },
             () => {

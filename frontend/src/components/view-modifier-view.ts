@@ -14,6 +14,7 @@ import type { ViewModifier } from "../model";
 import { hotkeyLabel } from "../hotkeys";
 import { chip as buildChip } from "../lib/chip";
 import { createKbd } from "../lib/dom";
+import { clamp01 } from "../lib/util";
 
 export class ViewModifierView {
   private $el: HTMLElement;
@@ -23,6 +24,8 @@ export class ViewModifierView {
   onDismiss: ((id: string) => void) | null = null;
   /** A proximity chip's slider moved (live). */
   onProximityInput: ((id: string, percent: number) => void) | null = null;
+  /** A filters chip's min/max slider moved (live, 0–1 model units). */
+  onFilterRange: ((id: string, range: [number, number]) => void) | null = null;
   /** An external chip's refit toggle flipped. */
   onExternalRefit: ((id: string, checked: boolean) => void) | null = null;
   /** An external chip's label was pressed: toggle showing external tracks. */
@@ -45,9 +48,35 @@ export class ViewModifierView {
       if (id) this.onDismiss?.(id);
     });
     this.$el.addEventListener("input", (e) => {
-      const range = (e.target as HTMLElement).closest<HTMLInputElement>(
-        "[data-modifier-range]",
+      const target = e.target as HTMLElement;
+      const filter = target.closest<HTMLInputElement>(
+        "[data-modifier-filter-min], [data-modifier-filter-max]",
       );
+      if (filter) {
+        const chip = filter.closest<HTMLElement>("[data-modifier-id]");
+        const id = chip?.dataset.modifierId;
+        const min = chip?.querySelector<HTMLInputElement>(
+          "[data-modifier-filter-min]",
+        );
+        const max = chip?.querySelector<HTMLInputElement>(
+          "[data-modifier-filter-max]",
+        );
+        if (id && min && max) {
+          // Two-handle range: keep min <= max by pinning the dragged handle
+          // against the other one, then clamp to the 0–100% axis domain.
+          let lo = Number(min.value);
+          let hi = Number(max.value);
+          if (filter === min) lo = Math.min(lo, hi);
+          else hi = Math.max(hi, lo);
+          lo = Math.max(0, Math.min(100, lo));
+          hi = Math.max(0, Math.min(100, hi));
+          if (filter === min) min.value = String(lo);
+          else max.value = String(hi);
+          this.onFilterRange?.(id, [lo / 100, hi / 100]);
+        }
+        return;
+      }
+      const range = target.closest<HTMLInputElement>("[data-modifier-range]");
       const id = range?.closest<HTMLElement>("[data-modifier-id]")?.dataset
         .modifierId;
       if (id && range) this.onProximityInput?.(id, Number(range.value));
@@ -143,6 +172,29 @@ export class ViewModifierView {
       range.setAttribute("aria-label", "Neighbourhood size");
       chip.appendChild(range);
     }
+    if (mod.kind === "filters") {
+      // Compact two-handle range control on the chip itself: min and max
+      // sliders over the feature axis's 0–100% domain.
+      chip.classList.add("vm-filter");
+      const wrap = document.createElement("span");
+      wrap.className = "vm-filter-range";
+      const min = document.createElement("input");
+      min.type = "range";
+      min.min = "0";
+      min.max = "100";
+      min.step = "1";
+      min.className = "vm-range vm-filter-slider";
+      min.dataset.modifierFilterMin = "";
+      const max = document.createElement("input");
+      max.type = "range";
+      max.min = "0";
+      max.max = "100";
+      max.step = "1";
+      max.className = "vm-range vm-filter-slider";
+      max.dataset.modifierFilterMax = "";
+      wrap.append(min, max);
+      chip.appendChild(wrap);
+    }
     if (mod.kind === "external") {
       // Only a *shown* external chip has anything to refit; `_updateChip` hides
       // the row while externals are off the map.
@@ -189,6 +241,25 @@ export class ViewModifierView {
     detail.hidden = !mod.detail;
     const range = chip.querySelector<HTMLInputElement>("[data-modifier-range]");
     if (range) range.value = String(mod.value ?? 100);
+    const min = chip.querySelector<HTMLInputElement>(
+      "[data-modifier-filter-min]",
+    );
+    const max = chip.querySelector<HTMLInputElement>(
+      "[data-modifier-filter-max]",
+    );
+    if (min && max) {
+      const [lo, hi] = mod.range ?? [0, 1];
+      const loPct = Math.round(clamp01(lo) * 100);
+      const hiPct = Math.round(clamp01(hi) * 100);
+      min.value = String(loPct);
+      max.value = String(hiPct);
+      min.title = `Minimum ${mod.label}`;
+      max.title = `Maximum ${mod.label}`;
+      min.setAttribute("aria-label", `${mod.label} minimum`);
+      max.setAttribute("aria-label", `${mod.label} maximum`);
+      min.setAttribute("aria-valuetext", `${loPct}%`);
+      max.setAttribute("aria-valuetext", `${hiPct}%`);
+    }
     const box = chip.querySelector<HTMLInputElement>("[data-modifier-refit]");
     if (box) {
       box.checked = Boolean(mod.checked);

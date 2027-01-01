@@ -212,9 +212,10 @@ size.
   above the status bar, under an **Active viewport filters:** heading). Each chip has
   a label, an optional detail readout, and a `×` — unless it is a **permanent** view
   filter (the external visibility chip), which has no `×` and is never popped. A
-  `proximity` chip exposes its slider inline; an `external` chip exposes its refit
-  toggle inline and its label is itself the show/hide control — the chip is the
-  control, not just a status light.
+  `proximity` chip exposes its slider inline; a `filters` chip exposes a compact
+  min/max range slider pair inline (its `range` descriptor in 0–1 model units, clamped
+  to the axis domain); an `external` chip exposes its refit toggle inline and its label
+  is itself the show/hide control — the chip is the control, not just a status light.
 - **Esc dismisses the newest dismissible modifier.** `Controller`'s `deselect` handler cancels
   an in-flight gesture first, then calls `popNewest()`, and only clears the selection
   when the stack is empty (clearing the selection also closes the inspector).

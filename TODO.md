@@ -207,11 +207,12 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       `frontend/src/components/canvas-view.ts`,
       `frontend/src/coordinators/inspect-coordinator.ts`,
       `frontend/src/components/view-modifier-view.ts`.
-- [ ] **Filter-chip range editing.** A `filters` chip is still read-only — there is no
-      slider UI for feature-axis ranges, so add a compact range control to the chip
-      itself. (Keyboard navigation of the `⌘F` search rows is done in
-      `search-view.ts`.) Files: `frontend/src/components/view-modifier-view.ts`,
-      `frontend/src/controller.ts` (`_syncFilterModifiers`).
+- [ ] **No creation path for feature-axis filter ranges.** A `filters` chip now edits
+      its range inline, but `filterRanges` can only be seeded by persisted state/tests —
+      there is no UI to start filtering on an audio-feature axis. Add a small axis/range
+      entry point (e.g. from the inspector Audio features rows or View options) that
+      calls `Model.setFilterRange`. Files: `frontend/src/model.ts`,
+      `frontend/src/components/view-modifier-view.ts`, `frontend/src/controller.ts`.
 - [ ] **Proximity ranking is pinned to the last inspected track.** The `proximity` chip
       survives the inspector closing, but re-ranks around that track; re-homing to the
       current selection would decouple it from the inspection state. Files:

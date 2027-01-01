@@ -174,6 +174,7 @@ function makeViews() {
     render: vi.fn(),
     onDismiss: null,
     onProximityInput: null,
+    onFilterRange: null,
     onExternalRefit: null,
     onExternalToggle: null,
   };
@@ -194,6 +195,7 @@ interface Harness {
     render: ReturnType<typeof vi.fn>;
     onDismiss: null;
     onProximityInput: null;
+    onFilterRange: ((id: string, range: [number, number]) => void) | null;
     onExternalRefit: null;
     onExternalToggle: null;
   };
@@ -643,6 +645,63 @@ describe("Controller feature filter chips", () => {
     const after = (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[])
       .filter((m) => m.kind === "filters");
     expect(after).toHaveLength(1);
+  });
+
+  it("edits a feature filter range from its chip and persists it", () => {
+    const h = makeHarness();
+    const features = (energy: number) => ({
+      tempo: 0.5,
+      key: 0.25,
+      mode: 1,
+      energy,
+      danceability: 0.5,
+    });
+    h.model.setAllTracks([
+      makeTrack({ path: "low.mp3", audio_features: features(0.2) }),
+      makeTrack({ path: "high.mp3", audio_features: features(0.8) }),
+    ]);
+    h.model.filterRanges = { energy: [0.2, 0.8] };
+    h.model.emit("change");
+
+    const chip = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        id: string;
+        kind: string;
+        detail?: string;
+        range?: [number, number];
+      }[]
+    ).find((m) => m.kind === "filters")!;
+    expect(chip.range).toEqual([0.2, 0.8]);
+    expect(chip.detail).toBe("20–80%");
+
+    // Moving the chip's range updates the model, hides non-matching tracks and
+    // persists the new range.
+    h.viewModifiers.onFilterRange!(chip.id, [0.5, 1]);
+    expect(h.model.filterRanges).toEqual({ energy: [0.5, 1] });
+    expect(
+      h.model.allTracks.filter((t) => h.model.isVisible(t)).map((t) => t.path),
+    ).toEqual(["high.mp3"]);
+    expect(
+      JSON.parse(localStorage.getItem("trackspace")!).filterRanges,
+    ).toEqual({ energy: [0.5, 1] });
+    const updated = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        id: string;
+        detail?: string;
+        range?: [number, number];
+      }[]
+    ).find((m) => m.id === chip.id)!;
+    expect(updated.detail).toBe("50–100%");
+    expect(updated.range).toEqual([0.5, 1]);
+
+    // Out-of-domain input is clamped; a full 0–1 range clears the filter/chip.
+    h.viewModifiers.onFilterRange!(chip.id, [-0.5, 1.5]);
+    expect(h.model.filterRanges).toEqual({});
+    expect(
+      (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[]).filter(
+        (m) => m.kind === "filters",
+      ),
+    ).toHaveLength(0);
   });
 });
 

@@ -931,6 +931,13 @@ input[type="range"] {
 }
 .view-modifier .vm-detail[hidden] { display: none; }
 .view-modifier .vm-range { width: 90px; margin: 0; flex-shrink: 0; }
+.view-modifier .vm-filter-range {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.view-modifier .vm-filter-range .vm-range { width: 56px; }
 .view-modifier .vm-refit {
   display: flex;
   align-items: center;

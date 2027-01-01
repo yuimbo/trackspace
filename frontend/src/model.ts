@@ -445,6 +445,8 @@ export interface ViewModifier {
   detail?: string;
   /** Slider position 0–100 for a `proximity` chip. */
   value?: number;
+  /** Active min/max (0–1 model units) for a `filters` chip's inline range control. */
+  range?: [number, number];
   /** Toggle state for an `external` chip (refit with external). */
   checked?: boolean;
   /**

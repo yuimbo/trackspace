@@ -123,6 +123,78 @@ describe("ViewModifierView", () => {
     expect(hints).toEqual(["V", "R"]);
   });
 
+  it("gives a filters chip min/max sliders with labels and its range", () => {
+    const { view, el } = makeView();
+    view.render([
+      mod({ id: "vm-5", kind: "filters", label: "Energy", range: [0.2, 0.8] }),
+    ]);
+    const chip = el.querySelector<HTMLElement>('[data-modifier-id="vm-5"]')!;
+    const min = chip.querySelector<HTMLInputElement>(
+      "[data-modifier-filter-min]",
+    )!;
+    const max = chip.querySelector<HTMLInputElement>(
+      "[data-modifier-filter-max]",
+    )!;
+    expect(min.value).toBe("20");
+    expect(max.value).toBe("80");
+    expect(min.getAttribute("aria-label")).toBe("Energy minimum");
+    expect(max.getAttribute("aria-label")).toBe("Energy maximum");
+    expect(min.getAttribute("aria-valuetext")).toBe("20%");
+    expect(max.getAttribute("aria-valuetext")).toBe("80%");
+    expect(min.title).toBe("Minimum Energy");
+    expect(max.title).toBe("Maximum Energy");
+  });
+
+  it("reports filter range changes and clamps min against max", () => {
+    const { view, el } = makeView();
+    const onFilterRange = vi.fn();
+    view.onFilterRange = onFilterRange;
+    view.render([
+      mod({ id: "vm-5", kind: "filters", label: "Energy", range: [0.2, 0.8] }),
+    ]);
+    const min = el.querySelector<HTMLInputElement>(
+      "[data-modifier-filter-min]",
+    )!;
+    const max = el.querySelector<HTMLInputElement>(
+      "[data-modifier-filter-max]",
+    )!;
+
+    // Dragging the minimum past the maximum pins it to the maximum.
+    min.value = "90";
+    min.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(onFilterRange).toHaveBeenLastCalledWith("vm-5", [0.8, 0.8]);
+    expect(min.value).toBe("80");
+
+    // Dragging the maximum below the minimum pins it to the minimum.
+    max.value = "10";
+    max.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(onFilterRange).toHaveBeenLastCalledWith("vm-5", [0.8, 0.8]);
+    expect(max.value).toBe("80");
+
+    // Both sliders report live in 0–1 model units.
+    min.value = "30";
+    min.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(onFilterRange).toHaveBeenLastCalledWith("vm-5", [0.3, 0.8]);
+  });
+
+  it("updates filter slider values in place on re-render", () => {
+    const { view, el } = makeView();
+    view.render([
+      mod({ id: "vm-5", kind: "filters", label: "Energy", range: [0.2, 0.8] }),
+    ]);
+    const chip = el.querySelector(".view-modifier");
+    view.render([
+      mod({ id: "vm-5", kind: "filters", label: "Energy", range: [0.05, 0.6] }),
+    ]);
+    expect(el.querySelector(".view-modifier")).toBe(chip);
+    expect(
+      el.querySelector<HTMLInputElement>("[data-modifier-filter-min]")!.value,
+    ).toBe("5");
+    expect(
+      el.querySelector<HTMLInputElement>("[data-modifier-filter-max]")!.value,
+    ).toBe("60");
+  });
+
   it("reuses the chip element across a re-render, so a drag keeps its input", () => {
     const { view, el } = makeView();
     view.render([mod({ id: "vm-3", kind: "proximity", value: 40 })]);
