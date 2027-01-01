@@ -842,3 +842,241 @@ def test_evaluate_validation():
             {"maest_logits": np.eye(2)},
             [_track("h0", "heldout", "A"), _track("h1", "heldout", "A")],
         )
+
+
+# ── confidence intervals ─────────────────────────────────────────────────────
+
+
+def test_bootstrap_ci_deterministic_mean_and_percentile():
+    values = [1.0, 2.0, 3.0, 4.0]
+    res = gs.bootstrap_ci(values, samples=500, seed=7)
+    assert res["n"] == 4 and res["n_labels"] is None
+    assert res["mean"] == pytest.approx(2.5)
+    assert res["samples"] == 500 and res["seed"] == 7
+    assert res["confidence"] == pytest.approx(0.95)
+    assert res["stratified"] is False
+    lo, hi = res["ci"]
+    assert lo <= res["mean"] <= hi
+    # Deterministic seed: repeated call identical; manual percentile matches.
+    assert res == gs.bootstrap_ci(values, samples=500, seed=7)
+    rng = np.random.default_rng(7)
+    idx = rng.integers(0, 4, size=(500, 4))
+    expected = np.percentile(np.asarray(values)[idx].mean(axis=1), [2.5, 97.5])
+    assert res["ci"] == pytest.approx(expected.tolist())
+    # Custom confidence level moves the interval endpoints.
+    wide = gs.bootstrap_ci(values, samples=500, seed=7, confidence=0.5)
+    assert wide["confidence"] == pytest.approx(0.5)
+    assert wide["ci"][0] >= lo and wide["ci"][1] <= hi
+
+
+def test_bootstrap_ci_handles_missing_nan_and_empty_gracefully():
+    res = gs.bootstrap_ci([1.0, None, float("nan"), float("inf"), 3.0], samples=100, seed=1)
+    assert res["n"] == 2
+    assert res["mean"] == pytest.approx(2.0)
+    # Bootstrap draws of the two kept values {1, 3} span the full range.
+    assert res["ci"][0] >= 1.0 and res["ci"][1] <= 3.0
+    assert res["ci"][0] < res["ci"][1]
+    for empty in ([], [None, float("nan")], {}):
+        r = gs.bootstrap_ci(empty, samples=100, seed=1)
+        assert r["n"] == 0 and r["mean"] is None and r["ci"] is None
+    # Mapping input with missing labels drops those entries.
+    r = gs.bootstrap_ci(
+        {"q1": 1.0, "q2": 3.0, "q3": 5.0},
+        labels={"q1": "A", "q2": None, "q3": "A"},
+        samples=50,
+        seed=1,
+    )
+    assert r["n"] == 2 and r["mean"] == pytest.approx(3.0)
+    with pytest.raises(ValueError):
+        gs.bootstrap_ci([1.0, 2.0], labels=["A"])  # length mismatch
+    with pytest.raises(ValueError):
+        gs.bootstrap_ci([1.0], samples=0)
+    with pytest.raises(ValueError):
+        gs.bootstrap_ci([1.0], confidence=1.0)
+
+
+def test_bootstrap_ci_macro_per_label_stratified():
+    # Macro weights labels equally: A mean 0.5, B mean 0.0 → macro 0.25,
+    # while the plain per-query mean is 0.2. Constant within labels → fixed CI.
+    res = gs.bootstrap_ci(
+        [0.5, 0.5, 0.0, 0.0, 0.0],
+        labels=["A", "A", "B", "B", "B"],
+        samples=200,
+        seed=3,
+    )
+    assert res["stratified"] is True
+    assert res["n"] == 5 and res["n_labels"] == 2
+    assert res["mean"] == pytest.approx(0.25)
+    assert res["ci"] == pytest.approx([0.25, 0.25])
+
+
+def test_paired_bootstrap_identity_constant_and_determinism():
+    same = gs.paired_bootstrap([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], samples=100, seed=1)
+    assert same["n"] == 3
+    assert same["mean_a"] == pytest.approx(2.0)
+    assert same["mean_b"] == pytest.approx(2.0)
+    assert same["delta"] == pytest.approx(0.0)
+    assert same["ci"] == pytest.approx([0.0, 0.0])
+    assert same["p_gt0"] == 0.0
+    assert same == gs.paired_bootstrap([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], samples=100, seed=1)
+
+    up = gs.paired_bootstrap([1.0, 1.0, 1.0], [0.0, 0.0, 0.0], samples=100, seed=1)
+    assert up["delta"] == pytest.approx(1.0)
+    assert up["ci"] == pytest.approx([1.0, 1.0])
+    assert up["p_gt0"] == 1.0
+    # Compare to the generic single-vector bootstrap of the deltas.
+    manual = gs.bootstrap_ci([1.0, 1.0, 1.0], samples=100, seed=1)
+    assert up["delta"] == pytest.approx(manual["mean"])
+
+
+def test_paired_bootstrap_missing_nan_and_mapping_alignment():
+    res = gs.paired_bootstrap(
+        {"q1": 1.0, "q2": 3.0, "q3": 5.0, "q4": float("nan")},
+        {"q1": 0.5, "q2": 2.5, "q3": None, "q5": 9.0},
+        samples=100,
+        seed=1,
+    )
+    assert res["n"] == 2  # q1, q2; q3 missing in b, q4 NaN, q5 absent in a
+    assert res["delta"] == pytest.approx(0.5)
+    assert res["ci"] == pytest.approx([0.5, 0.5])
+    # Sequence form drops NaN/None pairwise too.
+    res2 = gs.paired_bootstrap(
+        [1.0, None, 3.0, 5.0], [0.0, 1.0, 2.0, float("nan")], samples=100, seed=1
+    )
+    assert res2["n"] == 2 and res2["delta"] == pytest.approx(1.0)
+    empty = gs.paired_bootstrap([None], [float("nan")], samples=10, seed=1)
+    assert empty["n"] == 0 and empty["delta"] is None and empty["ci"] is None
+    assert empty["p_gt0"] is None and empty["mean_a"] is None
+    with pytest.raises(ValueError):
+        gs.paired_bootstrap([1.0, 2.0], [1.0])
+    with pytest.raises(ValueError):
+        gs.paired_bootstrap({"q": 1.0}, [1.0])
+
+
+def test_paired_bootstrap_stratified_macro_delta():
+    # A delta 1.0 on 2 queries, B delta 0.0 on 3 queries: macro delta .5,
+    # overall per-query delta .4. Resampling within labels keeps .5 fixed.
+    res = gs.paired_bootstrap(
+        [1.0, 1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0],
+        labels=["A", "A", "B", "B", "B"],
+        samples=200,
+        seed=2,
+    )
+    assert res["stratified"] is True and res["n_labels"] == 2
+    assert res["mean_a"] == pytest.approx(0.5)
+    assert res["mean_b"] == pytest.approx(0.0)
+    assert res["delta"] == pytest.approx(0.5)
+    assert res["ci"] == pytest.approx([0.5, 0.5])
+    assert res["p_gt0"] == 1.0
+    unstratified = gs.paired_bootstrap(
+        [1.0, 1.0, 0.0, 0.0, 0.0], [0.0] * 5, samples=200, seed=2
+    )
+    assert unstratified["delta"] == pytest.approx(0.4)
+    # Labels mapping aligns with mapping inputs; missing labels drop entries.
+    mapped = gs.paired_bootstrap(
+        {"q1": 1.0, "q2": 0.0, "q3": 1.0},
+        {"q1": 0.0, "q2": 0.0, "q3": 0.0},
+        labels={"q1": "A", "q2": "A", "q3": None},
+        samples=50,
+        seed=2,
+    )
+    assert mapped["n"] == 2 and mapped["delta"] == pytest.approx(0.5)
+
+
+def test_compare_recipes_uses_report_per_query_and_handles_missing():
+    def report_with(a_rows, b_rows, geometry="pca5"):
+        def entry(rows):
+            return {
+                "heldout": {
+                    "unrestricted": {"per_query": rows},
+                    "exclude_related": {"per_query": rows},
+                }
+            }
+
+        return {
+            "geometries": ["raw", geometry],
+            "scores": {
+                "recipe_a": {"geometries": {geometry: entry(a_rows)}},
+                "recipe_b": {"geometries": {geometry: entry(b_rows)}},
+                "broken": {"geometries": {geometry: {"status": "unavailable"}}},
+            },
+        }
+
+    a_rows = [
+        {"fingerprint": "q1", "label": "A", "precision": 1.0},
+        {"fingerprint": "q2", "label": "B", "precision": 0.5},
+        {"fingerprint": "q3", "label": "B", "precision": float("nan")},
+    ]
+    b_rows = [
+        {"fingerprint": "q1", "label": "A", "precision": 0.5},
+        {"fingerprint": "q3", "label": "B", "precision": 1.0},
+        {"fingerprint": "q4", "label": "A", "precision": 1.0},
+    ]
+    report = report_with(a_rows, b_rows)
+    # Default geometry is the last declared one (pca5 here).
+    res = gs.compare_recipes(report, "recipe_a", "recipe_b", samples=100, seed=4)
+    assert res["recipe_a"] == "recipe_a" and res["recipe_b"] == "recipe_b"
+    assert res["geometry"] == "pca5"
+    assert res["split"] == "heldout" and res["mode"] == "unrestricted"
+    assert res["metric"] == "precision" and res["stratified"] is True
+    assert res["n"] == 1 and res["n_labels"] == 1  # only q1 finite in both
+    assert res["delta"] == pytest.approx(0.5)
+    assert res["ci"] == pytest.approx([0.5, 0.5])
+    # Unstratified path skips labels; exclude_related mode is selectable.
+    res2 = gs.compare_recipes(
+        report,
+        "recipe_a",
+        "recipe_b",
+        geometry="pca5",
+        mode="exclude_related",
+        stratified=False,
+        samples=100,
+        seed=4,
+    )
+    assert res2["stratified"] is False and res2["delta"] == pytest.approx(0.5)
+    # Extracted per-query precisions expose both precision and label.
+    precs = gs.recipe_precisions(report, "recipe_a", geometry="pca5")
+    assert set(precs) == {"q1", "q2", "q3"}
+    assert precs["q1"][0] == 1.0 and precs["q1"][1] == "A"
+    # Same recipe against itself is a zero delta.
+    zero = gs.compare_recipes(report, "recipe_a", "recipe_a", samples=50, seed=4)
+    assert zero["n"] == 2 and zero["delta"] == pytest.approx(0.0)
+    with pytest.raises(ValueError, match="unknown recipe"):
+        gs.compare_recipes(report, "recipe_a", "nope")
+    with pytest.raises(ValueError, match="unavailable"):
+        gs.compare_recipes(report, "broken", "recipe_a")
+    with pytest.raises(ValueError, match="not in report"):
+        gs.compare_recipes(report, "recipe_a", "recipe_b", geometry="raw")
+
+
+def test_compare_recipes_matches_paired_bootstrap_on_real_evaluate_report():
+    rng = np.random.default_rng(0)
+    tracks = _random_tracks()
+    n = len(tracks)
+    vecs = {
+        "maest_logits": rng.normal(size=(n, 6)),
+        "maest": rng.normal(size=(n, 5)),
+        "maest_layer7": rng.normal(size=(n, 4)),
+        "mert_l19": rng.normal(size=(n, 4)),
+    }
+    rep = gs.evaluate(vecs, tracks, k=3, pca_dim=5, seed=1, recipe_set="directed")
+    res = gs.compare_recipes(
+        rep, "genre_full", "genre_without_layer7", samples=100, seed=9
+    )
+    assert res["geometry"] == "pca5"
+    pa = gs.recipe_precisions(
+        rep, "genre_full", geometry="pca5", split="heldout", mode="unrestricted"
+    )
+    pb = gs.recipe_precisions(
+        rep, "genre_without_layer7", geometry="pca5", split="heldout", mode="unrestricted"
+    )
+    expected = gs.paired_bootstrap(
+        {fp: p for fp, (p, _) in pa.items()},
+        {fp: p for fp, (p, _) in pb.items()},
+        labels={fp: lab for fp, (_, lab) in pa.items()},
+        samples=100,
+        seed=9,
+    )
+    for key in ("n", "n_labels", "mean_a", "mean_b", "delta", "ci", "p_gt0"):
+        assert res[key] == expected[key]

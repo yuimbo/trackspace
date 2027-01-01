@@ -394,7 +394,10 @@ winner across k, blends stay near the top.
 
 - **Layer-7 and MERT add no statistically clear advantage** (paired bootstrap, k=10: L7
   +1.09 pp broad CI [−0.08, +2.26]; MERT +0.22 pp CI [−0.61, +1.09]; all span zero).
-  Point differences only; keep `genre_full`.
+  Point differences only; keep `genre_full`. Any recipe comparison reports the same
+  paired CI through the generic `scoring.paired_bootstrap` / `scoring.compare_recipes`
+  helpers (per-label stratified macro resampling; see `research.md` → *Offline genre
+  benchmark*).
 - **Keep the logits.** A/B broad P@10 ~47.4 % vs ~47.3 % (negligible locally), but logits
   keep diffuse genres connected visually (map continuity).
 - **MERT probes** (single-source macro P@10 / micro P@5): L23 best broad (40.45 % /

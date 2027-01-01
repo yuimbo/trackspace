@@ -474,6 +474,18 @@ qualitative view of the chosen representation, not an equivalent of the quantita
 neighbourhood-retrieval scores** — for the numbers use `score --recipe-set directed` and
 `data/genre-space/first/directed-analysis.json` / `.md`.
 
+**Confidence intervals.** Any recipe comparison can report CIs directly from an
+`evaluate` report through `scoring.py`, without a bespoke analysis pass:
+`bootstrap_ci(values, labels=...)` for a single score vector,
+`paired_bootstrap(a, b, labels=...)` for any two aligned score vectors, and
+`compare_recipes(report, recipe_a, recipe_b, geometry=..., split=..., mode=...)`
+for per-query precisions aligned by fingerprint. Defaults are 2000 percentile-bootstrap
+draws, seed 42, 95% CI. Missing keys, `None`/NaN values and queries absent from either
+recipe are dropped pairwise; empty input returns `n=0` and `None` statistics instead of
+raising. Passing `labels` resamples within each label and reports the equal-weight
+macro-per-label mean/delta, matching the retained L7/MERT analysis protocol; omit it for
+a plain per-query mean.
+
 **Operational notes.** MAEST runs on MPS as in production; **MERT ran on MPS too** — both
 models completed the 499/500 extract on MPS — CPU/CUDA remain the alternative. Licenses:
 `maest-infer` is AGPL; MERT weights are CC-BY-NC 4.0 (non-commercial). Offline tools do

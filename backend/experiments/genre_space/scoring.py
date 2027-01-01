@@ -14,6 +14,11 @@ normalisation, sqrt-weight scaling, concatenation (weights renormalised to sum 1
 :func:`score_neighbours` — every query vs all other tracks (self excluded by
 index), with micro/macro precision, retrieved-label confusion, and
 artist/release concentration.
+:func:`bootstrap_ci` / :func:`paired_bootstrap` — generic deterministic
+percentile-bootstrap CIs for any score vector or paired comparison (optionally
+per-label stratified macro resampling; missing/NaN entries dropped pairwise).
+:func:`compare_recipes` — paired CI for any two recipes in an :func:`evaluate`
+report, aligned by query fingerprint.
 :func:`evaluate` — every recipe raw and in a PCA geometry fitted **only on dev
 rows**; per model family the best (recipe, geometry) by **dev macro-per-label
 precision of the unrestricted scoring** (ties: recipe id, then geometry id,
@@ -28,7 +33,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import numpy as np
 
@@ -426,6 +431,385 @@ def score_neighbours(
             },
         },
         "per_query": per_query,
+    }
+
+
+# ── confidence intervals ─────────────────────────────────────────────────────
+
+#: Defaults for the percentile-bootstrap helpers below (match the retained
+#: L7/MERT analysis: 2000 per-label stratified paired draws, seed 42, 95% CI).
+DEFAULT_BOOTSTRAP_SAMPLES = 2000
+DEFAULT_BOOTSTRAP_SEED = 42
+DEFAULT_CONFIDENCE = 0.95
+
+
+def _as_score(value) -> float | None:
+    """Finite float score, else ``None`` (missing/NaN/inf/None are dropped)."""
+    if value is None:
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _as_label(value):
+    """Hashable label, else ``None`` for missing (``None``/NaN) labels."""
+    if value is None:
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _validate_bootstrap(samples, seed, confidence) -> tuple[int, int, float]:
+    samples = int(samples)
+    if samples < 1:
+        raise ValueError("samples must be >= 1")
+    confidence = float(confidence)
+    if not (0.0 < confidence < 1.0):
+        raise ValueError("confidence must be in (0, 1)")
+    return samples, int(seed), confidence
+
+
+def _macro_summary(arr: np.ndarray, labels) -> float | None:
+    """Overall mean, or macro-per-label mean (equal weight per label) with labels."""
+    if arr.size == 0:
+        return None
+    if labels is None:
+        return float(arr.mean())
+    groups: dict[object, list[float]] = {}
+    for v, lab in zip(arr, labels):
+        groups.setdefault(lab, []).append(float(v))
+    return float(sum(sum(vs) / len(vs) for vs in groups.values()) / len(groups))
+
+
+def _bootstrap_draws(
+    arr: np.ndarray, labels, samples: int, seed: int, other: np.ndarray | None = None
+) -> np.ndarray:
+    """Bootstrap replicate means (or paired deltas when *other* is given).
+
+    Without *labels*: resample entries independently with replacement. With
+    *labels*: resample within each label (preserving its count), then average
+    the label means equally — per-label stratified macro resampling.
+    """
+    rng = np.random.default_rng(seed)
+    if labels is None:
+        idx = rng.integers(0, arr.size, size=(samples, arr.size))
+        vals = arr[idx] if other is None else (arr - other)[idx]
+        return vals.mean(axis=1)
+    groups: dict[object, list[int]] = {}
+    for i, lab in enumerate(labels):
+        groups.setdefault(lab, []).append(i)
+    total = np.zeros(samples, dtype=np.float64)
+    for lab in sorted(groups, key=str):
+        idxs = np.asarray(groups[lab], dtype=int)
+        pick = idxs[rng.integers(0, idxs.size, size=(samples, idxs.size))]
+        if other is None:
+            total += arr[pick].mean(axis=1)
+        else:
+            total += (arr[pick] - other[pick]).mean(axis=1)
+    return total / len(groups)
+
+
+def _percentile_ci(draws: np.ndarray, confidence: float) -> list[float]:
+    lo_q = 100.0 * (1.0 - confidence) / 2.0
+    hi_q = 100.0 * (1.0 + confidence) / 2.0
+    lo, hi = np.percentile(draws, [lo_q, hi_q])
+    return [float(lo), float(hi)]
+
+
+def bootstrap_ci(
+    values,
+    *,
+    labels=None,
+    samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    confidence: float = DEFAULT_CONFIDENCE,
+) -> dict:
+    """Percentile-bootstrap CI for the mean (or macro-per-label mean) of *values*.
+
+    *values* may be a sequence or a ``{key: score}`` mapping; *labels* (optional)
+    is a same-length sequence, or a mapping aligned with a mapping of values.
+    Missing/non-finite scores (``None``/NaN/inf) and missing labels are dropped.
+    With labels, resampling is stratified within each label and the statistic
+    is the equal-weight mean of label means (macro); otherwise it is the plain
+    mean over all valid entries. Deterministic for a given *seed*.
+
+    Returns ``n``, ``n_labels``, ``mean``, ``ci`` (``[lo, hi]``), ``samples``,
+    ``seed``, ``confidence`` and ``stratified``. Empty/all-missing input returns
+    ``n=0``, ``mean=None``, ``ci=None`` — never raises for missing data.
+    """
+    samples, seed, confidence = _validate_bootstrap(samples, seed, confidence)
+    if isinstance(values, Mapping):
+        keys = list(values)
+        raw_values = [values[k] for k in keys]
+        if labels is None:
+            raw_labels = None
+        elif isinstance(labels, Mapping):
+            raw_labels = [labels.get(k) for k in keys]
+        else:
+            raw_labels = list(labels)
+            if len(raw_labels) != len(raw_values):
+                raise ValueError("labels must match values length")
+    else:
+        raw_values = list(values)
+        if labels is None:
+            raw_labels = None
+        elif isinstance(labels, Mapping):
+            raise ValueError("labels mapping requires values mapping")
+        else:
+            raw_labels = list(labels)
+            if len(raw_labels) != len(raw_values):
+                raise ValueError("labels must match values length")
+
+    kept: list[float] = []
+    kept_labels: list[object] = []
+    for i, value in enumerate(raw_values):
+        score = _as_score(value)
+        if score is None:
+            continue
+        if raw_labels is not None:
+            lab = _as_label(raw_labels[i])
+            if lab is None:
+                continue
+            kept_labels.append(lab)
+        kept.append(score)
+
+    arr = np.asarray(kept, dtype=np.float64)
+    stratified = labels is not None
+    if arr.size == 0:
+        return {
+            "n": 0,
+            "n_labels": 0 if stratified else None,
+            "mean": None,
+            "ci": None,
+            "samples": samples,
+            "seed": seed,
+            "confidence": confidence,
+            "stratified": stratified,
+        }
+    use_labels = kept_labels if stratified else None
+    draws = _bootstrap_draws(arr, use_labels, samples, seed)
+    return {
+        "n": int(arr.size),
+        "n_labels": len(set(kept_labels)) if stratified else None,
+        "mean": _macro_summary(arr, use_labels),
+        "ci": _percentile_ci(draws, confidence),
+        "samples": samples,
+        "seed": seed,
+        "confidence": confidence,
+        "stratified": stratified,
+    }
+
+
+def paired_bootstrap(
+    a,
+    b,
+    *,
+    labels=None,
+    samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    confidence: float = DEFAULT_CONFIDENCE,
+) -> dict:
+    """Paired percentile-bootstrap CI for the score difference ``a - b``.
+
+    *a* and *b* are aligned sequences (same length) or ``{key: score}`` mappings
+    (common keys only, missing keys dropped). Optional *labels* is a same-length
+    sequence, or a mapping aligned with mapping inputs. Entries where either
+    score or (when stratified) the label is missing/non-finite are dropped
+    pairwise, so lengths may differ only via missing/NaN values or mapping keys.
+
+    Without *labels*: resample paired entries and take the mean delta. With
+    *labels*: resample within each label and take the macro-per-label mean
+    delta (equal weight per label), matching the retained L7/MERT protocol.
+    Deterministic for a given *seed*.
+
+    Returns ``n``, ``n_labels``, ``mean_a``, ``mean_b``, ``delta``, ``ci``
+    (``[lo, hi]``), ``p_gt0`` (fraction of bootstrap draws > 0), ``samples``,
+    ``seed``, ``confidence`` and ``stratified``. Empty/all-missing input returns
+    zero ``n`` and ``None`` for all statistics.
+    """
+    samples, seed, confidence = _validate_bootstrap(samples, seed, confidence)
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        keys = [k for k in a if k in b]
+        raw_a = [a[k] for k in keys]
+        raw_b = [b[k] for k in keys]
+        if labels is None:
+            raw_labels = None
+        elif isinstance(labels, Mapping):
+            raw_labels = [labels.get(k) for k in keys]
+        else:
+            raw_labels = list(labels)
+            if len(raw_labels) != len(keys):
+                raise ValueError("labels must match common keys length")
+    elif isinstance(a, Mapping) or isinstance(b, Mapping):
+        raise ValueError("a and b must both be mappings or both be sequences")
+    else:
+        raw_a = list(a)
+        raw_b = list(b)
+        if len(raw_a) != len(raw_b):
+            raise ValueError("a and b must have the same length")
+        if labels is None:
+            raw_labels = None
+        elif isinstance(labels, Mapping):
+            raise ValueError("labels mapping requires a and b mappings")
+        else:
+            raw_labels = list(labels)
+            if len(raw_labels) != len(raw_a):
+                raise ValueError("labels must match a and b length")
+
+    kept_a: list[float] = []
+    kept_b: list[float] = []
+    kept_labels: list[object] = []
+    for i, (va, vb) in enumerate(zip(raw_a, raw_b)):
+        sa, sb = _as_score(va), _as_score(vb)
+        if sa is None or sb is None:
+            continue
+        if raw_labels is not None:
+            lab = _as_label(raw_labels[i])
+            if lab is None:
+                continue
+            kept_labels.append(lab)
+        kept_a.append(sa)
+        kept_b.append(sb)
+
+    arr_a = np.asarray(kept_a, dtype=np.float64)
+    arr_b = np.asarray(kept_b, dtype=np.float64)
+    stratified = labels is not None
+    if arr_a.size == 0:
+        return {
+            "n": 0,
+            "n_labels": 0 if stratified else None,
+            "mean_a": None,
+            "mean_b": None,
+            "delta": None,
+            "ci": None,
+            "p_gt0": None,
+            "samples": samples,
+            "seed": seed,
+            "confidence": confidence,
+            "stratified": stratified,
+        }
+    use_labels = kept_labels if stratified else None
+    draws = _bootstrap_draws(arr_a, use_labels, samples, seed, other=arr_b)
+    mean_a = _macro_summary(arr_a, use_labels)
+    mean_b = _macro_summary(arr_b, use_labels)
+    return {
+        "n": int(arr_a.size),
+        "n_labels": len(set(kept_labels)) if stratified else None,
+        "mean_a": mean_a,
+        "mean_b": mean_b,
+        "delta": mean_a - mean_b,
+        "ci": _percentile_ci(draws, confidence),
+        "p_gt0": float(np.mean(draws > 0.0)),
+        "samples": samples,
+        "seed": seed,
+        "confidence": confidence,
+        "stratified": stratified,
+    }
+
+
+def _resolve_geometry(report: dict, geometry: str | None) -> str:
+    if not isinstance(report, dict) or not isinstance(report.get("scores"), dict):
+        raise ValueError("report must be an evaluate() report with 'scores'")
+    if geometry is None:
+        declared = report.get("geometries") or []
+        if not declared:
+            raise ValueError("report declares no geometries")
+        geometry = declared[-1]
+    return geometry
+
+
+def _recipe_entry(
+    report: dict, recipe: str, geometry: str | None, split: str, mode: str
+) -> tuple[str, dict]:
+    geometry = _resolve_geometry(report, geometry)
+    scores = report["scores"]
+    if recipe not in scores:
+        raise ValueError(
+            f"unknown recipe {recipe!r} (available: {', '.join(sorted(scores)) or 'none'})"
+        )
+    geoms = scores[recipe].get("geometries") or {}
+    if geometry not in geoms:
+        raise ValueError(
+            f"geometry {geometry!r} not in report for recipe {recipe!r} "
+            f"(available: {', '.join(sorted(geoms)) or 'none'})"
+        )
+    entry = geoms[geometry]
+    if not isinstance(entry, dict) or split not in entry:
+        raise ValueError(f"geometry {geometry!r} is unavailable for recipe {recipe!r}")
+    if mode not in entry[split]:
+        raise ValueError(f"mode {mode!r} not in split {split!r} for recipe {recipe!r}")
+    return geometry, entry[split][mode]
+
+
+def recipe_precisions(
+    report: dict,
+    recipe: str,
+    *,
+    geometry: str | None = None,
+    split: str = "heldout",
+    mode: str = "unrestricted",
+) -> dict[str, tuple[float | None, str | None]]:
+    """Per-query ``{fingerprint: (precision, label)}`` from an evaluate report.
+
+    ``geometry=None`` uses the report's last declared geometry (the PCA
+    geometry for a default :func:`evaluate`). Scored queries are keyed by
+    fingerprint; an empty ``per_query`` yields ``{}``.
+    """
+    _, entry = _recipe_entry(report, recipe, geometry, split, mode)
+    out: dict[str, tuple[float | None, str | None]] = {}
+    for row in entry.get("per_query") or []:
+        fp = row.get("fingerprint")
+        if fp is None:
+            continue
+        out[fp] = (row.get("precision"), row.get("label"))
+    return out
+
+
+def compare_recipes(
+    report: dict,
+    recipe_a: str,
+    recipe_b: str,
+    *,
+    geometry: str | None = None,
+    split: str = "heldout",
+    mode: str = "unrestricted",
+    stratified: bool = True,
+    samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    confidence: float = DEFAULT_CONFIDENCE,
+) -> dict:
+    """Paired bootstrap CI for ``recipe_a - recipe_b`` precisions in a report.
+
+    Queries are aligned by fingerprint; a query missing from either recipe or
+    non-finite in either precision is dropped pairwise. ``stratified=True``
+    (default) resamples per-label stratified macro deltas using the query labels
+    from ``recipe_a``, matching the L7/MERT comparison protocol; set
+    ``stratified=False`` for an unstratified per-query mean delta. Defaults:
+    last declared geometry (usually PCA), heldout split, unrestricted mode,
+    2000 draws, seed 42, 95%. Returns :func:`paired_bootstrap`'s fields plus
+    the comparison context (recipes, geometry, split, mode, metric).
+    """
+    geometry = _resolve_geometry(report, geometry)
+    pa = recipe_precisions(report, recipe_a, geometry=geometry, split=split, mode=mode)
+    pb = recipe_precisions(report, recipe_b, geometry=geometry, split=split, mode=mode)
+    a = {fp: prec for fp, (prec, _) in pa.items()}
+    b = {fp: prec for fp, (prec, _) in pb.items()}
+    labels = {fp: lab for fp, (_, lab) in pa.items()} if stratified else None
+    stats = paired_bootstrap(
+        a, b, labels=labels, samples=samples, seed=seed, confidence=confidence
+    )
+    return {
+        "recipe_a": recipe_a,
+        "recipe_b": recipe_b,
+        "geometry": geometry,
+        "split": split,
+        "mode": mode,
+        "metric": "precision",
+        **stats,
     }
 
 

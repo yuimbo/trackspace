@@ -530,9 +530,19 @@ run and listening pass are done.
   real cohort would firm it up. `genre_full` is recorded and selected, not proven at scale —
   no further model grid is planned. See `audio_pipeline.md` genre conclusions and
   `data/genre-space`.
-- [ ] **Confidence intervals as generic scoring code.** The L7/MERT pair bootstrap
-  is done; generalise `scoring.py` so any recipe comparison reports CIs without a bespoke
-  analysis pass. No further speculative model tests are planned.
+- [ ] **Surface recipe CI comparisons in the score CLI.** `scoring.compare_recipes`
+  works on any `evaluate` report but currently needs a Python call; add an optional
+  pairwise CI summary in the `score` CLI/report (delta, CI, `p_gt0` for selected recipe
+  pairs) so routine comparisons need no scratch script. Files:
+  `backend/experiments/genre_space/__main__.py`, `scoring.py`.
+- [ ] **Cluster resampling for correlated splits in CI helpers.** `paired_bootstrap` /
+  `compare_recipes` resample queries (optionally per-label stratified) and treat heldout
+  queries as independent; that matches the L7/MERT numbers because the real heldout
+  artists are singletons, but a split with multi-track artists or releases needs
+  artist/release cluster resampling (like `search_eval.score.paired_delta` does for
+  genre folders). Add an optional cluster key before trusting CIs on such splits. Files:
+  `backend/experiments/genre_space/scoring.py`,
+  `backend/experiments/search_eval/score.py`.
 - [ ] **Explore better aggregation of multi-segment embeddings.** Per-source pooled
   vectors are currently an **unnormalized arithmetic mean** over the up-to-3
   excerpts: MERT temporal-means valid frames per layer then `np.stack(...).mean(axis=0)`
