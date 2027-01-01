@@ -87,8 +87,21 @@ def test_structure_returns_cached_sections():
             "break_end": None,
             "duration": 200.0,
             "genre_spanning": False,
+            "waveform": None,
         }
     ]
+
+
+def test_structure_returns_the_cached_waveform():
+    structures = {
+        "fp-a": encode_structure(
+            TrackStructure(peak_start=1.0, waveform=(0.1, 0.5, 1.0))
+        )
+    }
+    body = _client(rows={"structure": structures}).get(
+        "/api/tracks/structure?paths=a.mp3"
+    ).get_json()
+    assert body["tracks"][0]["waveform"] == [0.1, 0.5, 1.0]
 
 
 def test_structure_omits_duration_when_the_probe_fails():

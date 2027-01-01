@@ -14,11 +14,14 @@ markers:
 * **break** — the longest sustained dip below ``BREAK_LEVEL_FRACTION`` of the peak
   level that returns to full energy afterwards; absent on tracks with no breakdown.
 
+The same RMS envelope is downsampled to a short normalised amplitude waveform
+(``WAVEFORM_BINS`` samples) for the preview seekbar.
+
 This is deliberately cheap DSP, not a model: it decodes the file once (the cost is the
-decode, not the arithmetic) and caches six timestamps.  It is **not** an embedding
-source — the result never feeds projection or clustering — so it is kept out of
-``FROZEN_SOURCES`` and only appears in the feature cache as its own versioned blob.
-Absent sections are stored as ``NaN`` and surface as ``null`` over the API.
+decode, not the arithmetic) and caches six timestamps plus the waveform.  It is **not**
+an embedding source — the result never feeds projection or clustering — so it is kept
+out of ``FROZEN_SOURCES`` and only appears in the feature cache as its own versioned
+blob. Absent sections are stored as ``NaN`` and surface as ``null`` over the API.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ log = logging.getLogger(__name__)
 
 #: Bump when the envelope, thresholds, or windowing change.
 #: 2 — added ``intro_start`` (lead-in-silence skip); old blobs are purged and refilled.
+#: 3 — appended the normalised RMS amplitude waveform to the blob.
 
 
 #: Low sample rate: RMS needs no bandwidth, and a low rate keeps the resample cheap.
@@ -45,6 +49,9 @@ STRUCTURE_SR = 2205
 
 #: Envelope frame rate (frames/second) before smoothing.
 FRAME_RATE = 4.0
+
+#: Fixed waveform resolution stored in the blob (one sample per ~2 px of seekbar).
+WAVEFORM_BINS = 128
 
 #: Moving-average window for the envelope, in seconds.
 SMOOTH_SECONDS = 3.0
@@ -91,6 +98,8 @@ class TrackStructure:
     peak_end: float | None = None
     break_start: float | None = None
     break_end: float | None = None
+    #: Normalised RMS amplitude samples (0..1) across the track, or ``None``.
+    waveform: tuple[float, ...] | None = None
 
 
 def _moving_average(x: np.ndarray, window: int) -> np.ndarray:
@@ -120,6 +129,36 @@ def rms_envelope(y: np.ndarray, sr: int) -> np.ndarray:
         y=audio, frame_length=frame_length, hop_length=hop
     )[0]
     return np.asarray(rms, dtype=np.float64).reshape(-1)
+
+
+def extract_waveform(
+    envelope: np.ndarray, bins: int = WAVEFORM_BINS
+) -> np.ndarray:
+    """Downsample an RMS envelope to *bins* normalised (0..1) amplitudes.
+
+    Bins are time-aligned slices of the envelope (mean RMS per slice, or linear
+    interpolation for very short tracks), normalised by the peak so the loudest
+    section reaches 1 without clipping the rest of the waveform into a plateau.
+    """
+    env = np.asarray(envelope, dtype=np.float64).reshape(-1)
+    if env.size == 0 or bins <= 0:
+        return np.zeros(0, dtype=np.float32)
+    if env.size >= bins:
+        edges = np.linspace(0, env.size, bins + 1)
+        idx = np.floor(edges).astype(int)
+        vals = np.array(
+            [env[idx[i] : max(idx[i] + 1, idx[i + 1])].mean() for i in range(bins)],
+            dtype=np.float64,
+        )
+    else:
+        vals = np.interp(
+            np.linspace(0, env.size - 1, bins), np.arange(env.size), env
+        )
+    vals = np.maximum(vals, 0.0)
+    peak = float(vals.max())
+    if not math.isfinite(peak) or peak <= 1e-9:
+        return np.zeros(bins, dtype=np.float32)
+    return np.clip(vals / peak, 0.0, 1.0).astype(np.float32)
 
 
 def _first_sustained(
@@ -266,27 +305,48 @@ def analyze_structure(path: str) -> TrackStructure | None:
     if y is None or np.asarray(y).size == 0:
         return None
     env = rms_envelope(y, STRUCTURE_SR)
-    return detect_sections(env, FRAME_RATE)
-
-
-def encode_structure(structure: TrackStructure) -> np.ndarray:
-    """Pack a :class:`TrackStructure` into the fixed-length float32 blob."""
-    return np.asarray(
-        [
-            _ABSENT if getattr(structure, f) is None else float(getattr(structure, f))
-            for f in STRUCTURE_FIELDS
-        ],
-        dtype=np.float32,
+    structure = detect_sections(env, FRAME_RATE)
+    waveform = extract_waveform(env)
+    return TrackStructure(
+        intro_start=structure.intro_start,
+        intro_end=structure.intro_end,
+        peak_start=structure.peak_start,
+        peak_end=structure.peak_end,
+        break_start=structure.break_start,
+        break_end=structure.break_end,
+        waveform=tuple(float(v) for v in waveform) if waveform.size else None,
     )
 
 
-def decode_structure(blob: np.ndarray) -> dict[str, float | None]:
-    """Unpack a cached blob to a JSON-safe ``{field: seconds | None}`` dict."""
+def encode_structure(structure: TrackStructure) -> np.ndarray:
+    """Pack a :class:`TrackStructure` into the float32 blob.
+
+    Six timestamp slots followed by the optional waveform samples (0..1). A
+    structure with no waveform keeps the legacy six-slot shape.
+    """
+    fields = [
+        _ABSENT if getattr(structure, f) is None else float(getattr(structure, f))
+        for f in STRUCTURE_FIELDS
+    ]
+    parts = [np.asarray(fields, dtype=np.float32)]
+    if structure.waveform:
+        parts.append(np.asarray(structure.waveform, dtype=np.float32).reshape(-1))
+    return np.concatenate(parts)
+
+
+def decode_structure(blob: np.ndarray) -> dict[str, Any]:
+    """Unpack a cached blob to a JSON-safe section + waveform dict."""
     arr = np.asarray(blob, dtype=np.float32).reshape(-1)
-    out: dict[str, float | None] = {}
+    out: dict[str, Any] = {}
     for i, field in enumerate(STRUCTURE_FIELDS):
         v = float(arr[i]) if i < arr.size else _ABSENT
         out[field] = None if not math.isfinite(v) else v
+    wave = arr[len(STRUCTURE_FIELDS) :]
+    out["waveform"] = (
+        [round(float(v), 3) if math.isfinite(float(v)) else 0.0 for v in wave]
+        if wave.size
+        else None
+    )
     return out
 
 

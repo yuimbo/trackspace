@@ -21,12 +21,10 @@ import {
 import { scopeContains, scopeHalfExtents } from "../model";
 import {
   bloomFolderLevels,
-  bloomRangeKey,
   bloomRangeLabel,
   folderAncestor,
   trackCamelotFifths,
 } from "../lib/bloom";
-import { displayFolderPath } from "../lib/path-presenter";
 import {
   clusterColor,
   dirColor,
@@ -48,6 +46,7 @@ import {
   scopeLenses,
   spiralGuide,
   trackKey,
+  trackBpm,
   trackTempoNorm,
   type ColorMode,
 } from "../lib/lenses";
@@ -512,6 +511,7 @@ export class CanvasView {
     previewSection: PreviewSection | null;
     previewDuration: number;
     previewBuffering: boolean;
+    bloomKey: string;
     card: HoverPreviewCard;
   } | null = null;
   /** Identity of the rendered seekbar portion (metadata / preview state). */
@@ -593,7 +593,7 @@ export class CanvasView {
   moodAxisHits: TabHit[] = [];
   private _waitTimer = 0;
   _rafId = 0;
-  /** Bottom of the top tabbers this frame, so status pills dock below the bloom chip. */
+  /** Bottom of the top tabbers this frame, so status pills dock below them. */
   private _topTabsBottom = TOP_TABS_BOTTOM;
   /** Perspective strength for the 3-D view; mirror of ``model.view3d.persp``. */
   private persp: number;
@@ -1589,11 +1589,10 @@ export class CanvasView {
     return this._selectionGlowPool.slice(0, n);
   }
 
-  /** BPM from the track's raw chip, falling back to its cached tempo feature. */
+  /** Keep pulse timing aligned with the visible tempo. */
   private _trackBpm(track: Track): number | null {
-    if (typeof track.bpm === "number" && Number.isFinite(track.bpm) && track.bpm > 0) {
-      return track.bpm;
-    }
+    const bpm = trackBpm(track);
+    if (bpm != null) return bpm;
     const tempo = track.audio_features?.tempo;
     if (typeof tempo === "number" && Number.isFinite(tempo)) {
       return Math.max(1, BPM_LO + tempo * (BPM_HI - BPM_LO));
@@ -2741,7 +2740,10 @@ export class CanvasView {
           return folder === undefined ? undefined : folderAncestor(folder, levels);
         }
         case "cluster": return m.clusterAssignments.get(t.path);
-        case "tempo": return Number.isFinite(t.bpm) ? t.bpm ?? undefined : undefined;
+        case "tempo": {
+          const bpm = trackBpm(t);
+          return bpm == null ? undefined : Math.round(bpm);
+        }
         case "key": return trackCamelotFifths(t) ?? undefined;
       }
     };
@@ -3662,10 +3664,6 @@ export class CanvasView {
       : CURSOR_COLOR;
     this._drawTabCursor(cursorTab, cursorColor);
     this._topTabsBottom = TOP_TABS_BOTTOM;
-    if (cursorTab && hovered) {
-      const bottom = this._drawBloomChip(cursorTab, hovered, cursorColor, w);
-      if (bottom !== null) this._topTabsBottom = bottom;
-    }
   }
 
   /** Draw the selection-bloom cursor ring around a colour tab, in *color*. */
@@ -3685,137 +3683,6 @@ export class CanvasView {
     );
     ctx.stroke();
     ctx.restore();
-  }
-
-  /** The hovered dot's class path segments on the bloom variable, or null. */
-  private _bloomClassSegments(track: Track): string[] | null {
-    const m = this.model;
-    switch (m.selectionBloom) {
-      case "folder":
-        return this._folderSegments(track.folder ?? "");
-      case "head": {
-        const p = m.folderPredictions.get(track.path);
-        return p !== undefined ? this._folderSegments(p) : null;
-      }
-      case "cluster": {
-        const id = m.clusterAssignments.get(track.path);
-        return id === undefined
-          ? null
-          : [m.clusterNames.get(id) ?? `Cluster ${id}`];
-      }
-      case "tempo":
-        return track.bpm != null && Number.isFinite(track.bpm)
-          ? [`${Math.round(track.bpm)} BPM`]
-          : null;
-      case "key": {
-        const { name } = trackKey(track);
-        return name ? [name] : null;
-      }
-    }
-  }
-
-  /** A virtual folder path as display segments (root id → its tree label). */
-  private _folderSegments(folder: string): string[] {
-    return displayFolderPath(folder).split("/").filter(Boolean);
-  }
-
-  /**
-   * The bloom chip under the cursor: the hovered class and, where the variable
-   * has a range, its semantic meaning (`+2 parent directories`, `±13% BPM`). For a
-   * folder (or predicted folder) the path is drawn segment by segment and the
-   * segment the range climbed to is highlighted — deeper segments fade to grey, so
-   * the chip shows *which ancestor* the bloom reached. Its border borrows the class
-   * colour, so the chip and the halo agree. Returns the chip's bottom edge, so the
-   * status pills dock below it.
-   */
-  private _drawBloomChip(
-    tab: TabHit,
-    track: Track,
-    color: string,
-    canvasW: number,
-  ): number | null {
-    const m = this.model;
-    const segs = this._bloomClassSegments(track);
-    if (!segs || !segs.length) return null;
-    const range = bloomRangeLabel(m.selectionBloom, m.bloomRange());
-    // Only the folder climb has ancestors to point at; other variables are a
-    // single segment that is always the highlight.
-    const levels =
-      bloomRangeKey(m.selectionBloom) === "folder"
-        ? bloomFolderLevels(m.bloomRange())
-        : 0;
-    const anchor = Math.max(0, segs.length - 1 - levels);
-
-    const ctx = this.ctx;
-    const padX = 10;
-    const h = 20;
-    const gap = 6;
-    ctx.save();
-    ctx.textBaseline = "middle";
-    // Each segment is measured in its own font, since the anchor is bold.
-    const segW = segs.map((s, i) => {
-      ctx.font = i === anchor ? "bold 11px monospace" : "11px monospace";
-      return ctx.measureText(s).width;
-    });
-    const sepW = ctx.measureText("/").width + gap * 2;
-    const rangeText = range ? `·  ${range}` : "";
-    const rangeW = rangeText ? ctx.measureText(rangeText).width + gap * 2 : 0;
-    const chipW =
-      segW.reduce((a, b) => a + b, 0) +
-      sepW * (segs.length - 1) +
-      rangeW +
-      padX * 2;
-    const cx = (tab.x0 + tab.x1) / 2;
-    const span = this._visibleCanvasSpan(canvasW);
-    const x = Math.max(
-      span.left + 4,
-      Math.min(span.right - chipW - 4, cx - chipW / 2),
-    );
-    const y = tab.y1 + 6;
-    const mid = y + h / 2 + 0.5;
-
-    this._roundRect(x, y, chipW, h, 6);
-    ctx.fillStyle = tokenAlpha("--canvas-chip-bg", 0.92);
-    ctx.fill();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.textAlign = "left";
-    let tx = x + padX;
-    segs.forEach((seg, i) => {
-      if (i > 0) {
-        ctx.font = "11px monospace";
-        ctx.fillStyle = tokenAlpha("--canvas-chip-sep", 0.55);
-        ctx.fillText("/", tx + gap, mid);
-        tx += sepW;
-      }
-      ctx.font = i === anchor ? "bold 11px monospace" : "11px monospace";
-      ctx.fillStyle = this._bloomSegColor(i, anchor, color);
-      ctx.fillText(seg, tx, mid);
-      tx += segW[i];
-    });
-    if (rangeText) {
-      ctx.font = "11px monospace";
-      ctx.fillStyle = tokenAlpha("--canvas-chip-text", 0.7);
-      ctx.fillText(rangeText, tx + gap, mid);
-    }
-    ctx.restore();
-    return y + h;
-  }
-
-  /** Chip segment colour: the anchor is the class colour, deeper segments fade. */
-  private _bloomSegColor(i: number, anchor: number, color: string): string {
-    if (i === anchor) return color;
-    if (i > anchor) {
-      // One below the anchor is "a bit faded", further below greys out.
-      const depth = i - anchor;
-      return tokenAlpha(
-        "--canvas-chip-text",
-        Math.max(0.3, 0.65 - 0.3 * (depth - 1)),
-      );
-    }
-    return tokenAlpha("--canvas-chip-text-strong", 0.92);
   }
 
   /** Total width of a tab row with *labels*, in the tab font. */
@@ -3952,6 +3819,7 @@ export class CanvasView {
 
     const m = this.model;
     const structure = m.trackStructure.get(track.path);
+    const bloomKey = JSON.stringify(m.bloomRanges);
     const c = this._tipCardCache;
     let card: HoverPreviewCard;
     if (
@@ -3962,7 +3830,8 @@ export class CanvasView {
       c.previewTrackPath === m.previewTrackPath &&
       c.previewSection === m.previewSection &&
       c.previewDuration === m.previewDuration &&
-      c.previewBuffering === m.previewBuffering
+      c.previewBuffering === m.previewBuffering &&
+      c.bloomKey === bloomKey
     ) {
       card = c.card;
     } else {
@@ -3975,6 +3844,7 @@ export class CanvasView {
         previewSection: m.previewSection,
         previewDuration: m.previewDuration,
         previewBuffering: m.previewBuffering,
+        bloomKey,
         card,
       };
     }

@@ -2733,7 +2733,7 @@ describe("CanvasView hovered-row info card", () => {
     expect(cv.hoverTarget).toEqual({ kind: "track", path: "a.mp3" });
   });
 
-  it("renders only title, artist and seekbar in the hover preview", () => {
+  it("renders title, artist, colour-mode categories and seekbar in the hover preview", () => {
     const m = new Model();
     m.setAllTracks([
       makeTrack({
@@ -2764,6 +2764,11 @@ describe("CanvasView hovered-row info card", () => {
     expect(cv.$tip.querySelector(".tt-title")?.textContent).toBe("Song");
     expect(cv.$tip.querySelector(".tt-artist")?.textContent).toBe("Artist");
     expect(cv.$tip.querySelector(".tt-seek")).not.toBeNull();
+    expect(
+      [...cv.$tip.querySelectorAll(".tt-cats .chip-value")].map(
+        (v) => v.textContent,
+      ),
+    ).toEqual(["House", "Techno", "128 BPM", "Am"]);
     // Rich inspector content is gone from the hover preview.
     expect(cv.$tip.querySelector(".tt-genres")).toBeNull();
     expect(cv.$tip.querySelector(".tt-stat")).toBeNull();

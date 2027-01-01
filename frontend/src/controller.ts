@@ -123,6 +123,8 @@ export class Controller {
   private structureQueue = new Set<string>();
   /** Tracks with no cached structure yet (skip refetch churn for a short while). */
   private _structureMissing = new Map<string, number>();
+  /** Bounded quick retries after prioritising a hovered track's structure job. */
+  private _structureRetries = new Map<string, number>();
   private structureFlushTimer: number | null = null;
   /** Filter-tag → its chip id, so each active range filter has one chip. */
   private filterModifierIds = new Map<string, string>();
@@ -1406,12 +1408,48 @@ export class Controller {
         this._structureMissing.delete(entryPath);
       }
       const now = Date.now();
+      const missing: string[] = [];
       for (const path of queued) {
-        if (!returned.has(path)) this._structureMissing.set(path, now);
+        if (!returned.has(path)) {
+          this._structureMissing.set(path, now);
+          missing.push(path);
+        } else {
+          this._structureRetries.delete(path);
+        }
         this._applyStructureEffect(path);
       }
+      if (missing.length) this._prioritizeStructure(missing);
     } catch {
       /* A missing row is the normal "not analysed yet" case; keep the fallback. */
+    }
+  }
+
+  /**
+   * A hovered track's structure is not cached yet: push its pending structure
+   * job to the front of the queue and refetch briefly, so the waveform and markers
+   * can land while the pointer is still on the dot. Read-only ports skip this.
+   */
+  private _prioritizeStructure(paths: string[]): void {
+    if (this.model.readOnly || isEvalReadOnly()) return;
+    const wanted = paths.slice(0, 64);
+    void postJSON(
+      "/api/embeddings/generate",
+      {
+        stages: ["structure"],
+        paths: wanted,
+        priority_paths: wanted,
+      },
+      true,
+    ).catch(() => {});
+    for (const path of wanted) {
+      const attempt = (this._structureRetries.get(path) ?? 0) + 1;
+      if (attempt > 4) continue;
+      this._structureRetries.set(path, attempt);
+      window.setTimeout(() => {
+        if (this.model.trackStructure.has(path)) return;
+        this._structureMissing.delete(path);
+        this._fetchStructure(path);
+      }, 600 * attempt);
     }
   }
 

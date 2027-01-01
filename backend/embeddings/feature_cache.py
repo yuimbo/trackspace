@@ -1013,6 +1013,26 @@ class FeatureCache:
                     self._evict_mem_keys_with_prefix_unlocked(prefix)
         return n
 
+    def count_stale_versions(self, source: str, current_version: int) -> int:
+        """Rows carrying an older recorded version, even if their blob is blank.
+
+        ``purge_old_versions`` only counts rows whose blob was present, so a row
+        already blanked by an interrupted earlier purge reports zero there. The
+        startup backfill uses this to still re-queue that previously analysed work.
+        Fresh rows (version 0) are ignored.
+        """
+        spec = self._spec(source)
+        try:
+            with self._conn() as conn:
+                row = conn.execute(
+                    f"SELECT COUNT(*) FROM audio_features WHERE "
+                    f"{spec.version_col} > 0 AND {spec.version_col} < ?",
+                    (current_version,),
+                ).fetchone()
+                return int(row[0]) if row else 0
+        except Exception:
+            return 0
+
     def reconcile_source_fingerprint(
         self, meta_key: str, fingerprint: str, sources: Sequence[str]
     ) -> bool:

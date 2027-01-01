@@ -85,6 +85,8 @@ export interface TrackStructure {
   break_end: number | null;
   /** Track length in seconds, probed from the file header; the seekbar timeline. */
   duration?: number | null;
+  /** Normalised RMS amplitude samples (0..1) across the track, or null. */
+  waveform?: number[] | null;
   /** True when the track's excerpts disagree (intro vs drop). */
   genre_spanning?: boolean;
 }

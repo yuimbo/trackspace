@@ -2877,7 +2877,7 @@ kbd {
   /* Fixed width: a shrink-to-fit card changes width with the title and folder
      path, so the same rows wrap differently from card to card and the layout
      jumps as you move between dots. */
-  width: 264px;
+  width: 292px;
   z-index: 100;
   border: 1px solid var(--line);
   box-shadow: var(--shadow-panel);
@@ -2885,21 +2885,25 @@ kbd {
   will-change: transform;
 }
 
-.tt-card { padding: 10px 12px; }
+.tt-card { padding: 12px 14px; }
 
-.tt-head { margin-bottom: 5px; }
+.tt-head { margin-bottom: 8px; }
 
 .tt-title {
   font-weight: 700;
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .tt-artist {
-  color: var(--fg-dim);
+  margin-top: 1px;
+  color: var(--text-secondary);
   font-size: 11px;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2975,14 +2979,15 @@ kbd {
 /* Contrastive half of a "Primary / Secondary" cluster label. */
 .cluster-name-secondary { opacity: 0.65; }
 
-/* Preview seekbar: the timeline is always rendered for a track. The fill tracks
-   playback, the playhead sits at the leading edge, and the cached sections are
-   markers along the same timeline; only the auditioned section's marker expands to
-   its label (above the track). The `pos / total` readout sits below the track. */
+/* Preview seekbar: the timeline is always rendered for a track. Mirrored RMS
+   amplitude bars sit in the track, the fill tracks playback, the playhead sits at
+   the leading edge, and the cached sections are markers along the same timeline;
+   only the auditioned section's marker expands to its label (above the track).
+   The `pos / total` readout sits below the track. */
 .tt-seek {
   position: relative;
   margin-bottom: 6px;
-  padding-top: 13px;
+  padding-top: 18px;
 }
 
 .tt-transport-btn {
@@ -3013,32 +3018,50 @@ kbd {
 
 .tt-seek-track {
   position: relative;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--surface-soft);
+  height: 30px;
   cursor: pointer;
 }
 
-/* Hovering the seekbar highlights it, so a paused/inactive timeline still reads
-   as seekable; clicking or dragging seeks and resumes playback. */
-.tt-seek:hover .tt-seek-track { background: var(--border-strong); }
-.tt-seek:hover .tt-seek-fill { opacity: 1; }
-.tt-seek:hover .tt-seek-head { box-shadow: 0 0 7px var(--accent-hi); }
+.tt-seek-wave {
+  position: absolute;
+  inset: 5px 0;
+  width: 100%;
+  height: calc(100% - 10px);
+  fill: var(--text-muted);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.tt-seek-wave-played {
+  fill: var(--accent-hi);
+  opacity: 0.95;
+}
+
+/* Hovering the seekbar highlights the waveform, so a paused/inactive timeline
+   still reads as seekable; clicking or dragging seeks and resumes playback. */
+.tt-seek:hover .tt-seek-wave { opacity: 0.78; }
+.tt-seek:hover .tt-seek-wave-played { opacity: 1; }
 .tt-seek-inactive:hover .tt-seek-track { opacity: 1; }
 
-.tt-seek-fill {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
+/* The waveform itself is the seekbar: no progress fill behind it. */
+.tt-seek-fill { display: none; }
+
+/* No waveform cached yet: fall back to the thin classic timeline instead of a
+   tall empty capsule. */
+.tt-seek.tt-seek-no-wave { padding-top: 13px; }
+.tt-seek.tt-seek-no-wave .tt-seek-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-soft);
+}
+.tt-seek.tt-seek-no-wave .tt-seek-fill {
+  display: block;
   border-radius: 999px;
   background: var(--accent-hi);
   opacity: 0.75;
 }
-
-.tt-seek-head {
-  position: absolute;
+.tt-seek.tt-seek-no-wave .tt-seek-head {
   top: 50%;
+  bottom: auto;
   width: 9px;
   height: 9px;
   margin: -4.5px 0 0 -4.5px;
@@ -3046,39 +3069,74 @@ kbd {
   background: var(--fg);
   box-shadow: 0 0 5px var(--accent-hi);
 }
+.tt-seek.tt-seek-no-wave .tt-seek-head::before { display: none; }
+.tt-seek.tt-seek-no-wave .tt-seek-marker { height: 9px; }
+
+/* One playhead: a thin accent line with a small cap dot, not a white knob. */
+.tt-seek-head {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--accent-hi);
+}
+.tt-seek-head::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: -2.5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-hi);
+}
 
 .tt-seek-marker {
   position: absolute;
   top: 50%;
-  width: 2px;
-  height: 9px;
-  margin-left: -1px;
+  width: 1px;
+  height: 16px;
+  margin-left: -0.5px;
   transform: translateY(-50%);
-  border-radius: 1px;
-  background: var(--text-muted);
+  background: color-mix(in oklch, var(--text-secondary) 38%, transparent);
 }
 
 .tt-seek-marker.active {
-  background: var(--success);
+  background: color-mix(in oklch, var(--success) 75%, transparent);
 }
 
+/* The active section label is tethered to its tick and muted, so it never
+   competes with the title or the playhead. */
 .tt-seek-label {
   position: absolute;
-  bottom: 9px;
-  padding: 0 4px;
-  border-radius: 5px;
-  background: var(--surface-overlay-strong);
-  color: var(--success-text);
+  bottom: calc(100% + 5px);
+  padding: 0 2px;
+  color: var(--text-muted);
   font-size: 9px;
-  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
   white-space: nowrap;
+  transform: translateX(-50%);
+}
+.tt-seek-label[data-side="right"] { transform: translateX(50%); }
+/* A thin connector tethers the label to its tick. */
+.tt-seek-label::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1px;
+  height: 5px;
+  background: currentColor;
+  opacity: 0.55;
 }
 
 .tt-seek-time {
-  margin-top: 3px;
+  margin-top: 5px;
   text-align: right;
-  color: var(--fg-dim);
-  font-size: 9px;
+  color: var(--text-secondary);
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3088,8 +3146,8 @@ kbd {
   position: absolute;
   left: 0;
   bottom: 0;
-  color: var(--fg-dim);
-  font-size: 9px;
+  color: var(--text-secondary);
+  font-size: 9.5px;
   white-space: nowrap;
   pointer-events: none;
   opacity: 0.75;
@@ -3099,31 +3157,18 @@ kbd {
    empty fill, the playhead at the start, and no active label. */
 .tt-seek-inactive .tt-seek-track { opacity: 0.45; }
 
-/* Buffering/loading: an overlay inside the seekbar throbs until audio starts
-   decoding. Animate only this pseudo-element so markers/labels/readout text
-   never move or fade. */
+/* Buffering/loading: throb the waveform opacity only — never paint a fill
+   colour behind it. */
 @keyframes tt-seek-throb {
-  0%, 100% { opacity: 0.4; transform: scaleY(1); }
-  50% { opacity: 1; transform: scaleY(1.7); }
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
 }
-.tt-seek.tt-seek-buffering .tt-seek-track {
-  opacity: 1;
-}
-.tt-seek.tt-seek-buffering .tt-seek-track::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--accent-hi);
-  pointer-events: none;
-  transform-origin: center;
+.tt-seek.tt-seek-buffering .tt-seek-track { opacity: 1; }
+.tt-seek.tt-seek-buffering .tt-seek-wave {
   animation: tt-seek-throb 1.05s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .tt-seek.tt-seek-buffering .tt-seek-track::before {
-    animation: none;
-    opacity: 0.75;
-  }
+  .tt-seek.tt-seek-buffering .tt-seek-wave { animation: none; opacity: 0.75; }
 }
 
 /* Genres, expanded inline in the inspector: a labelled list of the track's
@@ -3294,7 +3339,48 @@ kbd {
   margin-bottom: 2px;
 }
 
-/* Simple hover preview: title/artist + seekbar only. */
+/* Colour-mode categories on the hover card: quiet tokens with a hue dot, so the
+   title stays the headline and the waveform is the payload. */
+.tt-cats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 14px;
+  margin-bottom: 9px;
+}
+.tt-cats .chip {
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  gap: 4px;
+}
+.tt-cats .chip-label {
+  color: var(--text-muted);
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+}
+.tt-cats .chip-value {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.tt-cat-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+}
+.chip-range {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+/* Simple hover preview: title/artist, categories, and seekbar. */
 .tooltip .tt-simple .tt-seek { margin-bottom: 0; }
 
 /* Right-panel inspector: the rich card lives in the panel instead of the canvas. */
@@ -3315,7 +3401,7 @@ kbd {
   margin-top: 6px;
   gap: 4px;
 }
-#inspector-section .tt-seek { margin: 0 8px 10px; }
+#inspector-section .tt-seek { margin: 0 8px 10px; padding-top: 20px; }
 #inspector-section .tt-seek-hint { display: none; }
 #inspector-section .tt-seek.has-transport { padding-left: 34px; }
 #inspector-section .tt-transport-btn {
@@ -3328,7 +3414,9 @@ kbd {
   font-size: 11px;
   color: var(--text-secondary);
 }
-#inspector-section .tt-seek-track { height: 6px; }
+#inspector-section .tt-seek-track { height: 34px; }
+#inspector-section .tt-seek.tt-seek-no-wave { padding-top: 13px; }
+#inspector-section .tt-seek.tt-seek-no-wave .tt-seek-track { height: 6px; }
 #inspector-section.hidden { display: none; }
 #inspector-section .tt-inspector-grid {
   border-top: 1px solid var(--line-soft);
@@ -3354,8 +3442,9 @@ kbd {
   background: var(--surface-hover);
 }
 
-/* Inspector header: title/artist + close. */
-.tt-head {
+/* Inspector header: title/artist + close. Scoped so the hover card's title and
+   artist stay one stacked block instead of floating side by side. */
+.tt-inspector .tt-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;

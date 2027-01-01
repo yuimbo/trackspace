@@ -292,10 +292,15 @@ def _purge_stale_embedding_cache_rows(ts: TrackspaceState) -> dict[str, int]:
     module must not touch the filesystem, so this is not run at import time.
     """
     fc = ts.feature_cache
-    return {
-        src: fc.purge_old_versions(src, ver)
-        for src, ver in SOURCE_VERSIONS.items()
-    }
+    out: dict[str, int] = {}
+    for src, ver in SOURCE_VERSIONS.items():
+        n = fc.purge_old_versions(src, ver)
+        if n == 0:
+            # A prior interrupted purge may have blanked old-version rows without
+            # refilling them; the bump still needs their backfill queued.
+            n = fc.count_stale_versions(src, ver)
+        out[src] = n
+    return out
 
 
 def _kinds_for_purged_sources(purged: dict[str, int]) -> tuple[str, ...]:

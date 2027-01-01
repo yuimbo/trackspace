@@ -173,14 +173,11 @@ flash disappears exactly when the user wants to confirm the state.
 - **A tabber can carry a second, independent cursor.** The colour row draws both the
   active-mode highlight and the **selection-bloom cursor** (`model.selectionBloom`,
   moved with **D** / **Shift+D**), because the bloom variable is a separate choice from
-  the dot colour. The cursor ring borrows the hovered class's colour, and a chip under
-  it names the hovered class and (where the variable has a range) the range's semantic
-  meaning (`+2 parent directories`, `±16% BPM`). For a folder the chip draws the path
-  segment by segment, highlighting the segment the range climbed to and fading deeper
-  ones to grey, so the chip shows *which ancestor* the bloom reached. A click sets both;
-  the cursor alone moves with the key. The extra marker and chip are drawn by
-  `_drawTabCursor` / `_drawBloomChip` after `_drawTabs`, so they never change the hit
-  rects a click resolves against.
+  the dot colour. The cursor ring borrows the hovered class's colour. A click sets both;
+  the cursor alone moves with the key. The extra marker is drawn by `_drawTabCursor`
+  after `_drawTabs`, so it never changes the hit rects a click resolves against. The
+  hovered track's class in **every** colour mode (each at its own bloom range) is shown
+  on the hover card instead of a chip under the tabber.
 
 ---
 

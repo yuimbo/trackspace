@@ -23,8 +23,24 @@ import {
   normalizeInspectK,
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
-import { chip as buildChip, chipIcon, type ChipParts } from "./chip";
-import { camelotCode, trackKey, trackTempoNorm } from "./lenses";
+import { chip as buildChip, chipIcon, tagFill, type ChipParts } from "./chip";
+import {
+  COLOR_MODES,
+  COLOR_MODE_LABELS,
+  camelotCode,
+  trackKey,
+  resolvedBpm,
+  trackBpm,
+  trackTempoNorm,
+  type ColorMode,
+} from "./lenses";
+import {
+  bloomFolderLevels,
+  bloomKeySteps,
+  bloomRangeLabel,
+  bloomTempoPct,
+  folderAncestor,
+} from "./bloom";
 import { clamp, clamp01 } from "./util";
 import { displayFolderPath } from "./path-presenter";
 import { el } from "./dom";
@@ -77,6 +93,8 @@ export interface TooltipSeek {
   /** True while the audition is still loading/buffering audio. */
   buffering: boolean;
   markers: StructureMarker[];
+  /** Normalised RMS amplitudes across the track (empty when unavailable). */
+  waveform: number[];
 }
 
 /** One zero-shot phrase AllMusicCaps ranked for the track (a phrase bank candidate). */
@@ -265,7 +283,97 @@ export interface ResultRow {
   clusterColor?: string;
 }
 
-/** The lightweight hover preview: identity plus the audition timeline. */
+/** One colour-mode category readout on the hover card. */
+export interface HoverCategory {
+  /** Stable colour-mode id. */
+  mode: ColorMode;
+  /** Short category caption. */
+  label: string;
+  /** Class value at the mode's own bloom range. */
+  value: string;
+  /** Dot colour stops (empty = neutral). */
+  colors: string[];
+  splitValue?: boolean;
+  /** Range meaning when the range widens the class; null at exact. */
+  range: string | null;
+}
+
+/** Every colour-mode category for *track*, each at its own bloom range. */
+function hoverCategories(track: Track, m: Model): HoverCategory[] {
+  return COLOR_MODES.map((mode) => {
+    const label = COLOR_MODE_LABELS[mode];
+    const range = m.bloomRange(mode);
+    switch (mode) {
+      case "folder": {
+        const levels = bloomFolderLevels(range);
+        const prefix = folderAncestor(track.folder ?? "", levels);
+        return {
+          mode,
+          label,
+          value: displayFolderPath(prefix),
+          colors: dirTagColors(prefix),
+          range: levels > 0 ? bloomRangeLabel(mode, range) : null,
+        };
+      }
+      case "head": {
+        const levels = bloomFolderLevels(range);
+        const predicted = m.folderPredictions.get(track.path);
+        if (predicted === undefined) {
+          return { mode, label, value: "—", colors: [], range: null };
+        }
+        const prefix = folderAncestor(predicted, levels);
+        return {
+          mode,
+          label,
+          value: displayFolderPath(prefix),
+          colors: dirTagColors(prefix),
+          range: levels > 0 ? bloomRangeLabel(mode, range) : null,
+        };
+      }
+      case "cluster": {
+        const cid = m.clusterAssignments.get(track.path);
+        if (cid === undefined) {
+          return { mode, label, value: "Unclustered", colors: [], range: null };
+        }
+        return {
+          mode,
+          label,
+          value: m.clusterNames.get(cid) ?? `Cluster ${cid}`,
+          colors: [clusterColor(cid, m.clusterResolution)],
+          splitValue: true,
+          range: null,
+        };
+      }
+      case "tempo": {
+        const bpm = trackBpm(track);
+        const tnorm = trackTempoNorm(track);
+        const hasBpm = bpm != null && Number.isFinite(bpm);
+        return {
+          mode,
+          label,
+          value: hasBpm ? `${Math.round(bpm)} BPM` : "—",
+          colors: tnorm != null ? [tempoColor(tnorm)] : [],
+          range:
+            hasBpm && bloomTempoPct(range) > 0
+              ? bloomRangeLabel(mode, range)
+              : null,
+        };
+      }
+      case "key": {
+        const { name, geometry } = trackKey(track);
+        return {
+          mode,
+          label,
+          value: name || "—",
+          colors: geometry ? [keyColor(geometry.key, geometry.mode)] : [],
+          range: name && bloomKeySteps(range) > 0 ? bloomRangeLabel(mode, range) : null,
+        };
+      }
+    }
+  });
+}
+
+/** The lightweight hover preview: identity, all colour-mode categories, and the audition timeline. */
 export interface HoverPreviewCard {
   /** Identity of every rendered input; the canvas re-renders only when it changes. */
   key: string;
@@ -274,6 +382,8 @@ export interface HoverPreviewCard {
   path: string;
   title: string;
   artist: string | null;
+  /** The hovered track's class in every colour mode. */
+  categories: HoverCategory[];
   seek: TooltipSeek;
   activeSection: PreviewSection | null;
 }
@@ -294,11 +404,21 @@ export function buildHoverPreview(track: Track, m: Model): HoverPreviewCard {
     playing,
     buffering,
     markers: structureMarkers(structure, timeline),
+    waveform: structure?.waveform ?? [],
   };
   const artist = (track.artist || "").trim() || null;
   const title = (track.title || "").trim() || track.filename;
+  const categories = hoverCategories(track, m);
   return {
-    key: [track.path, track.filename, track.artist, track.title].join("\u0001"),
+    key: [
+      track.path,
+      track.filename,
+      track.artist,
+      track.title,
+      categories
+        .map((c) => `${c.mode}:${c.value}:${c.range ?? ""}:${c.colors.join(",")}`)
+        .join("|"),
+    ].join("\u0001"),
     seekKey: [
       structure ? JSON.stringify(structure) : "",
       activeSection ?? "",
@@ -307,6 +427,7 @@ export function buildHoverPreview(track: Track, m: Model): HoverPreviewCard {
     path: track.path,
     title,
     artist,
+    categories,
     seek,
     activeSection,
   };
@@ -321,18 +442,20 @@ function musicSources(track: Track): string[] {
     if (track.musical_key && track.musical_key !== name)
       lines.push(`${track.musical_key} · Audio estimate`);
   }
+  const selected = resolvedBpm(track) == null ? null : track.tempo_source;
+  const used = (source: Track["tempo_source"]) => selected === source ? " · BPM in use" : "";
   if (track.bpm != null && Number.isFinite(track.bpm))
-    lines.push(`${Math.round(track.bpm)} BPM · Audio estimate`);
+    lines.push(`${Math.round(track.bpm)} BPM · Audio estimate${used("audio")}`);
   if (track.embedded_bpm != null && Number.isFinite(track.embedded_bpm))
-    lines.push(`${track.embedded_bpm} BPM · File tag`);
+    lines.push(`${track.embedded_bpm} BPM · File tag${used("tag")}`);
   if (track.fused_bpm != null && Number.isFinite(track.fused_bpm))
-    lines.push(`${track.fused_bpm} BPM · Multi-excerpt estimate`);
+    lines.push(`${track.fused_bpm} BPM · Multi-excerpt estimate${used("sections")}`);
   const catalogue = [
     track.catalogue_key,
     track.catalogue_bpm != null && Number.isFinite(track.catalogue_bpm)
       ? `${Number(track.catalogue_bpm.toFixed(2))} BPM` : undefined,
   ].filter(Boolean);
-  if (catalogue.length) lines.push(`${catalogue.join(" · ")} · ReccoBeats`);
+  if (catalogue.length) lines.push(`${catalogue.join(" · ")} · ReccoBeats${used("catalogue")}`);
   return lines;
 }
 
@@ -362,15 +485,16 @@ function audioFeatureRows(track: Track, m: Model): TooltipBar[] {
     // Tempo is a BPM chip or nothing: the normalised 0–1 value is not a useful
     // standalone bar, so there is no bar fallback when BPM is unknown.
     if (k === "tempo") {
-      if (track.bpm == null || !Number.isFinite(track.bpm)) continue;
+      const bpm = trackBpm(track);
+      if (bpm == null) continue;
       const tnorm = trackTempoNorm(track);
       rows.push({
         label: m.axisDisplayName(k),
         value: 0,
-        readout: `${Math.round(track.bpm)} BPM`,
+        readout: `${Math.round(bpm)} BPM`,
         chip: true,
         color: tnorm != null ? tempoColor(tnorm) : undefined,
-        target: { kind: "bpm", value: track.bpm },
+        target: { kind: "bpm", value: bpm },
       });
       continue;
     }
@@ -421,6 +545,7 @@ export function buildTooltip(
     playing,
     buffering,
     markers: structureMarkers(structure, timeline),
+    waveform: structure?.waveform ?? [],
   };
 
   const cid = m.clusterAssignments.get(track.path);
@@ -1133,6 +1258,25 @@ export function renderHoverPreview(host: HTMLElement, card: HoverPreviewCard): v
   head.appendChild(el("div", "tt-title", card.title));
   if (card.artist) head.appendChild(el("div", "tt-artist", card.artist));
   root.appendChild(head);
+  if (card.categories.length) {
+    const cats = el("div", "tt-cats");
+    for (const cat of card.categories) {
+      const node = buildChip({
+        label: cat.label,
+        value: cat.value,
+        splitValue: cat.splitValue,
+      });
+      const fill = tagFill(cat.colors);
+      if (fill) {
+        const dot = el("span", "tt-cat-dot");
+        dot.style.background = fill;
+        node.insertBefore(dot, node.firstChild);
+      }
+      if (cat.range) node.appendChild(el("span", "chip-range", cat.range));
+      cats.appendChild(node);
+    }
+    root.appendChild(cats);
+  }
   root.appendChild(seekbar(card.seek, card.activeSection));
   host.replaceChildren(root);
   seekNodesCache.delete(host);
@@ -1160,7 +1304,7 @@ function seekbar(
 ): HTMLElement {
   const box = el(
     "div",
-    `tt-seek${seek.playing ? "" : " tt-seek-inactive"}${seek.buffering ? " tt-seek-buffering" : ""}${transport ? " has-transport" : ""}`,
+    `tt-seek${seek.playing ? "" : " tt-seek-inactive"}${seek.buffering ? " tt-seek-buffering" : ""}${seek.waveform.length ? "" : " tt-seek-no-wave"}${transport ? " has-transport" : ""}`,
   );
   box.setAttribute("aria-busy", String(seek.buffering));
   if (transport) {
@@ -1185,6 +1329,14 @@ function seekbar(
   const fill = el("i", "tt-seek-fill");
   fill.style.width = `${pct}%`;
   track.appendChild(fill);
+  const wave = waveformEl(seek.waveform);
+  if (wave) {
+    track.appendChild(wave);
+    const playedWave = waveformEl(seek.waveform, true)!;
+    playedWave.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+    track.appendChild(playedWave);
+  }
+  track.dataset.waveKey = waveformKey(seek.waveform);
   for (const marker of seek.markers) {
     const node = el("span", "tt-seek-marker");
     node.dataset.section = marker.section;
@@ -1196,9 +1348,13 @@ function seekbar(
     // end without measuring it.
     if (marker.section === active) {
       const label = el("span", "tt-seek-label", marker.text);
-      if (marker.fraction <= 0.5)
+      if (marker.fraction <= 0.5) {
         label.style.left = `${marker.fraction * 100}%`;
-      else label.style.right = `${(1 - marker.fraction) * 100}%`;
+        label.dataset.side = "left";
+      } else {
+        label.style.right = `${(1 - marker.fraction) * 100}%`;
+        label.dataset.side = "right";
+      }
       track.appendChild(label);
     }
   }
@@ -1221,6 +1377,76 @@ const SEEK_W = hotkeyLabel("cycle-preview-section");
 const SEEK_M = hotkeyLabel("toggle-preview");
 const SEEK_HINT = `${SEEK_W} section · ${SEEK_M} mute`;
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** Upper bound on rendered waveform samples, so the SVG path stays bounded. */
+const WAVEFORM_MAX_SAMPLES = 512;
+
+/** Mean-downsample *samples* only when above *max*. */
+function waveformSamples(
+  samples: readonly number[],
+  max = WAVEFORM_MAX_SAMPLES,
+): number[] {
+  if (samples.length <= max) return [...samples];
+  const out: number[] = [];
+  for (let i = 0; i < max; i++) {
+    const lo = Math.floor((i * samples.length) / max);
+    const hi = Math.max(lo + 1, Math.floor(((i + 1) * samples.length) / max));
+    let sum = 0;
+    for (let j = lo; j < hi; j++) {
+      const v = samples[j];
+      sum += Number.isFinite(v) ? Math.max(0, v) : 0;
+    }
+    out.push(sum / (hi - lo));
+  }
+  return out;
+}
+
+/**
+ * Continuous mirrored RMS waveform for the seekbar; null with no samples.
+ * One closed polygon traces the top envelope left→right and the bottom envelope
+ * back, so the samples read as a smooth waveform rather than separate bars.
+ */
+function waveformEl(
+  samples: readonly number[],
+  played = false,
+): SVGSVGElement | null {
+  if (!samples.length) return null;
+  const values = waveformSamples(samples);
+  const n = values.length;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute(
+    "class",
+    played ? "tt-seek-wave tt-seek-wave-played" : "tt-seek-wave",
+  );
+  svg.setAttribute("viewBox", `0 0 ${n} 1`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const amps = values.map((value) =>
+    Math.max(0.02, Math.min(1, Number.isFinite(value) ? value : 0)),
+  );
+  const xAt = (i: number): number =>
+    n === 1 ? 0.5 : (i / (n - 1)) * n;
+  const top: string[] = [];
+  const bottom: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const x = xAt(i);
+    top.push(`${top.length ? "L" : "M"}${x} ${0.5 - amps[i] / 2}`);
+    bottom.push(`L${x} ${0.5 + amps[i] / 2}`);
+  }
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", `${top.join("")}${bottom.reverse().join("")}Z`);
+  svg.appendChild(path);
+  return svg;
+}
+
+/** Stable key for the rendered waveform, so updates redraw only on change. */
+function waveformKey(samples: readonly number[]): string {
+  return samples.length
+    ? samples.map((v) => Math.round(clamp01(v) * 1000)).join(",")
+    : "";
+}
+
 /** ``m:ss / m:ss`` for the seekbar; an unknown total renders as an em dash. */
 function seekReadout(time: number, duration: number): string {
   return `${formatTimestamp(time)} / ${duration > 0 ? formatTimestamp(duration) : "—"}`;
@@ -1242,6 +1468,22 @@ export function updateSeekbar(
     box.classList.toggle("tt-seek-buffering", seek.buffering);
   }
   box.setAttribute("aria-busy", String(seek.buffering));
+  const hasWave = seek.waveform.length > 0;
+  if (box.classList.contains("tt-seek-no-wave") === hasWave) {
+    box.classList.toggle("tt-seek-no-wave", !hasWave);
+  }
+  const waveKey = waveformKey(seek.waveform);
+  if (track.dataset.waveKey !== waveKey) {
+    track.dataset.waveKey = waveKey;
+    for (const old of track.querySelectorAll(".tt-seek-wave")) old.remove();
+    const wave = waveformEl(seek.waveform);
+    const fill = track.querySelector<HTMLElement>(".tt-seek-fill");
+    if (wave && fill) {
+      fill.after(wave);
+      wave.after(waveformEl(seek.waveform, true)!);
+    }
+    seekNodesCache.delete(host);
+  }
   const markerKey =
     seek.markers
       .map((m) => `${m.section}:${m.fraction}:${m.text}`)
@@ -1261,9 +1503,13 @@ export function updateSeekbar(
       track.insertBefore(node, head);
       if (marker.section === active) {
         const label = el("span", "tt-seek-label", marker.text);
-        if (marker.fraction <= 0.5)
+        if (marker.fraction <= 0.5) {
           label.style.left = `${marker.fraction * 100}%`;
-        else label.style.right = `${(1 - marker.fraction) * 100}%`;
+          label.dataset.side = "left";
+        } else {
+          label.style.right = `${(1 - marker.fraction) * 100}%`;
+          label.dataset.side = "right";
+        }
         track.insertBefore(label, head);
       }
     }
@@ -1276,6 +1522,7 @@ const seekNodesCache = new WeakMap<
   HTMLElement,
   {
     fill: HTMLElement | null;
+    playedWave: HTMLElement | null;
     head: HTMLElement | null;
     readout: HTMLElement | null;
   }
@@ -1293,13 +1540,18 @@ export function updateSeekProgress(
   if (!nodes || (nodes.fill && !host.contains(nodes.fill))) {
     nodes = {
       fill: host.querySelector<HTMLElement>(".tt-seek-fill"),
+      playedWave: host.querySelector<HTMLElement>(".tt-seek-wave-played"),
       head: host.querySelector<HTMLElement>(".tt-seek-head"),
       readout: host.querySelector<HTMLElement>(".tt-seek-time"),
     };
     seekNodesCache.set(host, nodes);
   }
-  const { fill, head, readout } = nodes;
+  const { fill, playedWave, head, readout } = nodes;
   if (fill && fill.style.width !== width) fill.style.width = width;
+  if (playedWave) {
+    const clip = `inset(0 ${100 - pct}% 0 0)`;
+    if (playedWave.style.clipPath !== clip) playedWave.style.clipPath = clip;
+  }
   if (head && head.style.left !== width) head.style.left = width;
   const text = seekReadout(time, duration);
   if (readout && readout.textContent !== text) readout.textContent = text;

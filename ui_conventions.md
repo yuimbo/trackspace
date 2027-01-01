@@ -597,12 +597,10 @@ track's bloom on the cursor variable (`Model.trackBloomsWith`). So the map can b
 coloured by one variable and bloom by another.
 
 **The cursor ring borrows the hovered class's colour** (`trackColor(hovered, selectionBloom)`), so it reads as
-that class; with nothing hovered it is the warm default. **A chip under the cursor** names the hovered class
-(folder path, cluster, key, `128 BPM`) and, where the variable has a range, its meaning; the status pills dock
-below it. **For a folder (or predicted folder) the chip adapts to the range**: the path is drawn segment by segment
-with the segment the range climbed to highlighted in the class colour and deeper segments faded to grey — so
-`GENRES/Ambient/dark` highlights `dark` at exact, `Ambient` (fading `dark`) at +1, `GENRES` (greying `Ambient/dark`)
-at +2. **D** is owned by `CanvasInteractionController` (`dispatch: false`): a bare tap moves the cursor, but
+that class; with nothing hovered it is the warm default. **The hover card** shows the hovered track's class in
+**all** colour modes at once (folder, cluster, tempo, key), each at its own bloom range, so a widened range's
+meaning (`+2 parent directories`, `±15% BPM`, `±3 steps`) is visible there alongside its value. **D** is owned by
+`CanvasInteractionController` (`dispatch: false`): a bare tap moves the cursor, but
 **D + scroll** sets the bloom **range** and shows a cursor-adjacent panel (`CanvasView.showBloomHud`),
 mirroring **M**. Clicking a colour tab sets both the colour mode and the cursor, so the mouse can pick the bloom
 variable too. The cursor and range persist in `localStorage`.
@@ -1115,15 +1113,17 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   (unless the user has already cycled to another section).
 - The hover **tooltip** is a deliberately lightweight preview (`buildHoverPreview` +
   `renderHoverPreview`): a **title/artist header** (collapsing to the filename when
-  metadata is missing) plus the **preview seekbar** only. The rich card — location
-  chips, Features and exploration — lives in the right-panel inspector for the
-  selected track (`buildTooltip` + `renderTooltip`); see
+  metadata is missing), a row of quiet **colour-mode category tokens** (one per mode,
+  each with its hue dot and the class at that mode's bloom range), and the **preview
+  seekbar**. The rich card — location chips, Features and exploration — lives in the
+  right-panel inspector for the selected track (`buildTooltip` + `renderTooltip`); see
   *Selected-track inspector*. The **seekbar** (`tt-seek`) is always rendered — the structure
-  sections never render as chips: a timeline filled to the current position/duration with
-  a **playhead** at the leading edge and a `pos / total` readout (`0:32 / 4:16`), and
-  the cached structure sections (`intro 0:12–0:32`, `drop 1:04`, `break 3:12`) as
-  markers; only the auditioned section's marker expands to its label, so the timeline
-  stays legible. When the track is not auditioning the seekbar is **inactive**
+  sections never render as chips: a timeline with mirrored **RMS amplitude bars**
+  (`tt-seek-wave`, from the structure blob's normalised waveform), filled to the current
+  position/duration with a **playhead** at the leading edge and a `pos / total` readout
+  (`0:32 / 4:16`), and the cached structure sections (`intro 0:12–0:32`, `drop 1:04`,
+  `break 3:12`) as markers; only the auditioned section's marker expands to its label,
+  so the timeline stays legible. When the track is not auditioning the seekbar is **inactive**
   (`tt-seek-inactive`: dimmed, empty fill, playhead at the start, no label) rather than
   swapping to another layout. Its length is the
   `duration` the `/api/tracks/structure` response carries (probed from the file

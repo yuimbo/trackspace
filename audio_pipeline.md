@@ -118,7 +118,7 @@ omits it. Each source set derives its own required sources and is part of
 | Supervised | `embeddings/supervised.py` | 128 | folder-labelled head (no encoder) |
 
 `structure` is cached alongside vectors but is **not a source**: per-track metadata
-(six timestamps), never projected or clustered.
+(six timestamps + the seekbar RMS waveform), never projected or clustered.
 
 ### Independent versioning per source
 
@@ -485,10 +485,12 @@ frames, ~3 s moving average); four sections thresholded against the track's own
 - **break** — longest sustained dip below 60 % of peak (≥ 8 s) returning to full
   energy afterwards; a quiet opening/trailing fade touches an end and is not a break.
 
-`detect_sections` is pure over the envelope, unit-tested without audio; boundaries
-compensate for smoothing lag and the first max-energy window wins. Absent sections are
-`NaN` → `null` over the API. `STRUCTURE_VERSION = 2` (`intro_start` added); old blobs
-purged on startup and refilled. Decode dominates cost; runs in a **thread** pool
+The same RMS envelope is downsampled to `WAVEFORM_BINS = 128` peak-normalised amplitude
+samples stored after the timestamps for the seekbar waveform. `detect_sections` is pure
+over the envelope, unit-tested without audio; boundaries compensate for smoothing lag
+and the first max-energy window wins. Absent sections are `NaN` → `null` over the API.
+`STRUCTURE_VERSION = 3` (RMS waveform appended); old blobs purged on startup and
+refilled. Decode dominates cost; runs in a **thread** pool
 (`TRACKSPACE_STRUCTURE_WORKERS`, default `min(8, max(4, cpu_budget // 2))`) —
 soundfile reads release the GIL, so threads scale without a spawned child's backend
 re-import.

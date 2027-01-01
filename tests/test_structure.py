@@ -16,11 +16,13 @@ from backend.embeddings.feature_cache import FeatureCache
 from backend.embeddings.structure import (
     FRAME_RATE,
     STRUCTURE_FIELDS,
+    WAVEFORM_BINS,
     TrackStructure,
     analyze_structure,
     decode_structure,
     detect_sections,
     encode_structure,
+    extract_waveform,
 )
 from backend.jobs import (
     JOB_KINDS,
@@ -128,7 +130,35 @@ def test_blob_round_trip_preserves_values_and_absences():
         "peak_end": 70.0,
         "break_start": None,
         "break_end": None,
+        "waveform": None,
     }
+
+
+def test_blob_round_trip_preserves_waveform():
+    s = TrackStructure(peak_start=1.0, waveform=(0.0, 0.25, 0.5, 1.0))
+    decoded = decode_structure(encode_structure(s))
+    assert decoded["waveform"] == [0.0, 0.25, 0.5, 1.0]
+    assert decoded["peak_start"] == 1.0
+
+
+def test_extract_waveform_normalises_by_peak():
+    # 100 frames of level 0.5 with one loud spike at frame 50.
+    env = np.full(100, 0.5)
+    env[50] = 5.0
+    wave = extract_waveform(env, bins=100)
+    assert wave.shape == (100,)
+    assert wave.min() >= 0.0 and wave.max() <= 1.0
+    # Linear RMS relative to the loudest bin: the quiet body is ~0.1, the spike 1.
+    assert np.median(wave) < 0.2
+    assert wave.max() == pytest.approx(1.0, abs=1e-6)
+
+
+def test_extract_waveform_handles_short_and_silent_envelopes():
+    assert extract_waveform(np.zeros(0), bins=8).size == 0
+    assert np.all(extract_waveform(np.zeros(20), bins=8) == 0.0)
+    short = extract_waveform(np.array([0.0, 1.0]), bins=4)
+    assert short.shape == (4,)
+    assert short[0] == 0.0 and short[-1] == pytest.approx(1.0)
 
 
 def test_analyze_structure_decodes_a_real_wav(tmp_path):
@@ -150,6 +180,10 @@ def test_analyze_structure_decodes_a_real_wav(tmp_path):
     assert s is not None
     assert s.peak_start is not None and s.peak_end is not None
     assert s.peak_start < s.peak_end
+    assert s.waveform is not None
+    assert len(s.waveform) == WAVEFORM_BINS
+    assert max(s.waveform) == pytest.approx(1.0, abs=1e-5)
+    assert min(s.waveform) < 0.1
 
 
 def test_analyze_structure_returns_none_for_missing_file(tmp_path):
@@ -372,3 +406,7 @@ def test_structure_cache_round_trip_and_version_purge(tmp_path):
     purged = fc.purge_old_versions("structure", 3)
     assert purged == 1
     assert not fc.has("structure", "fp", version=2)
+    # The row's blob is now blank but it still carries the stale version, so the
+    # startup backfill must still see it.
+    assert fc.count_stale_versions("structure", 3) == 1
+    assert fc.count_stale_versions("structure", 2) == 0

@@ -406,6 +406,19 @@ describe("renderTooltip", () => {
     expect(card.features[0].target).toEqual({ kind: "key", value: "Am" });
   });
 
+  it("uses precise resolved BPM for colour and navigation and identifies the source", () => {
+    const t = makeTrack({
+      bpm: 65, resolved_bpm: 130.12, tempo_source: "catalogue", catalogue_bpm: 130.12,
+      audio_features: { tempo: 0.02, key: 0.5, mode: 1, energy: 0.7, danceability: 0.6 },
+    });
+    const card = buildTooltip(t, new Model(), pinned());
+    expect(card.musicSources).toEqual(["65 BPM · Audio estimate", "130.12 BPM · ReccoBeats · BPM in use"]);
+    expect(card.features.find(f => f.label === "Tempo")).toMatchObject({
+      readout: "130 BPM", target: { kind: "bpm", value: 130.12 },
+      color: tempoColor((130.12 - 60) / 190),
+    });
+  });
+
   it("shows a model key before the audio estimate arrives", () => {
     const card = buildTooltip(makeTrack({ predicted_key: "C", predicted_key_turns: 0.5 }), new Model(), pinned());
     expect(card.musicSources).toEqual(["C (8B) · Library model"]);
@@ -1185,13 +1198,15 @@ describe("genres list (pinned card)", () => {
 
 
 describe("hover preview", () => {
-  it("keeps only identity and the audition seekbar", () => {
+  it("keeps identity, all colour-mode categories and the audition seekbar", () => {
     const m = new Model();
     m.trackStructure = new Map([
       ["a.mp3", structure({ peak_start: 64, duration: 256 })],
     ]);
     m.previewTrackPath = "a.mp3";
     m.previewSection = "drop";
+    m.clusterAssignments = new Map([["a.mp3", 3]]);
+    m.clusterNames = new Map([[3, "Techno"]]);
     const track = makeTrack({
       path: "a.mp3",
       title: "Song",
@@ -1205,21 +1220,123 @@ describe("hover preview", () => {
     expect(card.artist).toBe("Artist");
     expect(card.seek.playing).toBe(true);
     expect(card.activeSection).toBe("drop");
+    expect(card.categories.map((c) => c.label)).toEqual([
+      "Folder",
+      "Cluster",
+      "Tempo",
+      "Key",
+    ]);
 
     const host = document.createElement("div");
     renderHoverPreview(host, card);
     expect(host.querySelector(".tt-title")?.textContent).toBe("Song");
     expect(host.querySelector(".tt-artist")?.textContent).toBe("Artist");
     expect(host.querySelector(".tt-seek")).not.toBeNull();
+    const chips = [...host.querySelectorAll(".tt-cats .chip-value")].map(
+      (v) => v.textContent,
+    );
+    expect(chips).toEqual(["House", "Techno", "128 BPM", "Am"]);
     // Rich inspector data is deliberately absent.
     expect(host.querySelector(".tt-genres")).toBeNull();
     expect(host.querySelector(".tt-stat")).toBeNull();
     expect(host.querySelector(".tt-loc")).toBeNull();
   });
 
+  it("shows each category at its own bloom range", () => {
+    const m = new Model();
+    m.setBloomRange(0.25, "folder");
+    m.setBloomRange(0.6, "tempo");
+    m.setBloomRange(0.5, "key");
+    const track = makeTrack({
+      path: "a.mp3",
+      folder: "GENRES/Ambient/dark",
+      bpm: 128,
+      musical_key: "Am",
+    });
+    const host = document.createElement("div");
+    renderHoverPreview(host, buildHoverPreview(track, m));
+    const texts = [...host.querySelectorAll(".tt-cats .chip")].map(
+      (c) => c.textContent,
+    );
+    expect(texts[0]).toContain("GENRES/Ambient");
+    expect(texts[0]).toContain("parent director");
+    expect(texts[2]).toContain("±15% BPM");
+    expect(texts[3]).toContain("±3 steps");
+  });
+
+  it("falls back to a thin timeline without a cached waveform", () => {
+    const m = new Model();
+    m.trackStructure = new Map([["a.mp3", { ...structure(), duration: 200 }]]);
+    const track = makeTrack({ path: "a.mp3", title: "Song" });
+    const host = document.createElement("div");
+    renderHoverPreview(host, buildHoverPreview(track, m));
+    expect(host.querySelector(".tt-seek.tt-seek-no-wave")).not.toBeNull();
+    expect(host.querySelector(".tt-seek-wave")).toBeNull();
+  });
+
+  it("draws a continuous waveform using every cached sample", () => {
+    const m = new Model();
+    m.trackStructure = new Map([
+      [
+        "a.mp3",
+        {
+          ...structure(),
+          duration: 200,
+          waveform: Array.from({ length: 128 }, (_, i) => (i % 2 ? 1 : 0.2)),
+        },
+      ],
+    ]);
+    const host = document.createElement("div");
+    renderHoverPreview(
+      host,
+      buildHoverPreview(makeTrack({ path: "a.mp3" }), m),
+    );
+    const wave = host.querySelector(".tt-seek-wave")!;
+    expect(wave.getAttribute("viewBox")).toBe("0 0 128 1");
+    const d = wave.querySelector("path")!.getAttribute("d")!;
+    // One closed envelope polygon (top edge + bottom edge), not 128 bar subpaths.
+    expect(d.match(/M/g)).toHaveLength(1);
+    expect(d.endsWith("Z")).toBe(true);
+  });
+
   it("collapses to the filename when metadata is missing", () => {
     const card = buildHoverPreview(makeTrack({ filename: "x.mp3" }), new Model());
     expect(card.title).toBe("x.mp3");
     expect(card.artist).toBeNull();
+  });
+
+  it("renders the RMS amplitude waveform and updates it in place", () => {
+    const m = new Model();
+    m.trackStructure = new Map([
+      [
+        "a.mp3",
+        { ...structure(), duration: 200, waveform: [0.1, 0.5, 1.0, 0.4] },
+      ],
+    ]);
+    const track = makeTrack({ path: "a.mp3", title: "Song" });
+    const host = document.createElement("div");
+    renderHoverPreview(host, buildHoverPreview(track, m));
+    const wave = host.querySelector(".tt-seek-wave");
+    expect(wave).not.toBeNull();
+    expect(wave?.getAttribute("viewBox")).toBe("0 0 4 1");
+    expect(wave?.querySelector("path")?.getAttribute("d")).toContain("M");
+    // The played copy is clipped to the progress fraction.
+    const played = host.querySelector<HTMLElement>(".tt-seek-wave-played")!;
+    expect(played.style.clipPath).toBe("inset(0 100% 0 0)");
+    updateSeekProgress(host, 100, 200);
+    expect(played.style.clipPath).toBe("inset(0 50% 0 0)");
+
+    // A late structure fetch replaces the waveform without rebuilding the card.
+    m.trackStructure.set("a.mp3", {
+      ...structure(),
+      duration: 200,
+      waveform: [1.0, 0.2],
+    });
+    const next = buildHoverPreview(track, m);
+    updateSeekbar(host, next.seek, next.activeSection);
+    expect(host.querySelectorAll(".tt-seek-wave")).toHaveLength(2);
+    expect(host.querySelector(".tt-seek-wave")?.getAttribute("viewBox")).toBe(
+      "0 0 2 1",
+    );
   });
 });
