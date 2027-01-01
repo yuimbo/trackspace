@@ -3067,56 +3067,6 @@ describe("CanvasView top tabbers", () => {
     HTMLCanvasElement.prototype.getContext = origGetContext;
   });
 
-  it("clamps the tab rows inside the canvas and left of a top-right View options panel", () => {
-    document.body.innerHTML =
-      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div><div id="view-options" class="view-options"></div>';
-    const opts = document.getElementById("view-options")!;
-    opts.getBoundingClientRect = () =>
-      ({ top: 10, bottom: 110, left: 600, right: 790, width: 190, height: 100 }) as DOMRect;
-    const m = new Model();
-    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
-    const cv = new CanvasView(m);
-    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
-    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
-
-    cv.draw();
-
-    // No tab may come within 12 px of the View options panel's left edge.
-    const rightLimit = 600 - 12;
-    for (const tabs of [cv.lensTabs, cv.colorTabs, cv.viewTabs]) {
-      expect(tabs.length).toBeGreaterThan(0);
-      for (const t of tabs) {
-        expect(t.x0).toBeGreaterThanOrEqual(6);
-        expect(t.x1).toBeLessThanOrEqual(rightLimit + 1e-6);
-      }
-    }
-    // Click hit rects still match the drawn rects.
-    const last = cv.lensTabs[cv.lensTabs.length - 1];
-    expect(cv.topLensTabAt(last.x0 + 1, last.y0 + 1)).toBe(last.id);
-  });
-
-  it("ignores a bottom-docked View options panel when centring the tab rows", () => {
-    document.body.innerHTML =
-      '<canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div><div id="view-options" class="view-options"></div>';
-    const opts = document.getElementById("view-options")!;
-    opts.getBoundingClientRect = () =>
-      ({ top: 350, bottom: 390, left: 0, right: 800, width: 800, height: 40 }) as DOMRect;
-    const m = new Model();
-    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
-    const cv = new CanvasView(m);
-    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
-    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
-
-    cv.draw();
-
-    const groupLeft = cv.lensTabs[0].x0;
-    const groupRight = cv.viewTabs[cv.viewTabs.length - 1].x1;
-    expect((groupLeft + groupRight) / 2).toBeCloseTo(400, 0);
-    const colorLeft = cv.colorTabs[0].x0;
-    const colorRight = cv.colorTabs[cv.colorTabs.length - 1].x1;
-    expect((colorLeft + colorRight) / 2).toBeCloseTo(400, 0);
-  });
-
   it("centres the tab rows in the map area beside an overlaying sidebar", () => {
     document.body.innerHTML =
       '<aside id="sidebar"></aside><canvas id="viewport"></canvas><div id="tooltip" class="hidden"></div><div id="coords-panel" class="hidden"></div>';

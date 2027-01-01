@@ -13,13 +13,10 @@
 
 import type { Model } from "../model";
 import { debounce } from "../lib/async";
-import { displayFolderPath } from "../lib/path-presenter";
 import { findMatchSpans, type MetadataField } from "../lib/track-search";
 
 /** Live-search delay: a burst of keystrokes collapses into one query. */
 export const SEARCH_DEBOUNCE_MS = 300;
-/** Default minimum score, as a percentage of the best match's score. */
-export const DEFAULT_SEARCH_MIN_SCORE_PCT = 80;
 /** Fixed virtual-list row height, in CSS pixels (matches `.search-result-row`). */
 export const SEARCH_ROW_HEIGHT = 44;
 /** Extra rows rendered above and below the viewport. */
@@ -57,10 +54,7 @@ export class SearchView {
   private $results: HTMLElement;
   private $summary: HTMLElement;
   private $head: HTMLElement;
-  private $scopeToggle: HTMLInputElement;
-  private $scopePath: HTMLElement;
-  private $minScore: HTMLInputElement;
-  private $minScoreValue: HTMLElement;
+  private $clear: HTMLButtonElement | null;
   private $resultsBar: HTMLElement;
   private $selectAll: HTMLButtonElement;
   /** A query is in flight; kept across renderResults so the busy row survives. */
@@ -89,10 +83,6 @@ export class SearchView {
   onEmptyDismiss: (() => void) | null = null;
   /** Scrolled near the end of the loaded results: fetch the next page. */
   onLoadMore: (() => void) | null = null;
-  /** The "current folder only" scope checkbox flipped. */
-  onScopeChange: ((enabled: boolean) => void) | null = null;
-  /** The minimum-score slider moved (ratio of the best match, 0–1). */
-  onMinScoreChange: ((ratio: number) => void) | null = null;
   /** "Select all" pressed: select every currently visible result track. */
   onSelectAll: (() => void) | null = null;
 
@@ -107,58 +97,15 @@ export class SearchView {
     this.$el = section;
     this.$input = section.querySelector("#search-input") as HTMLInputElement;
     this.$results = section.querySelector("#search-results") as HTMLElement;
+    this.$clear = section.querySelector("#search-clear");
 
-    // Compact search controls (folder scope + minimum-score band) sit between
-    // the query box and the results, built here like the summary/head rows so
-    // the view stays self-contained and testable in a minimal DOM fixture.
-    const controls = document.createElement("div");
-    controls.className = "search-controls";
-
-    const scopeLabel = document.createElement("label");
-    scopeLabel.className = "search-scope";
-    scopeLabel.title = "Restrict search to the current folder";
-    this.$scopeToggle = document.createElement("input");
-    this.$scopeToggle.type = "checkbox";
-    this.$scopeToggle.id = "search-folder-scope";
-    this.$scopeToggle.className = "search-scope-toggle";
-    const scopeText = document.createElement("span");
-    scopeText.className = "search-scope-label";
-    scopeText.textContent = "Folder";
-    this.$scopePath = document.createElement("span");
-    this.$scopePath.className = "search-scope-path";
-    scopeLabel.append(this.$scopeToggle, scopeText, this.$scopePath);
-    this.$scopeToggle.addEventListener("change", () => {
-      this.onScopeChange?.(this.$scopeToggle.checked);
+    this.$clear?.addEventListener("click", () => {
+      this._searchDebounced.cancel();
+      this.$input.value = "";
+      this._syncClearButton();
+      this.onSearch?.("");
+      this.$input.focus();
     });
-
-    const thresholdLabel = document.createElement("label");
-    thresholdLabel.className = "search-threshold";
-    thresholdLabel.title = "Hide results scoring below this share of the best match";
-    const thresholdText = document.createElement("span");
-    thresholdText.className = "search-threshold-label";
-    thresholdText.textContent = "Min score";
-    this.$minScore = document.createElement("input");
-    this.$minScore.type = "range";
-    this.$minScore.id = "search-min-score";
-    this.$minScore.className = "search-threshold-range";
-    this.$minScore.min = "0";
-    this.$minScore.max = "100";
-    this.$minScore.step = "5";
-    this.$minScore.value = String(DEFAULT_SEARCH_MIN_SCORE_PCT);
-    this.$minScore.setAttribute(
-      "aria-label",
-      "Minimum result score as a percentage of the top result",
-    );
-    this.$minScoreValue = document.createElement("span");
-    this.$minScoreValue.className = "search-threshold-value";
-    this.$minScoreValue.textContent = `${DEFAULT_SEARCH_MIN_SCORE_PCT}%`;
-    this.$minScore.addEventListener("input", () => {
-      const pct = Number(this.$minScore.value);
-      this.$minScoreValue.textContent = `${pct}%`;
-      this.onMinScoreChange?.(pct / 100);
-    });
-    thresholdLabel.append(thresholdText, this.$minScore, this.$minScoreValue);
-    controls.append(scopeLabel, thresholdLabel);
 
     this.$resultsBar = document.createElement("div");
     this.$resultsBar.className = "search-results-bar";
@@ -189,10 +136,9 @@ export class SearchView {
     headSource.className = "col-source";
     headSource.textContent = "source";
     this.$head.append(headScore, headTrack, headSource);
-    section.insertBefore(controls, this.$results);
     section.insertBefore(this.$resultsBar, this.$results);
     section.insertBefore(this.$head, this.$results);
-    this.syncFolderScope();
+    this._syncClearButton();
 
     this.$input.setAttribute("role", "combobox");
     this.$input.setAttribute("aria-autocomplete", "list");
@@ -233,6 +179,7 @@ export class SearchView {
     // Search while typing: the box no longer waits for Enter.
     this.$input.addEventListener("input", () => {
       this._searchDebounced.cancel();
+      this._syncClearButton();
       if (!this.$input.value.trim()) {
         this.onSearch?.("");
         return;
@@ -259,7 +206,6 @@ export class SearchView {
   /** Focus the sidebar query box (``/`` or ``⌘/Ctrl+F``). */
   open(): void {
     this._open = true;
-    this.syncFolderScope();
     this.$input.focus();
     this.$input.select();
     this.onActiveChange?.(true);
@@ -283,24 +229,16 @@ export class SearchView {
     this.open();
   }
 
-  /** Mirror the active folder (``model.folder``) onto the scope control. */
-  syncFolderScope(): void {
-    const folder = this.model.folder ?? "";
-    const label = displayFolderPath(folder);
-    this.$scopePath.textContent = label;
-    this.$scopePath.title = folder
-      ? `Search only in ${label}`
-      : "Search the whole library";
-    this.$scopeToggle.setAttribute(
-      "aria-label",
-      `Limit search to current folder: ${label}`,
-    );
+  /** Toggle the clear button with the query text. */
+  private _syncClearButton(): void {
+    this.$clear?.classList.toggle("hidden", !this.$input.value);
   }
 
   /** Esc in the box: clear the search and release focus. */
   private _dismiss(): void {
     this._searchDebounced.cancel();
     this.$input.value = "";
+    this._syncClearButton();
     this.onSearch?.("");
     this.onActiveChange?.(false);
     const focused = document.activeElement === this.$input;
@@ -318,6 +256,7 @@ export class SearchView {
   setQuery(query: string): void {
     this._searchDebounced.cancel();
     this.$input.value = query;
+    this._syncClearButton();
     this.open();
     this.onSearch?.(query);
   }
@@ -349,6 +288,7 @@ export class SearchView {
 
   clear(): void {
     this.$input.value = "";
+    this._syncClearButton();
     this.$results.innerHTML = "";
     this._results = [];
     this._query = "";

@@ -1134,7 +1134,7 @@ body:not(.rail-popout-open) #library-rail:not(:hover):not(:focus-within) .librar
   color: var(--danger-text-strong);
 }
 
-/* Unified progress overview (Status popout + hover panel) */
+/* Unified progress overview (Status popout) */
 .progress-row { padding: 6px 0; }
 .progress-row + .progress-row { border-top: 1px solid var(--line-soft); }
 .progress-row-head {
@@ -1206,9 +1206,10 @@ body:not(.rail-popout-open) #library-rail:not(:hover):not(:focus-within) .librar
   color: var(--text-muted);
   padding: 2px 0 4px;
 }
-.status-detail-panel .progress-row { padding: 4px 0; }
-.status-detail-panel .progress-row + .progress-row { border-top: 1px solid var(--line-soft); }
-.status-detail-panel .progress-row-label { font-size: 11px; }
+#progress-overview .progress-row { padding: 4px 0; }
+#progress-overview .progress-row + .progress-row { border-top: 1px solid var(--line-soft); }
+#progress-overview .progress-row-label { font-size: 11px; }
+.progress-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 
 button:focus-visible,
 input:focus-visible,
@@ -1865,12 +1866,16 @@ input[type="range"] {
   padding: 0 6px;
 }
 
+.search-input-wrap {
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+}
 #search-input {
   width: 100%;
   box-sizing: border-box;
-  flex-shrink: 0;
   font-size: 12px;
-  padding: 5px 7px;
+  padding: 5px 24px 5px 7px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-input);
@@ -1878,56 +1883,25 @@ input[type="range"] {
 }
 #search-input:focus { border-color: var(--accent); }
 #search-input::placeholder { color: var(--text-muted); }
+#search-input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
 #search-panel.searching #search-input { opacity: 0.6; }
-
-.search-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  flex-shrink: 0;
-  margin-top: 4px;
-  font-size: 10px;
+.search-clear {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
   color: var(--text-muted);
-}
-.search-scope,
-.search-threshold {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+  font-size: 14px;
+  line-height: 1;
   cursor: pointer;
 }
-.search-scope-toggle {
-  margin: 0;
-  flex-shrink: 0;
-  accent-color: var(--accent);
-}
-.search-scope-label,
-.search-threshold-label {
-  flex-shrink: 0;
-  color: var(--text-muted);
-}
-.search-scope-path {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-faint);
-}
-.search-threshold-range {
-  flex: 1;
-  min-width: 0;
-  height: 12px;
-  accent-color: var(--accent);
-}
-.search-threshold-value {
-  flex-shrink: 0;
-  min-width: 28px;
-  text-align: right;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
+.search-clear:hover { color: var(--text-primary); background: var(--surface-hover); }
 
 .search-results-bar {
   display: flex;
@@ -2101,11 +2075,11 @@ input[type="range"] {
   border-color: var(--success-border);
 }
 
-/* ── Active view modifiers (corner chip stack) ─────────────── */
+/* ── Active view modifiers (top chip stack) ────────────────── */
 .view-modifiers {
   position: absolute;
   left: calc(var(--canvas-left) + 8px);
-  bottom: 30px;
+  top: 10px;
   z-index: 3;
   display: flex;
   flex-direction: column;
@@ -2115,13 +2089,6 @@ input[type="range"] {
   pointer-events: none;
 }
 .view-modifiers.hidden { display: none; }
-.view-modifiers-heading {
-  padding: 0 2px;
-  font-size: 10px;
-  color: var(--fg-dim);
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
 
 .view-modifier {
   pointer-events: auto;
@@ -2216,29 +2183,13 @@ input[type="range"] {
 }
 .view-modifier .vm-refit .vm-hotkey { margin-left: 1px; }
 
-/* ── View options (top-right contextual panel) ────────────── */
+/* ── View options (status-bar popout panel) ────────────────── */
 .view-options {
-  position: absolute;
-  top: 10px;
-  right: calc(var(--canvas-right) + 10px);
-  z-index: 3;
-  min-width: 168px;
-  max-height: calc(100% - 48px);
-  overflow-y: auto;
-  padding: 9px 11px;
+  padding: 8px 0 2px;
   color: var(--text-primary);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface-panel);
-  box-shadow: var(--shadow-panel);
   font-size: 11px;
 }
 .view-options.hidden { display: none; }
-/* Keep View options visible left of the selection dock while it holds a panel. */
-body:has(#selected-folders-overlay:not(.hidden)) .view-options,
-body:has(#selection-playlist:not(.hidden)) .view-options {
-  right: calc(var(--canvas-right) + 260px);
-}
 .view-options-heading {
   margin-bottom: 5px;
   font-size: 10px;
@@ -2797,43 +2748,6 @@ kbd {
   display: inline;
 }
 
-.status-hoverable {
-  cursor: help;
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
-  color: var(--accent-hi);
-  outline: none;
-}
-.status-hoverable:focus-visible {
-  border-radius: 2px;
-  box-shadow: 0 0 0 1px var(--accent-hi);
-}
-
-.status-detail-panel {
-  position: fixed;
-  z-index: 160;
-  min-width: 240px;
-  max-width: min(420px, calc(100vw - 16px));
-  padding: 11px 13px;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-primary);
-  background: var(--surface-panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-panel);
-  pointer-events: auto;
-}
-
-.status-detail-title {
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  font-size: 10px;
-  color: var(--accent-text);
-  margin-bottom: 8px;
-}
-
 .status-detail-kv {
   display: grid;
   grid-template-columns: 7.5em 1fr;
@@ -2850,14 +2764,6 @@ kbd {
 }
 .status-detail-ok { color: var(--success-text); }
 .status-detail-bad { color: var(--danger-text); }
-
-.status-detail-note {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line-soft);
-  color: var(--text-muted);
-  font-size: 10px;
-}
 
 /* ── Hover preview tooltip ─────────────────────────────────── */
 .tooltip {
@@ -4933,7 +4839,7 @@ body.eval-mode #library-rail,
 body.eval-mode #sidebar,
 body.eval-mode #right-panel,
 body.eval-mode #statusbar,
-body.eval-mode #view-options,
+body.eval-mode #view-options-popout,
 body.eval-mode #view-modifiers,
 body.eval-mode #selected-folders-overlay {
   display: none;

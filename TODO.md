@@ -284,15 +284,8 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       "Computing layout…". The base `layout` phase itself is still one opaque step:
       neither the sklearn fallback nor mlx-vis exposes iteration callbacks, so a percent
       needs a custom optimize loop (openTSNE's `optimize` is a generator).
-- [ ] **Search scope beyond the active folder.** Folder-scoped search now covers
-      `model.folder` (the active folder in the Folder tab), and the panel has a
-      minimum-score band slider plus "Select all" visible results. Still missing: a
-      multi-folder scope (e.g. selection-derived folders or a compact folder picker)
-      and persisting the folder-scope / threshold controls across reloads. Files:
-      `frontend/src/components/search-view.ts`,
-      `frontend/src/coordinators/search-coordinator.ts`, `frontend/src/model.ts`.
-- [ ] **Calibrated absolute search threshold.** The minimum-score slider is a ratio of
-      the best hit (matching the existing map cutoff band), so the same percentage means
+- [ ] **Calibrated absolute search threshold.** The result band is a fixed 80 % ratio of
+      the best hit (matching the map cutoff band), so the same percentage means
       different absolute similarities across queries and between the metadata and
       semantic sources. If `backend/experiments/search_eval/` yields a calibrated
       similarity scale, expose an absolute threshold (or combine sources on one

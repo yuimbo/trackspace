@@ -281,9 +281,8 @@ the shared per-caption `CaptionEmbeddingCache`, so a query overlapping an axis p
 an evicted ranked entry still avoids a text forward. The frontend
 merges semantic hits with local metadata text matching (`frontend/src/lib/track-search.ts`),
 selects and highlights them, and lists them in the Search panel; clicking a result
-selects it alone and fits the viewport. The panel also has a current-folder scope
-toggle, a minimum-score band slider and a select-all-results action (see
-`ui_conventions.md` → *Search panel and map highlight*).
+selects it alone and fits the viewport. The panel also has a clear button and a
+select-all-results action (see `ui_conventions.md` → *Search panel and map highlight*).
 
 **Cached vectorised index (`services/search_index.py`).** `SearchIndex` stacks
 L2-normalised segment rows (plus pooled-mean fallbacks) into a contiguous float32 matrix

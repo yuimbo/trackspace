@@ -151,8 +151,8 @@ export function pipelineProgress(q: QueueStatus | null): PipelineProgress | null
 /* ── Unified activity rows ─────────────────────────────────────
  *
  * One progress vocabulary for every background activity (upload, library scan,
- * analysis queue, layout, folder colours). `StatusView` renders the primary row
- * in the status bar and the whole list in the hover panel / Status popout.
+ * analysis queue, layout, folder colours). `StatusView` renders the whole list in
+ * the Status popout; the status bar keeps only the base track count.
  */
 
 export type ActivityId = "upload" | "library" | "predicting" | "queue" | "layout" | "colors";

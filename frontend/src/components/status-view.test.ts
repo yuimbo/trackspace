@@ -33,8 +33,15 @@ function statusText(): string {
   return document.getElementById("status-text")!.textContent ?? "";
 }
 
+function overviewText(): string {
+  return (document.getElementById("progress-overview")!.textContent ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 beforeEach(() => {
-  document.body.innerHTML = '<span id="status-text"></span>';
+  document.body.innerHTML =
+    '<span id="status-text"></span><div id="progress-overview"></div>';
 });
 
 describe("StatusView analysis progress", () => {
@@ -53,7 +60,7 @@ describe("StatusView analysis progress", () => {
       },
     });
     view.update(model);
-    expect(statusText()).toContain("Audio features 3 / 5 · 40%");
+    expect(overviewText()).toContain("Audio features 3 / 5 · 40%");
   });
 
   it("shows a singleton stage's named phase instead of a bare count", () => {
@@ -76,7 +83,7 @@ describe("StatusView analysis progress", () => {
       },
     });
     view.update(model);
-    expect(statusText()).toContain("Clustering Leiden 2 / 6 · 33%");
+    expect(overviewText()).toContain("Clustering Leiden 2 / 6 · 33%");
   });
 
   it("omits the percent while a tail stage reports no steps", () => {
@@ -99,8 +106,8 @@ describe("StatusView analysis progress", () => {
       },
     });
     view.update(model);
-    expect(statusText()).toContain("Folder supervision hard negatives");
-    expect(statusText()).not.toContain("%");
+    expect(overviewText()).toContain("Folder supervision hard negatives");
+    expect(overviewText()).not.toContain("%");
   });
 
   it("shows the layout phase while a projection is in flight", () => {
@@ -109,7 +116,7 @@ describe("StatusView analysis progress", () => {
     model.projectionPending = true;
     model.layoutProgress = { phase: "jacobian", done: 2, total: 5 };
     view.update(model);
-    expect(statusText()).toContain("Layout (Genre): Jacobian 2 / 5");
+    expect(overviewText()).toContain("Layout (Genre) Jacobian 2 / 5");
   });
 
   it("shows no analysis segment when the queue is idle", () => {
@@ -117,23 +124,26 @@ describe("StatusView analysis progress", () => {
     const model = new Model();
     model.queueStatus = queue({ active: false, outstanding: 0 });
     view.update(model);
-    expect(statusText()).not.toContain("Clustering");
+    expect(overviewText()).not.toContain("Clustering");
   });
 
-  it("updates status segments in place without replacing status-bar nodes", () => {
+  it("keeps the status-bar base text stable and out of the activity list", () => {
     const view = new StatusView();
     const model = new Model();
+    model.setAllTracks([{ path: "a.mp3", filename: "a.mp3", folder: "", artist: "", title: "" }]);
     model.libraryLoadProgress = { done: 1, total: 10 };
     view.update(model);
     const root = document.getElementById("status-text")!;
     const nodes = [...root.children];
-    expect(statusText()).toContain("loading 1/10");
+    expect(statusText()).toBe("1 tracks");
+    expect(overviewText()).toContain("loading 1/10");
 
     model.libraryLoadProgress = { done: 2, total: 10 };
     view.update(model);
     expect([...root.children]).toEqual(nodes);
-    expect(statusText()).toContain("loading 2/10");
-    expect(statusText()).not.toContain("loading 1/10");
+    expect(statusText()).toBe("1 tracks");
+    expect(overviewText()).toContain("loading 2/10");
+    expect(overviewText()).not.toContain("loading 1/10");
   });
 
   it("shows the read-only badge only on the read-only user port", () => {
@@ -152,9 +162,7 @@ describe("StatusView analysis progress", () => {
     expect(badge.classList.contains("hidden")).toBe(false);
   });
 
-  it("folds upload progress into the single status activity", () => {
-    document.body.innerHTML =
-      '<span id="status-text"></span><div id="progress-overview"></div>';
+  it("folds upload progress into the progress overview", () => {
     const view = new StatusView();
     const model = new Model();
     model.uploadProgress = {
@@ -172,18 +180,40 @@ describe("StatusView analysis progress", () => {
       fraction: 0.4,
     };
     view.update(model);
-    expect(statusText()).toContain("Uploading to Jazz · 1/4 files · 40%");
-    const overview = document.getElementById("progress-overview")!.textContent ?? "";
+    const overview = overviewText();
     expect(overview).toContain("Uploading to Jazz");
     expect(overview).toContain("1/4 files");
 
     model.uploadProgress = { ...model.uploadProgress!, state: "paused" };
     view.update(model);
-    expect(statusText()).toContain("Upload paused");
-    expect(document.getElementById("progress-overview")!.textContent).toContain("paused");
+    expect(overviewText()).toContain("Upload paused");
+    expect(overviewText()).toContain("paused");
   });
 
-  it("summarises multiple active activities with a +N more suffix", () => {
+  it("keeps upload and scan details inside the progress overview", () => {
+    const view = new StatusView();
+    const model = new Model();
+    model.uploadProgress = {
+      libraryId: "lib",
+      state: "uploading",
+      filesTotal: 1,
+      importedCount: 0,
+      settledCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      rejectedCount: 0,
+      bytesUploaded: 0,
+      bytesTotal: 10,
+      fraction: 0,
+      lastRelpath: "rock/a.mp3",
+    };
+    model.libraryLoadProgress = { done: 1, total: 2, lastPath: "/music/rock" };
+    view.update(model);
+    expect(overviewText()).toContain("rock/a.mp3");
+    expect(overviewText()).toContain("/music/rock");
+  });
+
+  it("lists multiple active activities", () => {
     const view = new StatusView();
     const model = new Model();
     model.uploadProgress = {
@@ -208,8 +238,8 @@ describe("StatusView analysis progress", () => {
       kinds: { features: kind({ outstanding: 1, total: 2, finished: 1 }) },
     });
     view.update(model);
-    expect(statusText()).toContain("Uploading");
-    expect(statusText()).toContain("+1 more");
+    expect(overviewText()).toContain("Uploading");
+    expect(overviewText()).toContain("Audio features");
   });
 
   it("shows a note while the head's predictions are being fetched", () => {
@@ -217,9 +247,9 @@ describe("StatusView analysis progress", () => {
     const model = new Model();
     model.folderPredictionsLoading = true;
     view.update(model);
-    expect(statusText()).toContain("Predicting folders");
+    expect(overviewText()).toContain("Predicting folders");
     model.folderPredictionsLoading = false;
     view.update(model);
-    expect(statusText()).not.toContain("Predicting folders");
+    expect(overviewText()).not.toContain("Predicting folders");
   });
 });

@@ -232,7 +232,7 @@ export const SHORTCUT_ZONES: ShortcutZone[] = [
     area: "filters",
     title: "Active filters",
     anchors: [
-      { selector: "#view-modifiers", at: [0, 0], cardAt: [0, 1], dy: -8 },
+      { selector: "#view-modifiers", at: [0, 1], cardAt: [0, 0], dy: 8 },
       { selector: "#main", at: [0, 1], cardAt: [0, 1], dx: 12, dy: -40 },
     ],
     groups: [

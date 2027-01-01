@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model } from "../model";
-import {
-  SearchView,
-  DEFAULT_SEARCH_MIN_SCORE_PCT,
-  SEARCH_DEBOUNCE_MS,
-  SEARCH_ROW_HEIGHT,
-} from "./search-view";
+import { SearchView, SEARCH_DEBOUNCE_MS, SEARCH_ROW_HEIGHT } from "./search-view";
 
 const views: SearchView[] = [];
 
@@ -13,7 +8,7 @@ function makeView(): { view: SearchView; input: HTMLInputElement } {
   const section = document.createElement("section");
   section.id = "search-panel";
   section.innerHTML =
-    '<input id="search-input" type="search" /><div id="search-results"></div>';
+    '<div class="search-input-wrap"><input id="search-input" type="search" /><button id="search-clear" class="hidden"></button></div><div id="search-results"></div>';
   document.body.appendChild(section);
   const view = new SearchView(new Model(), section);
   views.push(view);
@@ -353,41 +348,34 @@ describe("SearchView live search", () => {
     expect(ids).toContain("search-result-99");
   });
 
-  it("shows the current folder in the scope control and emits scope changes", () => {
-    const { view } = makeView();
-    view.model.folder = "GENRES/Deep House";
-    view.syncFolderScope();
-    const path = view.$el.querySelector(".search-scope-path");
-    expect(path?.textContent).toBe("GENRES/Deep House");
-    const toggle = view.$el.querySelector<HTMLInputElement>(".search-scope-toggle")!;
-    expect(toggle.checked).toBe(false);
-    expect(toggle.getAttribute("aria-label")).toContain("GENRES/Deep House");
+  it("toggles the clear button with the query and clears on click", () => {
+    const { view, input } = makeView();
+    const onSearch = vi.fn();
+    view.onSearch = onSearch;
+    const clear = view.$el.querySelector<HTMLButtonElement>("#search-clear")!;
+    expect(clear.classList.contains("hidden")).toBe(true);
 
-    const onScopeChange = vi.fn();
-    view.onScopeChange = onScopeChange;
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event("change"));
-    expect(onScopeChange).toHaveBeenCalledWith(true);
+    input.value = "techno";
+    input.dispatchEvent(new Event("input"));
+    expect(clear.classList.contains("hidden")).toBe(false);
 
-    view.model.folder = "";
-    view.syncFolderScope();
-    expect(path?.textContent).toBe("Library root");
+    clear.click();
+    expect(input.value).toBe("");
+    expect(clear.classList.contains("hidden")).toBe(true);
+    expect(onSearch).toHaveBeenCalledWith("");
+    expect(document.activeElement).toBe(input);
+
+    view.setQuery("house");
+    expect(clear.classList.contains("hidden")).toBe(false);
+    view.clear();
+    expect(clear.classList.contains("hidden")).toBe(true);
   });
 
-  it("updates the minimum-score readout and emits the ratio", () => {
+  it("no longer renders folder-scope or minimum-score controls", () => {
     const { view } = makeView();
-    const range = view.$el.querySelector<HTMLInputElement>(".search-threshold-range")!;
-    expect(range.value).toBe(String(DEFAULT_SEARCH_MIN_SCORE_PCT));
-    expect(range.getAttribute("aria-label")).toContain("Minimum result score");
-    const value = view.$el.querySelector(".search-threshold-value");
-    expect(value?.textContent).toBe("80%");
-
-    const onMinScoreChange = vi.fn();
-    view.onMinScoreChange = onMinScoreChange;
-    range.value = "55";
-    range.dispatchEvent(new Event("input"));
-    expect(value?.textContent).toBe("55%");
-    expect(onMinScoreChange).toHaveBeenCalledWith(0.55);
+    expect(view.$el.querySelector(".search-controls")).toBeNull();
+    expect(view.$el.querySelector("#search-folder-scope")).toBeNull();
+    expect(view.$el.querySelector("#search-min-score")).toBeNull();
   });
 
   it("offers a select-all action only while results are listed", () => {

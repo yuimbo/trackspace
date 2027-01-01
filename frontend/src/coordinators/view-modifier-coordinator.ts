@@ -122,7 +122,7 @@ export class ViewModifierCoordinator {
 
   /**
    * Drop every transient modifier when switching libraries in place: their
-   * state (search hits, proximity filter, folder scope, ...) belongs to the old
+   * state (search hits, proximity filter, canvas scope, ...) belongs to the old
    * library. Permanent view toggles (external root visibility) survive.
    */
   resetForLibrary(): void {

@@ -25,7 +25,7 @@ groups, reveals, and responds**.
      (unified upload/scan/analysis/layout progress, current upload controls,
      coverage, problems, Analyse selected).
    - Clusters / folder head / weights / layout mode / perplexity / iteration budgets → collapsed Advanced.
-   - View display toggles → top-right View options; tuning knobs → its Advanced fold.
+   - View display toggles → status-bar View popout; tuning knobs → its Advanced fold.
 4. **Plain language over internal names.** User-facing labels describe the
    outcome ("Selection", "Audio analysis", "Sort folder…", "Clusters"). Internal
    terms (Leiden, Jacobian, t-SNE) belong inside advanced tooltips/readouts.
@@ -42,7 +42,7 @@ groups, reveals, and responds**.
 8. **State is always visible.** Mode changes update persistent chrome (top
    tabbers, active tab, checked chips), not transient toasts. Long-running work
    (uploads, scans, analysis, layout, colours) is folded into one unified progress
-   summary in the status bar and the Status popout; the canvas pill mirrors the
+   summary in the Status popout; the canvas pill mirrors the
    analysis queue.
 
 ---
@@ -142,8 +142,8 @@ groups, reveals, and responds**.
 ### Canvas chrome
 - Persistent top tabbers are the single feedback for lens/colour modes; they
   must show a pointer cursor and a tooltip over clickable tabs.
-- The right-side View options panel must not collide with tabbers; advanced
-  tuning is collapsed under *Advanced*.
+- View options open from the status bar as a popout panel; advanced tuning is
+  collapsed under *Advanced*.
 
 ---
 
@@ -152,7 +152,7 @@ groups, reveals, and responds**.
 | Scenario | Primary path | Supporting affordances |
 |---|---|---|
 | **Sort the music library** | Status-bar **Status** → Folder head → **Sort folder…** → Analyze → Review plan → Apply moves | Train head, training folders, archive/compare under *Archive & compare*; folder-row right-click → Project structure |
-| **Upload music / watch progress** | Library settings (or Folders **+**) → choose/drop folder → **Start upload** → Status popout opens with unified progress | Status bar activity segment + hover detail; pause/resume/cancel (confirm) and per-file retry in Status → Current upload; unfinished sessions listed with Discard |
+| **Upload music / watch progress** | Library settings (or Folders **+**) → choose/drop folder → **Start upload** → Status popout opens with unified progress | Unified progress list in the Status popout; pause/resume/cancel (confirm) and per-file retry in Status → Current upload; unfinished sessions listed with Discard |
 | **Discover related / compatible tracks (DJ)** | Select one track → right-panel Inspector → Similar tracks (Nearest/Farthest + show-nearest slider) | Selected-tracks overlay tabs breakdown by BPM / key / cluster (click a class to select it); nested playlist plays the selection in order; semantic search `/`; folder/key/BPM hover targets (S isolate, H fit, F select, Shift+F append); bloom cursor D; hover preview M |
 | **Navigate the view** | Top tabbers (E lens, C colour), click/scroll/pan canvas | H fit, S solo, F select, Shift+S exclude, V externals, R refit, 3 3-D, X scope, Esc pops filters; View options display toggles; active filter chips dismiss individually |
 | **Decide what to analyse and iterate** | Status-bar **Analysis** popout → coverage bars + broken files + **Analyse selected** | Per-stage hover ↻, Re-run all (confirm), broken-file click/retry; selection stays live so the user can narrow by folder/BPM/key/cluster and re-queue |

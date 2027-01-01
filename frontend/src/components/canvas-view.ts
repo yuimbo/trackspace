@@ -142,10 +142,6 @@ const MOOD_AXIS_CARET = "▾";
 const MOOD_AXIS_CARET_GAP = 3;
 /** Gap between the lens row and the trailing 3-D toggle. */
 const TAB_VIEW_GAP = 14;
-/** Gap (px) kept between the top tab rows and the View options panel. */
-const VIEW_OPTIONS_GAP = 12;
-/** Fallback reserve (px) for the View options panel when it cannot be measured. */
-const VIEW_OPTIONS_FALLBACK_W = 190;
 const DOT_R = POINT_RADIUS;
 const DOT_R_SEL = 6;
 /** A track the folder head cannot place confidently, under "Confident only". */
@@ -562,8 +558,6 @@ export class CanvasView {
   private _tipSide: "left" | "right" | "" = "";
   private _tipSidePath = "";
   private _canvasRect: DOMRect | null = null;
-  /** Cached width reserved by the View options panel for the top tabbers. */
-  private _viewOptionsReserve: number | null = null;
   /** Cached left inset reserved by a sidebar overlaying the tab band. */
   private _sidebarReserve: number | null = null;
   lassoPoints: [number, number][] = [];
@@ -707,7 +701,6 @@ export class CanvasView {
         this.scheduleDraw();
       });
       for (const id of [
-        "view-options",
         "library-rail",
         "sidebar",
         "right-panel",
@@ -979,7 +972,6 @@ export class CanvasView {
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       this._tipW = 0;
       this._tipH = 0;
-      this._viewOptionsReserve = null;
     }
     this.glow.sync();
     this.points.sync(this.$canvas);
@@ -3552,7 +3544,6 @@ export class CanvasView {
    */
   /** Re-measure chrome overlays after a DOM layout change (inspector open/close). */
   invalidateChromeLayout(): void {
-    this._viewOptionsReserve = null;
     this._sidebarReserve = null;
   }
 
@@ -3572,39 +3563,15 @@ export class CanvasView {
 
   /**
    * Rightmost x the top tab rows may use: the visible canvas edge (clear of the
-   * right inspector and selection dock), minus the View options panel when it
-   * overlays the tab band.
+   * right inspector and selection dock).
    */
   private _topTabsRightLimit(w: number): number {
     const edgeLimit = Math.max(TAB_EDGE_PAD, w - TAB_EDGE_PAD);
-    if (this._viewOptionsReserve !== null) {
-      return Math.max(
-        TAB_EDGE_PAD,
-        Math.min(edgeLimit, w - this._viewOptionsReserve),
-      );
-    }
     const canvasRect = this.$canvas.getBoundingClientRect();
     const visible = visibleCanvasRect(this.$canvas);
     const baseRight = visible ? visible.right - canvasRect.left : w;
-    let reserve = visible && baseRight < w ? w - baseRight + TAB_EDGE_PAD : 0;
-    const opts = document.getElementById("view-options");
-    if (opts && !opts.classList.contains("hidden")) {
-      const rect = opts.getBoundingClientRect();
-      const overlaysTop =
-        rect.height > 0 && rect.top - canvasRect.top < TOP_TABS_BOTTOM;
-      if (overlaysTop) {
-        const measured =
-          rect.width > 0 && visible
-            ? Math.max(0, baseRight - (rect.left - canvasRect.left))
-            : 0;
-        reserve = Math.max(
-          reserve,
-          (measured > 0 ? measured : VIEW_OPTIONS_FALLBACK_W) +
-            VIEW_OPTIONS_GAP,
-        );
-      }
-    }
-    this._viewOptionsReserve = reserve;
+    const reserve =
+      visible && baseRight < w ? w - baseRight + TAB_EDGE_PAD : 0;
     return Math.max(TAB_EDGE_PAD, Math.min(edgeLimit, w - reserve));
   }
 

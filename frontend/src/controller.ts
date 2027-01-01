@@ -418,13 +418,12 @@ export class Controller {
       model,
       view: searchView,
       viewMods: this.viewMods,
-      fetchResults: (query, offset, limit, folder) => {
+      fetchResults: (query, offset, limit) => {
         const params = new URLSearchParams({
           q: query,
           offset: String(offset),
           limit: String(limit),
         });
-        if (folder) params.set("folder", folder);
         return api<SearchResponse>(
           `/api/search?${params.toString()}`,
           undefined,
@@ -632,6 +631,7 @@ export class Controller {
     this.interaction.bind();
     this.options.bind();
     this._bindAnalysisPopout();
+    this._bindViewOptionsPopout();
     document
       .getElementById("btn-view-defaults")
       ?.addEventListener("click", () => this._loadViewDefaults());
@@ -665,8 +665,6 @@ export class Controller {
       this.folders.updateHighlights();
       this.analysis.updateClusterHighlights();
       this.folders.syncActiveLabels();
-      this.searchView.syncFolderScope?.();
-      void this.search.refreshFolderScope();
       this.folders.syncExternalVisibility();
       this._syncViewModifierChips();
       // ``m.tracks`` is rebuilt when hides/filters change; only then can the
@@ -719,11 +717,6 @@ export class Controller {
     this.searchView.onSearch = (query) => {
       void this.search.search(query);
     };
-    this.searchView.onScopeChange = (enabled) => {
-      void this.search.setFolderScope(enabled);
-    };
-    this.searchView.onMinScoreChange = (ratio) =>
-      this.search.setMinScore(ratio);
     this.searchView.onSelectAll = () => this.search.selectAllResults();
     this.searchView.onFocusResult = (path) => this.search.focusResult(path);
     // Enter or a result click commits: the popup closes, the search stays live
@@ -1610,6 +1603,44 @@ export class Controller {
   private _setAnalysisPopout(open: boolean): void {
     const pop = document.getElementById("analysis-popout");
     const btn = document.getElementById("analysis-toggle");
+    if (!pop) return;
+    pop.classList.toggle("hidden", !open);
+    btn?.classList.toggle("active", open);
+    btn?.setAttribute("aria-expanded", String(open));
+  }
+
+  /** Wire the status-bar View options trigger, close button and Esc. */
+  private _bindViewOptionsPopout(): void {
+    const btn = document.getElementById("view-options-toggle");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const pop = document.getElementById("view-options-popout");
+      const open = !!pop && pop.classList.contains("hidden");
+      this._setViewOptionsPopout(open);
+    });
+    document
+      .getElementById("view-options-popout-close")
+      ?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._setViewOptionsPopout(false);
+      });
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key !== "Escape") return;
+        const pop = document.getElementById("view-options-popout");
+        if (!pop || pop.classList.contains("hidden")) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this._setViewOptionsPopout(false);
+      },
+      true,
+    );
+  }
+
+  private _setViewOptionsPopout(open: boolean): void {
+    const pop = document.getElementById("view-options-popout");
+    const btn = document.getElementById("view-options-toggle");
     if (!pop) return;
     pop.classList.toggle("hidden", !open);
     btn?.classList.toggle("active", open);

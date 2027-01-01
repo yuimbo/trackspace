@@ -402,9 +402,9 @@ above the 28 px status bar, which therefore spans the full horizontal screen): t
 left sidebar is a 240 px overlay (`--sidebar-width`) and the inspector uses
 `--inspector-width`. Opening/closing the inspector never changes the canvas size or
 relayouts the map; the root-drop zone starts at the sidebar's right edge, the
-right-anchored selection dock and top-right View options panel shift left to stay
-visible beside the inspector, view-modifier chips stay bottom-left, and the canvas
-re-measures its top-tabber reserve when the inspector toggles:
+right-anchored selection dock shifts left to stay visible beside the inspector,
+view-modifier chips sit at the top-left of the canvas, and the canvas re-measures
+its top-tabber reserve when the inspector toggles:
 
 - **Primary selected track** (`#inspector-section`, driven by `InspectorView`) is
   shown whenever any track is selected. There is no separate multi-selection list in
@@ -447,19 +447,20 @@ re-measures its top-tabber reserve when the inspector toggles:
   analysis queue, layout, folder colours rendered by `StatusView` from `Model`),
   then the upload controls, coverage bars, **Analyse selected**, per-stage
   retrigger, broken files, and the Folder head tooling directly (no
-  Advanced-analysis fold). The status bar itself shows one prioritised activity
-  segment; its hover/focus panel lists every active row. All existing analysis
+  Advanced-analysis fold). The status bar itself shows only the base track count;
+  every active row and its details live in the Status popout. All existing analysis
   ids stay the same so `AnalysisCoordinator` / `HeadCoordinator` are unaffected.
 - The right panel holds only the selection-driven inspector; there is no tag/batch
-  editor or tab strip. The view options live on the canvas edge (`#view-options`).
+  editor or tab strip. View options live in the status-bar View popout
+  (`#view-options-popout`).
 - **Search is not here.** It is the **Search** tab of the left sidebar (see *Search panel
   and map highlight*), and commits to an **active view modifier** chip.
 - **View options are not here either.** Lens and colour live in the persistent top
   tabbers (a click or **E** / **C**); hover preview lives in the status bar (see
   *Hover preview and tooltip*); and the contextual display toggles live in the
-  top-right **View options** panel (`#view-options`) on the canvas edge. There is no
-  View tab. The panel appears whenever at least one of its `.view-option` rows is
-  relevant; tuning controls (source weights, genre weights, **All influences**,
+  status-bar **View** popout (`#view-options-popout`). There is no View tab. The
+  button appears whenever at least one of its `.view-option` rows is relevant;
+  tuning controls (source weights, genre weights, **All influences**,
   layout mode + dimensions, perplexity slider (default 75), openTSNE iteration
   budget, and **Projection tuning** — every processing recipe knob) sit inside its
   **Advanced** fold.
@@ -945,20 +946,12 @@ both sources is deduplicated and keeps the better relevance score.
   carries the same matched paths with their relevance scores and draws a glow halo
   behind each one — anchored to the result dot itself (scope/animation/3-D included)
   in every lens, so the highlight can never drift from the matches.
-- **Folder scope.** A compact checkbox above the results (“Folder <active folder>”)
-  restricts the search to the folder currently active in the Folder tab
-  (`model.folder`). It applies to both branches: local metadata hits are filtered with
-  the same `HoverTarget` folder-prefix rule (`Model.trackMatchesHoverTarget`), and the
-  semantic request sends `folder=<prefix>`, which the backend validates and filters
-  before ranking/pagination (`total`/`searched` are scoped; `total_tracks` stays the
-  library total). Changing the active folder while scope is on re-runs the live query;
-  the root folder means the whole library.
-- **Minimum score and select all.** The results bar carries a **Min score** slider
-  (0–100 % of the best match, default 80 % — the previous fixed similarity band) that
-  narrows the visible result rows and map highlights live without refetching or
-  changing the current selection, plus a **Select all** button that selects every
-  currently visible result track through `Model.replaceSelection`. Both are local
-  selection/view operations, so they stay available in the read-only eval gallery.
+- **Whole-library search.** Search is never folder-scoped; the backend ranks across
+  every track and the result band uses a fixed 80 % similarity cutoff.
+- **Clear and select all.** The query box has a clear (×) button, and the results
+  bar carries a **Select all** button that selects every currently visible result
+  track through `Model.replaceSelection`. Both are local selection/view operations,
+  so they stay available in the read-only eval gallery.
 - Result rows have a dedicated **source** column (`text`, `similar`, or `both`),
   highlight the matching substrings in the displayed title/artist/field value
   (`findMatchSpans` maps normalised matches back to original spans), and show a
@@ -970,8 +963,8 @@ both sources is deduplicated and keeps the better relevance score.
 ### View controls (top tabbers + view options + status bar)
 
 Lens and colour live in the persistent top tabbers (a click or **E** / **C**); the
-contextual display toggles live in the top-right **View options** panel
-(`#view-options`): the *Confident only* checkbox (shown only while the *Predicted
+contextual display toggles live in the status-bar **View** popout
+(`#view-options-popout` containing `#view-options`): the *Confident only* checkbox (shown only while the *Predicted
 folder* mode is active), the **Common source weights** editor (the combined map's
 vector, which also drives microgenre clustering; its Jacobian preview still loads
 when the fold opens), the **Genre map weights** preview (only while the Genre map is
@@ -982,7 +975,8 @@ own, and switching resyncs the control). An empty control (the *Default* preset)
 sends no override, so the fit runs the production multilevel chain's 50 normal / 0
 early final fit with late exaggeration 1.25; the numeric floor is 50 and an
 explicit 50 is a legal override, shown as **Custom** because it is an explicit
-deviation. The panel appears whenever at least one `.view-option` row is relevant.
+deviation. The status-bar **View** button opens the panel (and appears whenever at
+least one `.view-option` row is relevant).
 
 **All influences** is driven by `GET /api/embeddings/projection-settings`, fetched
 with the same query as the layout and cached per query. It lists every source the
@@ -1227,7 +1221,7 @@ produced per track, and the way to re-run one stage.
   session and refreshes the rail in place — no full reload.
 - **Uploads are non-blocking.** The chooser is a floating panel (`.upload-panel`,
   no scrim, rest of the UI interactive). **Start upload** closes it and opens the
-  Status popout; the status-bar activity segment and popout show live progress,
+  Status popout; the Status popout shows live progress,
   per-file reasons/retries, unfinished-session discard, and pause/resume. Cancel
   is destructive and confirms inline (**Confirm cancel** / **Keep uploading**).
   A 401/403 pauses for login and resumes the same job after authentication;

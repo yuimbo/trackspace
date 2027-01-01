@@ -2678,6 +2678,14 @@ export class EmbeddingCoordinator {
       (el) => !el.classList.contains("hidden"),
     );
     opts.classList.toggle("hidden", !anyVisible);
+    const toggle = document.getElementById("view-options-toggle");
+    toggle?.classList.toggle("hidden", !anyVisible);
+    if (!anyVisible) {
+      const popout = document.getElementById("view-options-popout");
+      popout?.classList.add("hidden");
+      toggle?.classList.remove("active");
+      toggle?.setAttribute("aria-expanded", "false");
+    }
   }
 
   /**

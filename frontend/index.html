@@ -34,15 +34,24 @@
 
   <!-- component: search-panel (⌘F): non-modal hybrid query + ranked results -->
   <section id="search-panel" data-sidebar-panel="search" role="tabpanel" aria-label="Search tracks">
-    <input
-      id="search-input"
-      type="search"
-      placeholder="Search tracks or describe a sound…"
-      spellcheck="false"
-      autocomplete="off"
-      aria-label="Search tracks by title, artist, folder or sound"
-      title="Search metadata text and semantic similarity"
-    />
+    <div class="search-input-wrap">
+      <input
+        id="search-input"
+        type="search"
+        placeholder="Search tracks or describe a sound…"
+        spellcheck="false"
+        autocomplete="off"
+        aria-label="Search tracks by title, artist, folder or sound"
+        title="Search metadata text and semantic similarity"
+      />
+      <button
+        id="search-clear"
+        type="button"
+        class="search-clear hidden"
+        title="Clear search"
+        aria-label="Clear search"
+      >×</button>
+    </div>
     <div id="search-results" role="listbox" aria-label="Search results"></div>
   </section>
   <!-- component: folder-panel (folder list fragment from GET /partials/folder-tree via HTMX) -->
@@ -106,16 +115,19 @@
   <!-- Active view modifiers (search, proximity, scope, exclusions, filters,
        external): one dismissible chip each, oldest → newest. Esc pops the newest
        dismissible one; the external visibility chip is permanent (no ×). -->
-  <div id="view-modifiers" class="view-modifiers hidden" role="list" aria-label="Active view modifiers">
-    <div class="view-modifiers-heading" aria-hidden="true">Active viewport filters:</div>
-  </div>
+  <div id="view-modifiers" class="view-modifiers hidden" role="list" aria-label="Active view modifiers"></div>
 
-  <!-- Top-right view options: contextual display toggles for the current view.
-       The panel appears whenever at least one of its options is relevant.
+  <!-- View options popout: contextual display toggles for the current view,
+       opened from its status-bar button (same panel style as Status).
        Tuning knobs live behind one collapsed Advanced disclosure so the
        primary surface only shows user-facing display toggles. -->
+  <div id="view-options-popout" class="analysis-popout view-options-popout hidden" role="region" aria-label="View options">
+    <div class="analysis-popout-head">
+      <h2>View options</h2>
+      <button id="view-options-popout-close" type="button" class="modal-close" title="Close (Esc)" aria-label="Close view options">×</button>
+    </div>
+    <div class="analysis-popout-body">
   <div id="view-options" class="view-options hidden" role="group" aria-label="View options">
-    <div class="view-options-heading" aria-hidden="true">View options</div>
     <!-- Shown only in predicted-folder colour mode: only colour confident
          matches, greying everything else. -->
     <div id="head-confident-fold" class="view-option hidden">
@@ -451,6 +463,8 @@
       </details>
     </div>
   </div>
+    </div>
+  </div>
 
   <footer id="statusbar">
     <span id="status-text" role="status" aria-live="polite">Select a folder to begin</span>
@@ -465,6 +479,24 @@
       </div>
     </details>
     <span id="shortcuts-hint"><kbd data-hotkey-action="toggle-shortcuts">F1</kbd> shortcuts</span>
+    <!-- Trigger for the floating View options popout. -->
+    <button
+      id="view-options-toggle"
+      type="button"
+      class="status-btn"
+      title="View options"
+      aria-label="View options"
+      aria-expanded="false"
+      aria-controls="view-options-popout"
+    >
+      <svg class="status-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 7h8M16 7h4M4 12h4M12 12h8M4 17h10M18 17h2" />
+        <circle cx="14" cy="7" r="2" />
+        <circle cx="10" cy="12" r="2" />
+        <circle cx="16" cy="17" r="2" />
+      </svg>
+      <span>View</span>
+    </button>
     <!-- Tiny always-available trigger for the floating analysis popout. -->
     <button
       id="analysis-toggle"

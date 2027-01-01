@@ -958,6 +958,32 @@ describe("Controller analysis popout", () => {
   });
 });
 
+describe("Controller view-options popout", () => {
+  it("toggles the View options popout from its status button and closes on Esc", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<button id="view-options-toggle" aria-expanded="false"></button>
+       <div id="view-options-popout" class="hidden"><button id="view-options-popout-close"></button></div>`,
+    );
+    const h = makeHarness();
+    const pop = document.getElementById("view-options-popout")!;
+    const btn = document.getElementById("view-options-toggle")!;
+
+    btn.click();
+    expect(pop.classList.contains("hidden")).toBe(false);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(pop.classList.contains("hidden")).toBe(true);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+
+    btn.click();
+    document.getElementById("view-options-popout-close")!.click();
+    expect(pop.classList.contains("hidden")).toBe(true);
+    expect(h.model.selected.size).toBe(0);
+  });
+});
+
 describe("Controller 3D hotkey routing", () => {
   it("routes 3 to the eval dims toggle in eval mode and to production otherwise", () => {
     const h = makeHarness();
