@@ -252,6 +252,37 @@ def test_named_cheap_cases_map_modes_and_exaggerations():
         b.CaseSpec("bad", basis_mode="legacy")
 
 
+def test_centroids_bh_is_a_paired_forced_barnes_hut_control():
+    cases = b._parse_cases("centroids,centroids-bh", None)
+    baseline, control = cases
+    assert baseline.name == "centroids"
+    assert baseline.layout_mode is None
+    assert baseline.engine is None
+    assert control.name == "centroids-bh"
+    assert control.layout_mode == "hierarchical"
+    assert control.resolved_layout_mode == "hierarchical"
+    assert control.basis_mode == "centroids"
+    assert control.engine == "bh"
+    assert control.threads == baseline.threads is None
+    assert control.final_exaggeration is baseline.final_exaggeration is None
+    assert b.GALLERY_IDS["centroids-bh"] == "centroids_bh"
+    assert b.GALLERY_IDS["centroids-bh"] != b.GALLERY_IDS["centroids"]
+    assert "Barnes-Hut" in b.GALLERY_LABELS["centroids_bh"]
+
+    engines = b._engines(control, 2, 15_571)
+    assert engines == [
+        {"level": "tsne_final", "count": 15_571, "engine": "bh"}
+    ]
+    # The auto baseline resolves FFT for the same 2-D full-data pass.
+    assert b._engines(b.CaseSpec("centroids"), 2, 15_571)[-1][
+        "engine"
+    ] == "fft"
+    notes = b._case_notes(control, 2, engines, False)
+    assert any("engine forced to BH on every hierarchical" in n for n in notes)
+    # A forced FFT is still rejected for 3-D, while forced BH runs.
+    assert b._skip_reason(control, 3) is None
+
+
 def test_default_layout_mode_is_production_hierarchical():
     assert b.DEFAULT_PROJECTION_METHOD == "hierarchical"
     assert b.CaseSpec("native").resolved_layout_mode == "hierarchical"
@@ -261,8 +292,13 @@ def test_default_layout_mode_is_production_hierarchical():
     assert b.CaseSpec("theta07", engine="bh", theta=0.7).resolved_layout_mode == "tsne"
     with pytest.raises(ValueError, match="unknown layout mode"):
         b.CaseSpec("bad", layout_mode="umap")
-    with pytest.raises(ValueError, match="flat t-SNE knobs"):
-        b.CaseSpec("bad", layout_mode="hierarchical", engine="bh")
+    # A named hierarchical case may force an engine, but theta stays flat-only.
+    forced = b.CaseSpec(
+        "centroids-bh", layout_mode="hierarchical", engine="bh"
+    )
+    assert forced.resolved_layout_mode == "hierarchical"
+    with pytest.raises(ValueError, match="theta is a flat t-SNE knob"):
+        b.CaseSpec("bad", layout_mode="hierarchical", theta=0.8)
 
 
 def test_parse_cases_layout_mode_switch():
@@ -762,6 +798,20 @@ def test_perform_fit_routes_default_hierarchical_and_flat_opt_in(monkeypatch):
     assert seen["n_iter"] == 50
     assert seen["early"] == 0
     assert seen["kwargs"]["n_jobs"] == -1
+    assert seen["kwargs"]["negative_gradient_method"] is None
+    assert not flat_seen
+
+    # The forced-BH control routes through the hierarchical fit with the engine.
+    seen.clear()
+    control = b.CaseSpec(
+        "centroids-bh",
+        basis_mode="centroids",
+        layout_mode="hierarchical",
+        engine="bh",
+    )
+    out = b._perform_fit(mat, 2, control)
+    assert out.coords.shape == (8, 2)
+    assert seen["kwargs"]["negative_gradient_method"] == "bh"
     assert not flat_seen
 
     # Explicit flat case routes through the flat multilevel fit with the knobs.
@@ -1068,6 +1118,62 @@ def test_cheap_gallery_writes_six_groups_twelve_artifacts(tmp_path):
     assert r.status_code == 200
     assert r.get_json()["dims"] == 3
     assert all(np.isfinite(p["z"]) for p in r.get_json()["positions"])
+
+
+def test_gallery_forced_engine_provenance_and_distinct_revision(tmp_path):
+    from backend.embeddings.layout_evaluation import load_recipe_json
+
+    n = 8
+    rng = np.random.default_rng(13)
+    paths = [f"lib/t{i}.mp3" for i in range(n)]
+
+    def cap(dims, engine):
+        return b.GalleryCapture(
+            coords=rng.standard_normal((n, dims)).astype(np.float32),
+            paths=list(paths),
+            input_fingerprint="fp-centroids",
+            timings={"prepare": 1.0, "pca": 0.25, "fit": 1.5},
+            basis_mode="centroids",
+            layout_mode="hierarchical",
+            engine=engine,
+        )
+
+    cases = ["centroids", "centroids-bh"]
+    prepared = {
+        (case, d): cap(d, None if case == "centroids" else "bh")
+        for case in cases
+        for d in (2, 3)
+    }
+    out = tmp_path / "layout-evaluation" / "centroid-bh"
+    b.write_comparison_gallery(
+        prepared,
+        _gallery_params(),
+        output_dir=str(out),
+        feature_cache=_VersionOnlyCache(),
+        cases=cases,
+    )
+    from backend.embeddings.layout_evaluation import manifest_dict
+
+    manifest = manifest_dict(str(out))
+    assert set(manifest["recipes"]) == {
+        "centroids",
+        "centroids_3d",
+        "centroids_bh",
+        "centroids_bh_3d",
+    }
+    revs = {rid: r["revision"] for rid, r in manifest["recipes"].items()}
+    assert revs["centroids"] != revs["centroids_bh"]
+    assert revs["centroids_3d"] != revs["centroids_bh_3d"]
+    assert manifest["recipes"]["centroids"]["engine"] is None
+    assert manifest["recipes"]["centroids_bh"]["engine"] == "bh"
+    params_by_case = {c["case"]: c for c in manifest["gallery"]["cases"]}
+    assert params_by_case["centroids"]["engine"] is None
+    assert params_by_case["centroids-bh"]["engine"] == "bh"
+    assert params_by_case["centroids-bh"]["layout_mode"] == "hierarchical"
+    art = load_recipe_json(str(out), "centroids_bh")
+    assert art["recipe"]["engine"] == "bh"
+    assert art["recipe"]["folder_basis_mode"] == "centroids"
+    assert load_recipe_json(str(out), "centroids")["recipe"]["engine"] == "auto"
 
 
 def test_gallery_explicit_reference_can_move_to_folders_off(tmp_path):

@@ -61,9 +61,11 @@ Usage::
         --output data/layout-evaluation/production-benchmark.json
 
 Layout mode defaults to the production hierarchical fit; use ``--cases flat``
-(or ``--layout-mode tsne``) for the flat multilevel t-SNE comparison. Engine and
-theta cases (``bh``, ``fft``, ``thetaNN``) are flat-only knobs and always run the
-flat fit.
+(or ``--layout-mode tsne``) for the flat multilevel t-SNE comparison. Dynamic
+engine and theta cases (``bh``, ``fft``, ``thetaNN``) always run the flat fit;
+the named ``centroids-bh`` control keeps the production hierarchical layout and
+forces Barnes-Hut on every openTSNE pass, matching ``centroids`` except for the
+engine so a fidelity delta cannot be blamed on a basis/recipe change.
 
 Folder-on cases are the production default. The CLAP text tower is lazy: it is
 loaded only when the recipe gives CLAP a positive weight or supplies semantic
@@ -203,6 +205,7 @@ GALLERY_IDS = {
     "native": "folder_on",
     "folders-off": "folder_off",
     "centroids": "centroids",
+    "centroids-bh": "centroids_bh",
     "approx": "approx",
     "off-exag15": "off_exag15",
     "off-exag2": "off_exag2",
@@ -213,6 +216,7 @@ GALLERY_LABELS = {
     "folder_on": "Folder weighting on",
     "folder_off": "Folder weighting off",
     "centroids": "Folder basis: centroids",
+    "centroids_bh": "Folder basis: centroids, forced Barnes-Hut",
     "approx": "Folder basis: approx",
     "off_exag15": "Folder off, final exaggeration 1.5",
     "off_exag2": "Folder off, final exaggeration 2",
@@ -259,12 +263,10 @@ class CaseSpec:
                     f"unknown layout mode {self.layout_mode!r} "
                     f"(allowed: {', '.join(PROJECTION_MAP_METHODS)})"
                 )
-            if self.layout_mode != "tsne" and (
-                self.engine is not None or self.theta is not None
-            ):
+            if self.layout_mode != "tsne" and self.theta is not None:
                 raise ValueError(
-                    "engine/theta are flat t-SNE knobs; "
-                    "layout_mode='hierarchical' does not accept them"
+                    "theta is a flat t-SNE knob; layout_mode='hierarchical' "
+                    "does not accept it"
                 )
 
     @property
@@ -328,6 +330,8 @@ class GalleryCapture:
     basis_mode: str = "full"
     final_exaggeration: float | None = None
     layout_mode: str = DEFAULT_PROJECTION_METHOD
+    engine: str | None = None
+    theta: float | None = None
 
 
 #: Explicit names keep the digit strings unambiguous: ``off-exag15`` is 1.5,
@@ -338,6 +342,12 @@ NAMED_CASES: dict[str, CaseSpec] = {
     "flat": CaseSpec("flat", layout_mode="tsne"),
     "folders-off": CaseSpec("folders-off", basis_mode="none"),
     "centroids": CaseSpec("centroids", basis_mode="centroids"),
+    "centroids-bh": CaseSpec(
+        "centroids-bh",
+        engine="bh",
+        basis_mode="centroids",
+        layout_mode="hierarchical",
+    ),
     "approx": CaseSpec("approx", basis_mode="approx"),
     "off-exag15": CaseSpec(
         "off-exag15", basis_mode="none", final_exaggeration=1.5
@@ -360,14 +370,16 @@ def _parse_cases(
 
     Recognised named cases: ``native`` (full folder basis, production layout),
     ``flat`` (flat multilevel t-SNE opt-in), ``folders-off`` (no folder
-    weighting), ``centroids``, ``approx``, ``off-exag15``, ``off-exag2`` and
-    ``centroids-exag15``. Legacy dynamic forms remain: ``threadsN``, ``bh``,
-    ``fft``, ``thetaNN`` (``theta07`` → 0.7) and ``exagN`` (``exag2`` → 2.0,
-    ``exag15`` → 15.0 — use the named case for 1.5).
+    weighting), ``centroids``, ``centroids-bh`` (centroids input with every
+    hierarchical pass forced to Barnes-Hut), ``approx``, ``off-exag15``,
+    ``off-exag2`` and ``centroids-exag15``. Legacy dynamic forms remain:
+    ``threadsN``, ``bh``, ``fft``, ``thetaNN`` (``theta07`` → 0.7) and ``exagN``
+    (``exag2`` → 2.0, ``exag15`` → 15.0 — use the named case for 1.5).
 
     *layout_mode* is the ``--layout-mode`` default for cases that do not pin a
-    layout; ``None`` means the production default (hierarchical). Flat-only
-    engine/theta cases always stay on the flat fit.
+    layout; ``None`` means the production default (hierarchical). Dynamic
+    engine/theta cases always stay on the flat fit; a named case may pin the
+    hierarchical layout and an engine (``centroids-bh``).
     """
     if layout_mode is not None and layout_mode not in PROJECTION_MAP_METHODS:
         raise ValueError(
@@ -423,8 +435,8 @@ def _parse_cases(
         else:
             raise ValueError(
                 f"unknown case {name!r} (known: native, flat, folders-off, "
-                "centroids, approx, off-exag15, off-exag2, centroids-exag15, "
-                "threadsN, bh, fft, thetaNN, exagN)"
+                "centroids, centroids-bh, approx, off-exag15, off-exag2, "
+                "centroids-exag15, threadsN, bh, fft, thetaNN, exagN)"
             )
         if (
             layout_mode is not None
@@ -543,6 +555,7 @@ def _perform_fit(
                 tsne_early_exaggeration_iter=spec.tsne_early_exaggeration_iter,
                 n_jobs=n_jobs,
                 final_exaggeration=spec.final_exaggeration,
+                negative_gradient_method=spec.engine,
                 on_timings=_on_timings,
             )
         else:
@@ -824,6 +837,13 @@ def _case_notes(
             "centroid pass, per-level refinement, jitter expansion, then the "
             "full-data smoothing pass; there is no multilevel fraction schedule."
         )
+        if spec.engine is not None:
+            notes.append(
+                f"engine forced to {spec.engine.upper()} on every hierarchical "
+                "openTSNE pass (coarse, per-level and full-data final); the "
+                "production auto rule would use FFT for 2-D passes at or above "
+                f"{OPENTSNE_FFT_MIN_ROWS} rows."
+            )
     elif spec.engine is None and dims == 2:
         final_engine = engines[-1]["engine"] if engines else "bh"
         if final_engine == "fft":
@@ -836,6 +856,8 @@ def _case_notes(
                 "auto engine: every level resolves to Barnes-Hut "
                 "(all levels are below the FFT row threshold)."
             )
+    elif spec.engine is not None:
+        notes.append(f"engine forced to {spec.engine.upper()} on every level.")
     if prepare_warm:
         notes.append(
             "this input was prepared after the first basis mode, so its prepare "
@@ -1120,14 +1142,18 @@ def _gallery_revision(
     source_weights: dict[str, float],
     versions: dict[str, Any],
     layout_mode: str = DEFAULT_PROJECTION_METHOD,
+    engine: str | None = None,
+    theta: float | None = None,
 ) -> str:
     """Stable identity of one gallery artifact.
 
     Canonical JSON (sorted keys, fixed separators) over the control dataset
     fingerprint, the artifact's own input fingerprint, the *actual* basis
-    parameters (never the CLI alias), the layout mode, the effective late
-    exaggeration, dimension, seed, weights, the production recipe version and the
-    effective environment.
+    parameters (never the CLI alias), the layout mode, any forced gradient
+    engine/theta, the effective late exaggeration, dimension, seed, weights, the
+    production recipe version and the effective environment. Forced engine/theta
+    are omitted at their ``None`` default so pre-existing artifacts keep their
+    revisions.
     """
     payload = {
         "dataset_fingerprint": dataset_fp,
@@ -1141,6 +1167,10 @@ def _gallery_revision(
         "recipe_version": PROJECTION_RECIPE_VERSION,
         "versions": versions,
     }
+    if engine is not None:
+        payload["engine"] = engine
+    if theta is not None:
+        payload["theta"] = float(theta)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -1293,6 +1323,8 @@ def write_comparison_gallery(
                     {
                         "folder_basis_mode": extra["folder_basis_mode"],
                         "layout_mode": extra["layout_mode"],
+                        "engine": extra["engine"],
+                        "theta": extra["theta"],
                         "final_exaggeration": extra["final_exaggeration"],
                         "final_exaggeration_effective": _effective_final_exaggeration(
                             extra["final_exaggeration"]
@@ -1377,6 +1409,8 @@ def write_comparison_gallery(
                 source_weights=weights,
                 versions=env_versions,
                 layout_mode=capture.layout_mode,
+                engine=capture.engine,
+                theta=capture.theta,
             )
             artifact = {
                 "id": rid,
@@ -1391,6 +1425,8 @@ def write_comparison_gallery(
                     "scale_folders": capture.basis_mode != "none",
                     "folder_basis_mode": capture.basis_mode,
                     "layout_mode": capture.layout_mode,
+                    "engine": capture.engine or "auto",
+                    "theta": capture.theta,
                     "final_exaggeration": capture.final_exaggeration,
                     "final_exaggeration_effective": _effective_final_exaggeration(
                         capture.final_exaggeration
@@ -1428,6 +1464,8 @@ def write_comparison_gallery(
                 "group": case_id,
                 "folder_basis_mode": capture.basis_mode,
                 "layout_mode": capture.layout_mode,
+                "engine": capture.engine,
+                "theta": capture.theta,
                 "final_exaggeration": capture.final_exaggeration,
                 "prepare_warm": bool(capture.timings.get("prepare_warm", False)),
             }
@@ -1459,6 +1497,8 @@ def write_comparison_gallery(
                 "artifact_id": GALLERY_IDS[case],
                 "folder_basis_mode": prepared[(case, 2)].basis_mode,
                 "layout_mode": prepared[(case, 2)].layout_mode,
+                "engine": prepared[(case, 2)].engine,
+                "theta": prepared[(case, 2)].theta,
                 "final_exaggeration": prepared[(case, 2)].final_exaggeration,
                 "final_exaggeration_effective": _effective_final_exaggeration(
                     prepared[(case, 2)].final_exaggeration
@@ -1608,9 +1648,10 @@ def main() -> None:
         help=(
             "Comma-separated cases (default native,threads4,threads8,threads16). "
             "Named: native (full basis, production hierarchical layout), flat "
-            "(flat multilevel t-SNE opt-in), folders-off, centroids, approx, "
-            "off-exag15, off-exag2, centroids-exag15; plus threadsN, bh, fft, "
-            "thetaNN, exagN."
+            "(flat multilevel t-SNE opt-in), folders-off, centroids, "
+            "centroids-bh (centroids input, forced Barnes-Hut on every "
+            "hierarchical pass), approx, off-exag15, off-exag2, "
+            "centroids-exag15; plus threadsN, bh, fft, thetaNN, exagN."
         ),
     )
     parser.add_argument(
@@ -1869,8 +1910,10 @@ def main() -> None:
                 "not automatically better fidelity.",
                 "Layout mode defaults to the production hierarchical cluster-tree "
                 "fit (_fit_hierarchical); the flat case / --layout-mode tsne runs "
-                "the opt-in multilevel _fit_tsne chain. Engine and theta cases "
-                "always run the flat fit.",
+                "the opt-in multilevel _fit_tsne chain. Dynamic engine and theta "
+                "cases always run the flat fit; the named centroids-bh case keeps "
+                "the hierarchical layout and forces Barnes-Hut on every pass "
+                "while sharing the centroids input and seed.",
             ],
         }
         os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
@@ -1954,6 +1997,8 @@ def main() -> None:
                     basis_mode=spec.basis_mode,
                     final_exaggeration=spec.final_exaggeration,
                     layout_mode=spec.resolved_layout_mode,
+                    engine=spec.engine,
+                    theta=spec.theta,
                 )
 
             run_benchmark(

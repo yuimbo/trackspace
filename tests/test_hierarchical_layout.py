@@ -346,6 +346,90 @@ def test_hierarchical_html_report_renders_side_by_side_panels(tmp_path):
     assert "t" in html and ".mp3" in html
 
 
+def test_hierarchical_forced_engine_overrides_auto_and_rejects_3d_fft(monkeypatch):
+    import openTSNE
+
+    import backend.embeddings.hierarchical_layout as hl
+    import backend.embeddings.projection_config as pc
+
+    calls: list[dict] = []
+
+    class _RecordingTSNE:
+        def __init__(self, **kwargs):
+            calls.append(dict(kwargs))
+
+        def fit(self, x, initialization=None):
+            return np.zeros(
+                (len(x), calls[-1]["n_components"]), dtype=np.float32
+            )
+
+    monkeypatch.setattr(openTSNE, "TSNE", _RecordingTSNE)
+    monkeypatch.setattr(pc, "OPENTSNE_FFT_MIN_ROWS", 10)
+    x = np.random.default_rng(5).normal(size=(64, 6)).astype(np.float32)
+
+    # Auto picks FFT at this size; an explicit BH control overrides it.
+    hl._fit_natively(
+        x, None, n_iter=2, early_iter=1, dims=2, seed=42, n_jobs=1,
+        perplexity=5.0,
+    )
+    assert calls[-1]["negative_gradient_method"] == "fft"
+    hl._fit_natively(
+        x, None, n_iter=2, early_iter=1, dims=2, seed=42, n_jobs=1,
+        perplexity=5.0, negative_gradient_method="bh",
+    )
+    assert calls[-1]["negative_gradient_method"] == "bh"
+
+    # Every pass in the hierarchical fit receives the forced engine.
+    calls.clear()
+    res = layout_hierarchical(
+        x,
+        dims=2,
+        top_k=2,
+        branching=2,
+        leaf_size=8,
+        coarse_iters=(1, 0),
+        level_iters=(1, 0),
+        final_iters=(1, 0),
+        final_exaggeration=None,
+        negative_gradient_method="bh",
+        seed=42,
+        n_jobs=1,
+    )
+    assert res.coords.shape == (64, 2)
+    assert calls and all(
+        c["negative_gradient_method"] == "bh" for c in calls
+    )
+    with pytest.raises(ValueError, match="Barnes-Hut"):
+        layout_hierarchical(
+            x, dims=3, negative_gradient_method="fft", n_jobs=1
+        )
+
+
+def test_fit_hierarchical_forwards_forced_engine(monkeypatch):
+    import backend.embeddings.hierarchical_layout as hl
+    import backend.embeddings.projection_backends as pb
+    from backend.embeddings.hierarchical_layout import HierarchyLayoutResult
+
+    seen: dict = {}
+
+    def fake_layout(reduced, **kwargs):
+        seen.update(kwargs)
+        return HierarchyLayoutResult(
+            coords=np.zeros((len(reduced), kwargs["dims"]), dtype=np.float32),
+            timings={"total": 0.0},
+            tree=None,
+            embedding=object(),
+        )
+
+    monkeypatch.setattr(hl, "layout_hierarchical", fake_layout)
+    reactor = np.random.default_rng(6).normal(size=(20, 5)).astype(np.float32)
+    _emb, coords = pb._fit_hierarchical(
+        reactor, dims=2, n_jobs=1, negative_gradient_method="bh"
+    )
+    assert coords.shape == (20, 2)
+    assert seen["negative_gradient_method"] == "bh"
+
+
 def test_kmeans_tree_accepts_n_jobs_and_stays_deterministic():
     x = _clustered(120, d=8)
     base = build_kmeans_tree(x, top_k=4, branching=2, leaf_size=12, seed=42)

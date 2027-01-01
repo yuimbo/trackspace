@@ -476,11 +476,19 @@ neighbourhood sweeps) are not re-listed; measured conclusions live in
       equal-mass openTSNE fits on cluster centroids and only a quadratic
       affinity pull for expansion; evaluate a mass-weighted objective validated
       against finite differences before adding more hierarchy levels.
-- [ ] **Centroid fidelity regression check.** Add a forced Barnes-Hut centroid
-      control alongside `centroids` in `backend/benchmark_production_projection.py:301`
-      and compare multiple cohorts before setting recall tolerances. The default
-      recall@100 dropped .4806 → .4705 (~1 pp) on the 7,151-track cohort; `genre_full`
-      improves.
+- [ ] **Compare centroid vs forced-Barnes-Hut fidelity across cohorts.** The
+      `centroids-bh` control now exists alongside `centroids` in
+      `backend/benchmark_production_projection.py`, sharing input/seed and forcing
+      Barnes-Hut on every hierarchical pass, but only unit tests have run. Run the
+      paired cases on multiple cohorts/recipes and set recall tolerances from the
+      deltas (the unexplained default recall@100 drop .4806 → .4705 on the
+      7,151-track cohort is the baseline to beat):
+      `.venv/bin/python -m backend.benchmark_production_projection --cases
+      centroids,centroids-bh --dims 2,3 --scope all --recipe genre_full --repeats 2
+      --metric-reference unweighted --output
+      data/layout-evaluation/centroid-bh-genre-full.json` and the same command with
+      `--scope library --recipe <recipe>` for other cohorts. Update
+      `layout-evaluation.md` with the paired deltas and any adopted tolerance.
 - [ ] **Original-space neighbour audition.** Add playable kNN results independent of
       2-D positions — a hover-play view of nearest neighbours in the *unprojected*
       composite space would separate representation limits from projection limits (the

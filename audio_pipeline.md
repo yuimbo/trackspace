@@ -549,7 +549,10 @@ full-data pass smooths seams. `_fit_hierarchical` finishes with an openTSNE
 Scope refinement keeps the single PCA→t-SNE `local_focus` path. The hierarchy is exposed
 in the eval gallery (`hierarchy-tree` set) and `backend/benchmark_hierarchical_layout.py`;
 `backend/benchmark_production_projection.py` defaults to this hierarchical fit and keeps
-the flat chain as the opt-in `flat` case / `--layout-mode tsne`. It ran faster than the
+the flat chain as the opt-in `flat` case / `--layout-mode tsne`. Its named `centroids-bh`
+control forces Barnes-Hut on every hierarchical pass (`negative_gradient_method` seam in
+`hierarchical_layout.py`/`projection_backends.py`) with the same input and seed as
+`centroids`, isolating engine choice from basis/recipe changes. It ran faster than the
 flat chain with similar recall (tables: `layout-evaluation.md` →
 *Hierarchical cluster-tree prototype*).
 

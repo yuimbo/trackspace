@@ -402,8 +402,14 @@ def _fit_natively(
     n_jobs: int,
     perplexity: float,
     late_exaggeration: float | None = None,
+    negative_gradient_method: str | None = None,
 ) -> tuple[object | None, np.ndarray]:
-    """Run one openTSNE fit and return ``(embedding_or_none, coords)``."""
+    """Run one openTSNE fit and return ``(embedding_or_none, coords)``.
+
+    ``negative_gradient_method`` overrides the production auto rule (FFT from
+    ``OPENTSNE_FFT_MIN_ROWS`` in 2-D, Barnes-Hut otherwise) for benchmark
+    controls; ``None`` keeps the production default.
+    """
     if int(n_iter) <= 0 and int(early_iter) <= 0:
         coords = (
             np.asarray(init, dtype=np.float32)
@@ -425,6 +431,13 @@ def _fit_natively(
     from .multilevel_tsne import scale_initialization
     from .projection_config import OPENTSNE_FFT_MIN_ROWS
 
+    if dims == 3 and negative_gradient_method not in (None, "bh"):
+        raise ValueError("3-D t-SNE is Barnes-Hut only")
+    if negative_gradient_method is not None:
+        method = negative_gradient_method
+    else:
+        method = "fft" if dims == 2 and n >= OPENTSNE_FFT_MIN_ROWS else "bh"
+
     safe_perp = min(
         float(perplexity),
         max(1.0, (float(n) - 1.0) / 3.0 - 1e-6),
@@ -437,11 +450,7 @@ def _fit_natively(
         "verbose": False,
         "n_iter": int(n_iter),
         "early_exaggeration_iter": int(early_iter),
-        "negative_gradient_method": (
-            "fft"
-            if dims == 2 and n >= OPENTSNE_FFT_MIN_ROWS
-            else "bh"
-        ),
+        "negative_gradient_method": method,
     }
     if late_exaggeration is not None:
         kwargs["exaggeration"] = float(late_exaggeration)
@@ -465,6 +474,7 @@ def _fit_embedding(
     n_jobs: int,
     perplexity: float,
     late_exaggeration: float | None = None,
+    negative_gradient_method: str | None = None,
 ) -> np.ndarray:
     """One openTSNE fit from an optional custom initialization (coords only)."""
     _emb, coords = _fit_natively(
@@ -477,6 +487,7 @@ def _fit_embedding(
         n_jobs=n_jobs,
         perplexity=perplexity,
         late_exaggeration=late_exaggeration,
+        negative_gradient_method=negative_gradient_method,
     )
     return coords
 
@@ -499,6 +510,7 @@ def layout_hierarchical(
     knn_k: int = DEFAULT_KNN,
     seed: int = 42,
     n_jobs: int = -1,
+    negative_gradient_method: str | None = None,
 ) -> HierarchyLayoutResult:
     """Lay out *reduced* rows using a recursive k-means hierarchy.
 
@@ -506,10 +518,14 @@ def layout_hierarchical(
     level is initialized around its parent and refined with a short t-SNE pass.
     Individual rows are expanded around their leaf clusters and smoothed with the
     ``final_iters = (normal, early)`` full-data fit. ``final_perplexity`` overrides
-    the production final-perplexity rule when set.
+    the production final-perplexity rule when set. ``negative_gradient_method``
+    forces one openTSNE gradient engine on every pass (benchmark controls); ``None``
+    keeps the size-dependent production rule.
     """
     if dims not in (2, 3):
         raise ValueError("hierarchical layout supports 2-D or 3-D")
+    if dims == 3 and negative_gradient_method not in (None, "bh"):
+        raise ValueError("3-D t-SNE is Barnes-Hut only")
     x = np.asarray(reduced, dtype=np.float32)
     if x.ndim != 2:
         raise ValueError("reduced must be a 2-D array")
@@ -541,6 +557,7 @@ def layout_hierarchical(
             n_jobs=n_jobs,
             perplexity=final_perp,
             late_exaggeration=final_exaggeration,
+            negative_gradient_method=negative_gradient_method,
         )
         dt = time.perf_counter() - t0
         return HierarchyLayoutResult(
@@ -575,6 +592,7 @@ def layout_hierarchical(
         n_jobs=n_jobs,
         perplexity=min(30.0, max(1.0, (len(c0) - 1) / 3.0)),
         late_exaggeration=None,
+        negative_gradient_method=negative_gradient_method,
     )
     timings["coarse"] = time.perf_counter() - t0
     coords_by_node[level0] = coords0
@@ -617,6 +635,7 @@ def layout_hierarchical(
             n_jobs=n_jobs,
             perplexity=min(30.0, max(1.0, (len(child_ids) - 1) / 3.0)),
             late_exaggeration=None,
+            negative_gradient_method=negative_gradient_method,
         )
         timings[f"level{lv}"] = time.perf_counter() - t0
         coords_by_node[child_ids] = child_coords
@@ -657,6 +676,7 @@ def layout_hierarchical(
         n_jobs=n_jobs,
         perplexity=final_perp,
         late_exaggeration=final_exaggeration,
+        negative_gradient_method=negative_gradient_method,
     )
     timings["tsne_final"] = time.perf_counter() - t0
     timings["total"] = time.perf_counter() - t_start

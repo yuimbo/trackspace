@@ -742,13 +742,15 @@ def _fit_hierarchical(
     hierarchy_alpha: float = DEFAULT_ALPHA,
     hierarchy_beta: float = DEFAULT_BETA,
     hierarchy_knn_k: int = DEFAULT_KNN,
+    negative_gradient_method: str | None = None,
 ) -> tuple[object, np.ndarray]:
     """Production hierarchical k-means layout (jitter expansion).
 
     Scope refinement keeps the existing single PCA→t-SNE path; the main map uses
     the recursive cluster tree and finishes with the same full-data openTSNE
     embedding type as ``_fit_tsne`` so incremental ``.transform`` placement and
-    fit caching work unchanged.
+    fit caching work unchanged. ``negative_gradient_method`` forces one engine on
+    every hierarchical openTSNE pass (benchmark control); ``None`` is production.
     """
     if local_focus:
         return _fit_tsne(
@@ -757,6 +759,7 @@ def _fit_hierarchical(
             tsne_n_iter=tsne_n_iter,
             tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
             n_jobs=n_jobs,
+            negative_gradient_method=negative_gradient_method,
             final_exaggeration=final_exaggeration,
             on_timings=on_timings,
             local_focus=True,
@@ -794,6 +797,7 @@ def _fit_hierarchical(
         knn_k=int(hierarchy_knn_k),
         seed=42,
         n_jobs=n_jobs,
+        negative_gradient_method=negative_gradient_method,
     )
     elapsed = time.perf_counter() - t0
     if result.embedding is None:
@@ -805,6 +809,7 @@ def _fit_hierarchical(
             tsne_n_iter=tsne_n_iter,
             tsne_early_exaggeration_iter=tsne_early_exaggeration_iter,
             n_jobs=n_jobs,
+            negative_gradient_method=negative_gradient_method,
             final_exaggeration=final_exaggeration,
             on_timings=on_timings,
             local_focus=False,

@@ -324,11 +324,17 @@ Bounded benchmark of the **production projection fit** at any library size: cano
 recipe → composite gather + folder-semantic weighting → production PCA50 → the
 production hierarchical cluster-tree layout (`_fit_hierarchical`, the app default).
 The flat multilevel `_fit_tsne` chain stays available through `--cases flat` or
-`--layout-mode tsne`; engine/theta cases (`bh`, `fft`, `thetaNN`) always run flat.
-(The hierarchy is also benchmarked separately by
+`--layout-mode tsne`; dynamic engine/theta cases (`bh`, `fft`, `thetaNN`) always run
+flat. The named `centroids-bh` control keeps the hierarchical layout and forces
+Barnes-Hut on every openTSNE pass (coarse, per-level and full-data final) while
+using the exact same `centroids` input, recipe and seed as `centroids`; compare the
+pair to separate engine selection from basis/recipe changes before setting recall
+tolerances. (The hierarchy is also benchmarked separately by
 `backend/benchmark_hierarchical_layout.py` below.) It records weighted/unweighted
 prepare, `basis_estimate` (a difference estimate, not an isolated timer), PCA,
-per-stage fit timings, resolved engines, threadpool settings and fidelity. It
+per-stage fit timings, resolved engines, threadpool settings and fidelity. Gallery
+artifacts and manifests carry the forced `engine`/`theta` provenance alongside
+`folder_basis_mode` and `layout_mode`. It
 writes no MP3 tags, production layouts, or in-flight fits; cache constructors may
 create schema/metadata/WAL. `pipeline_estimate = prepare + PCA + fit` excludes
 HTTP, queue wait, Nyström placement, the weight Jacobian, and the 3-D reference fit.
@@ -352,7 +358,10 @@ prepare time as today's production cost. For current engine selection and prepar
 costs see `audio_pipeline.md` → *Projection methods*.
 
 Use `centroids` for production inputs: the benchmark's `native` and `bh`
-cases use the full folder basis. Crossover timings are hardware-dependent.
+cases use the full folder basis. `centroids-bh` is the paired Barnes-Hut engine
+control for `centroids` (`--cases centroids,centroids-bh`); it shares the same
+input preparation, so the extra case costs only fits. Crossover timings are
+hardware-dependent.
 
 ### Hierarchical cluster-tree prototype
 
