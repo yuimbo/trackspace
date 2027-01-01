@@ -415,6 +415,14 @@ neighbourhood sweeps) are not re-listed; measured conclusions live in
       (queue + gather + fit + Nyström, not the benchmark's pipeline estimate) and a
       warm re-run. The gallery's per-recipe PCA is recomputed and UMAP pays a JIT
       cost on a fresh process, so include one cold gallery generation too.
+- [ ] **Warm all custom-weighted lenses, not just the active one.** The route's
+      view prefetch now carries one `source_weights` + `weights_lens`, so warming
+      other lenses still uses their defaults; combined (`clusterWeights`) and
+      `genre_full` (`genreWeights`) custom vectors do not travel together. Add a
+      multi-lens weight map to the trigger and `_layout_view_key` if switching
+      between two custom-weighted lenses still cold-fits in practice. Files:
+      `backend/services/analysis_pipeline.py`, `backend/routes/api_embeddings.py`,
+      `frontend/src/coordinators/embedding-coordinator.ts`.
 
 ### Offline genre benchmark (heldout microgenre evaluation)
 

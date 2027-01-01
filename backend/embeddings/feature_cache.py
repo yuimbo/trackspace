@@ -90,7 +90,7 @@ _LAYOUT_PATHS_ZLIB_PREFIX = "zlib:"
 #: covers the 9 warmed lenses (``PROJECTION_LENSES`` + ``genre_full``) in both
 #: 2-D and 3-D plus custom-weight variants without evicting a fit the next
 #: prefetch sweep will reuse (each row is ~68 MB uncompressed).
-_TSNE_FIT_KEEP = 20
+_TSNE_FIT_KEEP = 24
 
 #: Blob magic + format version. An unreadable or older blob reads as a miss, so a
 #: library upgrade simply refits instead of loading an incompatible pickle.

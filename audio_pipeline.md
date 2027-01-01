@@ -669,7 +669,7 @@ neighbourhood-recall cost). Key facts:
   unavailable, the cache is empty, or a blob is corrupt. DB is not auto-VACUUMed; run
   `sqlite3 data/audio_features.db 'VACUUM;'` while stopped to reclaim pages.
 - In-memory fit cache holds `_OPENTSNE_FIT_CACHE_MAX = 24` entries and the disk tier
-  keeps `_TSNE_FIT_KEEP = 20` — enough for every built-in lens in 2-D and 3-D
+  keeps `_TSNE_FIT_KEEP = 24` — enough for every built-in lens in 2-D and 3-D
   plus custom-weight variants, so a full prefetch cycle never evicts a fit it
   will reuse.
 
