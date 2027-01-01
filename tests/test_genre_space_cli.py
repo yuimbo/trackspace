@@ -106,6 +106,7 @@ def _entry(with_per_query: bool) -> dict:
     if with_per_query:
         entry["per_query"] = [{
             "path": "/music/5.mp3", "fingerprint": "f5", "label": "genre1",
+            "artist": "art1", "release": "rel1",
             "effective_k": 2, "precision": 0.5,
             "neighbours": [
                 {"path": "/music/1.mp3", "fingerprint": "f1", "label": "genre0", "cosine": 0.9},
@@ -535,6 +536,21 @@ def test_score_compare_prints_ci_and_writes_report(cli, tmp_path, monkeypatch, c
     assert c["delta"] == 0.0 and c["ci"] == [0.0, 0.0] and c["p_gt0"] == 0.0
     text = capsys.readouterr().out
     assert "compare maest_logits - maest: delta=+0.0000 CI=[+0.0000, +0.0000] p_gt0=0.000" in text
+
+
+def test_score_compare_cluster_key_passes_through(cli, tmp_path, monkeypatch):
+    manifest, mpath = _write_manifest_file(tmp_path)
+    arts = tmp_path / "arts"
+    _write_artifacts(arts, "maest", manifest, rows=6)
+    monkeypatch.setattr(_scoring, "evaluate", lambda *a, **k: _fake_two_recipe_report())
+    out = tmp_path / "report"
+    cli.main(["score", "--manifest", str(mpath), "--artifacts", str(arts),
+              "--output", str(out), "--compare", "maest_logits:maest",
+              "--cluster-key", "artist"])
+    c = json.loads((out / "report.json").read_text())["comparisons"][0]
+    assert c["cluster_key"] == "artist"
+    assert c["clustered"] is True and c["n_clusters"] == 1
+    assert c["delta"] == 0.0 and c["ci"] == [0.0, 0.0]
 
 
 def test_score_without_compare_has_no_comparisons(cli, tmp_path, monkeypatch):

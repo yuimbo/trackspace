@@ -330,7 +330,10 @@ def cmd_score(args) -> None:
     for spec in args.compare or []:
         recipe_a, recipe_b = _parse_comparison_spec(spec)
         comparisons.append(
-            scoring.compare_recipes(report, recipe_a, recipe_b, seed=args.seed)
+            scoring.compare_recipes(
+                report, recipe_a, recipe_b, seed=args.seed,
+                cluster_key=args.cluster_key,
+            )
         )
     rows = _flatten_neighbours(report)
     document = {
@@ -540,6 +543,8 @@ def build_parser() -> argparse.ArgumentParser:
                                  help="recipe set to score (baseline 13-sweep, directed 5-option preset, or logits-ab 2-option ablation)")),
         (("--compare",), dict(action="append", default=[], metavar="A:B",
                               help="repeatable: paired bootstrap CI for recipe_a - recipe_b precisions (heldout, unrestricted, pca geometry)")),
+        (("--cluster-key",), dict(choices=scoring.CLUSTER_KEYS, default=None,
+                                  help="resample --compare queries as clusters on this metadata key instead of per-label stratification")),
         (("--seed",), dict(type=int, default=42)))
     add("maps", "fit one PCA50->openTSNE map per --recipes representation id", cmd_maps,
         (("--manifest",), dict(required=True)),

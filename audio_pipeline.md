@@ -404,7 +404,9 @@ winner across k, blends stay near the top.
   +1.09 pp broad CI [−0.08, +2.26]; MERT +0.22 pp CI [−0.61, +1.09]; all span zero).
   Point differences only; keep `genre_full`. Any recipe comparison reports the same
   paired CI through the generic `scoring.paired_bootstrap` / `scoring.compare_recipes`
-  helpers (per-label stratified macro resampling; see `research.md` → *Offline genre
+  helpers (per-label stratified macro resampling; these numbers are valid because the
+  heldout artists are singletons — for multi-track artist/release splits use cluster
+  resampling via `clusters=` / `cluster_key=`; see `research.md` → *Offline genre
   benchmark*).
 - **Keep the logits.** A/B broad P@10 ~47.4 % vs ~47.3 % (negligible locally), but logits
   keep diffuse genres connected visually (map continuity).

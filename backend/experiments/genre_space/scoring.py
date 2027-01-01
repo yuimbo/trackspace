@@ -16,9 +16,11 @@ index), with micro/macro precision, retrieved-label confusion, and
 artist/release concentration.
 :func:`bootstrap_ci` / :func:`paired_bootstrap` — generic deterministic
 percentile-bootstrap CIs for any score vector or paired comparison (optionally
-per-label stratified macro resampling; missing/NaN entries dropped pairwise).
+per-label stratified macro resampling or cluster resampling; missing/NaN entries
+dropped pairwise).
 :func:`compare_recipes` — paired CI for any two recipes in an :func:`evaluate`
-report, aligned by query fingerprint.
+report, aligned by query fingerprint (optionally artist/release cluster
+resampling).
 :func:`evaluate` — every recipe raw and in a PCA geometry fitted **only on dev
 rows**; per model family the best (recipe, geometry) by **dev macro-per-label
 precision of the unrestricted scoring** (ties: recipe id, then geometry id,
@@ -53,6 +55,9 @@ ANCHOR_MAEST_RAW_WEIGHTS = {MAEST_ANCHOR: 0.45, MAEST_HIDDEN: 0.25}
 
 #: Allowed split values on a track record.
 SPLITS = ("dev", "heldout")
+
+#: Track metadata keys usable as cluster keys for cluster-resampled CIs.
+CLUSTER_KEYS = ("artist", "release")
 
 #: Required keys on every track record.
 TRACK_KEYS = ("fingerprint", "path", "label", "artist", "release", "split")
@@ -294,8 +299,8 @@ def score_neighbours(
     macro per label, per-label values + query counts), row-normalised
     retrieved-label ``confusion`` (same label included), ``related``
     same-artist/same-release concentration with metadata coverage and
-    denominators, and ``per_query`` (path/fingerprint/label, effective k,
-    precision, ranked neighbours with path/fingerprint/label/cosine).
+    denominators, and ``per_query`` (path/fingerprint/label/artist/release,
+    effective k, precision, ranked neighbours with path/fingerprint/label/cosine).
     """
     if query_split not in SPLITS:
         raise ValueError(f"query_split must be one of {SPLITS!r}, got {query_split!r}")
@@ -383,6 +388,8 @@ def score_neighbours(
                 "path": t["path"],
                 "fingerprint": t["fingerprint"],
                 "label": t["label"],
+                "artist": t["artist"],
+                "release": t["release"],
                 "effective_k": eff,
                 "precision": precision,
                 "neighbours": neighbours,
@@ -473,27 +480,52 @@ def _validate_bootstrap(samples, seed, confidence) -> tuple[int, int, float]:
     return samples, int(seed), confidence
 
 
-def _macro_summary(arr: np.ndarray, labels) -> float | None:
-    """Overall mean, or macro-per-label mean (equal weight per label) with labels."""
+def _group_means(arr: np.ndarray, keys) -> np.ndarray:
+    """Per-group means in deterministic (string-sorted) key order."""
+    groups: dict[object, list[int]] = {}
+    for i, key in enumerate(keys):
+        groups.setdefault(key, []).append(i)
+    return np.asarray(
+        [arr[np.asarray(groups[k], dtype=int)].mean() for k in sorted(groups, key=str)],
+        dtype=np.float64,
+    )
+
+
+def _macro_summary(
+    arr: np.ndarray, labels, clusters=None
+) -> float | None:
+    """Overall mean, macro-per-label mean, or equal-weight cluster mean."""
     if arr.size == 0:
         return None
+    if clusters is not None:
+        return float(_group_means(arr, clusters).mean())
     if labels is None:
         return float(arr.mean())
-    groups: dict[object, list[float]] = {}
-    for v, lab in zip(arr, labels):
-        groups.setdefault(lab, []).append(float(v))
-    return float(sum(sum(vs) / len(vs) for vs in groups.values()) / len(groups))
+    return float(_group_means(arr, labels).mean())
 
 
 def _bootstrap_draws(
-    arr: np.ndarray, labels, samples: int, seed: int, other: np.ndarray | None = None
+    arr: np.ndarray,
+    labels,
+    samples: int,
+    seed: int,
+    other: np.ndarray | None = None,
+    clusters=None,
 ) -> np.ndarray:
     """Bootstrap replicate means (or paired deltas when *other* is given).
 
-    Without *labels*: resample entries independently with replacement. With
-    *labels*: resample within each label (preserving its count), then average
-    the label means equally — per-label stratified macro resampling.
+    Without *labels*/*clusters*: resample entries independently with
+    replacement. With *labels*: resample within each label (preserving its
+    count), then average the label means equally — per-label stratified macro
+    resampling. With *clusters*: resample whole clusters with replacement,
+    each contributing its entries' mean — cluster resampling for correlated
+    observations (matching ``search_eval.score.paired_delta``).
     """
+    if clusters is not None:
+        diffs = _group_means(arr if other is None else arr - other, clusters)
+        rng = np.random.default_rng(seed)
+        idx = rng.integers(0, diffs.size, size=(samples, diffs.size))
+        return diffs[idx].mean(axis=1)
     rng = np.random.default_rng(seed)
     if labels is None:
         idx = rng.integers(0, arr.size, size=(samples, arr.size))
@@ -609,6 +641,7 @@ def paired_bootstrap(
     b,
     *,
     labels=None,
+    clusters=None,
     samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
     seed: int = DEFAULT_BOOTSTRAP_SEED,
     confidence: float = DEFAULT_CONFIDENCE,
@@ -616,34 +649,46 @@ def paired_bootstrap(
     """Paired percentile-bootstrap CI for the score difference ``a - b``.
 
     *a* and *b* are aligned sequences (same length) or ``{key: score}`` mappings
-    (common keys only, missing keys dropped). Optional *labels* is a same-length
-    sequence, or a mapping aligned with mapping inputs. Entries where either
-    score or (when stratified) the label is missing/non-finite are dropped
-    pairwise, so lengths may differ only via missing/NaN values or mapping keys.
+    (common keys only, missing keys dropped). Optional *labels* / *clusters* are
+    same-length sequences, or mappings aligned with mapping inputs; they are
+    mutually exclusive. Entries where either score or (when present) the label
+    or cluster key is missing/non-finite are dropped pairwise, so lengths may
+    differ only via missing/NaN values or mapping keys.
 
-    Without *labels*: resample paired entries and take the mean delta. With
-    *labels*: resample within each label and take the macro-per-label mean
-    delta (equal weight per label), matching the retained L7/MERT protocol.
-    Deterministic for a given *seed*.
+    Without *labels*/*clusters*: resample paired entries and take the mean
+    delta. With *labels*: resample within each label and take the
+    macro-per-label mean delta (equal weight per label), matching the retained
+    L7/MERT protocol. With *clusters*: resample whole clusters (e.g. artist or
+    release keys) with replacement and average their entry means — cluster
+    resampling for splits where queries within a cluster are correlated,
+    matching ``search_eval.score.paired_delta``. Deterministic for a given
+    *seed*.
 
     Returns ``n``, ``n_labels``, ``mean_a``, ``mean_b``, ``delta``, ``ci``
     (``[lo, hi]``), ``p_gt0`` (fraction of bootstrap draws > 0), ``samples``,
-    ``seed``, ``confidence`` and ``stratified``. Empty/all-missing input returns
-    zero ``n`` and ``None`` for all statistics.
+    ``seed``, ``confidence``, ``stratified``, ``clustered`` and ``n_clusters``.
+    Empty/all-missing input returns zero ``n`` and ``None`` for all statistics.
     """
+    if labels is not None and clusters is not None:
+        raise ValueError("labels and clusters are mutually exclusive")
     samples, seed, confidence = _validate_bootstrap(samples, seed, confidence)
+
+    def _align(extra, keys, name, target):
+        if extra is None:
+            return None
+        if isinstance(extra, Mapping):
+            return [extra.get(k) for k in keys]
+        out = list(extra)
+        if len(out) != len(keys):
+            raise ValueError(f"{name} must match {target} length")
+        return out
+
     if isinstance(a, Mapping) and isinstance(b, Mapping):
         keys = [k for k in a if k in b]
         raw_a = [a[k] for k in keys]
         raw_b = [b[k] for k in keys]
-        if labels is None:
-            raw_labels = None
-        elif isinstance(labels, Mapping):
-            raw_labels = [labels.get(k) for k in keys]
-        else:
-            raw_labels = list(labels)
-            if len(raw_labels) != len(keys):
-                raise ValueError("labels must match common keys length")
+        raw_labels = _align(labels, keys, "labels", "common keys")
+        raw_clusters = _align(clusters, keys, "clusters", "common keys")
     elif isinstance(a, Mapping) or isinstance(b, Mapping):
         raise ValueError("a and b must both be mappings or both be sequences")
     else:
@@ -651,18 +696,17 @@ def paired_bootstrap(
         raw_b = list(b)
         if len(raw_a) != len(raw_b):
             raise ValueError("a and b must have the same length")
-        if labels is None:
-            raw_labels = None
-        elif isinstance(labels, Mapping):
+        if labels is not None and isinstance(labels, Mapping):
             raise ValueError("labels mapping requires a and b mappings")
-        else:
-            raw_labels = list(labels)
-            if len(raw_labels) != len(raw_a):
-                raise ValueError("labels must match a and b length")
+        if clusters is not None and isinstance(clusters, Mapping):
+            raise ValueError("clusters mapping requires a and b mappings")
+        raw_labels = _align(labels, raw_a, "labels", "a and b")
+        raw_clusters = _align(clusters, raw_a, "clusters", "a and b")
 
     kept_a: list[float] = []
     kept_b: list[float] = []
     kept_labels: list[object] = []
+    kept_clusters: list[object] = []
     for i, (va, vb) in enumerate(zip(raw_a, raw_b)):
         sa, sb = _as_score(va), _as_score(vb)
         if sa is None or sb is None:
@@ -672,16 +716,23 @@ def paired_bootstrap(
             if lab is None:
                 continue
             kept_labels.append(lab)
+        if raw_clusters is not None:
+            cluster = _as_label(raw_clusters[i])
+            if cluster is None:
+                continue
+            kept_clusters.append(cluster)
         kept_a.append(sa)
         kept_b.append(sb)
 
     arr_a = np.asarray(kept_a, dtype=np.float64)
     arr_b = np.asarray(kept_b, dtype=np.float64)
     stratified = labels is not None
+    clustered = clusters is not None
     if arr_a.size == 0:
         return {
             "n": 0,
             "n_labels": 0 if stratified else None,
+            "n_clusters": 0 if clustered else None,
             "mean_a": None,
             "mean_b": None,
             "delta": None,
@@ -691,14 +742,19 @@ def paired_bootstrap(
             "seed": seed,
             "confidence": confidence,
             "stratified": stratified,
+            "clustered": clustered,
         }
     use_labels = kept_labels if stratified else None
-    draws = _bootstrap_draws(arr_a, use_labels, samples, seed, other=arr_b)
-    mean_a = _macro_summary(arr_a, use_labels)
-    mean_b = _macro_summary(arr_b, use_labels)
+    use_clusters = kept_clusters if clustered else None
+    draws = _bootstrap_draws(
+        arr_a, use_labels, samples, seed, other=arr_b, clusters=use_clusters
+    )
+    mean_a = _macro_summary(arr_a, use_labels, clusters=use_clusters)
+    mean_b = _macro_summary(arr_b, use_labels, clusters=use_clusters)
     return {
         "n": int(arr_a.size),
         "n_labels": len(set(kept_labels)) if stratified else None,
+        "n_clusters": len(set(kept_clusters)) if clustered else None,
         "mean_a": mean_a,
         "mean_b": mean_b,
         "delta": mean_a - mean_b,
@@ -708,6 +764,7 @@ def paired_bootstrap(
         "seed": seed,
         "confidence": confidence,
         "stratified": stratified,
+        "clustered": clustered,
     }
 
 
@@ -778,6 +835,7 @@ def compare_recipes(
     split: str = "heldout",
     mode: str = "unrestricted",
     stratified: bool = True,
+    cluster_key: str | None = None,
     samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
     seed: int = DEFAULT_BOOTSTRAP_SEED,
     confidence: float = DEFAULT_CONFIDENCE,
@@ -788,19 +846,44 @@ def compare_recipes(
     non-finite in either precision is dropped pairwise. ``stratified=True``
     (default) resamples per-label stratified macro deltas using the query labels
     from ``recipe_a``, matching the L7/MERT comparison protocol; set
-    ``stratified=False`` for an unstratified per-query mean delta. Defaults:
-    last declared geometry (usually PCA), heldout split, unrestricted mode,
-    2000 draws, seed 42, 95%. Returns :func:`paired_bootstrap`'s fields plus
-    the comparison context (recipes, geometry, split, mode, metric).
+    ``stratified=False`` for an unstratified per-query mean delta. With
+    ``cluster_key`` (``"artist"`` or ``"release"``), queries are resampled as
+    clusters on that per-query metadata key from ``recipe_a`` instead (cluster
+    mode overrides ``stratified``). Defaults: last declared geometry (usually
+    PCA), heldout split, unrestricted mode, 2000 draws, seed 42, 95%. Returns
+    :func:`paired_bootstrap`'s fields plus the comparison context (recipes,
+    geometry, split, mode, metric, cluster_key).
     """
     geometry = _resolve_geometry(report, geometry)
+    if cluster_key is not None and cluster_key not in CLUSTER_KEYS:
+        raise ValueError(
+            f"unknown cluster_key {cluster_key!r} (choices: {', '.join(CLUSTER_KEYS)})"
+        )
     pa = recipe_precisions(report, recipe_a, geometry=geometry, split=split, mode=mode)
     pb = recipe_precisions(report, recipe_b, geometry=geometry, split=split, mode=mode)
     a = {fp: prec for fp, (prec, _) in pa.items()}
     b = {fp: prec for fp, (prec, _) in pb.items()}
-    labels = {fp: lab for fp, (_, lab) in pa.items()} if stratified else None
+    labels = (
+        {fp: lab for fp, (_, lab) in pa.items()}
+        if stratified and cluster_key is None
+        else None
+    )
+    clusters = None
+    if cluster_key is not None:
+        _, entry_a = _recipe_entry(report, recipe_a, geometry, split, mode)
+        clusters = {
+            fp: _known(row.get(cluster_key))
+            for row in entry_a.get("per_query") or []
+            if (fp := row.get("fingerprint")) is not None
+        }
     stats = paired_bootstrap(
-        a, b, labels=labels, samples=samples, seed=seed, confidence=confidence
+        a,
+        b,
+        labels=labels,
+        clusters=clusters,
+        samples=samples,
+        seed=seed,
+        confidence=confidence,
     )
     return {
         "recipe_a": recipe_a,
@@ -809,6 +892,7 @@ def compare_recipes(
         "split": split,
         "mode": mode,
         "metric": "precision",
+        "cluster_key": cluster_key,
         **stats,
     }
 

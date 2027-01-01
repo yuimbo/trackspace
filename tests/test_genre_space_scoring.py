@@ -437,6 +437,8 @@ def test_score_neighbours_precision_confusion_related():
     assert res["precision"]["micro"] == pytest.approx(0.5)
     assert res["precision"]["macro_per_label"] == pytest.approx(0.5)
     assert res["precision"]["per_label"] == {"A": pytest.approx(0.5)}
+    assert res["per_query"][0]["artist"] == "artA"
+    assert res["per_query"][0]["release"] == "relA"
     assert res["precision"]["label_query_counts"] == {"A": 1}
     # Row-normalised retrieved-label fractions; the same label is included.
     assert res["confusion"] == {"A": {"A": 0.5, "B": 0.5}}
@@ -451,7 +453,10 @@ def test_score_neighbours_precision_confusion_related():
         "metadata_coverage": 1.0,
     }
     row = res["per_query"][0]
-    assert set(row) == {"path", "fingerprint", "label", "effective_k", "precision", "neighbours"}
+    assert set(row) == {
+        "path", "fingerprint", "label", "artist", "release",
+        "effective_k", "precision", "neighbours",
+    }
     assert row["path"] == "/qA.mp3"
     assert row["fingerprint"] == "qA"
     assert row["label"] == "A"
@@ -982,6 +987,86 @@ def test_paired_bootstrap_stratified_macro_delta():
         seed=2,
     )
     assert mapped["n"] == 2 and mapped["delta"] == pytest.approx(0.5)
+
+
+def test_paired_bootstrap_cluster_resampling():
+    # Cluster X: one entry delta 1.0; cluster Y: three entries delta 0.0.
+    # Cluster resampling weights clusters equally (delta 0.5), independent
+    # resampling weights queries (delta 0.25).
+    a = [1.0, 0.0, 0.0, 0.0]
+    b = [0.0, 0.0, 0.0, 0.0]
+    clusters = ["X", "Y", "Y", "Y"]
+    res = gs.paired_bootstrap(a, b, clusters=clusters, samples=200, seed=5)
+    assert res["clustered"] is True and res["stratified"] is False
+    assert res["n_clusters"] == 2 and res["n_labels"] is None
+    assert res["delta"] == pytest.approx(0.5)
+    rng = np.random.default_rng(5)
+    idx = rng.integers(0, 2, size=(200, 2))
+    draws = np.asarray([1.0, 0.0])[idx].mean(axis=1)
+    assert res["ci"] == pytest.approx(np.percentile(draws, [2.5, 97.5]).tolist())
+    assert res == gs.paired_bootstrap(a, b, clusters=clusters, samples=200, seed=5)
+    independent = gs.paired_bootstrap(a, b, samples=200, seed=5)
+    assert independent["clustered"] is False and independent["n_clusters"] is None
+    assert independent["delta"] == pytest.approx(0.25)
+    assert independent["ci"] != res["ci"]
+    # Mapping form aligns clusters with common keys; missing cluster keys drop.
+    mapped = gs.paired_bootstrap(
+        {"q1": 1.0, "q2": 0.0, "q3": 0.0, "q4": 0.0},
+        {"q1": 0.0, "q2": 0.0, "q3": 0.0, "q4": 0.0},
+        clusters={"q1": "X", "q2": "Y", "q3": "Y", "q4": None},
+        samples=50,
+        seed=5,
+    )
+    assert mapped["n"] == 3 and mapped["n_clusters"] == 2
+    assert mapped["delta"] == pytest.approx(0.5)
+    empty = gs.paired_bootstrap(
+        [1.0, 2.0], [1.0, 2.0], clusters=[None, float("nan")], samples=10, seed=1
+    )
+    assert empty["n"] == 0 and empty["delta"] is None and empty["n_clusters"] == 0
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        gs.paired_bootstrap(
+            [1.0], [0.0], labels=["A"], clusters=["X"], samples=10, seed=1
+        )
+    with pytest.raises(ValueError, match="clusters must match"):
+        gs.paired_bootstrap([1.0, 2.0], [0.0, 0.0], clusters=["X"], samples=10, seed=1)
+
+
+def test_compare_recipes_cluster_key_resampling():
+    rows = [
+        {"fingerprint": "q1", "label": "A", "artist": "art1", "release": "r1",
+         "precision": 1.0},
+        {"fingerprint": "q2", "label": "A", "artist": "art1", "release": "r2",
+         "precision": 1.0},
+        {"fingerprint": "q3", "label": "B", "artist": "art2", "release": "r3",
+         "precision": 0.0},
+        {"fingerprint": "q4", "label": "B", "artist": None, "release": None,
+         "precision": 1.0},
+    ]
+    rows_b = [{**r, "precision": 0.0} for r in rows]
+    entry_a = {"heldout": {"unrestricted": {"per_query": rows}}}
+    entry_b = {"heldout": {"unrestricted": {"per_query": rows_b}}}
+    report = {
+        "geometries": ["raw", "pca5"],
+        "scores": {
+            "recipe_a": {"geometries": {"pca5": entry_a}},
+            "recipe_b": {"geometries": {"pca5": entry_b}},
+        },
+    }
+    res = gs.compare_recipes(
+        report, "recipe_a", "recipe_b", cluster_key="artist", samples=100, seed=4
+    )
+    assert res["cluster_key"] == "artist"
+    assert res["clustered"] is True and res["stratified"] is False
+    assert res["n"] == 3 and res["n_clusters"] == 2  # q4 missing artist dropped
+    # art1 mean delta 1.0, art2 mean delta 0.0 -> equal-weight cluster delta 0.5.
+    assert res["delta"] == pytest.approx(0.5)
+    assert res["ci"] == pytest.approx([0.0, 1.0])
+    by_release = gs.compare_recipes(
+        report, "recipe_a", "recipe_b", cluster_key="release", samples=100, seed=4
+    )
+    assert by_release["n_clusters"] == 3 and by_release["delta"] == pytest.approx(2 / 3)
+    with pytest.raises(ValueError, match="unknown cluster_key"):
+        gs.compare_recipes(report, "recipe_a", "recipe_b", cluster_key="path")
 
 
 def test_compare_recipes_uses_report_per_query_and_handles_missing():

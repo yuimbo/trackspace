@@ -495,7 +495,11 @@ draws, seed 42, 95% CI. Missing keys, `None`/NaN values and queries absent from 
 recipe are dropped pairwise; empty input returns `n=0` and `None` statistics instead of
 raising. Passing `labels` resamples within each label and reports the equal-weight
 macro-per-label mean/delta, matching the retained L7/MERT analysis protocol; omit it for
-a plain per-query mean.
+a plain per-query mean. Passing `clusters` resamples whole clusters with replacement
+(e.g. artist or release keys) and averages cluster means, matching
+`search_eval.score.paired_delta` for splits where queries are correlated; `compare_recipes`
+exposes this via `cluster_key="artist"|"release"` (per-query metadata), also as
+`--cluster-key` on the `score` CLI.
 
 **Operational notes.** MAEST runs on MPS as in production; **MERT ran on MPS too** — both
 models completed the 499/500 extract on MPS — CPU/CUDA remain the alternative. Licenses:
