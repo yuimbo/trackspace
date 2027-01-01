@@ -150,6 +150,18 @@ function lastInspect(view: Harness["view"]): Partial<InspectState> {
   return view.state;
 }
 
+/** Let selection-triggered async re-homing finish. */
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** Four tracks with distinct paths/filenames for proximity tests. */
+function setTracks(h: Harness): void {
+  h.model.setAllTracks(
+    ["a.mp3", "b.mp3", "c.mp3", "d.mp3"].map((path) =>
+      makeTrack({ path, filename: path }),
+    ),
+  );
+}
+
 describe("InspectCoordinator", () => {
   it("toggles the ranking between nearest and anti-track", async () => {
     const h = makeHarness({
@@ -359,27 +371,147 @@ describe("InspectCoordinator", () => {
     );
   });
 
-  it("keeps the proximity chip when the inspector closes", async () => {
+  it("clears the proximity chip when the inspector closes with no selection", async () => {
     const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
-    h.model.setAllTracks([
-      makeTrack({ path: "a.mp3" }),
-      makeTrack({ path: "b.mp3" }),
-      makeTrack({ path: "c.mp3" }),
-    ]);
+    setTracks(h);
+    await h.coord.action("proximity", "a.mp3", 50);
+    await h.coord.action("close", "a.mp3");
+    expect(h.viewMods.stack).toEqual([]);
+    expect(h.model.proximityHiddenPaths.size).toBe(0);
+  });
+
+  it("keeps the proximity chip when the inspector closes with a selection", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
+    setTracks(h);
+    h.model.replaceSelection(["a.mp3"]);
     await h.coord.action("proximity", "a.mp3", 50);
     await h.coord.action("close", "a.mp3");
     expect(h.viewMods.stack).toHaveLength(1);
   });
 
-  it("drops the old proximity chip when another track is selected", async () => {
-    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
-    h.model.setAllTracks([
-      makeTrack({ path: "a.mp3" }),
-      makeTrack({ path: "b.mp3" }),
-      makeTrack({ path: "c.mp3" }),
+  it("re-homes the proximity ranking when the selection changes", async () => {
+    const h = makeHarness();
+    h.fetchSimilar.mockImplementation(async (path, _mode, k) => {
+      if (k !== PROXIMITY_ALL) return { ok: true, results: [] };
+      const rankings: Record<string, string[]> = {
+        "a.mp3": ["b.mp3", "c.mp3", "d.mp3"],
+        "b.mp3": ["d.mp3", "c.mp3", "a.mp3"],
+      };
+      return { ok: true, ranking: rankings[path] ?? [] };
+    });
+    setTracks(h);
+    h.model.replaceSelection(["a.mp3"]);
+    await h.coord.action("proximity", "a.mp3", 10);
+    // Around a: keep a + b; c and d are hidden.
+    expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(true);
+    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(true);
+
+    h.model.replaceSelection(["b.mp3"]);
+    await flush();
+    // Around b: keep b + d; a and c are hidden, and the same chip is refreshed.
+    expect(h.model.isTrackHidden(h.model.trackByPath("a.mp3")!)).toBe(true);
+    expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(true);
+    expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(false);
+    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(false);
+    expect(h.viewMods.stack).toHaveLength(1);
+    expect(h.viewMods.stack[0]).toMatchObject({
+      kind: "proximity",
+      label: "b.mp3",
+      value: 10,
+    });
+    expect(h.fitToPaths).not.toHaveBeenCalled();
+  });
+
+  it("re-homes to the selection's centroid reference when the selection grows", async () => {
+    const h = makeHarness();
+    h.fetchSimilar.mockImplementation(async (path, _mode, k) => {
+      if (k !== PROXIMITY_ALL) return { ok: true, results: [] };
+      const rankings: Record<string, string[]> = {
+        "a.mp3": ["b.mp3", "c.mp3", "d.mp3"],
+        "c.mp3": ["d.mp3", "a.mp3", "b.mp3"],
+      };
+      return { ok: true, ranking: rankings[path] ?? [] };
+    });
+    setTracks(h);
+    h.model.embeddingPositions = new Map([
+      ["a.mp3", { x: 0, y: 0.5 }],
+      ["c.mp3", { x: 0.2, y: 0.5 }],
+      ["d.mp3", { x: 0.21, y: 0.5 }],
     ]);
+    h.model.replaceSelection(["a.mp3"]);
+    await h.coord.action("proximity", "a.mp3", 10);
+
+    // The map centroid of a/c/d is nearest c, so proximity re-homes to c.
+    h.model.replaceSelection(["a.mp3", "c.mp3", "d.mp3"]);
+    await flush();
+    expect(h.viewMods.stack[0]).toMatchObject({ label: "c.mp3" });
+    expect(h.model.isTrackHidden(h.model.trackByPath("c.mp3")!)).toBe(false);
+    expect(h.model.isTrackHidden(h.model.trackByPath("d.mp3")!)).toBe(false);
+    expect(h.model.isTrackHidden(h.model.trackByPath("a.mp3")!)).toBe(true);
+    expect(h.model.isTrackHidden(h.model.trackByPath("b.mp3")!)).toBe(true);
+  });
+
+  it("does not refetch when the selection changes but its reference track does not", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
+    setTracks(h);
+    h.model.embeddingPositions = new Map([
+      ["a.mp3", { x: 0.15, y: 0.5 }],
+      ["b.mp3", { x: 0.9, y: 0.5 }],
+      ["c.mp3", { x: 0.15, y: 0.5 }],
+    ]);
+    h.model.replaceSelection(["a.mp3", "b.mp3"]);
     await h.coord.action("proximity", "a.mp3", 50);
-    await h.coord.action("open", "b.mp3");
+    h.fetchSimilar.mockClear();
+
+    // Adding c keeps a as the centroid's nearest member: no re-home, no fetch.
+    h.model.replaceSelection(["a.mp3", "b.mp3", "c.mp3"]);
+    await flush();
+    expect(h.fetchSimilar).not.toHaveBeenCalled();
+    expect(h.viewMods.stack).toHaveLength(1);
+    expect(h.viewMods.stack[0]).toMatchObject({ label: "a.mp3", value: 50 });
+  });
+
+  it("clears the proximity filter when the selection empties", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] });
+    setTracks(h);
+    h.model.replaceSelection(["a.mp3"]);
+    await h.coord.action("proximity", "a.mp3", 10);
+    expect(h.model.proximityHiddenPaths.size).toBeGreaterThan(0);
+
+    h.model.replaceSelection([]);
+    await flush();
+    expect(h.viewMods.stack).toEqual([]);
+    expect(h.model.proximityHiddenPaths.size).toBe(0);
+    expect(h.fitToPaths).not.toHaveBeenCalled();
+  });
+
+  it("clears a stale filter when the re-home ranking is unavailable", async () => {
+    const h = makeHarness();
+    h.fetchSimilar.mockImplementation(async (path, _mode, k) => {
+      if (k !== PROXIMITY_ALL) return { ok: true, results: [] };
+      if (path === "a.mp3") return { ok: true, ranking: ["b.mp3", "c.mp3", "d.mp3"] };
+      return { ok: false, error: "This track has no cached embedding" };
+    });
+    setTracks(h);
+    h.model.replaceSelection(["a.mp3"]);
+    await h.coord.action("proximity", "a.mp3", 10);
+    expect(h.model.proximityHiddenPaths.size).toBeGreaterThan(0);
+
+    h.model.replaceSelection(["b.mp3"]);
+    await flush();
+    expect(h.viewMods.stack).toEqual([]);
+    expect(h.model.proximityHiddenPaths.size).toBe(0);
+  });
+
+  it("does nothing on selection changes without an active proximity filter", async () => {
+    const h = makeHarness({ ok: true, ranking: ["b.mp3", "c.mp3"] });
+    setTracks(h);
+    h.model.replaceSelection(["a.mp3"]);
+    h.fetchSimilar.mockClear();
+    h.model.replaceSelection(["b.mp3"]);
+    h.model.replaceSelection([]);
+    await flush();
+    expect(h.fetchSimilar).not.toHaveBeenCalled();
     expect(h.viewMods.stack).toEqual([]);
   });
 

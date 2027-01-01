@@ -971,9 +971,13 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
 - **Search** — `SearchCoordinator` (one chip, refreshed in place per query).
 - **Proximity** — `InspectCoordinator`: the distance slider pushes a chip whose inline
   slider still works after the card closes, and whose clear reveals every track it hid.
-  Proximity hides are tracked in `proximityHiddenPaths`, **apart** from the explicit
-  `hiddenPaths`, so the two chips never mask each other and each is dismissed
-  independently.
+  Its anchor is the current selection's reference track (`mostCentralSelectedTrack`),
+  decoupled from which track the inspector shows: selecting different/fewer/more tracks
+  re-homes the ranking around the new selection reference (no refetch when that
+  reference is unchanged), and an empty selection or a close with nothing selected drops
+  the chip and reveals every track. Proximity hides are tracked in
+  `proximityHiddenPaths`, **apart** from the explicit `hiddenPaths`, so the two chips
+  never mask each other and each is dismissed independently.
 - **Scope** — `EmbeddingCoordinator`: an open scope pushes a chip naming its lens;
   closing it (a lens switch, a click away, **X**, or the chip) removes it.
 - **Exclusions** — **one chip per solo/exclude action** (pushed where the action
@@ -1192,19 +1196,23 @@ same seam as `SearchCoordinator`:
   library is visible). Narrowing keeps the nearest *proximity*% of the ranked library
   (or the furthest *proximity*% in anti-track mode), and hides the rest. It
   deliberately does **not** re-home the view, so adjusting the filter never yanks the
-  camera. The full ranking is fetched once per inspected track (`…&all=1`, paths
+  camera. The full ranking is fetched once per anchor track (`…&all=1`, paths
   only, no scores), **pre-loaded when the track is selected** and cached, so a drag
   never hits the network; widening reveals exactly what the previous step hid
-  (`Model.setProximityKeep`). The slider is excluded from the card's re-render key,
-  so dragging does not rebuild the input under the pointer.
-  Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst applies the first
-  step at once and the last on the trailing edge, so the filter still tracks the drag
-  without the re-hide/"change" cascade running on every pointer move. A superseded
-  step's async ranking result is dropped (`_proximitySeq`), and any other card action
-  cancels the pending step. A failed pre-load is silent; the error is only shown when
-  the slider actually needs the ranking.
+  (`Model.setProximityKeep`). Its anchor is the selection's reference track, so a
+  selection change re-homes the filter around the new reference (same-percent/rank
+  mode, cached ranking, no fetch when the reference is unchanged; an unavailable
+  ranking clears the stale filter); an empty selection clears it. The slider is
+  excluded from the card's re-render key, so dragging does not rebuild the input
+  under the pointer. Drag steps are **throttled** (`PROXIMITY_THROTTLE_MS`): a burst
+  applies the first step at once and the last on the trailing edge, so the filter
+  still tracks the drag without the re-hide/"change" cascade running on every pointer
+  move. A superseded step's async ranking result is dropped (`_proximitySeq`), and any
+  other card action cancels the pending step. A failed pre-load is silent; the error
+  is only shown when the slider actually needs the ranking.
   The filter is a `proximity` **view modifier** chip whose inline slider drives the
-  same path, so it survives the inspector closing; its `×` reveals every track it hid.
+  same anchor path, so it survives inspection changes and focus moves; its `×` reveals
+  every track it hid.
 - **Nearest / Anti-track list** — the ranked rows for the toggle's current direction
   (`mode=near` → `NEAR_K` closest; `mode=far` → `ANTI_K` furthest), fetched when
   the track is selected and again when the toggle flips.

@@ -18,6 +18,7 @@ import {
   emptyDescribe,
 } from "../lib/tooltip";
 import type { ViewModifierSink } from "./view-modifier-coordinator";
+import { mostCentralSelectedTrack } from "../lib/selected-tracks";
 import { clamp } from "../lib/util";
 import { keyedInFlight, latestSeq, throttle } from "../lib/async";
 
@@ -126,14 +127,28 @@ export class InspectCoordinator {
   private _rankingError: string | null = null;
   /** Id of the active `proximity` modifier chip, or null when not filtering. */
   private _proximityModifierId: string | null = null;
-  /** Path the proximity modifier filters around (the inspected track). */
+  /** Selection reference track the proximity modifier filters around. */
   private _proximityPath: string | null = null;
   /** Last applied proximity percent, so a direction flip can refresh the chip. */
   private _proximityPercent = 100;
   /** Monotonic steering request id: stale responses never overwrite newer ones. */
   private _steerSeq = latestSeq();
+  /** Last selection version seen by the proximity re-homing listener. */
+  private _selectionVersion: number;
 
-  constructor(private deps: InspectCoordinatorDeps) {}
+  constructor(private deps: InspectCoordinatorDeps) {
+    this._selectionVersion = deps.model.selectionVersion;
+    // The proximity filter belongs to the current selection, not the inspection
+    // card: re-home (or drop) it whenever the selected set changes.
+    deps.model.on("change", this._onModelChange);
+  }
+
+  private _onModelChange = (): void => {
+    const version = this.deps.model.selectionVersion;
+    if (version === this._selectionVersion) return;
+    this._selectionVersion = version;
+    this._syncProximityToSelection();
+  };
 
   /** Run one inspect-card action (`data-inspect-action` or a result focus). */
   async action(action: string, path: string, value?: number): Promise<void> {
@@ -146,6 +161,9 @@ export class InspectCoordinator {
       this._describePath = null;
       this._describeSeq.next();
       this._steerSeq.next();
+      // Never leave the proximity filter anchored to a stale inspection: drop it
+      // when the selection is empty, otherwise keep it homed to the selection.
+      this._syncProximityToSelection();
       // A proximity filter outlives the inspector as a view modifier, so its
       // direction must survive; only an unfiltered inspector resets to nearest.
       if (!this._proximityModifierId) this._rankMode = "near";
@@ -157,11 +175,7 @@ export class InspectCoordinator {
       // A track was selected: default to nearest, load descriptions so the
       // coordinates sit next to the audio features, list the nearest tracks, and
       // pre-load the full ranking so the slider filters locally at once.
-      // A proximity filter belongs to the track it was narrowed around, so selecting
-      // another track drops the old neighbourhood.
-      if (this._proximityPath && this._proximityPath !== path) {
-        this._clearProximity();
-      }
+      // Proximity is re-homed by the selection listener, not by inspection focus.
       this._rankMode = "near";
       this.deps.view.startInspect(path);
       this.deps.view.setInspect({ mode: "near" });
@@ -188,8 +202,9 @@ export class InspectCoordinator {
       if (next === this._rankMode && action !== "toggle-rank-mode") return;
       this._rankMode = next;
       await this.rank(path, this._rankMode);
-      if (this._proximityModifierId && this._proximityPath === path) {
-        this._syncProximityModifier(path, this._proximityPercent);
+      const anchor = this._proximityPath;
+      if (this._proximityModifierId && anchor) {
+        await this._reapplyProximity(anchor);
       }
       return;
     }
@@ -470,14 +485,58 @@ export class InspectCoordinator {
       return;
     }
     if (!this._proximitySeq.isCurrent(seq)) return;
-    const keepCount = Math.ceil((p / 100) * ranked.length);
+    this._applyProximityKeep(path, p, ranked);
+  }
+
+  /** Re-home the active proximity filter to the selection's reference track. */
+  private _syncProximityToSelection(): void {
+    if (!this._proximityModifierId || !this._proximityPath) return;
+    const anchor = mostCentralSelectedTrack(this.deps.model)?.path ?? null;
+    if (!anchor) {
+      this._clearProximity();
+      return;
+    }
+    if (anchor === this._proximityPath) return;
+    this._cancelProximity();
+    void this._reapplyProximity(anchor);
+  }
+
+  /**
+   * Apply the current proximity percent/mode around *path*. Used when the
+   * selection anchor or ranking direction changes; the ranking is cached per
+   * path, so an unchanged anchor never refetches. If the new anchor has no
+   * ranking, the stale old-anchor filter is cleared instead of kept.
+   */
+  private async _reapplyProximity(path: string): Promise<void> {
+    const p = this._proximityPercent;
+    if (p >= 100) return;
+    const seq = this._proximitySeq.next();
+    this._syncProximityModifier(path, p);
+    const ranked = await this.rankedFor(path);
+    if (!this._proximitySeq.isCurrent(seq)) return;
+    if (ranked === null) {
+      this._clearProximity();
+      return;
+    }
+    this._applyProximityKeep(path, p, ranked);
+  }
+
+  private _applyProximityKeep(
+    path: string,
+    percent: number,
+    ranked: string[],
+  ): void {
+    const keepCount = Math.ceil((percent / 100) * ranked.length);
     const slice =
       this._rankMode === "far"
         ? ranked.slice(Math.max(0, ranked.length - keepCount))
         : ranked.slice(0, keepCount);
     const keep = new Set<string>([path, ...slice]);
-    this._proximityHidden = m.setProximityKeep(keep, this._proximityHidden);
-    this._syncProximityModifier(path, p);
+    this._proximityHidden = this.deps.model.setProximityKeep(
+      keep,
+      this._proximityHidden,
+    );
+    this._syncProximityModifier(path, percent);
   }
 
   /**
@@ -531,11 +590,14 @@ export class InspectCoordinator {
     const id = this._proximityModifierId;
     this._proximityModifierId = null;
     this._proximityPath = null;
+    this._proximityPercent = 100;
     if (id) this.deps.viewMods.remove(id);
   }
 
   /** Reveal every track the proximity slider hid and drop its chip. */
   private _clearProximity(): void {
+    this._cancelProximity();
+    this._proximitySeq.next();
     this._removeProximityModifier();
     const all = new Set(this.deps.model.allTracks.map((t) => t.path));
     this._proximityHidden = this.deps.model.setProximityKeep(
