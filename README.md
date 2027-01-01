@@ -52,6 +52,10 @@ ROOT=/path/to/your/music npm run dev:all   # http://localhost:5173
 `frontend/dist/` — re-run `npm run build` after editing `frontend/src/`. NVIDIA CUDA
 setup lives in `requirements-cuda.txt`.
 
+**Sharing:** point a Cloudflare Tunnel at the read-only user port (`5112`), never
+the writable admin port (`5111`); see [`cloudflare.md`](cloudflare.md) for the
+workflow, keeping the tunnel URL stable, and the security checks.
+
 ## What you can do
 
 - **Explore musical maps** — switch lenses with `E`: Genre (default), Timbre, Rhythm,

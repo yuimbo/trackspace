@@ -18,6 +18,7 @@ you are touching.
 | `layout-evaluation.md` | Offline layout-evaluation recipe catalogue, CLI, gallery and benchmark protocols |
 | `research.md` | Model/flag details for the Genre lens, offline layout evaluation and the offline genre-space benchmark |
 | `musical-lenses.md` | Musical lens abstraction (Timbre/Rhythm/Mood/Harmony), source mapping and MERT layer evaluation |
+| `cloudflare.md` | Sharing workflow: admin vs read-only user port, keeping the tunnel URL stable, DNS checks |
 | `TODO.md` | Actionable tasks, deferred work, product roadmap |
 | `README.md` | Setup and running |
 
