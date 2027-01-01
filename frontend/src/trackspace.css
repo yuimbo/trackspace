@@ -1953,15 +1953,23 @@ input[type="range"] {
   border-color: var(--accent-border-soft);
 }
 
-/* ── Search panel (⌘F), a left-sidebar tab ───────────────── */
+/* ── Search prompt row (⌘F) + results under the filters list ── */
 #search-panel {
-  flex: 1;
-  min-height: 0;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
+  width: 300px;
+  max-width: 100%;
+  max-height: min(55vh, 420px);
+  min-height: 0;
   overflow: hidden;
-  padding: 0 6px;
+  padding: 4px 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-popover);
 }
+#search-panel:has(#search-results:empty) { display: none; }
 
 .search-input-wrap {
   position: relative;
@@ -1981,7 +1989,7 @@ input[type="range"] {
 #search-input:focus { border-color: var(--accent); }
 #search-input::placeholder { color: var(--text-muted); }
 #search-input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
-#search-panel.searching #search-input { opacity: 0.6; }
+#view-corner.searching #search-input { opacity: 0.6; }
 .search-clear {
   position: absolute;
   top: 50%;
@@ -2031,10 +2039,10 @@ input[type="range"] {
 #search-results {
   flex: 1 1 auto;
   min-height: 0;
+  max-height: min(50vh, 380px);
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 2px;
-  margin-top: 3px;
 }
 #search-results:empty { display: none; }
 
@@ -2172,8 +2180,8 @@ input[type="range"] {
   border-color: var(--success-border);
 }
 
-/* ── Active view modifiers (top chip stack) ────────────────── */
-.view-modifiers {
+/* ── Canvas corner: active view modifiers + search results ─── */
+.view-corner {
   position: absolute;
   left: calc(var(--canvas-left) + 8px);
   top: 10px;
@@ -2183,6 +2191,14 @@ input[type="range"] {
   gap: 4px;
   align-items: flex-start;
   max-width: min(320px, 60vw);
+  pointer-events: none;
+}
+.view-modifiers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  max-width: 100%;
   pointer-events: none;
 }
 .view-modifiers.hidden { display: none; }
@@ -2215,6 +2231,7 @@ input[type="range"] {
 }
 /* The rule readout is the shared chip pill; let a long path ellipsize in place. */
 .view-modifier .chip {
+  flex-shrink: 1;
   min-width: 0;
 }
 .view-modifier .vm-detail {
@@ -2224,22 +2241,244 @@ input[type="range"] {
 }
 .view-modifier .vm-detail[hidden] { display: none; }
 .view-modifier .vm-range { width: 90px; margin: 0; flex-shrink: 0; }
+/* Filter chips read label → control → effective value → dismiss. */
+.view-modifier.vm-filter {
+  padding-right: 4px;
+  gap: 7px;
+  min-height: 26px;
+  transition: opacity 120ms ease;
+}
+/* A filter adjusted to its null/full range fades out over the removal timer. */
+.view-modifier.vm-filter.vm-null-fading {
+  opacity: 0;
+  transition: opacity var(--vm-fade-ms, 1500ms) linear;
+}
+.view-modifier.vm-filter .vm-label { order: 1; font-weight: 600; }
+.view-modifier.vm-filter .vm-icon {
+  order: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.view-modifier.vm-filter .vm-icon .chip-icon {
+  width: 14px;
+  height: 14px;
+}
+.view-modifier.vm-filter .vm-filter-range,
+.view-modifier.vm-filter .vm-key-control { order: 2; }
+.view-modifier.vm-filter .vm-detail {
+  order: 3;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.view-modifier.vm-filter .vm-dismiss { order: 4; }
+.view-modifier .vm-filter-readout {
+  font-size: 9px;
+  line-height: 1.1;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Linear dual-thumb range: effective readouts above the handles, one track. */
 .view-modifier .vm-filter-range {
+  position: relative;
+  width: 116px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  touch-action: none;
+}
+.view-modifier .vm-filter-values {
+  position: relative;
+  width: 100%;
+  height: 11px;
+}
+.view-modifier .vm-filter-value {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 9px;
+  line-height: 1.1;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.view-modifier .vm-filter-slider-wrap {
+  position: relative;
+  width: 100%;
+  height: 16px;
   display: flex;
   align-items: center;
-  gap: 4px;
+  touch-action: none;
+}
+.view-modifier .vm-filter-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: default;
+}
+.view-modifier .vm-filter-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  cursor: grab;
+}
+.view-modifier .vm-filter-range.dragging .vm-filter-fill { cursor: grabbing; }
+.view-modifier .vm-filter-range.dragging .vm-filter-track { cursor: grabbing; }
+.view-modifier .vm-filter-range .vm-filter-slider {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  pointer-events: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.view-modifier .vm-filter-range .vm-filter-slider::-webkit-slider-runnable-track {
+  height: 16px;
+  background: transparent;
+}
+.view-modifier .vm-filter-range .vm-filter-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 1px solid var(--accent-strong);
+  background: var(--text-bright);
+  box-shadow: 0 0 0 1px var(--surface-panel);
+  pointer-events: auto;
+  cursor: grab;
+}
+.view-modifier .vm-filter-range .vm-filter-slider:active::-webkit-slider-thumb {
+  background: var(--accent-hi);
+  cursor: grabbing;
+}
+.view-modifier .vm-filter-range .vm-filter-slider::-moz-range-track {
+  height: 16px;
+  background: transparent;
+}
+.view-modifier .vm-filter-range .vm-filter-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid var(--accent-strong);
+  background: var(--text-bright);
+  box-shadow: 0 0 0 1px var(--surface-panel);
+  pointer-events: auto;
+  cursor: grab;
+}
+
+/* Key is circular (circle of fifths): arc + drag/keyboard handles + tick marks. */
+.view-modifier .vm-key-control {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
   flex-shrink: 0;
 }
-.view-modifier .vm-filter-range .vm-range { width: 56px; }
-.view-modifier .vm-refit {
+.view-modifier .vm-key-body {
   display: flex;
   align-items: center;
-  gap: 3px;
-  color: var(--fg-dim);
-  white-space: nowrap;
-  cursor: pointer;
+  gap: 5px;
 }
-.view-modifier .vm-refit[hidden] { display: none; }
+.view-modifier .vm-key-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.view-modifier .vm-key-mode {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 8.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.view-modifier .vm-key-mode:hover { color: var(--text-primary); }
+.view-modifier .vm-key-mode.active {
+  color: var(--accent-text);
+  background: var(--accent-surface);
+  border-color: var(--accent-border-soft);
+}
+.view-modifier .vm-key-ring {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  overflow: visible;
+  cursor: grab;
+  touch-action: none;
+}
+.view-modifier .vm-key-ring:active { cursor: grabbing; }
+.view-modifier .vm-key-ring.dragging,
+.view-modifier .vm-key-ring.dragging .vm-key-arc-hit,
+.view-modifier .vm-key-ring.dragging .vm-key-handle { cursor: grabbing; }
+.view-modifier .vm-key-track {
+  fill: none;
+  stroke: var(--surface-soft);
+  stroke-width: 3;
+  pointer-events: none;
+}
+.view-modifier .vm-key-arc {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.view-modifier .vm-key-arc-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 10;
+  stroke-linecap: round;
+  pointer-events: stroke;
+  cursor: grab;
+}
+.view-modifier .vm-key-tick {
+  stroke: var(--line);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.view-modifier .vm-key-tick.selected {
+  stroke: var(--accent-hi);
+  stroke-width: 1.8;
+}
+.view-modifier .vm-key-handle {
+  fill: var(--surface-panel);
+  stroke: var(--accent-hi);
+  stroke-width: 2.2;
+  cursor: grab;
+}
+.view-modifier .vm-key-handle:hover,
+.view-modifier .vm-key-handle:focus-visible {
+  fill: var(--accent-surface);
+  stroke: var(--text-bright);
+  outline: none;
+}
 .view-modifier .vm-dismiss {
   flex-shrink: 0;
   border: none;
@@ -2251,12 +2490,6 @@ input[type="range"] {
   cursor: pointer;
 }
 .view-modifier .vm-dismiss:hover { color: var(--accent-hi); }
-/* A permanent external chip stacks its toggle and refit rows on two lines. */
-.view-modifier.vm-external {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
 .view-modifier .vm-toggle {
   display: flex;
   align-items: center;
@@ -2278,15 +2511,121 @@ input[type="range"] {
   border-radius: 5px;
   background: var(--control-surface-deep);
 }
-.view-modifier .vm-refit .vm-hotkey { margin-left: 1px; }
-/* The permanent add-filter chip pairs a label with an axis picker. */
-.view-modifier.vm-filter-add { padding-right: 9px; }
-.view-modifier .vm-filter-axis {
+/* The permanent add-filter control: a compact + button opening a filter list. */
+.vm-filter-add {
+  position: relative;
+  pointer-events: auto;
+}
+.vm-add-filter {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface-panel);
+  color: var(--text-muted);
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: var(--shadow-popover);
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
 }
-.view-modifier .vm-filter-axis select { max-width: 110px; }
+.vm-add-filter:hover,
+.vm-filter-add.open .vm-add-filter {
+  color: var(--accent-hi);
+  border-color: var(--accent-border-soft);
+  background: var(--surface-hover);
+}
+.vm-filter-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 248px;
+  max-width: min(280px, 70vw);
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+}
+.vm-filter-menu[hidden] { display: none; }
+.vm-filter-menu-title {
+  padding: 3px 7px 4px;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.vm-filter-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vm-filter-menu-item:hover,
+.vm-filter-menu-item:focus-visible {
+  background: var(--surface-hover);
+}
+.vm-filter-menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.vm-filter-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent-surface-soft);
+  color: var(--accent-text);
+}
+.vm-filter-menu-icon .chip-icon {
+  width: 14px;
+  height: 14px;
+}
+.vm-filter-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.vm-filter-menu-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.vm-filter-menu-hint {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The permanent search prompt row: label + query input. */
+.view-modifier.vm-search { padding-right: 5px; }
+.view-modifier.vm-search .vm-label { flex-shrink: 0; color: var(--fg-dim); }
+.view-modifier.vm-search .search-input-wrap { width: 220px; max-width: 100%; }
+.view-modifier.vm-search #search-input { padding: 3px 22px 3px 6px; font-size: 11px; }
 
 /* ── View options (status-bar popout panel) ────────────────── */
 .view-options {
@@ -2613,17 +2952,6 @@ kbd {
 .playlist-row.hover-match .playlist-row-primary { color: var(--text-primary); }
 .playlist-row.hover-target .playlist-row-primary { color: var(--text-bright); }
 
-/* The hover card nests as the third stacked dock panel when driven by a playlist row. */
-.tooltip.docked {
-  position: static;
-  width: 100%;
-  pointer-events: auto;
-  max-height: 30vh;
-  overflow-x: hidden;
-  overflow-y: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-}
 .overlay-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -2722,12 +3050,12 @@ kbd {
   min-width: 0;
   min-height: 0;
   width: 100%;
-  /* Transparent so the glow overlay stacked under it (z-index 0) shows through;
-     the page background behind both supplies the map's colour. */
+  /* Transparent so the glow (z 0) and scatter dots (z 1) stacked under it show
+     through; the page background behind all three supplies the map's colour. */
   background: transparent;
   cursor: crosshair;
   position: relative;
-  z-index: 1;
+  z-index: 2;
 }
 
 #statusbar {
@@ -2951,8 +3279,9 @@ kbd {
   line-height: 1.35;
   /* Fixed width: a shrink-to-fit card changes width with the title and folder
      path, so the same rows wrap differently from card to card and the layout
-     jumps as you move between dots. */
-  width: 292px;
+     jumps as you move between dots. Wide enough for stacked folder paths and
+     names to read without early truncation; still shrinks on small viewports. */
+  width: min(420px, calc(100vw - 16px));
   z-index: 100;
   border: 1px solid var(--line);
   box-shadow: var(--shadow-panel);
@@ -2993,46 +3322,38 @@ kbd {
   margin-bottom: 6px;
 }
 
-/* One chip for every pill: the tooltip's location tags, genre rows, tempo/key
-   stats and structure sections, and the view-modifier stack's rule readouts. A chip
-   carries an optional leading glyph and caption around its value. */
+/* One inline chip row shared by the tooltip, inspector and view-modifier stack:
+   a glyph badge plus optional caption/value, with no outer pill wrapper. The
+   badge is the coloured chip, darkened in OKLCH (`chip.ts`), with a white icon;
+   every glyph shares one fixed box size. */
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  flex-shrink: 0;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
-  padding: 2px 9px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-panel);
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
   white-space: nowrap;
 }
 
-/* A chip with a colour is filled with it (a gradient when the folder is nested);
-   its caption flips to the dark canvas colour for contrast. */
-.chip-filled {
-  border-color: transparent;
-}
-.chip-filled .chip-label {
-  color: inherit;
-  opacity: 0.72;
-}
-
-/* Navigation targets cancel the row highlight's negative margins and keep the pill
-   shape, which the generic `.tt-target` would otherwise square off. */
-.chip.tt-target {
-  margin: 0;
-  padding: 1px 8px;
-  border-radius: 999px;
+.chip-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: #fff;
 }
 
 .chip-icon {
-  width: 12px;
-  height: 12px;
+  display: block;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
 }
 
@@ -3044,18 +3365,56 @@ kbd {
 }
 
 .chip-value {
+  flex: 0 0 auto;
   min-width: 0;
   font-size: 10px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+/* Folder paths keep the leaf bold and visible while whole leading parent
+   folders are dropped by `fitFolderPath` (`tooltip.ts`) to fit the field. */
+.chip-value.folder-path {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
 }
 .folder-path-prefix {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 0 0 auto;
+  white-space: nowrap;
   font-size: 9px;
   font-weight: 500;
   opacity: 0.65;
 }
-.folder-path-leaf { font-weight: 700; }
+.folder-path-segment,
+.folder-path-ellipsis,
+.folder-path-bloom {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 500;
+  opacity: 0.65;
+}
+.folder-path-ellipsis[hidden],
+.folder-path-segment[hidden] {
+  display: none;
+}
+.folder-path-leaf {
+  flex: 0 0 auto;
+  font-weight: 700;
+}
+/* Fallback when a single leaf name is wider than the whole field. */
+.chip-value.folder-path.folder-path-overflow {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.folder-path-overflow .folder-path-leaf {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 /* Contrastive half of a "Primary / Secondary" cluster label. */
 .cluster-name-secondary { opacity: 0.65; }
@@ -3263,10 +3622,11 @@ kbd {
 }
 
 /* Cursor-adjacent meter panels while a held key + scroll adjusts one: M preview
-   volume, D selection-bloom range. A progress bar with a glass blur underneath,
-   so it reads as a control. */
+   volume, D selection-bloom range, A distance filter. A progress bar with a
+   glass blur underneath, so it reads as a control. */
 .volume-hud,
-.bloom-hud {
+.bloom-hud,
+.proximity-hud {
   position: fixed;
   z-index: 130;
   min-width: 128px;
@@ -3281,21 +3641,24 @@ kbd {
   box-shadow: var(--shadow-panel);
 }
 .volume-hud-label,
-.bloom-hud-label {
+.bloom-hud-label,
+.proximity-hud-label {
   margin-bottom: 5px;
   color: var(--fg-dim);
   font-size: 10px;
   letter-spacing: 0.04em;
 }
 .volume-hud-track,
-.bloom-hud-track {
+.bloom-hud-track,
+.proximity-hud-track {
   height: 5px;
   border-radius: 999px;
   background: var(--surface-soft);
   overflow: hidden;
 }
 .volume-hud-track > i,
-.bloom-hud-track > i {
+.bloom-hud-track > i,
+.proximity-hud-track > i {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -3306,48 +3669,33 @@ kbd {
   background: var(--warning);
 }
 
-/* Map-native proximity search (A+scroll): interactive slider beside the cursor
-   and a small pill anchored above the reference track's dot. */
-.proximity-hud {
-  position: fixed;
-  z-index: 130;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 156px;
-  padding: 7px 10px 8px;
-  border-radius: var(--radius);
-  background: var(--surface-panel);
-  border: 1px solid var(--line);
-  color: var(--text-primary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: auto;
-  box-shadow: var(--shadow-panel);
+/* Bipolar distance meter: neutral centre, fill grows left for nearest and
+   right for anti-track. */
+.proximity-hud-track.bipolar {
+  position: relative;
 }
+.proximity-hud-track.bipolar::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+}
+.proximity-hud-track.bipolar > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.proximity-hud-track.bipolar-far > i {
+  background: var(--warning);
+}
+
+/* Map-native proximity search (A+scroll): the cursor meter shares the
+   volume/bloom look; a small pill anchors above the reference track's dot. */
 .proximity-hud.hidden,
 .proximity-anchor.hidden { display: none; }
-.proximity-hud-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.proximity-hud-mode {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--control-surface-deep);
-  color: var(--text-primary);
-  font-size: 10px;
-  cursor: pointer;
-}
-.proximity-hud-mode:hover { color: var(--accent-hi); }
-.proximity-hud-value {
-  color: var(--fg-dim);
-  font-size: 10px;
-}
-.proximity-hud-range { width: 100%; margin: 0; }
 .proximity-anchor {
   position: fixed;
   z-index: 129;
@@ -3422,46 +3770,24 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-/* Categorical feature chips (BPM/key): no magnitude to bar, so they sit in one
-   wrapping row above the magnitude bars and share the chip style. */
+/* Categorical feature chips (BPM/key): no magnitude to bar, so they stack one
+   per row above the magnitude bars and share the chip style. */
 .tt-stat-chips {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
   margin-bottom: 2px;
 }
 
-/* Colour-mode categories on the hover card: quiet tokens with a hue dot, so the
-   title stays the headline and the waveform is the payload. */
+/* Colour-mode categories on the hover card: the same stacked chip field layout
+   and badge as the inspector header. */
 .tt-cats {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 14px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
   margin-bottom: 9px;
-}
-.tt-cats .chip {
-  max-width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  gap: 4px;
-}
-.tt-cats .chip-label {
-  color: var(--text-muted);
-  font-size: 8.5px;
-  letter-spacing: 0.08em;
-}
-.tt-cats .chip-value {
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-}
-.tt-cat-dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
 }
 .chip-range {
   min-width: 0;
@@ -3491,12 +3817,14 @@ kbd {
 #inspector-section .tt-artist { font-size: 12.5px; }
 #inspector-section .tt-head-meta {
   margin-top: 6px;
-  gap: 4px;
+  gap: 5px;
 }
 /* Competing key/tempo estimates revealed on hover over the canonical chip. */
 .tt-info-wrap {
   position: relative;
   display: inline-flex;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 .tt-info-wrap .chip-value {
   text-decoration: underline dotted;
@@ -4713,7 +5041,11 @@ kbd {
 }
 .cluster-children[hidden] { display: none; }
 
-#btn-rebuild-clusters { margin-top: 6px; }
+#btn-rebuild-clusters {
+  margin-top: 6px;
+  font-size: 10px;
+  padding: 2px 6px;
+}
 
 /* ── Source-weight editor (cluster section) ─────────────────── */
 #cluster-weights-details { margin-top: 6px; }
@@ -4979,7 +5311,7 @@ body.eval-mode #sidebar,
 body.eval-mode #right-panel,
 body.eval-mode #statusbar,
 body.eval-mode #view-options-popout,
-body.eval-mode #view-modifiers,
+body.eval-mode #view-corner,
 body.eval-mode #selected-folders-overlay {
   display: none;
 }
