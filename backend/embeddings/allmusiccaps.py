@@ -43,6 +43,19 @@ CACHE_SOURCE = "clap"
 #: changes. v6: first AllMusicCaps production source (CLAP was v5).
 
 
+def text_checkpoint_identity() -> str:
+    """Identity of the text tower that produces caption/query vectors.
+
+    Used by ``clap_describe.CaptionEmbeddingCache`` to key cached caption vectors:
+    a different checkpoint/revision or embedding version must never reuse rows
+    produced by the previous text tower.
+    """
+    return (
+        f"{ALLMUSIC_MODEL_ID}@{ALLMUSIC_REVISION}"
+        f":text-v{EMBEDDING_VERSION}"
+    )
+
+
 _model = None
 _device = "cpu"
 _model_lock = threading.Lock()
@@ -130,6 +143,9 @@ def load_model() -> None:
             _model = model
             _loaded = True
             _load_failed = None
+            # Drop memo entries that hold the previous model object on reload.
+            with _text_embed_lock:
+                _text_embed_cache.clear()
             log.info("AllMusicCaps model loaded (device=%s).", _device)
         except Exception as e:
             _load_failed = f"{type(e).__name__}: {e}"

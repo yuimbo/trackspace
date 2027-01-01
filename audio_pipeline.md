@@ -221,7 +221,12 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
   bank plus library cluster style labels and optional user phrases; `PromptBankCache`
   caches assembled matrices per exact prompt tuple (bounded LRU) while sharing a bounded
   per-caption text-embedding LRU (`CaptionEmbeddingCache`), so adding/removing phrases
-  encodes only new captions (including cue-blended captions). The app factory shares that
+  encodes only new captions (including cue-blended captions). Caption entries are keyed
+  by `allmusiccaps.text_checkpoint_identity()` (model id + revision + embedding version)
+  plus the caption text: reloading or swapping to a different text checkpoint clears the
+  old rows and rebuilds assembled prompt banks/axis directions, while the same checkpoint
+  keeps reusing them; encoder failures are not cached and a reload drops the text-memo
+  entries holding the old model. The app factory shares that
   same caption cache with `AxisDirections` for describe coordinates, steer suggestions,
   `/api/lenses/mood` axis pairs and `/api/search` query/free-text-steer encoding, so pole
   captions and repeated or overlapping queries reuse cached unit vectors instead of

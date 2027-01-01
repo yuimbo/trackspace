@@ -424,6 +424,120 @@ def test_caption_cache_vector_lru_evicts_least_recently_used():
     assert calls[-1] == ["two"]
 
 
+def test_caption_cache_keys_by_text_checkpoint_identity(monkeypatch):
+    from backend.embeddings import allmusiccaps
+
+    identity = {"value": "checkpoint-a"}
+    monkeypatch.setattr(
+        allmusiccaps, "text_checkpoint_identity", lambda: identity["value"]
+    )
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        dim = 2 if identity["value"] == "checkpoint-a" else 3
+        row = [1.0, 0.0, 0.0][:dim]
+        if identity["value"] != "checkpoint-a":
+            row = [0.0, 1.0, 0.0]
+        return np.array([row for _ in texts], dtype=np.float32)
+
+    cache = CaptionEmbeddingCache()
+    first = cache.vector("same caption", embed)
+    again = cache.vector("same caption", embed)
+    assert first is not None and again is not None
+    np.testing.assert_allclose(first, [1.0, 0.0])
+    np.testing.assert_allclose(again, first)
+    assert calls == [["same caption"]]
+
+    # A new checkpoint identity must not reuse the old tower's vector, even though
+    # the caption text (and output dimension) changed.
+    identity["value"] = "checkpoint-b"
+    swapped = cache.vector("same caption", embed)
+    assert swapped is not None
+    np.testing.assert_allclose(swapped, [0.0, 1.0, 0.0])
+    assert calls == [["same caption"], ["same caption"]]
+
+    # The same checkpoint identity reuses the freshly encoded vector.
+    cache.vector("same caption", embed)
+    assert len(calls) == 2
+
+
+def test_caption_cache_does_not_cache_unavailable_encoder(monkeypatch):
+    from backend.embeddings import allmusiccaps
+
+    monkeypatch.setattr(allmusiccaps, "text_checkpoint_identity", lambda: "cp-a")
+    cache = CaptionEmbeddingCache()
+    assert cache.matrix(["a"], lambda texts: None) is None
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.ones((len(texts), 2), dtype=np.float32)
+
+    assert cache.matrix(["a"], embed) is not None
+    assert calls == [["a"]]
+
+
+def test_prompt_bank_rebuilds_on_checkpoint_change(monkeypatch):
+    from backend.embeddings import allmusiccaps
+
+    identity = {"value": "checkpoint-a"}
+    monkeypatch.setattr(
+        allmusiccaps, "text_checkpoint_identity", lambda: identity["value"]
+    )
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        row = [1.0, 0.0] if identity["value"] == "checkpoint-a" else [0.0, 1.0]
+        return np.array([row for _ in texts], dtype=np.float32)
+
+    prompts = (Prompt(FACET_GENRE, "a techno track"),)
+    cache = PromptBankCache(max_entries=2)
+    first = cache.matrix(prompts, embed)
+    second = cache.matrix(prompts, embed)
+    assert first is not None and second is first
+    assert calls == [["a techno track"]]
+
+    identity["value"] = "checkpoint-b"
+    third = cache.matrix(prompts, embed)
+    assert third is not None and third is not first
+    np.testing.assert_allclose(third, [[0.0, 1.0]], atol=1e-6)
+    assert calls == [["a techno track"], ["a techno track"]]
+
+
+def test_axis_directions_rebuild_on_checkpoint_change(monkeypatch):
+    from backend.embeddings import allmusiccaps
+
+    identity = {"value": "checkpoint-a"}
+    monkeypatch.setattr(
+        allmusiccaps, "text_checkpoint_identity", lambda: identity["value"]
+    )
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        if identity["value"] == "checkpoint-a":
+            rows = {"pole a": [1.0, 0.0], "pole b": [-1.0, 0.0]}
+        else:
+            rows = {"pole a": [0.0, 1.0], "pole b": [0.0, -1.0]}
+        return np.array([rows[t] for t in texts], dtype=np.float32)
+
+    axes = (Axis("dark", "bright", 0.0, 1.0, 1.0, captions=("pole a", "pole b")),)
+    dirs = AxisDirections(axes, caption_cache=CaptionEmbeddingCache())
+    first = dirs.directions(embed)
+    second = dirs.directions(embed)
+    assert first is not None and second is first
+    np.testing.assert_allclose(first, [[1.0, 0.0]], atol=1e-6)
+    assert len(calls) == 1
+
+    identity["value"] = "checkpoint-b"
+    swapped = dirs.directions(embed)
+    assert swapped is not None and swapped is not first
+    np.testing.assert_allclose(swapped, [[0.0, 1.0]], atol=1e-6)
+    assert len(calls) == 2
+
+
 # ─── coordinates ──────────────────────────────────────────
 
 

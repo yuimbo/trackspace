@@ -326,8 +326,9 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   `allmusiccaps.inference_lock`; describe's base bank/axis directions are encoded once
   per process, `embeddings/clap_describe.PromptBankCache` keeps bounded LRUs of assembled
   matrices per prompt tuple and per-caption text embeddings (phrase edits encode only
-  new captions), `AxisDirections` caches axis poles through that same caption cache
-  (including `/api/lenses/mood` axis pairs), and its text coordinates use the reference
+  new captions; both caches key on `allmusiccaps.text_checkpoint_identity()` so a
+  checkpoint swap never reuses old-tower vectors), `AxisDirections` caches axis poles
+  through that same caption cache (including `/api/lenses/mood` axis pairs), and its text coordinates use the reference
   in `AXES`. Repetitive and static use
   `segment_zscores` on complete stacks, averaging valid scores for selections; they stay
   whole-track rather than choosing a best segment.

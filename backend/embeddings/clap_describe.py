@@ -623,20 +623,34 @@ def description_caption(prompt: Prompt) -> str:
     return prompt.text
 
 
-class CaptionEmbeddingCache:
-    """Bounded LRU of unit-normalised caption embeddings keyed by exact caption text.
+def _caption_checkpoint_identity() -> str:
+    """Identity of the loaded caption text tower (lazily imports AllMusicCaps)."""
+    from . import allmusiccaps
 
-    A caption's embedding depends only on the string handed to the text tower, so
-    editing library/custom phrases can reuse every unchanged caption's vector and
-    encode only the new ones. The lock is held across the encoder call so concurrent
-    requests never encode the same caption twice.
+    return allmusiccaps.text_checkpoint_identity()
+
+
+class CaptionEmbeddingCache:
+    """Bounded LRU of unit-normalised caption embeddings keyed by checkpoint + text.
+
+    A caption's embedding depends on the string handed to the text tower and on the
+    loaded text checkpoint, so editing library/custom phrases can reuse every
+    unchanged caption's vector while a reloaded/swapped checkpoint never serves rows
+    from the old tower. Changing identity clears resident vectors (and resets the
+    expected dimension); encoder failures are never cached. The lock is held across
+    the encoder call so concurrent requests never encode the same caption twice.
     """
 
     def __init__(self, max_entries: int = 1024) -> None:
         self._max_entries = max(1, int(max_entries))
-        self._vectors: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._vectors: OrderedDict[tuple[str, str], np.ndarray] = OrderedDict()
+        self._identity: str | None = None
         self._dim: int | None = None
         self._lock = threading.Lock()
+
+    def checkpoint_identity(self) -> str:
+        """Current text-checkpoint identity used as the cache-key prefix."""
+        return _caption_checkpoint_identity()
 
     def vector(
         self,
@@ -655,13 +669,20 @@ class CaptionEmbeddingCache:
         embed_fn: Callable[[list[str]], np.ndarray | None],
     ) -> np.ndarray | None:
         """Unit-normalised rows aligned with *captions*, or ``None`` if unavailable."""
+        identity = self.checkpoint_identity()
         with self._lock:
+            if identity != self._identity:
+                # A different text checkpoint/version: drop rows from the old tower.
+                self._vectors.clear()
+                self._dim = None
+                self._identity = identity
             rows_by_text: dict[str, np.ndarray] = {}
             missing: list[str] = []
             for text in dict.fromkeys(captions):
-                row = self._vectors.get(text)
+                key = (identity, text)
+                row = self._vectors.get(key)
                 if row is not None:
-                    self._vectors.move_to_end(text)
+                    self._vectors.move_to_end(key)
                     rows_by_text[text] = row
                 else:
                     missing.append(text)
@@ -691,9 +712,10 @@ class CaptionEmbeddingCache:
                 mat = l2_normalize(mat)
                 self._dim = mat.shape[1]
                 for text, row in zip(missing, mat):
+                    key = (identity, text)
                     rows_by_text[text] = row
-                    self._vectors[text] = row
-                    self._vectors.move_to_end(text)
+                    self._vectors[key] = row
+                    self._vectors.move_to_end(key)
                 while len(self._vectors) > self._max_entries:
                     self._vectors.popitem(last=False)
             if not captions:
@@ -705,10 +727,11 @@ class PromptBank:
     """The phrase bank plus its lazily-built, process-lifetime text-embedding matrix.
 
     Encoding the bank is one batched text forward pass and the result is a property of
-    the bank + loaded checkpoint, so it is built at most once. *embed_fn* is injected
-    (``allmusiccaps.generate_text_embeddings``) to keep the bank testable. Captions
-    are encoded through a shared :class:`CaptionEmbeddingCache` when one is supplied,
-    so edits to a nearby bank reuse the unchanged captions' vectors.
+    the bank + loaded checkpoint, so it is built at most once per checkpoint identity.
+    *embed_fn* is injected (``allmusiccaps.generate_text_embeddings``) to keep the bank
+    testable. Captions are encoded through a shared :class:`CaptionEmbeddingCache` when
+    one is supplied, so edits to a nearby bank reuse the unchanged captions' vectors
+    and a checkpoint swap rebuilds both the caption rows and this assembled matrix.
     """
 
     def __init__(
@@ -720,14 +743,17 @@ class PromptBank:
         self.prompts: tuple[Prompt, ...] = tuple(prompts)
         self._lock = threading.Lock()
         self._matrix: np.ndarray | None = None
+        self._matrix_identity: str | None = None
         self._caption_cache = caption_cache or CaptionEmbeddingCache()
 
     def matrix(self, embed_fn: Callable[[list[str]], np.ndarray | None]) -> np.ndarray | None:
         """Unit-normalised text matrix ``(len(prompts), dim)``, or ``None`` if unavailable."""
-        if self._matrix is not None:
+        identity = self._caption_cache.checkpoint_identity()
+        if self._matrix is not None and self._matrix_identity == identity:
             return self._matrix
         with self._lock:
-            if self._matrix is not None:
+            identity = self._caption_cache.checkpoint_identity()
+            if self._matrix is not None and self._matrix_identity == identity:
                 return self._matrix
             texts = [description_caption(p) for p in self.prompts]
             blends = []
@@ -755,6 +781,7 @@ class PromptBank:
             for index, extra, weight in blends:
                 mat[index] = (1 - weight) * mat[index] + weight * mat[extra]
             self._matrix = l2_normalize(mat[:len(self.prompts)])
+            self._matrix_identity = identity
         return self._matrix
 
 
@@ -762,7 +789,8 @@ class PromptBankCache:
     """Bounded process-lifetime cache of prompt banks plus per-caption embeddings.
 
     Assembled matrices are keyed by the exact prompt tuple (LRU bounded by
-    *max_entries*), while text embeddings are keyed by exact caption string in a
+    *max_entries*, rebuilt when the text-checkpoint identity changes), while text
+    embeddings are keyed by checkpoint identity + exact caption string in a
     shared :class:`CaptionEmbeddingCache` (LRU bounded by *max_captions*). Adding or
     removing library labels or custom phrases therefore encodes only the captions not
     already cached, and only unit-normalised rows then get blended per prompt.
@@ -828,7 +856,8 @@ class AxisDirections:
 
     Pole captions resolve through a shared :class:`CaptionEmbeddingCache` when one
     is supplied, so overlapping axis captions and search queries reuse unit rows
-    instead of re-running the text tower.
+    instead of re-running the text tower; directions rebuild if the text-checkpoint
+    identity changes.
     """
 
     def __init__(
@@ -840,6 +869,7 @@ class AxisDirections:
         self.axes: tuple[Axis, ...] = tuple(axes)
         self._lock = threading.Lock()
         self._directions: np.ndarray | None = None
+        self._directions_identity: str | None = None
         self._caption_cache = caption_cache or CaptionEmbeddingCache()
 
     @property
@@ -848,10 +878,12 @@ class AxisDirections:
 
     def directions(self, embed_fn: Callable[[list[str]], np.ndarray | None]) -> np.ndarray | None:
         """Unit axis matrix ``(len(axes), dim)``, or ``None`` if unavailable."""
-        if self._directions is not None:
+        identity = self._caption_cache.checkpoint_identity()
+        if self._directions is not None and self._directions_identity == identity:
             return self._directions
         with self._lock:
-            if self._directions is not None:
+            identity = self._caption_cache.checkpoint_identity()
+            if self._directions is not None and self._directions_identity == identity:
                 return self._directions
             poles = [a.captions[0] if a.captions else pole_caption(a.pos) for a in self.axes] + [
                 a.captions[1] if a.captions else pole_caption(a.neg) for a in self.axes
@@ -866,6 +898,7 @@ class AxisDirections:
             norms = np.linalg.norm(diff, axis=-1, keepdims=True)
             np.maximum(norms, 1e-9, out=norms)
             self._directions = diff / norms
+            self._directions_identity = identity
         return self._directions
 
 

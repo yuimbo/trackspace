@@ -71,3 +71,22 @@ def test_text_embedding_cache_is_bounded_and_model_scoped(monkeypatch):
     monkeypatch.setattr(amc, "_model", other)
     amc.generate_text_embeddings(["a"])
     assert other.calls == [("a",)]
+
+
+def test_text_checkpoint_identity_tracks_checkpoint_and_version(monkeypatch):
+    orig_id = amc.ALLMUSIC_MODEL_ID
+    orig_rev = amc.ALLMUSIC_REVISION
+    orig_ver = amc.EMBEDDING_VERSION
+    base = amc.text_checkpoint_identity()
+    assert orig_id in base and orig_rev in base
+
+    monkeypatch.setattr(amc, "ALLMUSIC_MODEL_ID", "other/model")
+    assert amc.text_checkpoint_identity() != base
+    monkeypatch.setattr(amc, "ALLMUSIC_MODEL_ID", orig_id)
+
+    monkeypatch.setattr(amc, "ALLMUSIC_REVISION", "other-revision")
+    assert amc.text_checkpoint_identity() != base
+    monkeypatch.setattr(amc, "ALLMUSIC_REVISION", orig_rev)
+
+    monkeypatch.setattr(amc, "EMBEDDING_VERSION", orig_ver + 1)
+    assert amc.text_checkpoint_identity() != base
