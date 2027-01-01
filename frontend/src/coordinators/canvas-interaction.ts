@@ -791,7 +791,7 @@ export class CanvasInteractionController {
           cv.scheduleDraw();
           return;
         }
-        if (m.selected.size > 0 && !m.scope) {
+        if (m.selected.size > 0 && !m.scope && !m.readOnly) {
           this._startDocDragFromSelection();
         }
       }

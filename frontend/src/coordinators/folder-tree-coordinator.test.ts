@@ -434,6 +434,111 @@ describe("FolderTreeCoordinator label activation", () => {
   });
 });
 
+// ─── Read-only user port ──────────────────────────────────
+
+describe("FolderTreeCoordinator read-only user port", () => {
+  it("hides admin-only folder-row actions from the action popout", async () => {
+    const { model, coord } = makeHarness();
+    model.readOnly = true;
+    await coord.refresh();
+    mouseenter(row("House"));
+    const actions = document.getElementById("folder-actions")!;
+    const ids = Array.from(
+      actions.querySelectorAll<HTMLElement>("[data-folder-action]"),
+    ).map((b) => b.dataset.folderAction);
+    expect(ids).toEqual([
+      "focus-folder",
+      "isolate-selection",
+      "fit-view",
+      "exclude-selection",
+    ]);
+  });
+
+  it("hides root role, imprint and remove actions on root rows", async () => {
+    const { model, coord } = makeHarness();
+    model.readOnly = true;
+    model.showExternal = true;
+    $tree().innerHTML = `
+      <div class="folder-section-external">
+        <div class="folder-row folder-row-external" data-folder-path="ext"
+             data-root-id="ext" data-root-abs="/music/ext" data-root-role="external">
+          <span class="folder-label" data-path="ext">ext</span>
+        </div>
+      </div>`;
+    await coord.refresh();
+    mouseenter(row("ext"));
+    const actions = document.getElementById("folder-actions")!;
+    const ids = Array.from(
+      actions.querySelectorAll<HTMLElement>("[data-folder-action]"),
+    ).map((b) => b.dataset.folderAction);
+    expect(ids).not.toContain("role");
+    expect(ids).not.toContain("imprint");
+    expect(ids).not.toContain("remove");
+    expect(ids).toContain("focus-folder");
+  });
+
+  it("hides New folder rows and disables root drags when read-only", async () => {
+    const { model, coord } = makeHarness();
+    $tree().innerHTML = `
+      <div class="folder-row" data-folder-path="r1" data-root-id="r1"
+           data-root-abs="/music/lib" data-root-role="library">
+        <span class="folder-label" data-path="r1">lib</span>
+      </div>
+      <div class="folder-children" style="display:block">
+        <div class="folder-row folder-row-create">
+          <span class="folder-add-btn" data-parent="">+ New folder</span>
+        </div>
+      </div>`;
+    await coord.refresh();
+    const create = $tree().querySelector<HTMLElement>(".folder-row-create")!;
+    const rootRow = row("r1");
+    expect(create.classList.contains("hidden")).toBe(false);
+    expect(rootRow.draggable).toBe(true);
+
+    model.readOnly = true;
+    coord.syncWritability();
+    expect(create.classList.contains("hidden")).toBe(true);
+    expect(rootRow.draggable).toBe(false);
+  });
+
+  it("ignores rename, new-folder and root-removal gestures when read-only", async () => {
+    const { model, coord, renameFolder, onRootsChanged, fetchSpy } =
+      makeHarness(() => ({ ok: true }));
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    model.readOnly = true;
+    $tree().innerHTML = `
+      <div class="folder-row" data-folder-path="r1" data-root-id="r1"
+           data-root-abs="/music/lib" data-root-role="library">
+        <span class="folder-label" data-path="r1">lib</span>
+      </div>
+      <div class="folder-children" style="display:block">
+        <div class="folder-row folder-row-create">
+          <span class="folder-add-btn" data-parent="">+ New folder</span>
+        </div>
+      </div>`;
+    await coord.refresh();
+
+    label("r1").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect($tree().querySelector("input.folder-rename-input")).toBeNull();
+
+    click($tree().querySelector(".folder-add-btn")!);
+
+    const rootRow = row("r1");
+    rootRow.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    rootRow.dispatchEvent(
+      new MouseEvent("dragend", { bubbles: true, clientX: 900, clientY: 900 }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    const urls = fetchSpy.mock.calls.map(([u]) => String(u));
+    expect(urls.filter((u) => /\/(?:api\/folders|api\/roots)\//.test(u))).toEqual([]);
+    expect(renameFolder).not.toHaveBeenCalled();
+    expect(onRootsChanged).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
 // ─── Inline rename ───────────────────────────────────────
 
 describe("FolderTreeCoordinator inline rename", () => {

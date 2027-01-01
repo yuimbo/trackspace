@@ -234,7 +234,8 @@ directly on (or snapped to) a dot; a plain click on an unselected dot selects ju
 that dot, while a plain click on a dot already in the selection keeps the whole
 selection and only focuses that track in the inspector. Modified drags keep their
 meanings (Shift lasso, Ctrl/Cmd box-intersect, Alt pan/orbit); **Mod+drag** on a dot
-starts the folder-drop drag: releasing over a folder row moves the selected files there.
+starts the folder-drop drag: releasing over a folder row moves the selected files there
+(disabled on the read-only user port).
 `CanvasInteractionController` treats a pending dot press as a click until
 the pointer moves past `DRAG_THRESH`, then becomes a box selection (plain drag) or a
 lasso (Shift+drag) from any start point. → *Hotkey system* (`MOUSE_HINTS`).
@@ -283,7 +284,11 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
   `exclude-selection` **Shift+S**). The buttons dispatch through `runCanvasAction` (the same
   `Controller._runCanvasAction` the hotkeys call), `POST /api/folders/reveal`,
   `POST /api/roots/role`, `POST /api/roots/remove` (after a `confirm`), `POST /api/folders/create`,
-  or the head panel's imprint prefill via `onImprintRoot`.
+  or the head panel's imprint prefill via `onImprintRoot`. On the read-only user
+  port (`model.readOnly`) only the canvas/view actions remain in the popout:
+  reveal, rename, New subfolder, root role/remove, imprint/project-here, the
+  inline `+ New folder` rows, double-click rename, and root-row drags are all
+  hidden or disabled. Upload stays the only write surface there.
 - **The Folders header** is `#folder-head`: the `<h2>` and a compact **+** button
   (`#btn-add-root`, top-right of the same row). On the admin port it adds a legacy root
   (*+ Root*); on the shared user port it opens the upload chooser panel for the active

@@ -1189,6 +1189,29 @@ describe("Controller eval read-only write guard", () => {
     expect(writeCalls).toEqual([]);
   });
 
+  it("does not move tracks while the shared user port is read-only", async () => {
+    const h = makeHarness();
+    const { model, canvas } = h;
+    const a = model.trackByPath("a.mp3")!;
+    const fetchSpy = vi.fn((_url: string) =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    model.readOnly = true;
+    model.selected.clear();
+    model.selected.add("a.mp3");
+    canvas.hitTest.mockReturnValue(0);
+    dragToFolder(canvas, "House");
+    await flush();
+    expect(a.folder).toBe("");
+
+    const writeCalls = fetchSpy.mock.calls.filter(([url]) =>
+      /\/api\/(tracks\/move|folders\/|roots\/)/.test(String(url)),
+    );
+    expect(writeCalls).toEqual([]);
+  });
+
   it("still moves tracks by folder drop outside eval mode", async () => {
     const h = makeHarness();
     const { model, canvas } = h;

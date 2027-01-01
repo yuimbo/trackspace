@@ -382,8 +382,8 @@ export class Controller {
       canvas: canvasView,
       status: statusView,
       moveSelectionToFolder: (dest) => {
-        // Read-only eval gallery: never run a mutation command.
-        if (isEvalReadOnly()) return;
+        // Read-only eval gallery and shared user port: never run a mutation command.
+        if (isEvalReadOnly() || model.readOnly) return;
         const paths = [...model.selected];
         if (!paths.length) return;
         void this.cmdMgr.run(new MoveTracksCommand(paths, dest), model);
@@ -701,6 +701,7 @@ export class Controller {
       this.analysis.updateClusterHighlights();
       this.folders.syncActiveLabels();
       this.folders.syncExternalVisibility();
+      this.folders.syncWritability();
       this._syncViewModifierChips();
     });
   }

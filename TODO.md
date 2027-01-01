@@ -589,12 +589,11 @@ run and listening pass are done.
 - **WMA preview.** The pipeline decodes WMA via ffmpeg, but browsers cannot play it
   in the `<audio>` preview; either transcode WMA on upload or reject it in
   `audio_formats` for uploads.
-- **Hide admin-only folder actions on the user port.** The legacy root-add UI is now
-  gated, but folder-row actions (New folder, rename, move, root role/remove, reveal,
-  imprint) still render on the shared port and fail with 403. Gate them on
-  `model.readOnly` / library manage rights and leave upload as the only write surface.
-  Files: `frontend/src/coordinators/folder-tree-coordinator.ts`,
-  `frontend/src/controller.ts`.
+- **Hide remaining admin-only actions on the user port.** Folder-row actions are
+  now hidden/disabled when `model.readOnly`, but the Analysis panel's broken-file
+  rows still show *Reveal in Finder* and *Retry* (`analysis-coordinator.ts`
+  `_problemRow`), and the head tooling controls admin-only routes; they fail 403
+  on the shared port. Gate them on `model.readOnly` too.
 - **Per-user upload concurrency/abuse limits.** User-port rate limiting exists
   globally; a single authenticated user uploading hundreds of large files can still
   saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits and a

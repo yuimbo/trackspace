@@ -79,6 +79,17 @@ export const SELECTION_DESCRIBE_LIMIT = 8;
 /** A cluster must cover at least this share of clustered selected tracks to appear. */
 const SELECTION_CLUSTER_MIN_SHARE = 0.1;
 
+/** Folder-row actions that write to disk and are admin-port only. */
+const ADMIN_FOLDER_ACTIONS = new Set([
+  "reveal",
+  "rename",
+  "add-subfolder",
+  "role",
+  "imprint",
+  "project-here",
+  "remove",
+]);
+
 interface SelectionDescribeState {
   key: string;
   status: "idle" | "loading" | "ready" | "error";
@@ -463,6 +474,7 @@ export class FolderTreeCoordinator {
     const isExternal = row.dataset.rootRole === "external";
     const projectAbs = this._externalFolderAbsPath(row);
     const hidden = projectAbs != null && !this.deps.model.showExternal;
+    const canManage = this._canManageFolders();
 
     const defs: FolderAction[] = [];
     if (hidden) {
@@ -480,39 +492,62 @@ export class FolderTreeCoordinator {
       { action: "isolate-selection", glyph: "◉", label: "Isolate", hotkey: hotkeyLabel("isolate-selection") },
       { action: "fit-view", glyph: "⤢", label: "Fit view", hotkey: hotkeyLabel("fit-view") },
       { action: "exclude-selection", glyph: "⊘", label: "Exclude", hotkey: hotkeyLabel("exclude-selection") },
-      { action: "reveal", glyph: "↗", label: "Reveal in Finder" },
     ];
-    if (path !== ".") base.push({ action: "rename", glyph: "✎", label: "Rename" });
-    base.push({ action: "add-subfolder", glyph: "+", label: "New subfolder" });
-    if (isRoot) {
-      base.push({
-        action: "role",
-        glyph: isExternal ? "▤" : "◇",
-        label: isExternal ? "Move to My library" : "Mark as External",
-      });
-      if (isExternal)
-        base.push({ action: "imprint", glyph: "⇥", label: "Imprint structure…" });
-      base.push({
-        action: "remove",
-        glyph: "✕",
-        label: "Remove root",
-        danger: true,
-        separatorBefore: true,
-      });
-    }
-    if (projectAbs) {
-      // Any folder inside an External root is a projection destination.
-      base.push({
-        action: "project-here",
-        glyph: "⇥",
-        label: "Project folder structure onto here",
-        path: projectAbs,
-        disabled: hidden,
-      });
+    if (canManage) {
+      base.push({ action: "reveal", glyph: "↗", label: "Reveal in Finder" });
+      if (path !== ".") base.push({ action: "rename", glyph: "✎", label: "Rename" });
+      base.push({ action: "add-subfolder", glyph: "+", label: "New subfolder" });
+      if (isRoot) {
+        base.push({
+          action: "role",
+          glyph: isExternal ? "▤" : "◇",
+          label: isExternal ? "Move to My library" : "Mark as External",
+        });
+        if (isExternal)
+          base.push({ action: "imprint", glyph: "⇥", label: "Imprint structure…" });
+        base.push({
+          action: "remove",
+          glyph: "✕",
+          label: "Remove root",
+          danger: true,
+          separatorBefore: true,
+        });
+      }
+      if (projectAbs) {
+        // Any folder inside an External root is a projection destination.
+        base.push({
+          action: "project-here",
+          glyph: "⇥",
+          label: "Project folder structure onto here",
+          path: projectAbs,
+          disabled: hidden,
+        });
+      }
     }
     if (hidden) for (const d of base) d.disabled = true;
     defs.push(...base);
     return defs;
+  }
+
+  /** Folder mutations are admin-port only; the shared user port is read-only. */
+  private _canManageFolders(): boolean {
+    return !this.deps.model.readOnly;
+  }
+
+  /** Reflect read-only parity on the tree controls (create rows, root drags). */
+  syncWritability(): void {
+    const writable = this._canManageFolders();
+    for (const row of this.$folderTree.querySelectorAll<HTMLElement>(
+      ".folder-row-create",
+    )) {
+      row.classList.toggle("hidden", !writable);
+    }
+    for (const row of this.$folderTree.querySelectorAll<HTMLElement>(
+      ".folder-row[data-root-id]",
+    )) {
+      row.draggable = writable;
+    }
+    if (this._actionsRow) this._renderFolderActions(this._actionsRow);
   }
 
   private _positionFolderActions(row: HTMLElement): void {
@@ -522,6 +557,8 @@ export class FolderTreeCoordinator {
   private _onFolderActionClick(e: MouseEvent): void {
     const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-folder-action]");
     if (!btn || !this._actionsRow) return;
+    const action = btn.dataset.folderAction ?? "";
+    if (!this._canManageFolders() && ADMIN_FOLDER_ACTIONS.has(action)) return;
     e.stopPropagation();
     const row = this._actionsRow;
     const fromKeyboard =
@@ -531,7 +568,7 @@ export class FolderTreeCoordinator {
     // modal lands back on the folder label (the menu item is now hidden).
     if (fromKeyboard) this._focusFolderLabel(row);
     const path = row.dataset.folderPath ?? ".";
-    switch (btn.dataset.folderAction) {
+    switch (action) {
       case "focus-folder":
       case "isolate-selection":
       case "fit-view":
@@ -630,6 +667,7 @@ export class FolderTreeCoordinator {
 
   private _bindFolderTree(): void {
     this.$folderTree.addEventListener("dblclick", (e) => {
+      if (!this._canManageFolders()) return;
       const label = (e.target as HTMLElement).closest(".folder-label");
       if (!label) return;
       e.preventDefault();
@@ -765,6 +803,7 @@ export class FolderTreeCoordinator {
     this.updateHighlights(true);
     this.syncActiveLabels(true);
     this._wireRootRowDrags();
+    this.syncWritability();
   }
 
   /** Read root roles from the swapped-in tree and update the model. */
@@ -964,8 +1003,10 @@ export class FolderTreeCoordinator {
   }
 
   private _wireRootRowDrags(): void {
+    const writable = this._canManageFolders();
     for (const row of this.$folderTree.querySelectorAll<HTMLElement>(".folder-row[data-root-id]")) {
-      row.draggable = true;
+      row.draggable = writable;
+      if (!writable) continue;
       row.addEventListener("dragstart", () => {
         const rootId = row.dataset.rootId;
         if (!rootId) return;
@@ -1014,6 +1055,7 @@ export class FolderTreeCoordinator {
 
   /** Confirm and drop a root from trackspace (files and cache are kept). */
   private _confirmRemoveRoot(row: HTMLElement): void {
+    if (!this._canManageFolders()) return;
     const rootId = row.dataset.rootId ?? "";
     if (!rootId) return;
     const label = row.dataset.rootAbs || rootId;
@@ -1073,6 +1115,7 @@ export class FolderTreeCoordinator {
 
     if (t.closest(".folder-add-btn")) {
       e.stopPropagation();
+      if (!this._canManageFolders()) return;
       const btn = t.closest(".folder-add-btn") as HTMLElement;
       const parent = btn.dataset.parent ?? "";
       void this._createSubfolder(parent);
@@ -1219,6 +1262,7 @@ export class FolderTreeCoordinator {
   }
 
   private _beginFolderLabelRename(labelEl: HTMLElement): void {
+    if (!this._canManageFolders()) return;
     const path = labelEl.dataset.path ?? ".";
     const oldName = labelEl.textContent ?? "";
     const input = document.createElement("input");
@@ -1281,6 +1325,7 @@ export class FolderTreeCoordinator {
   }
 
   private async _createSubfolder(parentPath: string): Promise<void> {
+    if (!this._canManageFolders()) return;
     let name = "New folder",
       n = 1;
     while (true) {
