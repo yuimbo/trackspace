@@ -42,6 +42,14 @@ in the served frames. The z axis is the direction orthogonal to the fitted map's
 row space, with its sign fixed against the family's first-registered 3-D layout so
 "up" is consistent across lenses. The caller then normalises z for the unit cube.
 A 3-D layout without a 2-D reference is left ungauged.
+
+ICP refinement (``linalg_utils.icp_align``) can be layered on top of the
+Procrustes orientation fit via :data:`ICP_REFINEMENT_MODE` (a per-call
+``icp_mode`` argument overrides it). It is **off by default**: measured on the
+five MERT musical lenses the rigid refinement slightly worsened pairwise RMSE
+and the affine refinement only moved it within noise while distorting distance
+ratios, so the Procrustes gauge remains the default. See ``audio_pipeline.md`` →
+*Lens gauge* for the numbers.
 """
 
 from __future__ import annotations
@@ -54,6 +62,7 @@ import numpy as np
 
 from .linalg_utils import (
     apply_procrustes,
+    icp_align,
     matched_indices,
     procrustes,
 )
@@ -66,6 +75,16 @@ _GAUGE_CACHE_MAX = 8
 #: Minimum shared tracks before a fit is trustworthy. The same floor gates
 #: anchor registration so a tiny folder can never define a family's frame.
 MIN_SHARED = 8
+
+#: Optional ICP refinement on top of the Procrustes gauge: ``"none"`` (current
+#: default), ``"rigid"`` or ``"affine"``. Rigid ICP can only rotate/translate the
+#: already-Procrustes-aligned shared tracks; affine also allows a global linear
+#: stretch. Both are safeguarded by :func:`icp_align` (deterministic
+#: nearest-neighbour correspondences, iteration cap, convergence tolerance and a
+#: non-regression gate on the nearest-neighbour RMSE).
+ICP_REFINEMENT_MODE = "none"
+ICP_MAX_ITER = 50
+ICP_TOLERANCE = 1e-6
 
 #: Gauge semantics generation. Bumped whenever normalisation or the family rule
 #: changes the coordinates stored for a family; it is part of the layout revision
@@ -152,13 +171,18 @@ def align_to_reference(
     coords: np.ndarray,
     ref_paths: list[str],
     ref_coords: np.ndarray,
+    *,
+    icp_mode: str | None = None,
 ) -> tuple[np.ndarray, bool] | None:
     """*coords* rotated/reflected into the reference frame, or ``None`` if not fittable.
 
     The fit uses only the tracks both layouts contain, then applies the resulting
     rotation and translation to every point. Uniform scale is deliberately ignored:
     the final per-axis normalisation owns the served extent, so scaling here would
-    only add a redundant, cancellation-prone step. Returns ``(aligned, reflected)``.
+    only add a redundant, cancellation-prone step. ``icp_mode`` optionally refines
+    the shared-track alignment with :func:`icp_align` (``"rigid"`` or ``"affine"``;
+    default :data:`ICP_REFINEMENT_MODE`, which is ``"none"``), keeping it only when
+    it strictly lowers the nearest-neighbour RMSE. Returns ``(aligned, reflected)``.
     """
     mine, theirs = matched_indices(paths, ref_paths)
     if len(mine) < MIN_SHARED:
@@ -169,6 +193,24 @@ def align_to_reference(
     aligned = apply_procrustes(coords, rot, 1.0, src_mu, dst_mu)
     if not np.all(np.isfinite(aligned)):
         return None
+    mode = ICP_REFINEMENT_MODE if icp_mode is None else icp_mode
+    if mode != "none":
+        refined = icp_align(
+            aligned[mine],
+            ref_coords[theirs],
+            mode=mode,
+            max_iter=ICP_MAX_ITER,
+            tol=ICP_TOLERANCE,
+            allow_reflection=False,
+        )
+        if (
+            refined is not None
+            and refined.final_rmse < refined.initial_rmse
+            and refined.iterations > 0
+        ):
+            candidate = aligned @ refined.linear.T + refined.translation
+            if np.all(np.isfinite(candidate)):
+                aligned = candidate
     return aligned, bool(np.linalg.det(rot) < 0)
 
 

@@ -90,18 +90,6 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   fit* above for the pending Timbre/Mood/Tagging A/Bs. Files:
   `backend/embeddings/projection_config.py`, `backend/embeddings/mood.py`,
   `frontend/src/lib/lenses.ts`, `musical-lenses.md`.
-- [ ] **Use iterative closest point (ICP) to align views with each other.** The lens
-      gauge (`backend/embeddings/lens_gauge.py`) only fits one global linear Procrustes
-      (Kabsch) transform per lens pair, so two views whose clusters are laid out
-      slightly differently keep a structural offset that a rigid rotation cannot
-      absorb. Evaluate ICP (iterative nearest-neighbour correspondence + rigid/affine
-      refinement, optionally on shared tracks only) as a refinement on top of the
-      Procrustes gauge to align views more tightly without reshaping a single lens's
-      own neighbourhood geometry. Gate on the existing pairwise RMSE benchmark
-      (Procrustes: 0.518 → 0.305 across five lenses) and a visual check that lens
-      switches do not wobble or rotate clusters; keep the current gauge if ICP does
-      not beat it. Files: `backend/embeddings/lens_gauge.py`,
-      `backend/embeddings/linalg_utils.py`, `audio_pipeline.md` → *Lens gauge*.
 - [ ] **Validate and tune the reference calibration.** Centre + dispersion scale is
   the conservative baseline; measure it with the landmark fidelity harness and
   compare per-column z-score over the current track set (the old clustering approach,

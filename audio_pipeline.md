@@ -713,6 +713,25 @@ reference lens barely matters (RMSE 0.299–0.316 across all five choices), so t
 registered layout wins; fitting is robust to partial overlap (5 % fit 0.3756 vs all
 0.3723). This generalises the older `_pca_ref_cache` trick for the PCA preview.
 
+**ICP refinement (evaluated, opt-in, off by default).** `linalg_utils.icp_align` adds a
+deterministic nearest-neighbour ICP pass (KD-tree correspondences, point-to-point rigid
+or affine least squares) on top of the Procrustes-aligned shared tracks, with an
+iteration cap (50), convergence tolerance (1e-6), affine condition-number guard (4.0)
+and a non-regression gate that discards any refinement whose nearest-neighbour RMSE is
+not strictly lower than the initial Procrustes alignment. Measured on fresh t-SNE fits
+of the five MERT musical lenses (`timbre`, `rhythm`, `mood`, `harmony`, `tagging`) over
+the 14,427 shared tracks, pairwise Euclidean RMSE of served (per-axis-normalised)
+coordinates: raw 0.502 → Procrustes **0.2481**; rigid ICP 0.2484 (slightly worse);
+affine ICP 0.2471 (−0.4 %, within noise on per-pair results) while the minimum
+distance-ratio correlation to each lens's raw layout drops from 0.9986 to 0.9955
+(affine reshapes global geometry). A 2,000-track sample reproduces the published
+benchmark scale: raw 0.5445 → Procrustes 0.3031, rigid 0.3089, affine 0.3044. ICP
+minimises nearest-neighbour cloud distance, not track-identity pairwise RMSE, so it
+cannot reliably tighten identity alignment; the Procrustes gauge stays the default
+(`ICP_REFINEMENT_MODE = "none"`). Rigid/affine refinement remains available opt-in via
+`align_to_reference(..., icp_mode=...)` or the module constant. No default coordinate
+change, so `GAUGE_VERSION2` is unchanged; a default switch would require bumping it.
+
 ### Projection caching
 
 Three cache levels:

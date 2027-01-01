@@ -290,3 +290,86 @@ def test_reset_gauge_cache_clears_3d_anchors():
     zh = head[:, 2] - head[:, 2].mean()
     corr = float((z * zh).sum()) / float(np.linalg.norm(z) * np.linalg.norm(zh))
     assert corr < -0.99
+
+
+# ── Optional ICP refinement ──────────────────────────────────
+
+
+def test_icp_refinement_defaults_to_off_and_preserves_geometry_when_rigid():
+    assert lens_gauge.ICP_REFINEMENT_MODE == "none"
+    pts = _normalise_coords(_cloud(120, seed=13))
+    rng = np.random.default_rng(9)
+    ref = pts + rng.normal(scale=0.04, size=pts.shape)
+    paths = [f"t{i}" for i in range(len(pts))]
+    base = lens_gauge.align_to_reference(paths, pts, paths, ref, icp_mode="none")
+    rigid = lens_gauge.align_to_reference(paths, pts, paths, ref, icp_mode="rigid")
+    affine = lens_gauge.align_to_reference(paths, pts, paths, ref, icp_mode="affine")
+    assert base is not None and rigid is not None and affine is not None
+    # Rigid refinement keeps every inter-point distance exactly (global rotation
+    # + translation only); affine is allowed to stretch globally.
+    for out, _reflected in (base, rigid):
+        d0 = np.linalg.norm(pts[:, None] - pts[None], axis=-1)
+        d1 = np.linalg.norm(out[:, None] - out[None], axis=-1)
+        m = d0 > 1e-9
+        assert np.allclose(d1[m] / d0[m], 1.0, atol=1e-9)
+    assert np.all(np.isfinite(affine[0]))
+
+
+def test_icp_refinement_is_gated_on_nearest_neighbour_improvement(monkeypatch):
+    """A refinement that does not strictly lower RMSE is discarded."""
+    from backend.embeddings.linalg_utils import IcpResult
+
+    pts = _normalise_coords(_cloud(80, seed=17))
+    ref = _rot(25) @ pts.T
+    ref = np.asarray(ref).T + 0.3
+    paths = [f"t{i}" for i in range(len(pts))]
+    base = lens_gauge.align_to_reference(paths, pts, paths, ref, icp_mode="none")
+    assert base is not None
+
+    calls = []
+
+    def worse(*_a, **_k):
+        calls.append(1)
+        return IcpResult(
+            linear=np.array([[0.0, -1.0], [1.0, 0.0]]),
+            translation=np.array([99.0, -99.0]),
+            iterations=3,
+            converged=True,
+            initial_rmse=0.1,
+            final_rmse=0.2,  # worse: must be rejected
+        )
+
+    monkeypatch.setattr(lens_gauge, "icp_align", worse)
+    gated = lens_gauge.align_to_reference(paths, pts, paths, ref, icp_mode="rigid")
+    assert calls
+    assert gated is not None
+    assert np.allclose(gated[0], base[0])
+    assert gated[1] == base[1]
+
+    def better(*_a, **_k):
+        return IcpResult(
+            linear=np.eye(2),
+            translation=np.zeros(2),
+            iterations=1,
+            converged=True,
+            initial_rmse=0.2,
+            final_rmse=0.1,
+        )
+
+    monkeypatch.setattr(lens_gauge, "icp_align", better)
+    refined = lens_gauge.align_to_reference(paths, pts, paths, ref, icp_mode="rigid")
+    assert refined is not None
+    assert np.allclose(refined[0], base[0])  # identity refinement accepted
+
+
+def test_icp_refinement_is_off_so_icp_align_is_never_called(monkeypatch):
+    def boom(*_a, **_k):
+        raise AssertionError("ICP should not run when disabled")
+
+    monkeypatch.setattr(lens_gauge, "icp_align", boom)
+    pts = _normalise_coords(_cloud(60, seed=21))
+    ref = pts * np.array([-1.0, 1.0])
+    paths = [f"t{i}" for i in range(len(pts))]
+    out = lens_gauge.align_to_reference(paths, pts, paths, ref)
+    assert out is not None
+    assert np.allclose(out[0], ref, atol=1e-6)
