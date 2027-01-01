@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model, type HoverTarget, type Track } from "../model";
 import { DEFAULT_PERSPECTIVE, ORBIT_RAD_PER_PX } from "../lib/camera3d";
+import { LENS_PRESET_SAVE_TAB } from "../lib/lenses";
 import { setEvalReadOnly } from "../lib/eval-readonly";
 import type { CanvasView } from "../components";
 import {
@@ -54,6 +55,7 @@ interface FakeCanvas {
   scopeTabAt: ReturnType<typeof vi.fn>;
   topLensTabAt: ReturnType<typeof vi.fn>;
   topColorTabAt: ReturnType<typeof vi.fn>;
+  topPresetTabAt: ReturnType<typeof vi.fn>;
   topViewTabAt: ReturnType<typeof vi.fn>;
   moodAxisLabelAt: ReturnType<typeof vi.fn>;
   tabTitleAt: ReturnType<typeof vi.fn>;
@@ -96,6 +98,7 @@ function makeCanvas(): FakeCanvas {
     scopeTabAt: vi.fn(() => null),
     topLensTabAt: vi.fn(() => null),
     topColorTabAt: vi.fn(() => null),
+    topPresetTabAt: vi.fn(() => null),
     topViewTabAt: vi.fn(() => null),
     moodAxisLabelAt: vi.fn(() => null),
     tabTitleAt: vi.fn(() => null),
@@ -144,6 +147,7 @@ function makeHarness(): Harness {
     resizeScope: vi.fn(),
     closeScope: vi.fn(),
     switchLens: vi.fn(),
+    openLensPresetMenu: vi.fn(),
     openMoodAxisPicker: vi.fn(),
     setColorMode: vi.fn(),
     toggleView3D: vi.fn(),
@@ -865,6 +869,21 @@ describe("CanvasInteractionController gesture state", () => {
     down(canvas, 500, 20);
     expect(deps.switchLens).toHaveBeenCalledWith("clap");
     expect(deps.closeScope).not.toHaveBeenCalled();
+  });
+
+  it("switches to a saved view from the top preset row", () => {
+    const { canvas, deps } = makeHarness();
+    canvas.topPresetTabAt.mockReturnValue("preset:abc");
+    down(canvas, 500, 64);
+    expect(deps.switchLens).toHaveBeenCalledWith("preset:abc");
+  });
+
+  it("opens the saved-views menu from the preset row's save tab", () => {
+    const { canvas, deps } = makeHarness();
+    canvas.topPresetTabAt.mockReturnValue(LENS_PRESET_SAVE_TAB);
+    down(canvas, 500, 64, { clientX: 512, clientY: 68 });
+    expect(deps.openLensPresetMenu).toHaveBeenCalledWith(512, 68);
+    expect(deps.switchLens).not.toHaveBeenCalled();
   });
 
   it("opens the Mood axis list picker from its pole label", () => {

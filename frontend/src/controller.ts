@@ -421,6 +421,7 @@ export class Controller {
       closeScope: () => this.embedding.closeScope(),
       // The persistent top tabbers switch the main lens / colour mode.
       switchLens: (lensId) => void this.embedding.switchToLens(lensId),
+      openLensPresetMenu: (x, y) => this.embedding.openLensPresetMenu(x, y),
       // Clicking an on-canvas Mood axis label opens its list picker.
       openMoodAxisPicker: (which, x, y) =>
         this.embedding.openMoodAxisPicker(which, x, y),

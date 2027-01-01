@@ -82,6 +82,9 @@ export interface LensPreset {
   clusterResolution: number;
 }
 
+/** Hit id for the trailing "Save view" tab in the top preset row. */
+export const LENS_PRESET_SAVE_TAB = "__save_view__";
+
 /** Radial spread offset in [0,1]² map coordinates. */
 export interface SpreadOffset {
   dx: number;

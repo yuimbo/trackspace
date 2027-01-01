@@ -31,6 +31,7 @@ import {
   type DotPosition,
 } from "./canvas-view";
 import { cssToken } from "../lib/tokens";
+import { LENS_PRESET_SAVE_TAB } from "../lib/lenses";
 import { POINT_RADIUS, type PointSpec } from "../lib/point-layer";
 
 function makeTrack(over: Partial<Track> = {}): Track {
@@ -3002,6 +3003,33 @@ describe("CanvasView top tabbers", () => {
     const gap = (cv.lensTabs[0].y1 + cv.colorTabs[0].y0) / 2;
     expect(cv.topLensTabAt(lensCx, gap)).toBeNull();
     expect(cv.topColorTabAt(lensCx, gap)).toBeNull();
+  });
+
+  it("draws the saved-view preset row with a save tab and hit-tests it", () => {
+    const m = new Model();
+    m.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    m.lensId = "timbre";
+    const preset = m.addLensPreset("My view");
+    const cv = new CanvasView(m);
+    Object.defineProperty(cv.$canvas, "clientWidth", { value: 800 });
+    Object.defineProperty(cv.$canvas, "clientHeight", { value: 400 });
+
+    cv.draw();
+
+    expect(cv.presetTabs.map((t) => t.id)).toEqual([
+      preset.id,
+      LENS_PRESET_SAVE_TAB,
+    ]);
+    expect(cv.colorTabs[0].y1).toBeLessThan(cv.presetTabs[0].y0);
+    const saved = cv.presetTabs[0];
+    expect(
+      cv.topPresetTabAt((saved.x0 + saved.x1) / 2, (saved.y0 + saved.y1) / 2),
+    ).toBe(preset.id);
+    const save = cv.presetTabs[1];
+    expect(
+      cv.topPresetTabAt((save.x0 + save.x1) / 2, (save.y0 + save.y1) / 2),
+    ).toBe(LENS_PRESET_SAVE_TAB);
+    expect(cv.tabTitleAt(save.x0 + 1, save.y0 + 1)).toContain("Save view");
   });
 
   it("draws the 3-D toggle tab right of the lens row and hit-tests it", () => {

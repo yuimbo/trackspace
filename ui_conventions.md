@@ -693,8 +693,10 @@ The UI half of the embedding-space view; the pipeline it drives is in `audio_pip
 - Hotkey **E** cycles the available lenses forward; **Shift+E** cycles backward. The
   **top lens tabber** always shows them with the active lens highlighted, so the
   change is legible without a separate selector and a tab can be clicked directly.
-  (The lens-preset model methods remain for a future surface; nothing in the UI
-  reaches them.)
+  A **preset row** below the colour tabber lists saved views (click to switch)
+  followed by **Save view…**, which opens a small menu to name the current lens +
+  display options or delete a saved view (`model.lensPresets`, persisted in
+  `localStorage`).
 - A projection lens requests a source subset (`sources=`) from the backend; the
   combined lens projects every frozen source and exists only as the `--no-genre-full`
   fallback. The source set is part of `layout_revision`, so each lens caches its own

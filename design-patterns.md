@@ -161,8 +161,9 @@ pressing **E** / **C** moves the highlight and a click switches directly. No
 transient flash, no toast — a toast stacks a history of "now X" / "now Y", and a
 flash disappears exactly when the user wants to confirm the state.
 
-- `CanvasView._drawTopTabs(w)` draws both rows with `_drawTabs` (the same
-  routine the scope tab bar uses) and stores their screen rects.
+- `CanvasView._drawTopTabs(w)` draws the lens, colour and saved-view preset rows
+  with `_drawTabs` (the same routine the scope tab bar uses) and stores their
+  screen rects.
 - The tabbers are **chrome**, not data: clicking one is routed before any gesture
   (`topLensTabAt` / `topColorTabAt` in `canvas-interaction.ts`) and only calls the
   coordinator (`switchLens`, `setColorMode`).

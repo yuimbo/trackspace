@@ -39,9 +39,11 @@ import {
   BPM_LO,
   CAMELOT_MAJOR_RADIUS,
   CAMELOT_MINOR_RADIUS,
+  LENS_PRESET_SAVE_TAB,
   availableLenses,
   camelotGuide,
   colorModeTabs,
+  getLens,
   moodAxisLabel,
   scopeLenses,
   spiralGuide,
@@ -127,8 +129,8 @@ export interface BoxSel {
 const PAD = 40;
 /** Smallest zoom allowed; zoom 1 fits the unit world square in the shorter inset side. */
 const MIN_ZOOM = 0.1;
-/** Bottom of the persistent top tabbers (lens row + colour row); status pills dock below. */
-const TOP_TABS_BOTTOM = 50;
+/** Bottom of the persistent top tabbers (lens, colour, preset rows); status pills dock below. */
+const TOP_TABS_BOTTOM = 74;
 /** Horizontal edge clearance (px) for canvas chrome tab rows. */
 const TAB_EDGE_PAD = 6;
 /** Tab row metrics (px): side padding, gap between tabs, and tab height. */
@@ -583,6 +585,8 @@ export class CanvasView {
   viewTabs: TabHit[] = [];
   /** Clickable colour-mode tabs in the persistent top tabber. */
   colorTabs: TabHit[] = [];
+  /** Clickable saved-view tabs + the "Save view" tab in the top preset row. */
+  presetTabs: TabHit[] = [];
   /** Clickable Mood-axis pole labels (id is "x" or "y"). */
   moodAxisHits: TabHit[] = [];
   private _waitTimer = 0;
@@ -1876,6 +1880,11 @@ export class CanvasView {
     return tabAt(this.colorTabs, sx, sy);
   }
 
+  /** Preset id or the save-tab sentinel under *sx,sy* in the preset row, else null. */
+  topPresetTabAt(sx: number, sy: number): string | null {
+    return tabAt(this.presetTabs, sx, sy);
+  }
+
   /** Mood axis ("x" horizontal / "y" vertical) label under *sx,sy*, else null. */
   moodAxisLabelAt(sx: number, sy: number): "x" | "y" | null {
     const id = tabAt(this.moodAxisHits, sx, sy);
@@ -1888,6 +1897,7 @@ export class CanvasView {
       this.scopeTabs,
       this.lensTabs,
       this.colorTabs,
+      this.presetTabs,
       this.viewTabs,
       this.moodAxisHits,
     ]) {
@@ -3619,6 +3629,25 @@ export class CanvasView {
       center,
       40,
       { minX: left, maxX: right, hotkey: hotkeyLabel("toggle-clusters") },
+    );
+    const presets = [
+      ...m.lensPresets.map((p) => ({
+        id: p.id,
+        label: p.name,
+        description: `Saved view · ${getLens(p.baseLens).label}`,
+      })),
+      {
+        id: LENS_PRESET_SAVE_TAB,
+        label: "Save view…",
+        description: "Save the current lens and display options",
+      },
+    ];
+    this.presetTabs = this._drawTabs(
+      presets,
+      m.lensId,
+      center,
+      64,
+      { minX: left, maxX: right },
     );
     // The selection-bloom cursor is a second marker on the colour row, separate
     // from the active-mode highlight: **D** moves it, a colour-tab click sets

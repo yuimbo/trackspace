@@ -27,7 +27,7 @@ import { api, postJSON } from "../lib/api";
 import { placeAt } from "../lib/dom";
 import { syncKeyLegend } from "../components/key-legend";
 import { spreadPoints } from "../lib/mood-spread";
-import { clamp } from "../lib/util";
+import { clamp, confirmAction } from "../lib/util";
 import type { EvalDims } from "../lib/layout-eval";
 import type { ProjectionSettings } from "../lib/projection-settings";
 import {
@@ -399,6 +399,8 @@ export class EmbeddingCoordinator {
   private _resyncMoodControls: (() => void) | null = null;
   /** Close hook for the open on-canvas Mood axis list picker. */
   private _moodPickerClose: (() => void) | null = null;
+  /** Close hook for the open saved-views preset menu. */
+  private _presetMenuClose: (() => void) | null = null;
 
   private _animFrame = 0;
   /**
@@ -655,6 +657,7 @@ export class EmbeddingCoordinator {
   /** Stop background work: the model-ready poll and the generation SSE stream. */
   stop(): void {
     this.closeMoodAxisPicker();
+    this.closeLensPresetMenu();
     this._clearMoodSpread();
     clearTimeout(this._embedPollTimer);
     this._embedPollTimer = 0;
@@ -1867,6 +1870,116 @@ export class EmbeddingCoordinator {
     this._moodPickerClose?.();
   }
 
+  /** Close the saved-views menu, if open. */
+  closeLensPresetMenu(): void {
+    this._presetMenuClose?.();
+  }
+
+  /** Open the saved-views menu: save the current view, or apply/delete a saved one. */
+  openLensPresetMenu(clientX: number, clientY: number): void {
+    const m = this.deps.model;
+    this.closeLensPresetMenu();
+    const menu = document.createElement("div");
+    menu.id = "lens-preset-menu";
+    menu.className = "lens-preset-menu";
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-label", "Saved views");
+    const heading = document.createElement("div");
+    heading.className = "lens-preset-menu-heading";
+    heading.textContent = "Saved views";
+    menu.appendChild(heading);
+    const form = document.createElement("form");
+    form.className = "lens-preset-menu-form";
+    const input = document.createElement("input");
+    input.id = "lens-preset-name";
+    input.type = "text";
+    input.placeholder = "View name";
+    input.setAttribute("aria-label", "View name");
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.className = "btn-primary";
+    save.textContent = "Save";
+    form.append(input, save);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) {
+        input.focus();
+        return;
+      }
+      m.addLensPreset(name);
+      m.saveLS();
+      this.deps.canvas.scheduleDraw();
+      this.closeLensPresetMenu();
+    });
+    menu.appendChild(form);
+    const list = document.createElement("div");
+    list.className = "lens-preset-menu-list";
+    if (!m.lensPresets.length) {
+      const empty = document.createElement("div");
+      empty.className = "ds-empty lens-preset-menu-empty";
+      empty.textContent = "No saved views yet.";
+      list.appendChild(empty);
+    }
+    for (const preset of m.lensPresets) {
+      const row = document.createElement("div");
+      row.className = "lens-preset-menu-row";
+      const apply = document.createElement("button");
+      apply.type = "button";
+      apply.className = "lens-preset-menu-apply";
+      apply.classList.toggle("active", m.lensId === preset.id);
+      apply.dataset.presetId = preset.id;
+      apply.textContent = preset.name;
+      apply.title = `Switch to ${preset.name} (${getLens(preset.baseLens).label})`;
+      apply.addEventListener("click", () => {
+        this.closeLensPresetMenu();
+        void this.switchToLens(preset.id);
+      });
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "lens-preset-menu-delete";
+      del.dataset.presetId = preset.id;
+      del.textContent = "×";
+      del.title = `Delete ${preset.name}`;
+      del.setAttribute("aria-label", `Delete view ${preset.name}`);
+      del.addEventListener("click", () => {
+        if (!confirmAction(`Delete saved view "${preset.name}"?`)) return;
+        const wasActive = m.lensId === preset.id;
+        m.deleteLensPreset(preset.id);
+        m.saveLS();
+        this.deps.canvas.scheduleDraw();
+        this.closeLensPresetMenu();
+        if (wasActive) void this.switchToLens(m.defaultMapLensId(), true);
+      });
+      row.append(apply, del);
+      list.appendChild(row);
+    }
+    menu.appendChild(list);
+    document.body.appendChild(menu);
+    const onDocDown = (e: MouseEvent) => {
+      if (!menu.contains(e.target as Node)) this.closeLensPresetMenu();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      this.closeLensPresetMenu();
+    };
+    document.addEventListener("mousedown", onDocDown, true);
+    document.addEventListener("keydown", onKey, true);
+    this._presetMenuClose = () => {
+      document.removeEventListener("mousedown", onDocDown, true);
+      document.removeEventListener("keydown", onKey, true);
+      menu.remove();
+      this._presetMenuClose = null;
+    };
+    placeAt(
+      menu,
+      { left: clientX, right: clientX, top: clientY, bottom: clientY },
+      { side: "below", gap: 4 },
+    );
+    input.focus();
+  }
+
   /** Open a list picker for one Mood axis at a viewport point (client coords). */
   openMoodAxisPicker(which: "x" | "y", clientX: number, clientY: number): void {
     const m = this.deps.model;
@@ -2729,11 +2842,11 @@ export class EmbeddingCoordinator {
    * animate through the shared `animPositions` overlay between their stored
    * positions.
    */
-  async switchToLens(target: string): Promise<void> {
+  async switchToLens(target: string, force = false): Promise<void> {
     const m = this.deps.model;
     if (this._evalInert) return;
     target = musicalLensId(target);
-    if (m.lensId === target) return;
+    if (m.lensId === target && !force) return;
     this._alignAnchorPath = this._lensAlignAnchor();
     // A scope re-lays out its tracks over the *outer* lens; switching that lens
     // would leave the scope's positions describing a space that is no longer shown.

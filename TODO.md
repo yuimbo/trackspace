@@ -219,14 +219,10 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       `frontend/src/components/canvas-view.ts`,
       `frontend/src/coordinators/inspect-coordinator.ts`,
       `frontend/src/components/view-modifier-view.ts`.
-- [ ] **Lens presets are unreachable.** The lens `<select>` and the Save/Delete
-      preset buttons were removed from the view panel (options-panel has no preset UI),
-      so `Model.addLensPreset` / `applyLensPreset` / `deleteLensPreset` and
-      `localStorage` persistence are dead UI. Re-surface presets in the top lens tabber
-      (a preset row) or delete the feature; a small JSON export/import would let a
-      tuned view move between machines. Files: `frontend/src/model.ts`,
-      `frontend/src/lib/lenses.ts`, `frontend/src/components/canvas-view.ts`
-      (`_drawTopTabs`), `frontend/src/coordinators/options-panel.ts`.
+- [ ] **Lens preset JSON export/import.** Saved views persist only in this browser;
+      a small JSON export/import in the saved-views menu would let a tuned view move
+      between machines. Files: `frontend/src/coordinators/embedding-coordinator.ts`
+      (`openLensPresetMenu`), `frontend/src/model.ts` (`lensPresets`).
 - [ ] **Tempo colour legend.** Pair the key legend in
       `frontend/src/components/key-legend.ts` with a tempo guide that shows
       how hue wraps at double tempo and how brightness changes with BPM.

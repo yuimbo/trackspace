@@ -19,7 +19,11 @@ import {
 } from "../model";
 import type { CanvasView } from "../components";
 import { hotkeyCode, hotkeyKey, isTextEntryTarget } from "../hotkeys";
-import { scopeLenses, type ColorMode } from "../lib/lenses";
+import {
+  LENS_PRESET_SAVE_TAB,
+  scopeLenses,
+  type ColorMode,
+} from "../lib/lenses";
 import { orbitDrag } from "../lib/camera3d";
 import { clamp } from "../lib/util";
 import { bloomFolderLevels, folderAncestor } from "../lib/bloom";
@@ -136,6 +140,8 @@ export interface CanvasInteractionDeps {
   closeScope(): void;
   /** Switch the main lens from the persistent top tabber. */
   switchLens(lensId: string): void;
+  /** Open the saved-views menu (save / apply / delete presets) from its tab. */
+  openLensPresetMenu?(clientX: number, clientY: number): void;
   /** Open the Mood-axis list picker when its on-canvas pole label is clicked. */
   openMoodAxisPicker?(which: "x" | "y", clientX: number, clientY: number): void;
   /** Set the dot colour mode from the persistent top tabber. */
@@ -332,6 +338,15 @@ export class CanvasInteractionController {
 
     // The persistent top tabbers are chrome: a click switches lens / colour mode
     // and never starts a gesture.
+    const presetTab = cv.topPresetTabAt(sx, sy);
+    if (presetTab) {
+      if (presetTab === LENS_PRESET_SAVE_TAB) {
+        this.deps.openLensPresetMenu?.(e.clientX, e.clientY);
+      } else {
+        this.deps.switchLens(presetTab);
+      }
+      return;
+    }
     const lensTab = cv.topLensTabAt(sx, sy);
     if (lensTab) {
       this.deps.switchLens(lensTab);
