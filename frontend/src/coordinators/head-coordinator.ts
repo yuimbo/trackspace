@@ -87,6 +87,8 @@ export class HeadCoordinator {
   private _imprintPoll = new Poller(2000, () => this._pollImprint());
   /** Whether the current imprint target's analysis has settled. */
   private _imprintReady = false;
+  /** Whether a supervise job is outstanding (queue-owned train lock). */
+  private _trainBusy = false;
   /** The imprint dialog, with one backdrop + Esc dismissal wiring. */
   private _modal = new Modal("head-modal");
 
@@ -193,24 +195,63 @@ export class HeadCoordinator {
     }
 
     this._bindHeadModal();
+    this.syncWritability();
+  }
+
+  /** Head mutations are admin-port only; the shared user port is read-only. */
+  private _canManageHead(): boolean {
+    return !this.deps.model.readOnly;
+  }
+
+  /** Hide admin-only head controls when read-only; info stays visible. */
+  syncWritability(): void {
+    const writable = this._canManageHead();
+    for (const id of [
+      "btn-train-supervised",
+      "btn-sort-folder",
+      "head-archive-details",
+      "btn-export-head",
+      "btn-import-head",
+      "btn-compare-head",
+      "head-train-folders-details",
+      "btn-imprint-analyze",
+      "btn-imprint-plan",
+      "btn-imprint-apply",
+      "btn-imprint-undo",
+      "btn-imprint-discard",
+    ]) {
+      document.getElementById(id)?.classList.toggle("hidden", !writable);
+    }
+    if (!writable) this._modal.close();
+    this._renderTrainState();
   }
 
   /** Disable Train while a supervise job is outstanding (queue owns dedupe). */
   syncTrainEnabled(disabled: boolean): void {
+    this._trainBusy = disabled;
+    this._renderTrainState();
+  }
+
+  /** Reflect both the queue lock and read-only state on the Train button. */
+  private _renderTrainState(): void {
     const $train = document.getElementById(
       "btn-train-supervised",
     ) as HTMLButtonElement | null;
     if (!$train) return;
-    $train.disabled = disabled;
-    $train.title = disabled
-      ? "A training run is already queued"
-      : "Train the folder-supervised view (retrains on your folder structure)";
+    const readOnly = !this._canManageHead();
+    $train.disabled = readOnly || this._trainBusy;
+    $train.title = readOnly
+      ? "Training is unavailable on the shared read-only port"
+      : this._trainBusy
+        ? "A training run is already queued"
+        : "Train the folder-supervised view (retrains on your folder structure)";
   }
 
   /* ── Training folders ─────────────────────────────────────── */
 
   /** Queue one folder-supervised head training run. */
   private async _trainSupervised(): Promise<void> {
+    if (!this._canManageHead()) return;
     const folders = [...this._trainFolders];
     try {
       await postJSON("/api/supervised/train", { folders });
@@ -307,6 +348,7 @@ export class HeadCoordinator {
 
   /** Open the head modal (the only home for head tools + Train folder view). */
   openModal(absPath = ""): void {
+    if (!this._canManageHead()) return;
     const $path = document.getElementById(
       "head-imprint-path",
     ) as HTMLInputElement | null;
@@ -387,6 +429,7 @@ export class HeadCoordinator {
 
   /** Register the target folder and queue analysis for its tracks. */
   private async _imprintAnalyze(): Promise<void> {
+    if (!this._canManageHead()) return;
     const $path = document.getElementById(
       "head-imprint-path",
     ) as HTMLInputElement | null;
@@ -483,6 +526,7 @@ export class HeadCoordinator {
     apply: boolean,
     quiet = false,
   ): Promise<void> {
+    if (!this._canManageHead()) return;
     if (!this._imprintFolder) {
       toast("Analyze a folder first", "error");
       return;
@@ -575,6 +619,7 @@ export class HeadCoordinator {
 
   /** Reveal the Discard button when a closed browser left an imprint behind. */
   private async _checkStaleImprints(): Promise<void> {
+    if (!this._canManageHead()) return;
     try {
       const res = await api<{ ok: boolean; roots?: { root_id: string }[] }>(
         "/api/supervised/imprint/temp_roots",
@@ -595,6 +640,7 @@ export class HeadCoordinator {
 
   /** Drop every unfinished imprint root without touching the files. */
   private async _discardImprints(): Promise<void> {
+    if (!this._canManageHead()) return;
     try {
       const res = await postJSON<{ ok: boolean; discarded?: number }>(
         "/api/supervised/imprint/discard",
@@ -619,6 +665,7 @@ export class HeadCoordinator {
 
   /** Enable Undo only when the server has an applied fan-out batch. */
   private async _refreshUndo(): Promise<void> {
+    if (!this._canManageHead()) return;
     try {
       const res = await api<UndoStatus>("/api/supervised/fanout/undo");
       this._setUndoAvailable(Boolean(res.available));
@@ -640,6 +687,7 @@ export class HeadCoordinator {
 
   /** Restore the previous layout from the server's move journal. */
   private async _undoMoves(): Promise<void> {
+    if (!this._canManageHead()) return;
     try {
       const res = await postJSON<{
         ok: boolean;
@@ -739,6 +787,7 @@ export class HeadCoordinator {
 
   /** Download this library's trained head as a portable bundle. */
   private async _exportHead(): Promise<void> {
+    if (!this._canManageHead()) return;
     try {
       const blob = await apiBlob("/api/supervised/export", true);
       const url = URL.createObjectURL(blob);
@@ -754,6 +803,7 @@ export class HeadCoordinator {
 
   /** Install an uploaded head, then re-project the library through it. */
   private async _importHead(input: HTMLInputElement): Promise<void> {
+    if (!this._canManageHead()) return;
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
@@ -800,6 +850,7 @@ export class HeadCoordinator {
 
   /** Compare an uploaded head with this one and render the summary. */
   private async _compareHead(input: HTMLInputElement): Promise<void> {
+    if (!this._canManageHead()) return;
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;

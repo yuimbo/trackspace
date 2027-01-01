@@ -732,6 +732,7 @@ export class Controller {
       this.folders.syncActiveLabels();
       this.folders.syncExternalVisibility();
       this.folders.syncWritability();
+      this.head.syncWritability();
       this._syncViewModifierChips();
     });
   }

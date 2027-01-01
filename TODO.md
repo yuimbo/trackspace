@@ -582,11 +582,6 @@ run and listening pass are done.
 - **Legacy admin upload target choice.** The admin library's uploads now land in its
   first configured root (or a registered `users/admin/library` root when none exist);
   with multiple configured admin roots there is no target-picker UI yet.
-- **Hide remaining admin-only actions on the user port.** Folder-row actions are
-  now hidden/disabled when `model.readOnly`, but the Analysis panel's broken-file
-  rows still show *Reveal in Finder* and *Retry* (`analysis-coordinator.ts`
-  `_problemRow`), and the head tooling controls admin-only routes; they fail 403
-  on the shared port. Gate them on `model.readOnly` too.
 - **Per-user upload concurrency/abuse limits.** User-port rate limiting exists
   globally; a single authenticated user uploading hundreds of large files can still
   saturate disk/queue workers. Add per-user bandwidth/concurrent-session limits.

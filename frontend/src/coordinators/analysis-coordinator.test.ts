@@ -153,8 +153,9 @@ function makeTrack(path: string): Track {
 function makeHarness(
   routes: (url: string) => unknown = () => ({}),
   head?: { syncTrainEnabled(disabled: boolean): void; refreshHeadInfo?(): void },
+  modelOverride?: Model,
 ): Harness {
-  const model = new Model();
+  const model = modelOverride ?? new Model();
   const update = vi.fn();
   const scheduleDraw = vi.fn();
   const syncViewOptions = vi.fn();
@@ -2878,6 +2879,48 @@ describe("AnalysisCoordinator broken files", () => {
     );
     await coord.fetchProblems();
     expect(document.getElementById("analysis-problems")?.children).toHaveLength(0);
+  });
+
+  it("hides Reveal and Retry buttons on the read-only user port", async () => {
+    const model = new Model();
+    model.readOnly = true;
+    const { coord } = makeHarness(
+      (url) =>
+        url.startsWith("/api/analysis/problems")
+          ? {
+              ok: true,
+              unfingerprinted: ["b.mp3"],
+              failed: [{ path: "a.mp3", kinds: ["structure"], errors: ["x"] }],
+            }
+          : {},
+      undefined,
+      model,
+    );
+    await coord.fetchProblems();
+
+    const rows = [...document.querySelectorAll(".analysis-problem")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].querySelector(".analysis-problem-text")).toBeTruthy();
+    expect(document.querySelectorAll(".analysis-problem-btn")).toHaveLength(0);
+  });
+
+  it("re-renders broken-file rows when read-only changes", async () => {
+    const { model, coord } = makeHarness((url) =>
+      url.startsWith("/api/analysis/problems")
+        ? {
+            ok: true,
+            unfingerprinted: [],
+            failed: [{ path: "a.mp3", kinds: ["structure"], errors: ["x"] }],
+          }
+        : {},
+    );
+    coord.bindPanel();
+    await coord.fetchProblems();
+    expect(document.querySelectorAll(".analysis-problem-btn")).toHaveLength(2);
+
+    model.readOnly = true;
+    model.emit("change");
+    expect(document.querySelectorAll(".analysis-problem-btn")).toHaveLength(0);
   });
 
   it("retries only the failed track's stages", async () => {

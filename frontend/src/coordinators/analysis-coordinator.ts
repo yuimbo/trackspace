@@ -312,7 +312,19 @@ export class AnalysisCoordinator {
   private _analyzingSelection = false;
   /** Whether the selection-change listener is currently attached. */
   private _selectionListenerBound = false;
-  private readonly _onModelChange = () => this._renderSelectionAction();
+  /** Last broken-files response, kept so a read-only flip re-renders the rows. */
+  private _problems: ProblemsResponse | null = null;
+  /** Whether the rendered problem rows reflect the read-only state. */
+  private _problemsReadOnly = false;
+  private readonly _onModelChange = () => {
+    this._renderSelectionAction();
+    if (
+      this._problems &&
+      this._problemsReadOnly !== this.deps.model.readOnly
+    ) {
+      this._renderProblems(this._problems);
+    }
+  };
   /** Coalesce per-job SSE progress into one status/DOM tick per 100 ms. */
   private _progressFlush = throttle(() => {
     const m = this.deps.model;
@@ -561,6 +573,7 @@ export class AnalysisCoordinator {
   async fetchProblems(): Promise<void> {
     try {
       const d = await api<ProblemsResponse>("/api/analysis/problems");
+      this._problems = d;
       this._renderProblems(d);
     } catch {
       /* transient; the next drain refreshes it */
@@ -569,6 +582,7 @@ export class AnalysisCoordinator {
 
   /** Render the collapsible broken-files list; empty when nothing is broken. */
   private _renderProblems(d: ProblemsResponse): void {
+    this._problemsReadOnly = this.deps.model.readOnly;
     const host = document.getElementById("analysis-problems");
     if (!host) return;
     const unfingerprinted = d.unfingerprinted ?? [];
@@ -618,35 +632,40 @@ export class AnalysisCoordinator {
     text.addEventListener("click", () => this.deps.focusTrack?.(path));
     row.appendChild(text);
 
-    const reveal = document.createElement("button");
-    reveal.type = "button";
-    reveal.className = "analysis-problem-btn";
-    reveal.textContent = "↗";
-    reveal.title = "Reveal in Finder";
-    reveal.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const folder = track?.folder ?? path.split("/").slice(0, -1).join("/");
-      void postJSON("/api/folders/reveal", { path: folder });
-    });
-    row.appendChild(reveal);
-
-    if (kinds.length) {
-      const retry = document.createElement("button");
-      retry.type = "button";
-      retry.className = "analysis-problem-btn";
-      retry.textContent = "↻";
-      retry.title = `Retry ${kinds.join(", ")}`;
-      retry.addEventListener("click", (e) => {
+    // Reveal and retry hit admin-only routes; the shared user port is read-only.
+    if (!this.deps.model.readOnly) {
+      const reveal = document.createElement("button");
+      reveal.type = "button";
+      reveal.className = "analysis-problem-btn";
+      reveal.textContent = "↗";
+      reveal.title = "Reveal in Finder";
+      reveal.addEventListener("click", (e) => {
         e.stopPropagation();
-        void this._retryTrack(path, kinds);
+        if (this.deps.model.readOnly) return;
+        const folder = track?.folder ?? path.split("/").slice(0, -1).join("/");
+        void postJSON("/api/folders/reveal", { path: folder });
       });
-      row.appendChild(retry);
+      row.appendChild(reveal);
+
+      if (kinds.length) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "analysis-problem-btn";
+        retry.textContent = "↻";
+        retry.title = `Retry ${kinds.join(", ")}`;
+        retry.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void this._retryTrack(path, kinds);
+        });
+        row.appendChild(retry);
+      }
     }
     return row;
   }
 
   /** Re-enqueue the failed stages for one track only. */
   private async _retryTrack(path: string, kinds: string[]): Promise<void> {
+    if (this.deps.model.readOnly) return;
     try {
       await postJSON("/api/embeddings/generate", {
         folder: "",

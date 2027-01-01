@@ -21,6 +21,7 @@ const PANEL_HTML = `
   <div id="toast-container"></div>
   <div id="head-info"></div>
   <button id="btn-train-supervised"></button>
+  <details id="head-archive-details"></details>
   <button id="btn-sort-folder"></button>
   <div id="head-train-folders"></div>
   <details id="head-train-folders-details"></details>
@@ -766,5 +767,112 @@ describe("HeadCoordinator import", () => {
     expect(refreshProjection).toHaveBeenCalled();
     expect(refreshPredictions).toHaveBeenCalled();
     expect(toast).toHaveBeenCalled();
+  });
+});
+
+
+describe("HeadCoordinator read-only user port", () => {
+  const ADMIN_IDS = [
+    "btn-train-supervised",
+    "btn-sort-folder",
+    "head-archive-details",
+    "head-train-folders-details",
+    "btn-export-head",
+    "btn-import-head",
+    "btn-compare-head",
+    "btn-imprint-analyze",
+    "btn-imprint-plan",
+    "btn-imprint-apply",
+    "btn-imprint-undo",
+    "btn-imprint-discard",
+  ];
+
+  it("hides admin-only head controls when read-only but keeps head info", async () => {
+    const model = new Model();
+    model.readOnly = true;
+    const { coord } = makeHarness(
+      (url) =>
+        url === "/api/supervised/head"
+          ? {
+              available: true,
+              run_id: 3,
+              n_classes: 5,
+              has_centroids: true,
+              has_match_thresholds: true,
+            }
+          : {},
+      model,
+    );
+    coord.bindPanel();
+    await coord.refreshHeadInfo();
+
+    for (const id of ADMIN_IDS) {
+      expect(document.getElementById(id)!.classList.contains("hidden")).toBe(
+        true,
+      );
+    }
+    expect(document.getElementById("head-info")!.textContent).toContain("3");
+    expect(
+      document.getElementById("btn-train-supervised")!.classList.contains(
+        "hidden",
+      ),
+    ).toBe(true);
+    expect(
+      (document.getElementById("btn-train-supervised") as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("syncs visibility when read-only changes after bind", () => {
+    const { model, coord } = makeHarness();
+    coord.bindPanel();
+    expect(
+      document.getElementById("btn-train-supervised")!.classList.contains(
+        "hidden",
+      ),
+    ).toBe(false);
+
+    model.readOnly = true;
+    coord.syncWritability();
+    for (const id of ADMIN_IDS) {
+      expect(document.getElementById(id)!.classList.contains("hidden")).toBe(
+        true,
+      );
+    }
+
+    model.readOnly = false;
+    coord.syncWritability();
+    expect(
+      document.getElementById("btn-train-supervised")!.classList.contains(
+        "hidden",
+      ),
+    ).toBe(false);
+    expect(
+      (document.getElementById("btn-train-supervised") as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it("ignores admin head actions when read-only", async () => {
+    const model = new Model();
+    model.readOnly = true;
+    const { coord, fetchSpy } = makeHarness(() => ({ ok: true }), model);
+    coord.bindPanel();
+    coord.prefillImprint("/tmp/Downloads");
+
+    document.getElementById("btn-train-supervised")!.click();
+    document.getElementById("btn-sort-folder")!.click();
+    document.getElementById("btn-export-head")!.click();
+    document.getElementById("btn-imprint-analyze")!.click();
+    document.getElementById("btn-imprint-plan")!.click();
+    document.getElementById("btn-imprint-apply")!.click();
+    document.getElementById("btn-imprint-undo")!.click();
+    document.getElementById("btn-imprint-discard")!.click();
+    await flush();
+
+    expect(
+      document.getElementById("head-modal")!.classList.contains("hidden"),
+    ).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
