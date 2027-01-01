@@ -87,7 +87,7 @@ describe("ViewModifierCoordinator", () => {
     const { coord, model } = makeHarness();
     const clear = vi.fn();
     const id = coord.push(
-      { kind: "external", label: "Library Only", permanent: true },
+      { kind: "external", label: "Hiding External", permanent: true },
       clear,
     );
     coord.dismiss(id);
@@ -98,7 +98,7 @@ describe("ViewModifierCoordinator", () => {
   it("pops the newest dismissible modifier, skipping permanent ones", () => {
     const { coord, model } = makeHarness();
     coord.push(
-      { kind: "external", label: "Library Only", permanent: true },
+      { kind: "external", label: "Hiding External", permanent: true },
       () => {},
     );
     const clearSearch = vi.fn();
@@ -111,7 +111,7 @@ describe("ViewModifierCoordinator", () => {
   it("reports false when only permanent modifiers remain", () => {
     const { coord } = makeHarness();
     coord.push(
-      { kind: "external", label: "Library Only", permanent: true },
+      { kind: "external", label: "Hiding External", permanent: true },
       () => {},
     );
     expect(coord.popNewest()).toBe(false);

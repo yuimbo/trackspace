@@ -914,11 +914,10 @@ describe("EmbeddingCoordinator projection fetch", () => {
     expect(String(call![0])).not.toContain("include_external=1");
   });
 
-  it("refits with externals only when opted in", async () => {
+  it("always refits with externals whenever they are shown", async () => {
     const { model, coord, fetchSpy } = makeHarness(projectionRoute);
     model.setExternalRoots(["ext"]);
     model.setShowExternal(true);
-    model.setExternalInProjection(true);
     await coord.ensureAndProject();
     const call = fetchSpy.mock.calls.find(([u]) =>
       String(u).startsWith("/api/embeddings/projection"),

@@ -352,9 +352,9 @@ preview and playlist fall back to map centrality. The controller mirrors this pa
   the active one); clicking a row starts that track and makes it the inspector's
   primary track (`onPrimaryTrack`), and `ended` advances to the next row (also making
   it primary) until the list finishes or the active track leaves the selection.
-- **External visibility and refit are view-modifier chips**, not graph controls; the
+- **External visibility is a view-modifier chip**, not a graph control; the
   chip contract is in `design-patterns.md` → *Active view modifiers* and the
-  position/refit behaviour under *Hotkey system* below.
+  visibility/refit behaviour under *Hotkey system* below.
 
 ---
 
@@ -646,20 +646,18 @@ default) is the same rule the fan-out uses: a projection too weak to clear its c
 grey. Unchecked is *All nearest*: every track with a projected folder takes its nearest folder's colour.
 
 **Show external tracks** (action `"toggle-external"`, **V**) toggles `model.showExternal`; the
-permanent **Library + External / Library Only** chip mirrors it and is the click target. Hiding externals
+permanent **Showing External / Hiding External** chip mirrors it and is the click target. Hiding externals
 is a visibility filter, so the chip is never dismissed and carries no ×. While hidden, the External section
 is dimmed (`#folder-tree.externals-off`) and the row action popout greys out *Project folder structure onto
 here*, offering *Show external tracks* at the top instead. External dots draw at half alpha
 (`CanvasView._pointSpec`); positions ride along with every projection request
 (`EmbeddingCoordinator._projectionQueryString` sends `include_external=1` whenever
-`model.externalRootIds` is non-empty), so the toggle is a pure redraw, never a refetch. A
-chart fetched before the tree revealed the roots is healed once in the background by
+`model.externalRootIds` is non-empty). Showing externals **always refits** the map with them
+included (`fit_scope=all`); hiding returns to the library-only fit — the controller watches
+`showExternal` changes and calls `refreshProjection()`. There is no refit toggle or **R**
+hotkey. A chart fetched before the tree revealed the roots is healed once in the background by
 `FolderTreeCoordinator._healExternalPositions`; `_syncExternalRoots` reads roles from the
-swapped tree, so a role change only needs a tree `refresh()`. The inline **Refit** checkbox
-(action `"toggle-external-refit"`, **R**) is shown only while externals are on the map; it is
-**off by default** (externals placed onto the library t-SNE by Nyström extension,
-`fit_scope=library`), and turning it on sends `fit_scope=all` and refits with externals
-included. Only this switch calls `refreshProjection()` and moves the library dots.
+swapped tree, so a role change only needs a tree `refresh()`.
 
 **Predicting folders** walks the library server-side, so while
 `model.folderPredictionsLoading` is set the status bar shows *Predicting folders…* — otherwise selecting the
@@ -1050,17 +1048,44 @@ permanent chips, Esc-dismissal and clear-callback contract are canonical in
   chip's hover title. A second **S** stacks another entry rather than updating the first.
   When no exclusions remain (**Alt+s**, or a chip's ×) the stale chips are dropped. It
   deliberately does **not** count the distance filter's hides.
-- **Filters** — one chip per active `filterRanges` audio-feature axis. A permanent
-  *Filter* chip at the end of the stack carries an axis picker; choosing an axis
-  seeds `DEFAULT_FILTER_RANGE` through `Model.setFilterRange` (an axis already
-  filtered keeps its edited range). Each filters chip carries a compact inline
-  min/max slider pair (labelled per axis, clamped to the axis's 0–1 domain):
-  dragging updates the range live, filters the map, persists it and drops the chip
-  when the range becomes full; its `×` drops that range.
-- **External** — one **permanent** chip, never dismissed: it reads *Library +
-  External* while `showExternal` is on and *Library Only* while off, and clicking it
-  (or **V**) toggles. It carries an inline *Refit* toggle (**R**) on a second line,
-  shown only while externals are on the map.
+- **Filters** — one chip per active filter group. A permanent
+  **+** button at the end of the stack opens a popup filter list showing every
+  supported type (Tempo, Key, Energy, Dance) with its icon and hint; choosing one
+  seeds that type's default through `Model.setFilterRange` (an axis already
+  filtered keeps its edited range). The list supports arrow/Home/End navigation,
+  closes on Esc/selection/outside pointerdown, and returns focus to the + button.
+  The chip control and readout follow the type in `lib/filter-axes.ts`:
+  scaled axes (Tempo, Energy, Dance) use a compact dual-thumb range slider with an
+  **effective-value** readout above each handle (BPM for Tempo, 0.00–1.00 for
+  Energy/Dance, never the raw percentile); dragging the filled middle band
+  translates the whole range without changing its width. **Key** is circular — a
+  12-tick circle-of-fifths ring with an arc and two draggable/keyboard-adjustable
+  handles, where lo > hi wraps through 0 (C at top, clockwise in fifths), with its
+  key-range readout above the ring, and dragging the selected arc rotates both
+  handles while preserving the arc width. **Mode is folded into the Key widget**:
+  two Major/Minor toggle pills sit beside the ring (both pressed = any mode;
+  with both active, pressing one isolates it; with only one active, pressing
+  either toggle enables both again). The Key chip stays visible
+  while either its key arc or its mode restriction is active; all-keys plus both
+  modes is the null/lingering state. One Key chip is pushed for the combined
+  filter, with `filterRanges.key` and `filterRanges.mode` persisted separately in
+  the model. The ring selects **tonic** positions in fifths (C at top); relative
+  major/minor are distinct tonics three fifths apart (C major at C, A minor at A),
+  not collapsed into one spoke — the Mode toggles choose the quality. Every type
+  has a matching glyph in `lib/chip.ts` (key signature, metronome, lightning,
+  beamed notes), shared by the filter chips and the + popup list; Key and Tempo
+  match the inspector icons. Dragging updates the range live, filters the map,
+  persists it and clears the filter from the model when the range becomes full; the
+  chip itself lingers while hovered, then fades out over `NULL_FILTER_GRACE_MS`
+  (1.5 s, `lib/filter-axes.ts`) after the pointer leaves and is removed at the end,
+  so an overshoot can be dragged back; re-entering resets the timer and fade. On
+  removal (including `×`), the surviving rows FLIP-translate into the freed slot
+  and a visible chip leaves via a short fixed-position ghost fade. Old persisted Mode ranges that
+  matched neither binary value are discarded on load.
+- **External** — one **permanent** chip, never dismissed: it reads **Showing
+  External** while `showExternal` is on and **Hiding External** while off, and
+  clicking it (or **V**) toggles. Showing always refits the projection with
+  externals included; there is no refit toggle.
 
 ---
 

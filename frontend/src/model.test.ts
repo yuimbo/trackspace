@@ -50,16 +50,6 @@ describe("Model external-root view", () => {
     expect(m2.showExternal).toBe(true);
   });
 
-  it("keeps the projection library-only by default", () => {
-    const m = new Model();
-    expect(m.externalInProjection).toBe(false);
-    m.setExternalInProjection(true);
-    m.saveLS();
-    const m2 = new Model();
-    m2.loadLS();
-    expect(m2.externalInProjection).toBe(true);
-  });
-
   it("persists and clamps client-side rendering effects", () => {
     const m = new Model();
     m.motionExposureMs = 20;
@@ -754,6 +744,65 @@ describe("Model feature filter ranges", () => {
     const m = new Model();
     m.loadLS();
     expect(m.filterRanges).toEqual({ energy: [0.2, 0.8] });
+  });
+
+  it("filters Key on a wrapping circle-of-fifths arc", () => {
+    const m = new Model();
+    const feats = (key: number, mode: number): Track["audio_features"] => ({
+      tempo: 0.5,
+      key,
+      mode,
+      energy: 0.5,
+      danceability: 0.5,
+    });
+    const c = { ...track("c.mp3", "lib"), audio_features: feats(0.5, 1) };
+    const g = { ...track("g.mp3", "lib"), audio_features: feats(7 / 12, 1) };
+    const b = { ...track("b.mp3", "lib"), audio_features: feats(11 / 12, 1) };
+    const fsharp = { ...track("f.mp3", "lib"), audio_features: feats(0, 1) };
+
+    m.filterRanges = { key: [0.5, 0.75] };
+    expect(m.passesFilterTag(c, "key")).toBe(true);
+    expect(m.passesFilterTag(g, "key")).toBe(true);
+    expect(m.passesFilterTag(b, "key")).toBe(false);
+
+    // B → F# wraps through 0 and keeps only those two keys.
+    m.filterRanges = { key: [11 / 12, 0] };
+    expect(m.passesFilterTag(b, "key")).toBe(true);
+    expect(m.passesFilterTag(fsharp, "key")).toBe(true);
+    expect(m.passesFilterTag(c, "key")).toBe(false);
+
+    // A full key circle is not stored as an active filter.
+    m.setFilterRange("key", [0, 1]);
+    expect(m.filterRanges).toEqual({});
+  });
+
+  it("filters Mode categorically and drops unusable persisted mode ranges", () => {
+    const m = new Model();
+    const feats = (mode: number): Track["audio_features"] => ({
+      tempo: 0.5,
+      key: 0.5,
+      mode,
+      energy: 0.5,
+      danceability: 0.5,
+    });
+    const major = { ...track("maj.mp3", "lib"), audio_features: feats(1) };
+    const minor = { ...track("min.mp3", "lib"), audio_features: feats(0) };
+    m.filterRanges = { mode: [1, 1] };
+    expect(m.passesFilterTag(major, "mode")).toBe(true);
+    expect(m.passesFilterTag(minor, "mode")).toBe(false);
+    m.filterRanges = { mode: [0, 0] };
+    expect(m.passesFilterTag(minor, "mode")).toBe(true);
+    expect(m.passesFilterTag(major, "mode")).toBe(false);
+
+    localStorage.setItem(
+      "trackspace",
+      JSON.stringify({
+        filterRanges: { mode: [0.2, 0.8], energy: [0.2, 0.8] },
+      }),
+    );
+    const loaded = new Model();
+    loaded.loadLS();
+    expect(loaded.filterRanges).toEqual({ energy: [0.2, 0.8] });
   });
 });
 

@@ -2322,12 +2322,11 @@ export class EmbeddingCoordinator {
     const lens = lensOverride ?? m.lens();
     const base = `folder=&recursive=1&method=${method}`;
     // External roots' positions ride along with every chart so toggling their
-    // visibility is a redraw, not a refetch: they are Nyström-placed onto the
-    // library chart, which never changes its fit. `fit_scope=all` is the only
-    // option that refits with them, so only it may move the library.
-    const ext = m.externalRootIds.size > 0 ? "&include_external=1" : "";
-    const fit =
-      m.showExternal && m.externalInProjection ? "&fit_scope=all" : "";
+    // visibility is a redraw when hidden; whenever they are shown the map always
+    // refits with them included (`fit_scope=all`) — there is no separate toggle.
+    const hasExternal = m.externalRootIds.size > 0;
+    const ext = hasExternal ? "&include_external=1" : "";
+    const fit = hasExternal && m.showExternal ? "&fit_scope=all" : "";
     // The opt-in genre_full lens is a canonical recipe: the backend fixes its
     // sources, weights and Balanced 250/150 multilevel budget, so the query names
     // the recipe id and omits the per-request sources/weights. When the applied

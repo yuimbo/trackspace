@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Model, type Track } from "./model";
-import { Controller, parseLibraryProgressEvent } from "./controller";
+import {
+  Controller,
+  NULL_FILTER_GRACE_MS,
+  parseLibraryProgressEvent,
+} from "./controller";
 import { HOVER_PREVIEW_DEBOUNCE_MS } from "./coordinators/audio-preview-context";
 import { setEvalReadOnly } from "./lib/eval-readonly";
 import type {
@@ -173,9 +177,10 @@ function makeViews() {
     onDismiss: null,
     onProximityInput: null,
     onFilterRange: null,
+    onFilterModes: null,
     onAddFilter: null,
-    onExternalRefit: null,
     onExternalToggle: null,
+    onChipHover: null,
   };
   return { canvas, inspector, status, search, viewModifiers };
 }
@@ -195,11 +200,14 @@ interface Harness {
     onDismiss: null;
     onProximityInput: null;
     onFilterRange: ((id: string, range: [number, number]) => void) | null;
+    onFilterModes: ((id: string, range: [number, number]) => void) | null;
     onAddFilter: ((axis: string) => void) | null;
-    onExternalRefit: null;
     onExternalToggle: null;
+    onChipHover: ((id: string, hovered: boolean) => void) | null;
   };
 }
+
+const controllers: Controller[] = [];
 
 function makeHarness(): Harness {
   const model = new Model();
@@ -213,6 +221,7 @@ function makeHarness(): Harness {
     views.search as unknown as SearchView,
     views.viewModifiers as unknown as ViewModifierView,
   );
+  controllers.push(ctrl);
   return {
     model,
     ctrl,
@@ -263,6 +272,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A real preview timer must not issue a request against the next test's fetch stub.
+  for (const ctrl of controllers.splice(0)) {
+    const { structureFlushTimer } = ctrl as unknown as { structureFlushTimer: number | null };
+    if (structureFlushTimer !== null) clearTimeout(structureFlushTimer);
+  }
   setEvalReadOnly(false);
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -937,7 +951,7 @@ describe("Controller feature filter chips", () => {
       }[]
     ).find((m) => m.kind === "filters")!;
     expect(chip.range).toEqual([0.2, 0.8]);
-    expect(chip.detail).toBe("20–80%");
+    expect(chip.detail).toBe("0.20–0.80");
 
     // Moving the chip's range updates the model, hides non-matching tracks and
     // persists the new range.
@@ -956,17 +970,118 @@ describe("Controller feature filter chips", () => {
         range?: [number, number];
       }[]
     ).find((m) => m.id === chip.id)!;
-    expect(updated.detail).toBe("50–100%");
+    expect(updated.detail).toBe("0.50–1.00");
     expect(updated.range).toEqual([0.5, 1]);
 
-    // Out-of-domain input is clamped; a full 0–1 range clears the filter/chip.
+    // Out-of-domain input is clamped; a full 0–1 range clears the model filter
+    // immediately, but the chip lingers for a grace period before dropping.
+    vi.useFakeTimers();
     h.viewModifiers.onFilterRange!(chip.id, [-0.5, 1.5]);
     expect(h.model.filterRanges).toEqual({});
+    const lingering = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        id: string;
+        kind: string;
+        range?: [number, number];
+      }[]
+    ).find((m) => m.kind === "filters")!;
+    expect(lingering.id).toBe(chip.id);
+    expect(lingering.range).toEqual([0, 1]);
+    vi.advanceTimersByTime(NULL_FILTER_GRACE_MS - 1);
+    expect(
+      (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[]).filter(
+        (m) => m.kind === "filters",
+      ),
+    ).toHaveLength(1);
+    vi.advanceTimersByTime(1);
     expect(
       (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[]).filter(
         (m) => m.kind === "filters",
       ),
     ).toHaveLength(0);
+  });
+
+  it("keeps a nulled filter chip while hovered and expires it after leaving", () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.viewModifiers.onAddFilter!("energy");
+    const chip = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        id: string;
+        kind: string;
+      }[]
+    ).find((m) => m.kind === "filters")!;
+    const filters = () =>
+      (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[]).filter(
+        (m) => m.kind === "filters",
+      );
+
+    const fadingState = () =>
+      (
+        h.viewModifiers.render.mock.lastCall?.[0] as {
+          kind: string;
+          fading?: boolean;
+        }[]
+      ).find((m) => m.kind === "filters")?.fading ?? false;
+
+    // Hovering the chip and dragging to the full range keeps it alive indefinitely.
+    h.viewModifiers.onChipHover!(chip.id, true);
+    h.viewModifiers.onFilterRange!(chip.id, [0, 1]);
+    expect(h.model.filterRanges).toEqual({});
+    vi.advanceTimersByTime(NULL_FILTER_GRACE_MS * 5);
+    expect(filters()).toHaveLength(1);
+    expect(fadingState()).toBe(false);
+
+    // Leaving starts the grace timer and fades the chip out.
+    h.viewModifiers.onChipHover!(chip.id, false);
+    expect(fadingState()).toBe(true);
+    vi.advanceTimersByTime(NULL_FILTER_GRACE_MS - 1);
+    expect(filters()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(filters()).toHaveLength(0);
+  });
+
+  it("cancels a pending null-filter expiry when hovered or dragged back", () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.viewModifiers.onAddFilter!("tempo");
+    const chip = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        id: string;
+        kind: string;
+      }[]
+    ).find((m) => m.kind === "filters")!;
+    const filters = () =>
+      (h.viewModifiers.render.mock.lastCall?.[0] as { kind: string }[]).filter(
+        (m) => m.kind === "filters",
+      );
+
+    const fading = () =>
+      Boolean(
+        (
+          h.viewModifiers.render.mock.lastCall?.[0] as {
+            kind: string;
+            fading?: boolean;
+          }[]
+        ).find((m) => m.kind === "filters")?.fading,
+      );
+
+    // Not hovered: nulling starts the timer and fade immediately; re-entering
+    // resets both.
+    h.viewModifiers.onFilterRange!(chip.id, [0, 1]);
+    expect(fading()).toBe(true);
+    vi.advanceTimersByTime(NULL_FILTER_GRACE_MS / 2);
+    h.viewModifiers.onChipHover!(chip.id, true);
+    expect(fading()).toBe(false);
+    vi.advanceTimersByTime(NULL_FILTER_GRACE_MS * 3);
+    expect(filters()).toHaveLength(1);
+
+    // Dragging back to a real range clears the null state and keeps the chip.
+    h.viewModifiers.onFilterRange!(chip.id, [0.3, 0.6]);
+    expect(h.model.filterRanges).toEqual({ tempo: [0.3, 0.6] });
+    h.viewModifiers.onChipHover!(chip.id, false);
+    vi.advanceTimersByTime(NULL_FILTER_GRACE_MS * 3);
+    expect(filters()).toHaveLength(1);
   });
 
   it("adds a feature-axis filter from the stack entry point", () => {
@@ -989,6 +1104,160 @@ describe("Controller feature filter chips", () => {
     h.viewModifiers.onFilterRange!(chip.id, [0.4, 0.9]);
     h.viewModifiers.onAddFilter!("energy");
     expect(h.model.filterRanges).toEqual({ energy: [0.4, 0.9] });
+  });
+
+  it("renders effective values for scaled axes and preserves a circular key arc", () => {
+    const h = makeHarness();
+    h.model.filterRanges = { tempo: [0.2, 0.8], key: [0.5, 0.75] };
+    h.model.emit("change");
+    const mods = h.viewModifiers.render.mock.lastCall?.[0] as {
+      id: string;
+      kind: string;
+      axis?: string;
+      label?: string;
+      detail?: string;
+      range?: [number, number];
+    }[];
+    const tempo = mods.find((m) => m.axis === "tempo")!;
+    const key = mods.find((m) => m.axis === "key")!;
+    expect(tempo.label).toBe("Tempo");
+    expect(tempo.detail).toBe("98–212 BPM");
+    expect(key.detail).toBe("C–A");
+
+    // A wrapping key arc (B → F#) keeps lo > hi instead of being sorted.
+    h.viewModifiers.onFilterRange!(key.id, [11 / 12, 0]);
+    expect(h.model.filterRanges).toEqual({
+      tempo: [0.2, 0.8],
+      key: [11 / 12, 0],
+    });
+    const wrapped = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        axis?: string;
+        detail?: string;
+      }[]
+    ).find((m) => m.axis === "key")!;
+    expect(wrapped.detail).toBe("B–F#");
+  });
+
+  it("adds every filter type, with axis-appropriate defaults", () => {
+    const h = makeHarness();
+    for (const axis of ["tempo", "key", "energy", "danceability"]) {
+      h.viewModifiers.onAddFilter!(axis);
+    }
+    // Mode is not a standalone filter; it lives inside the Key widget.
+    h.viewModifiers.onAddFilter!("mode");
+    expect(h.model.filterRanges).toEqual({
+      tempo: [0.2, 0.8],
+      key: [0.5, 0.75],
+      energy: [0.2, 0.8],
+      danceability: [0.2, 0.8],
+    });
+    const filters = (
+      h.viewModifiers.render.mock.lastCall?.[0] as {
+        kind: string;
+        axis?: string;
+        detail?: string;
+        range?: [number, number];
+        modeRange?: [number, number];
+      }[]
+    ).filter((m) => m.kind === "filters");
+    expect(filters.map((m) => m.axis)).toEqual([
+      "tempo",
+      "key",
+      "energy",
+      "danceability",
+    ]);
+    const key = filters.find((m) => m.axis === "key")!;
+    expect(key.detail).toBe("C–A");
+    expect(key.modeRange).toEqual([0, 1]);
+  });
+
+  it("combines Key and Mode in one chip and keeps it while either is active", () => {
+    const h = makeHarness();
+    const feats = (key: number, mode: number) => ({
+      tempo: 0.5,
+      key,
+      mode,
+      energy: 0.5,
+      danceability: 0.5,
+    });
+    const cMajor = makeTrack({ path: "c.mp3", audio_features: feats(0.5, 1) });
+    const aMinor = makeTrack({ path: "am.mp3", audio_features: feats(0.75, 0) });
+    h.model.setAllTracks([cMajor, aMinor]);
+    h.model.filterRanges = { key: [0.5, 0.75], mode: [1, 1] };
+    h.model.emit("change");
+    const filters = () =>
+      (
+        h.viewModifiers.render.mock.lastCall?.[0] as {
+          id: string;
+          kind: string;
+          axis?: string;
+          detail?: string;
+          range?: [number, number];
+          modeRange?: [number, number];
+          matches?: (t: unknown) => boolean;
+        }[]
+      ).filter((m) => m.kind === "filters");
+    expect(filters().map((m) => m.axis)).toEqual(["key"]);
+    const key = filters()[0];
+    expect(key.modeRange).toEqual([1, 1]);
+    expect(key.matches!(cMajor)).toBe(true);
+    expect(key.matches!(aMinor)).toBe(false);
+
+    // Toggles restrict/clear Mode inside the Key chip.
+    h.viewModifiers.onFilterModes!(key.id, [0, 0]);
+    expect(h.model.filterRanges.mode).toEqual([0, 0]);
+    expect(filters()[0].modeRange).toEqual([0, 0]);
+    expect(filters()[0].matches!(cMajor)).toBe(false);
+    expect(filters()[0].matches!(aMinor)).toBe(true);
+
+    h.viewModifiers.onFilterModes!(key.id, [0, 1]);
+    expect(h.model.filterRanges.mode).toBeUndefined();
+    expect(filters()[0].modeRange).toEqual([0, 1]);
+    expect(filters()[0].matches!(aMinor)).toBe(true);
+
+    // A full key circle while Mode is restricted keeps the combined chip.
+    h.viewModifiers.onFilterModes!(key.id, [1, 1]);
+    h.viewModifiers.onFilterRange!(key.id, [0, 11 / 12]);
+    expect(filters().map((m) => m.axis)).toEqual(["key"]);
+    expect(filters()[0].range).toEqual([0, 11 / 12]);
+    expect(filters()[0].detail).toBe("All keys");
+    expect(filters()[0].modeRange).toEqual([1, 1]);
+
+    // Clearing Mode too makes the combined filter null (lingers then fades).
+    vi.useFakeTimers();
+    h.viewModifiers.onFilterModes!(key.id, [0, 1]);
+    expect(h.model.filterRanges).toEqual({});
+    expect(filters()).toHaveLength(1);
+    vi.advanceTimersByTime(NULL_FILTER_GRACE_MS * 5);
+    expect(filters()).toHaveLength(0);
+  });
+});
+
+describe("Controller external visibility", () => {
+  it("refits the projection when externals are shown or hidden", () => {
+    const h = makeHarness();
+    const internals = h.ctrl as unknown as {
+      embedding: { refreshProjection(): Promise<void> };
+    };
+    const refresh = vi
+      .spyOn(internals.embedding, "refreshProjection")
+      .mockResolvedValue();
+    const label = () =>
+      (
+        h.viewModifiers.render.mock.lastCall?.[0] as {
+          kind: string;
+          label?: string;
+        }[]
+      ).find((m) => m.kind === "external")?.label;
+
+    h.model.setShowExternal(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(label()).toBe("Showing External");
+
+    h.model.setShowExternal(false);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(label()).toBe("Hiding External");
   });
 });
 

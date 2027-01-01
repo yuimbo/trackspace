@@ -273,13 +273,12 @@ recomputed on load (`services/roots_registry.py`). Each root carries a role:
   are scanned, analysed and embedded exactly like library roots (the fingerprint-keyed
   `FeatureCache` never cares where a file lives), but they stay out of the default
   projection: `/api/embeddings/projection` walks the library roots only unless the
-  request carries `include_external=1`, which the frontend sends when externals are
-  shown. Showing externals does **not** refit the map: the fit scope is controlled
-  separately by `fit_scope=library|all` (default `library`), so with the default the
-  server fits the library chart and places external tracks onto it by Nyström extension
-  (`landmark_projection.build_landmark_model(..., place_infos=…)`). The external
-  view-modifier chip's **Refit** toggle sends `fit_scope=all` to opt into the
-  external-inclusive refit. Visibility also gates their drawing (`Model.isVisible`), and
+  request carries `include_external=1`, which the frontend sends whenever external
+  roots exist. Showing externals **always refits** with them included
+  (`fit_scope=all` in the same request); hiding returns to the default
+  `fit_scope=library`, where the server fits the library chart and places external
+  tracks onto it by Nyström extension (`landmark_projection.build_landmark_model(..., place_infos=…)`).
+  There is no refit toggle. Visibility also gates their drawing (`Model.isVisible`), and
   the head does not learn from their folder labels by default. Microgenre clustering
   also fits library roots only (`app._clustering_track_infos`), so external tracks have
   no cluster assignment and cluster colour mode falls back to their folder colour.

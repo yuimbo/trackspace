@@ -57,6 +57,13 @@ import {
   sanitizeMotionMaxPx,
 } from "./lib/screen-motion";
 import { displayFolderPath } from "./lib/path-presenter";
+import {
+  FILTER_AXIS_IDS,
+  filterAxisDef,
+  isFilterAxisId,
+  isFullFilterRange,
+  passesFilterRange,
+} from "./lib/filter-axes";
 import type { ChipIcon } from "./lib/chip";
 import type { EvalDims } from "./lib/layout-eval";
 import { clamp01 } from "./lib/util";
@@ -188,15 +195,7 @@ export interface Track {
 }
 
 /** Librosa analysis dimensions (reserved; not canvas-writable; listed under Features). */
-export const LIBROSA_FEATURE_AXIS_IDS = [
-  "tempo",
-  "key",
-  "mode",
-  "energy",
-  "danceability",
-] as const;
-
-const _LIBROSA_FEATURE_SET = new Set<string>(LIBROSA_FEATURE_AXIS_IDS);
+export const LIBROSA_FEATURE_AXIS_IDS = FILTER_AXIS_IDS;
 
 const LEGACY_LIBROSA_AXIS_MAP: Record<string, string> = {
   "audio:tempo": "tempo",
@@ -206,13 +205,7 @@ const LEGACY_LIBROSA_AXIS_MAP: Record<string, string> = {
   "audio:danceability": "danceability",
 };
 
-/** True when *r* keeps every value, so it is not an active filter. */
-export function isFullFilterRange(r: [number, number]): boolean {
-  return r[0] <= 0 && r[1] >= 1;
-}
-
-/** Initial 0–1 range when a feature-axis filter is added from the chip stack. */
-export const DEFAULT_FILTER_RANGE: readonly [number, number] = [0.2, 0.8];
+export { isFullFilterRange };
 
 function _migrateFilterRanges(
   raw: Record<string, [number, number]> | undefined,
@@ -223,20 +216,22 @@ function _migrateFilterRanges(
     const nk = LEGACY_LIBROSA_AXIS_MAP[k] ?? k;
     // Feature-axis filters only. Persisted custom-tag keys are stale and the
     // range is ignored when it keeps every value anyway.
-    if (!isAudioFeatureAxisId(nk)) continue;
-    if (Array.isArray(v) && isFullFilterRange(v)) continue;
+    if (!isFilterAxisId(nk)) continue;
+    if (!Array.isArray(v)) continue;
+    if (isFullFilterRange(v, nk)) continue;
+    // Old Mode ranges (e.g. the old generic 20–80 %) matched neither binary
+    // value; drop them instead of hiding the whole library.
+    if (
+      nk === "mode" &&
+      !passesFilterRange(nk, v, 0) &&
+      !passesFilterRange(nk, v, 1)
+    ) {
+      continue;
+    }
     out[nk] = v;
   }
   return out;
 }
-
-const _LIBROSA_AXIS_DISPLAY: Record<string, string> = {
-  tempo: "Tempo",
-  key: "Key",
-  mode: "Mode",
-  energy: "Energy",
-  danceability: "Dance",
-};
 
 /**
  * Default per-source weights for clustering **and** the 2-D layout. The values
@@ -333,7 +328,7 @@ export function formatSourceWeight(v: number): string {
 }
 
 export function isAudioFeatureAxisId(tag: string): boolean {
-  return _LIBROSA_FEATURE_SET.has(tag);
+  return isFilterAxisId(tag);
 }
 
 const COLOR_MODES_LOOKUP = new Set<string>(COLOR_MODES);
@@ -489,8 +484,12 @@ export interface ViewModifier {
   value?: number;
   /** Active min/max (0–1 model units) for a `filters` chip's inline range control. */
   range?: [number, number];
-  /** Toggle state for an `external` chip (refit with external). */
-  checked?: boolean;
+  /** Audio-feature axis for a `filters` chip (selects control + effective readout). */
+  axis?: string;
+  /** Major/minor mode selection for the combined Key filter (0=minor, 1=major). */
+  modeRange?: [number, number];
+  /** A null/full-range filter chip is fading out before its deferred removal. */
+  fading?: boolean;
   /**
    * A chip with no × — a permanent view filter (the external toggle) that Esc and
    * a direct close must leave in place.
@@ -1294,12 +1293,6 @@ export class Model extends EventBus {
   externalRootIds = new Set<string>();
   /** Include external-root tracks in the view (persisted, default off). */
   showExternal = false;
-  /**
-   * Fit the projection with external-root tracks included (persisted, default
-   * off). When off, showing externals keeps the library layout and places them
-   * onto it by Nyström extension, so toggling visibility never moves the map.
-   */
-  externalInProjection = false;
   /** Active left-sidebar view tab (persisted). */
   sidebarTab: SidebarTab = "folders";
 
@@ -1402,7 +1395,7 @@ export class Model extends EventBus {
   }
 
   axisDisplayName(axis: string): string {
-    return _LIBROSA_AXIS_DISPLAY[axis] ?? axis;
+    return filterAxisDef(axis)?.label ?? axis;
   }
 
   private _audioFeatureScalar(track: Track, axis: string): number | undefined {
@@ -1428,11 +1421,10 @@ export class Model extends EventBus {
   passesFilterTag(track: Track, tag: string): boolean {
     const r = this.filterRanges[tag];
     if (!r) return true;
-    if (!isAudioFeatureAxisId(tag)) return true;
-    const [lo, hi] = r;
+    if (!isFilterAxisId(tag)) return true;
     const v = this._audioFeatureScalar(track, tag);
     if (v === undefined) return true;
-    return v >= lo && v <= hi;
+    return passesFilterRange(tag, r, v);
   }
 
   passesFilter(track: Track): boolean {
@@ -1628,12 +1620,6 @@ export class Model extends EventBus {
     this.showExternal = show;
     this._invalidateView();
     this._clearExclusionsIfNoneVisible();
-    this.emit("change");
-  }
-
-  setExternalInProjection(included: boolean): void {
-    if (this.externalInProjection === included) return;
-    this.externalInProjection = included;
     this.emit("change");
   }
 
@@ -2179,8 +2165,8 @@ export class Model extends EventBus {
   }
 
   setFilterRange(tag: string, r: [number, number]): void {
-    if (!isAudioFeatureAxisId(tag)) return;
-    if (isFullFilterRange(r)) delete this.filterRanges[tag];
+    if (!isFilterAxisId(tag)) return;
+    if (isFullFilterRange(r, tag)) delete this.filterRanges[tag];
     else this.filterRanges[tag] = r;
     this.emit("change");
   }
@@ -2339,7 +2325,6 @@ export class Model extends EventBus {
         genreWeights: this.genreWeights,
         trainFolders: this.trainFolders,
         showExternal: this.showExternal,
-        externalInProjection: this.externalInProjection,
         sidebarTab: this.sidebarTab,
         view3d: this.view3d,
         motionExposureMs: this.motionExposureMs,
@@ -2440,9 +2425,6 @@ export class Model extends EventBus {
           : [];
         this.showExternal = Boolean(
           (d as { showExternal?: boolean }).showExternal,
-        );
-        this.externalInProjection = Boolean(
-          (d as { externalInProjection?: boolean }).externalInProjection,
         );
         const sbTab = (d as { sidebarTab?: unknown }).sidebarTab;
         this.sidebarTab = SIDEBAR_TABS.includes(sbTab as SidebarTab)

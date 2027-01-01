@@ -6,8 +6,6 @@ import {
   type Track,
   type TrackStructure,
   DEFAULT_EXTERNAL_OPACITY,
-  DEFAULT_FILTER_RANGE,
-  LIBROSA_FEATURE_AXIS_IDS,
   isFullFilterRange,
   previewGain,
 } from "./model";
@@ -38,6 +36,14 @@ import { mostCentralSelectedTrack } from "./lib/selected-tracks";
 import { nearestNeighborPaths } from "./lib/neighbors";
 import { cycle, clamp, clamp01 } from "./lib/util";
 import { bloomRangeLabel } from "./lib/bloom";
+import {
+  ALL_KEYS_RANGE,
+  NULL_FILTER_GRACE_MS,
+  defaultFilterRange,
+  filterAxisDef,
+  filterAxisOptions,
+  formatFilterRange,
+} from "./lib/filter-axes";
 import {
   CommandManager,
   RenameFolderCommand,
@@ -78,6 +84,8 @@ import { EvalToolbarView } from "./components/eval-toolbar-view";
 // ─── Constants ───────────────────────────────────────────────
 /** Range added per D + scroll step, at the gesture's clamped max (±0.4 → ±0.2). */
 const BLOOM_RANGE_SCROLL_STEP = 0.5;
+
+export { NULL_FILTER_GRACE_MS } from "./lib/filter-axes";
 
 // ═════════════════════════════════════════════════════════════
 //  Controller
@@ -129,6 +137,18 @@ export class Controller {
   private structureFlushTimer: number | null = null;
   /** Filter-tag → its chip id, so each active range filter has one chip. */
   private filterModifierIds = new Map<string, string>();
+  /** Last observed external-visibility state, to refit only when it changes. */
+  private _lastShowExternal = false;
+  /**
+   * Filters adjusted to their full/null range stay visible as a chip while the
+   * pointer is on them (or for a short grace period after it leaves), so an
+   * overshoot can be dragged back without the control vanishing mid-gesture.
+   */
+  private _nullFilters = new Map<
+    string,
+    { range: [number, number]; timer: number | null }
+  >();
+  private _hoveredFilterChipId: string | null = null;
   private cmdMgr: CommandManager;
   readonly hotkeyMgr = new HotkeyManager();
 
@@ -205,12 +225,7 @@ export class Controller {
       model,
       view: viewModifierView,
     });
-    this.viewModifiers.setFilterAxes?.(
-      LIBROSA_FEATURE_AXIS_IDS.map((id) => ({
-        id,
-        label: model.axisDisplayName(id),
-      })),
-    );
+    this.viewModifiers.setFilterAxes?.(filterAxisOptions());
 
     this.cmdMgr = new CommandManager((effect) => {
       model.emit("change");
@@ -645,6 +660,7 @@ export class Controller {
       this.playlist.syncHover();
     };
 
+    this._lastShowExternal = this.model.showExternal;
     this._wireModel();
     this._wireViewCallbacks();
     this.folders.bind();
@@ -675,6 +691,12 @@ export class Controller {
 
   private _wireModel(): void {
     this.model.on("change", () => {
+      // Showing/hiding external tracks changes the fitted projection scope
+      // (externals are always included when shown), so refit the map.
+      if (this.model.showExternal !== this._lastShowExternal) {
+        this._lastShowExternal = this.model.showExternal;
+        void this.embedding.refreshProjection();
+      }
       // ``m.tracks`` is rebuilt when hides/filters change; only then can the
       // pointer index change. Keep the hovered track by path before the draw,
       // then re-derive hover against the rebuilt scatter positions on the
@@ -761,20 +783,58 @@ export class Controller {
       void this.inspect.setProximityFromChip(percent);
     };
     this.viewModifiers.onFilterRange = (id, range) => {
-      const tag = [...this.filterModifierIds].find(([, cid]) => cid === id)?.[0];
-      if (!tag) return;
-      const lo = clamp01(Math.min(range[0], range[1]));
-      const hi = clamp01(Math.max(range[0], range[1]));
-      m.setFilterRange(tag, [lo, hi]);
+      const group = [...this.filterModifierIds].find(([, cid]) => cid === id)?.[0];
+      if (!group) return;
+      const lo = clamp01(range[0]);
+      const hi = clamp01(range[1]);
+      // Circular axes preserve the arc direction (lo > hi wraps through 0).
+      const circular = filterAxisDef(group)?.kind === "circular";
+      const next: [number, number] = circular
+        ? [lo, hi]
+        : [Math.min(lo, hi), Math.max(lo, hi)];
+      if (group === "key") {
+        // Key + Mode form one combined chip; only a full key circle is null
+        // when no mode restriction is active.
+        if (isFullFilterRange(next, "key") && !this._isModeFilterActive()) {
+          this._markFilterNull("key", next);
+        } else {
+          this._cancelNullFilter("key");
+        }
+        m.setFilterRange("key", next);
+      } else {
+        if (isFullFilterRange(next, group)) this._markFilterNull(group, next);
+        else this._cancelNullFilter(group);
+        m.setFilterRange(group, next);
+      }
       m.saveLS();
     };
+    this.viewModifiers.onFilterModes = (id, range) => {
+      const group = [...this.filterModifierIds].find(([, cid]) => cid === id)?.[0];
+      if (group !== "key") return;
+      const next: [number, number] = [
+        Math.min(clamp01(range[0]), clamp01(range[1])),
+        Math.max(clamp01(range[0]), clamp01(range[1])),
+      ];
+      const keyActive = Boolean(
+        m.filterRanges.key && !isFullFilterRange(m.filterRanges.key, "key"),
+      );
+      if (isFullFilterRange(next, "mode") && !keyActive) {
+        const keyRange = this._nullFilters.get("key")?.range ?? this._filterGroupRange("key");
+        this._markFilterNull("key", [keyRange[0], keyRange[1]]);
+      } else {
+        this._cancelNullFilter("key");
+      }
+      m.setFilterRange("mode", next);
+      m.saveLS();
+    };
+    this.viewModifiers.onChipHover = (id, hovered) =>
+      this._onFilterChipHover(id, hovered);
     this.viewModifiers.onAddFilter = (axis) => {
+      if (axis === "mode") return;
       if (m.filterRanges[axis]) return;
-      m.setFilterRange(axis, [DEFAULT_FILTER_RANGE[0], DEFAULT_FILTER_RANGE[1]]);
+      m.setFilterRange(axis, defaultFilterRange(axis));
       m.saveLS();
     };
-    this.viewModifiers.onExternalRefit = (_id, checked) =>
-      this._setExternalRefit(checked);
     this.viewModifiers.onExternalToggle = () => {
       m.setShowExternal(!m.showExternal);
       m.saveLS();
@@ -803,54 +863,190 @@ export class Controller {
     }
   }
 
+  /** True while a major/minor mode restriction is active inside the Key chip. */
+  private _isModeFilterActive(): boolean {
+    const r = this.model.filterRanges.mode;
+    return Boolean(r && !isFullFilterRange(r, "mode"));
+  }
+
+  /** Display range for a filter group (Key gets an all-keys range when only Mode is active). */
+  private _filterGroupRange(group: string): [number, number] {
+    const m = this.model;
+    const linger = this._nullFilters.get(group);
+    if (linger) return [linger.range[0], linger.range[1]];
+    if (group === "key") {
+      const key = m.filterRanges.key;
+      if (key && !isFullFilterRange(key, "key")) return [key[0], key[1]];
+      return [ALL_KEYS_RANGE[0], ALL_KEYS_RANGE[1]];
+    }
+    const r = m.filterRanges[group];
+    return r ? [r[0], r[1]] : [0, 1];
+  }
+
   private _syncFilterModifiers(): void {
     const m = this.model;
-    const tags = Object.keys(m.filterRanges).filter(
-      (tag) => !isFullFilterRange(m.filterRanges[tag]),
+    const active = Object.keys(m.filterRanges).filter(
+      (tag) => tag !== "mode" && !isFullFilterRange(m.filterRanges[tag], tag),
     );
+    const groups = new Set(active);
+    // Key and Mode share one widget/chip; Mode alone also keeps the chip alive.
+    const keyActive = Boolean(
+      m.filterRanges.key && !isFullFilterRange(m.filterRanges.key, "key"),
+    );
+    if (keyActive || this._isModeFilterActive()) groups.add("key");
+    // Full-range (null) filters stay in the stack while their chip is hovered
+    // or inside the post-leave grace period.
+    for (const tag of this._nullFilters.keys()) groups.add(tag);
+    const tags = [...groups];
     for (const [tag, id] of [...this.filterModifierIds]) {
       if (tags.includes(tag)) continue;
       this.filterModifierIds.delete(tag);
+      this._cancelNullFilter(tag);
       this.viewMods.remove(id);
     }
     for (const tag of tags) {
-      const [lo, hi] = m.filterRanges[tag];
-      const detail = `${Math.round(lo * 100)}–${Math.round(hi * 100)}%`;
-      const range: [number, number] = [lo, hi];
+      const linger = this._nullFilters.get(tag);
+      const range = this._filterGroupRange(tag);
+      const detail = formatFilterRange(tag, range);
+      const modeRange: [number, number] | undefined =
+        tag === "key"
+          ? (() => {
+              const r = m.filterRanges.mode;
+              return r && !isFullFilterRange(r, "mode")
+                ? [r[0], r[1]]
+                : [0, 1];
+            })()
+          : undefined;
       const id = this.filterModifierIds.get(tag);
       if (id) {
-        this.viewMods.update(id, { detail, range });
-      } else {
+        this.viewMods.update(id, {
+          detail,
+          range,
+          ...(modeRange ? { modeRange } : {}),
+        });
+      } else if (!linger) {
         this.filterModifierIds.set(
           tag,
           this.viewMods.push(
             {
               kind: "filters",
+              axis: tag,
               label: m.axisDisplayName(tag),
               detail,
               range,
-              matches: (t) => m.passesFilterTag(t, tag),
+              ...(modeRange ? { modeRange } : {}),
+              matches:
+                tag === "key"
+                  ? (t) =>
+                      m.passesFilterTag(t, "key") &&
+                      m.passesFilterTag(t, "mode")
+                  : (t) => m.passesFilterTag(t, tag),
             },
             () => {
-              delete m.filterRanges[tag];
+              if (tag === "key") {
+                delete m.filterRanges.key;
+                delete m.filterRanges.mode;
+              } else {
+                delete m.filterRanges[tag];
+              }
+              this._cancelNullFilter(tag);
               m.emit("change");
               m.saveLS();
             },
           ),
         );
+      } else {
+        this._cancelNullFilter(tag);
       }
+    }
+  }
+
+  /** Remember that *tag* was adjusted to its full/null range. */
+  private _markFilterNull(tag: string, range: [number, number]): void {
+    let entry = this._nullFilters.get(tag);
+    if (!entry) {
+      entry = { range, timer: null };
+      this._nullFilters.set(tag, entry);
+    } else {
+      entry.range = range;
+    }
+    const id = this.filterModifierIds.get(tag);
+    if (id && this._hoveredFilterChipId === id) {
+      this._pauseNullFilter(tag);
+    } else if (entry.timer === null) {
+      this._scheduleNullFilterRemoval(tag);
+    }
+  }
+
+  private _setNullFilterFading(tag: string, fading: boolean): void {
+    const id = this.filterModifierIds.get(tag);
+    if (!id) return;
+    const mod = this.model.viewRules.find((m) => m.id === id);
+    if (!mod || Boolean(mod.fading) === fading) return;
+    this.viewMods.update(id, { fading });
+  }
+
+  private _pauseNullFilter(tag: string): void {
+    const entry = this._nullFilters.get(tag);
+    if (!entry) return;
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    this._setNullFilterFading(tag, false);
+  }
+
+  private _cancelNullFilter(tag: string): void {
+    const entry = this._nullFilters.get(tag);
+    if (!entry) return;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    this._setNullFilterFading(tag, false);
+    this._nullFilters.delete(tag);
+  }
+
+  private _scheduleNullFilterRemoval(tag: string): void {
+    const entry = this._nullFilters.get(tag);
+    if (!entry || entry.timer !== null) return;
+    this._setNullFilterFading(tag, true);
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      this._expireNullFilter(tag);
+    }, NULL_FILTER_GRACE_MS);
+  }
+
+  private _expireNullFilter(tag: string): void {
+    const entry = this._nullFilters.get(tag);
+    if (!entry) return;
+    const id = this.filterModifierIds.get(tag);
+    // A hover that began before the timer fired cancels the expiry.
+    if (id && this._hoveredFilterChipId === id) return;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    this._nullFilters.delete(tag);
+    this.filterModifierIds.delete(tag);
+    if (id) this.viewMods.remove(id);
+  }
+
+  private _onFilterChipHover(id: string, hovered: boolean): void {
+    const tag = [...this.filterModifierIds].find(([, cid]) => cid === id)?.[0];
+    if (hovered) {
+      this._hoveredFilterChipId = id;
+      if (tag) this._pauseNullFilter(tag);
+      return;
+    }
+    if (this._hoveredFilterChipId === id) this._hoveredFilterChipId = null;
+    if (tag && this._nullFilters.has(tag)) {
+      this._scheduleNullFilterRemoval(tag);
     }
   }
 
   private _syncExternalModifier(): void {
     const m = this.model;
     const active = this.viewMods.find("external");
-    // A permanent two-state chip — Library + External (shown) or Library Only
-    // (hidden) — with no ×: V toggles the visibility and R toggles the refit.
+    // A permanent two-state chip — Showing External (on) or Hiding External
+    // (off) — with no ×: V / clicking it toggles visibility.
     const patch = {
-      label: m.showExternal ? "Library + External" : "Library Only",
+      label: m.showExternal ? "Showing External" : "Hiding External",
       detail: undefined,
-      checked: m.showExternal ? m.externalInProjection : undefined,
       permanent: true,
     };
     if (active) {
@@ -858,15 +1054,6 @@ export class Controller {
     } else {
       this.viewMods.push({ kind: "external", ...patch }, () => {});
     }
-  }
-
-  /** Opt in/out of refitting the layout with external tracks (persisted). */
-  private _setExternalRefit(included: boolean): void {
-    if (this.model.externalInProjection === included) return;
-    this.model.setExternalInProjection(included);
-    this.model.saveLS();
-    // The fit scope only matters while the externals are on the map.
-    if (this.model.showExternal) void this.embedding.refreshProjection();
   }
 
   /* ── Data loading ───────────────────────────────────────── */
@@ -1138,6 +1325,8 @@ export class Controller {
     this.embedding.stop();
     this.head.stop();
     this.search.clear();
+    for (const tag of [...this._nullFilters.keys()]) this._cancelNullFilter(tag);
+    this._hoveredFilterChipId = null;
     this.viewMods.resetForLibrary();
     this.inspect.resetForLibrary();
     this.model.resetLibraryState();
@@ -1882,10 +2071,6 @@ export class Controller {
       m.setShowExternal(!m.showExternal);
       m.saveLS();
     });
-
-    hk.on("toggle-external-refit", () =>
-      this._setExternalRefit(!m.externalInProjection),
-    );
 
     hk.on("select-all", () => m.selectAll());
 

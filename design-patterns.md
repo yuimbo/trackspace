@@ -232,13 +232,22 @@ size.
   filter (the external visibility chip), which has no `×` and is never popped. A
   `proximity` chip exposes its slider inline (the A+scroll map gesture additionally
   opens a transient cursor slider and a track-anchored pill for the same modifier,
-  both owned by `InspectCoordinator`'s proximity path); a `filters` chip exposes a compact
-  min/max range slider pair inline (its `range` descriptor in 0–1 model units, clamped
-  to the axis domain); an `external` chip exposes its refit toggle inline and its label
-  is itself the show/hide control — the chip is the control, not just a status light.
-  A permanent *Filter* chip after the stack carries an axis picker that seeds a new
-  feature-axis range through `Model.setFilterRange`, so filters can be created as well
-  as edited.
+  both owned by `InspectCoordinator`'s proximity path); a `filters` chip carries an
+  axis-specific control driven by the descriptor's `axis` + `range` (0–1 model
+  units): a dual-thumb slider for scaled axes (Tempo BPM, Energy, Dance; the
+  filled middle band drags both handles together), a circle-of-fifths ring for
+  Key (arc endpoints, wrapping when lo > hi; dragging the arc rotates both
+  handles together) with Major/Minor toggle pills embedded beside the ring.
+  Mode is not a separate filter/chip: `filterRanges.mode` lives inside the Key
+  chip; all-keys + both modes is the null state and the chip remains while either
+  half is active. Effective values (BPM, key names, 0–1 decimals), not raw
+  percentiles, sit above the handles/ring; each type has its own chip glyph, also
+  shown in the + filter list. An `external` chip's label is itself the show/hide
+  control — the chip is the control, not just a status light — and reads *Showing
+  External* / *Hiding External*.
+  A permanent **+** button after the stack opens a prettier icon+label+hint list of
+  every supported feature axis; picking one seeds a new range through
+  `Model.setFilterRange`, so filters can be created as well as edited.
 - **Esc dismisses the newest dismissible modifier.** `Controller`'s `deselect` handler cancels
   an in-flight gesture first, then calls `popNewest()`, and only clears the selection
   when the stack is empty (clearing the selection also closes the inspector).
