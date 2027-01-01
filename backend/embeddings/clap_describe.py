@@ -809,6 +809,20 @@ class PromptBankCache:
         return self.bank(prompts).matrix(embed_fn)
 
 
+_OFFLINE_CAPTION_CACHE: CaptionEmbeddingCache | None = None
+_OFFLINE_CAPTION_CACHE_LOCK = threading.Lock()
+
+
+def offline_caption_cache() -> CaptionEmbeddingCache:
+    """Lazily created per-process caption cache for offline axis callers."""
+    global _OFFLINE_CAPTION_CACHE
+    if _OFFLINE_CAPTION_CACHE is None:
+        with _OFFLINE_CAPTION_CACHE_LOCK:
+            if _OFFLINE_CAPTION_CACHE is None:
+                _OFFLINE_CAPTION_CACHE = CaptionEmbeddingCache()
+    return _OFFLINE_CAPTION_CACHE
+
+
 class AxisDirections:
     """Unit direction per axis, from the two pole text embeddings (cached).
 

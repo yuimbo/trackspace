@@ -66,8 +66,9 @@ turning the option off tweens back to calibrated coordinates. While on, the guid
 draws the axes along the outer plot rim and percentile scale ticks at the spread
 positions of the reference `0/25/50/75/100` percentiles, making the distortion
 visible. Off by default; persisted as `moodSpread`. The selection is persisted as `moodXAxis`/`moodYAxis`. Direction encoders
-are cached per selected axis pair, so repeat/same-pair requests reuse one text
-forward.
+are cached per selected axis pair, and all pairs share one process caption
+cache, so repeat/same-pair requests reuse one text forward and a new pair
+encodes only previously unseen pole captions.
 
 `mood.py` reuses the same reference mean/std and normal-CDF percentile as track
 descriptions, inverting it so `Axis.neg` (euphoric/energetic) points right/up.
@@ -75,15 +76,15 @@ Coordinates depend only on cached pooled vectors, not on the current library or 
 the Mood axes map stays whole-track pooled while the inspector's single-track
 coordinates localize onto the best segment.
 `/api/lenses/mood` returns `503` until the semantic model is ready; it reads one
-batched cache query and encodes the pole prompts of each selected axis pair once
-per process.
+batched cache query and encodes only previously unseen pole prompts of each
+selected axis pair per process.
 
 ## Compatibility
 
 Legacy ids migrate in the frontend wherever lens state is read: `clap → timbre`,
 including saved active lens, scope lens, presets, scope chips and per-view t-SNE
 iteration keys. `camelot` and `harmony` pass through unchanged (`camelot` stays the
-Camelot wheel; `harmony` is the learned L4 map). `legacyToGenreLensId` maps `combined`,
+Camelot wheel; `harmony` combines L4 and key). `legacyToGenreLensId` maps `combined`,
 `maest` and `supervised` to `genre_full` when the genre map is enabled; `maest` and
 `supervised` are hidden from the lens cycle (`GENRE_HIDDEN_IDS`), and `combined` is
 replaced by `genre_full`. Backend prefetch ids are unchanged for Timbre/Rhythm, and

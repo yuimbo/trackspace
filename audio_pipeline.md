@@ -222,10 +222,12 @@ compressed for ~89k rows (~7 s export, ~4 s import) vs hours of cold analysis.
   caches assembled matrices per exact prompt tuple (bounded LRU) while sharing a bounded
   per-caption text-embedding LRU (`CaptionEmbeddingCache`), so adding/removing phrases
   encodes only new captions (including cue-blended captions). The app factory shares that
-  same caption cache with `AxisDirections` (describe coordinates and steer suggestions)
-  and `/api/search` query/free-text-steer encoding, so pole captions and repeated or
-  overlapping queries reuse cached unit vectors instead of re-running the text tower.
-  A pooled row without segments is re-queued once.
+  same caption cache with `AxisDirections` for describe coordinates, steer suggestions,
+  `/api/lenses/mood` axis pairs and `/api/search` query/free-text-steer encoding, so pole
+  captions and repeated or overlapping queries reuse cached unit vectors instead of
+  re-running the text tower. Offline axis validation and the musical-lenses experiment
+  reuse a lazily created per-process cache for the same pole captions. A pooled row
+  without segments is re-queued once.
 - **Queue stage.** `KIND_CLAP` drains one job per track through `make_clap_handler`
   (label "AllMusicCaps analysis"). The handler calls
   `allmusiccaps.analyze_batch_segments` (one batched forward per chunk inside

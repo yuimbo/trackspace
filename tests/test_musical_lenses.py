@@ -92,7 +92,7 @@ def test_experiment_rejects_old_extraction(tmp_path):
         load_corrected(tmp_path)
 
 
-def _mood_client(cache, *, model_ready=False):
+def _mood_client(cache, *, model_ready=False, caption_cache=None):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -137,6 +137,7 @@ def _mood_client(cache, *, model_ready=False):
         mert_enabled=False,
         rhythm_version=1,
         structure_version=1,
+        caption_cache=caption_cache,
     )
     app = Flask(__name__)
     app.register_blueprint(bp)
@@ -205,6 +206,41 @@ def test_mood_endpoint_exposes_and_selects_axes():
 
     assert client.get("/api/lenses/mood?x=nope").status_code == 400
     assert client.get("/api/lenses/mood?x=dark&y=dark").status_code == 400
+
+
+def test_mood_pairs_share_caption_vectors_across_axis_pairs():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    cache = SimpleNamespace(get_all=Mock(return_value={"a": np.array([1.0, -1.0])}))
+    client, _model, encode = _mood_client(cache, model_ready=True)
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.array(
+            [[float(sum(map(ord, t))) + 1.0, 1.0] for t in texts],
+            dtype=np.float32,
+        )
+
+    encode.side_effect = embed
+    assert client.get("/api/lenses/mood").status_code == 200
+    assert calls == [[
+        "The melody has a sad, wistful and melancholic feel.",
+        "The music has a relaxed, laid-back lounge groove.",
+        "The melody has a joyful, uplifting and euphoric feel.",
+        "The music has a driving, high-energy groove.",
+    ]]
+    # A second pair sharing the melancholic axis only encodes the new dark poles.
+    assert client.get("/api/lenses/mood?x=dark&y=melancholic").status_code == 200
+    assert calls[-1] == [
+        "The mix sounds dark with subdued treble.",
+        "The mix sounds bright with prominent treble.",
+    ]
+    assert len(calls) == 2
+    # A pair whose poles are all already cached needs no text forward at all.
+    assert client.get("/api/lenses/mood?x=loungy&y=dark").status_code == 200
+    assert len(calls) == 2
 
 
 def test_mood_endpoint_returns_503_when_no_usable_vectors():

@@ -13,7 +13,12 @@ from flask import Blueprint, jsonify, request
 
 from backend.embeddings import landmark_projection as landmark_mod
 from backend.embeddings import supervised as supervised_mod
-from backend.embeddings.clap_describe import AXES, TEMPORAL_POLES, AxisDirections
+from backend.embeddings.clap_describe import (
+    AXES,
+    TEMPORAL_POLES,
+    AxisDirections,
+    CaptionEmbeddingCache,
+)
 from backend.embeddings.mood import MOOD_AXES, mood_positions
 from backend.embeddings.layout import track_set_key as _track_set_token
 from backend.embeddings.projection_config import (
@@ -119,8 +124,10 @@ def create_api_embeddings_blueprint(
     structure_version: int,
     on_view_projected: Callable[[dict[str, Any]], None] | None = None,
     executor: Executor | None = None,
+    caption_cache: CaptionEmbeddingCache | None = None,
 ) -> Blueprint:
     bp = Blueprint("api_embeddings", __name__)
+    caption_cache = caption_cache or CaptionEmbeddingCache()
 
     def _cached_infos(
         folder: str, recursive: bool, *, include_external: bool = True
@@ -325,7 +332,7 @@ def create_api_embeddings_blueprint(
         with mood_directions_lock:
             encoder = mood_directions.get(key)
             if encoder is None:
-                encoder = AxisDirections(axes)
+                encoder = AxisDirections(axes, caption_cache=caption_cache)
                 mood_directions[key] = encoder
             return encoder
 

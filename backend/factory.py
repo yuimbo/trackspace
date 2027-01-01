@@ -189,6 +189,7 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
     app = Flask(__name__, static_folder=None, template_folder=template_folder)
     _register_error_handlers(app)
     _register_compression(app)
+    caption_cache = CaptionEmbeddingCache()
     app.register_blueprint(
         create_api_embeddings_blueprint(
             embeddings_mod=deps.embeddings_mod,
@@ -222,9 +223,9 @@ def create_app(*, template_folder: str, deps: TrackspaceBlueprintDeps) -> Flask:
             structure_version=deps.structure_version,
             on_view_projected=deps.on_view_projected,
             executor=deps.executor,
+            caption_cache=caption_cache,
         )
     )
-    caption_cache = CaptionEmbeddingCache()
     app.register_blueprint(
         create_api_search_blueprint(
             clap_mod=deps.embeddings_mod,

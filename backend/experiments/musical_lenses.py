@@ -16,7 +16,11 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.distance import cdist
 
-from backend.embeddings.clap_describe import AxisDirections
+from backend.embeddings.clap_describe import (
+    AxisDirections,
+    CaptionEmbeddingCache,
+    offline_caption_cache,
+)
 from backend.embeddings.feature_encoding import camelot_xy
 from backend.embeddings.mert_layers import MERT_PROBE_BLOCKS
 from backend.embeddings.mood import MOOD_AXES, mood_coordinates
@@ -72,14 +76,21 @@ def read_cache(path: Path, tracks):
     return keep, matrices
 
 
-def local_directions():
+def local_directions(caption_cache: CaptionEmbeddingCache | None = None):
     # One batched text forward. The model is already staged in the HF cache.
     from backend.embeddings import allmusiccaps
 
     allmusiccaps.load_model()
     if not allmusiccaps.is_model_ready():
         raise RuntimeError(allmusiccaps.load_error() or "AllMusicCaps model unavailable")
-    return AxisDirections(MOOD_AXES).directions(allmusiccaps.generate_text_embeddings)
+    return AxisDirections(
+        MOOD_AXES,
+        caption_cache=(
+            caption_cache
+            if caption_cache is not None
+            else offline_caption_cache()
+        ),
+    ).directions(allmusiccaps.generate_text_embeddings)
 
 
 def score(neighbours, proxies, dev, held, k=5):
@@ -115,7 +126,7 @@ def score(neighbours, proxies, dev, held, k=5):
     return results
 
 
-def evaluate(root: Path, db: Path):
+def evaluate(root: Path, db: Path, *, caption_cache: CaptionEmbeddingCache | None = None):
     tracks, layers = load_corrected(root)
     keep, (features, rhythm, clap) = read_cache(db, tracks)
     rows = [tracks[i] for i in keep]
@@ -125,7 +136,7 @@ def evaluate(root: Path, db: Path):
     )
     if {rows[i]["group"] for i in held} & {rows[i]["group"] for i in dev}:
         raise ValueError("Groups overlap")
-    mood = mood_coordinates(clap, local_directions())
+    mood = mood_coordinates(clap, local_directions(caption_cache))
     proxies = {
         "rhythm": rhythm[:, [0, 1, 2, 3, 4, 5, 6, 13]],
         "timbre": rhythm[:, [7, 8, 9, 10]],

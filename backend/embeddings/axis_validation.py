@@ -582,7 +582,10 @@ def cohort_projections(
 
 
 def _load_directions(
-    path: str | Path | None, axes: Sequence[Axis]
+    path: str | Path | None,
+    axes: Sequence[Axis],
+    *,
+    caption_cache: Any = None,
 ) -> np.ndarray:
     if path is not None:
         loaded = np.load(path)
@@ -601,7 +604,7 @@ def _load_directions(
             )
         return arr
     from . import allmusiccaps
-    from .clap_describe import AxisDirections
+    from .clap_describe import AxisDirections, offline_caption_cache
 
     # The model loader logs to stdout; keep the JSON report clean on stdout.
     captured = io.StringIO()
@@ -612,9 +615,14 @@ def _load_directions(
             dirs = None
         else:
             error = ""
-            dirs = AxisDirections(axes).directions(
-                allmusiccaps.generate_text_embeddings
-            )
+            dirs = AxisDirections(
+                axes,
+                caption_cache=(
+                    caption_cache
+                    if caption_cache is not None
+                    else offline_caption_cache()
+                ),
+            ).directions(allmusiccaps.generate_text_embeddings)
     if captured.getvalue():
         sys.stderr.write(captured.getvalue())
     if not allmusiccaps.is_model_ready():

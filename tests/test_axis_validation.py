@@ -214,6 +214,45 @@ def test_load_vectors_reads_only_current_version_read_only(tmp_path):
     assert set(load_vectors(db, ["fresh", "stale"], version=6)) == {"fresh"}
 
 
+def test_offline_axis_callers_share_caption_vectors(monkeypatch):
+    from backend.embeddings import allmusiccaps
+    from backend.embeddings.axis_validation import _load_directions
+    from backend.embeddings.clap_describe import AXES, CaptionEmbeddingCache
+    from backend.embeddings.mood import MOOD_AXES
+    from backend.experiments.musical_lenses import local_directions
+
+    calls: list[list[str]] = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return np.array(
+            [[float(sum(map(ord, t))) + 1.0, 1.0] for t in texts],
+            dtype=np.float32,
+        )
+
+    monkeypatch.setattr(allmusiccaps, "load_model", lambda: None)
+    monkeypatch.setattr(allmusiccaps, "is_model_ready", lambda: True)
+    monkeypatch.setattr(allmusiccaps, "load_error", lambda: None)
+    monkeypatch.setattr(allmusiccaps, "generate_text_embeddings", embed)
+    cache = CaptionEmbeddingCache()
+
+    full = _load_directions(None, AXES, caption_cache=cache)
+    assert full is not None and full.shape == (len(AXES), 2)
+    assert len(calls) == 1
+
+    mood = local_directions(cache)
+    assert mood is not None and mood.shape == (len(MOOD_AXES), 2)
+    assert len(calls) == 1
+    indices = [next(i for i, a in enumerate(AXES) if a.pos == m.pos) for m in MOOD_AXES]
+    np.testing.assert_allclose(mood, full[indices])
+
+
+def test_offline_caption_cache_is_process_shared():
+    from backend.embeddings.clap_describe import offline_caption_cache
+
+    assert offline_caption_cache() is offline_caption_cache()
+
+
 def test_load_cohort_reads_labels_and_splits(tmp_path):
     path = tmp_path / "cohort.json"
     path.write_text(
