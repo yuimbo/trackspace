@@ -427,6 +427,8 @@ export class Controller {
           true,
         );
       },
+      warmRanking: () =>
+        api<{ ok: boolean }>("/api/tracks/similar/warm", undefined, true),
       fitToPaths: (paths) => this.interaction.fitViewToPaths(paths),
       preview: (path) => {
         if (!model.hoverPreview) return;
@@ -854,6 +856,9 @@ export class Controller {
         streamDone = true;
         flush(true);
         if (this._evalOn) this.eval.onLibraryLoaded();
+        // Warm the whole-library similarity matrix in the background so the
+        // first inspection does not pay the gather. Read-only eval skips it.
+        else if (!isEvalReadOnly()) this.inspect.warmUp();
       };
 
       es.addEventListener("done", (() => {

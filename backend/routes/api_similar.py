@@ -107,6 +107,19 @@ def create_api_similar_blueprint(
         order = [paths[indices[int(i)]] for i in np.argsort(distances, kind="stable")]
         return jsonify(ok=True, path=order[0], order=order)
 
+    @bp.route("/api/tracks/similar/warm", methods=["GET", "POST"])
+    def api_similar_warm():
+        """Build/cache the whole-library similarity index without a query track.
+
+        Called once after the library loads so the first inspection does not pay
+        the matrix gather on the request thread.
+        """
+        hit = _index()
+        if hit is None:
+            return jsonify({"ok": False, "error": "No usable embedding vectors"}), 503
+        paths, _matrix, _row = hit
+        return jsonify({"ok": True, "n_tracks": len(paths)})
+
     @bp.route("/api/tracks/similar")
     def api_similar():
         path = require_str(request.args, "path", max_len=MAX_PATH_LEN)

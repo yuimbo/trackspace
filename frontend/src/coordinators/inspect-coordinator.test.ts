@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { Model, type Track, type ViewModifier } from "../model";
+import {
+  DEFAULT_INSPECT_K,
+  INSPECT_K_MAX,
+  INSPECT_K_MIN,
+  Model,
+  type Track,
+  type ViewModifier,
+} from "../model";
 import { emptySteer, type InspectState } from "../lib/tooltip";
 import {
-  ANTI_K,
-  DESCRIBE_K,
   InspectCoordinator,
-  NEAR_K,
   PROXIMITY_ALL,
   type DescribeResponse,
   type InspectViewLike,
@@ -78,6 +82,7 @@ interface Harness {
   fetchSimilar: ReturnType<typeof vi.fn>;
   fetchDescribe: ReturnType<typeof vi.fn>;
   fetchSteer: ReturnType<typeof vi.fn>;
+  warmRanking: ReturnType<typeof vi.fn>;
   viewMods: ReturnType<typeof makeViewMods>;
   coord: InspectCoordinator;
 }
@@ -111,6 +116,7 @@ function makeHarness(
   const fetchSimilar = vi.fn(async () => response);
   const fetchDescribe = vi.fn(async () => describe);
   const fetchSteer = vi.fn(async () => steer);
+  const warmRanking = vi.fn(async () => ({ ok: true }));
   const viewMods = makeViewMods();
   const coord = new InspectCoordinator({
     model,
@@ -119,6 +125,7 @@ function makeHarness(
     fetchSimilar,
     fetchDescribe,
     fetchSteer,
+    warmRanking,
     fitToPaths,
     preview,
     stopPreview,
@@ -132,6 +139,7 @@ function makeHarness(
     fetchSimilar,
     fetchDescribe,
     fetchSteer,
+    warmRanking,
     viewMods,
     coord,
   };
@@ -150,7 +158,7 @@ describe("InspectCoordinator", () => {
     });
     // Pinned defaults to nearest; the toggle inverts it to anti-track.
     await h.coord.action("toggle-rank-mode", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", ANTI_K);
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", DEFAULT_INSPECT_K);
     expect(lastInspect(h.view)).toMatchObject({
       busy: false,
       mode: "far",
@@ -158,7 +166,7 @@ describe("InspectCoordinator", () => {
     });
     // Toggling again goes back to nearest.
     await h.coord.action("toggle-rank-mode", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", NEAR_K);
+    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", DEFAULT_INSPECT_K);
     expect(lastInspect(h.view)).toMatchObject({ mode: "near" });
   });
 
@@ -168,13 +176,13 @@ describe("InspectCoordinator", () => {
       results: [{ path: "far.mp3", score: -0.42 }],
     });
     await h.coord.action("set-rank-far", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", ANTI_K);
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "far", DEFAULT_INSPECT_K);
     expect(lastInspect(h.view)).toMatchObject({ mode: "far" });
     // Clicking the already-active direction does not refetch.
     await h.coord.action("set-rank-far", "a.mp3");
     expect(h.fetchSimilar).toHaveBeenCalledTimes(1);
     await h.coord.action("set-rank-near", "a.mp3");
-    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", NEAR_K);
+    expect(h.fetchSimilar).toHaveBeenLastCalledWith("a.mp3", "near", DEFAULT_INSPECT_K);
   });
 
   it("shows the backend error and clears the results", async () => {
@@ -554,7 +562,7 @@ describe("InspectCoordinator", () => {
       },
     );
     await h.coord.action("open", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DESCRIBE_K, []);
+    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DEFAULT_INSPECT_K, []);
     expect(lastInspect(h.view)).toMatchObject({
       describe: {
         path: "a.mp3",
@@ -576,18 +584,84 @@ describe("InspectCoordinator", () => {
     );
     h.model.describePhrases = ["mysig låt"];
     await h.coord.action("open", "a.mp3");
-    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DESCRIBE_K, [
+    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", DEFAULT_INSPECT_K, [
       "mysig låt",
     ]);
 
     h.model.describePhrases = ["mysig låt", "mörk rave"];
     await h.coord.refreshDescribe("a.mp3");
-    expect(h.fetchDescribe).toHaveBeenLastCalledWith("a.mp3", DESCRIBE_K, [
+    expect(h.fetchDescribe).toHaveBeenLastCalledWith("a.mp3", DEFAULT_INSPECT_K, [
       "mysig låt",
       "mörk rave",
     ]);
     expect(lastInspect(h.view).describe?.results).toEqual([
       { text: "mysig låt", facet: "Custom", score: 0.4 },
     ]);
+  });
+
+  it("tunes the result count via the persisted k control", async () => {
+    const h = makeHarness(
+      { ok: true, results: [] },
+      { ok: true, results: [], coordinates: [] },
+    );
+    h.model.setAllTracks([makeTrack({ path: "a.mp3" })]);
+    await h.coord.action("open", "a.mp3");
+    h.fetchSimilar.mockClear();
+    h.fetchDescribe.mockClear();
+    await h.coord.action("set-k", "a.mp3", 12);
+    expect(h.model.inspectK).toBe(12);
+    expect(h.fetchSimilar).toHaveBeenCalledWith("a.mp3", "near", 12);
+    expect(h.fetchDescribe).toHaveBeenCalledWith("a.mp3", 12, []);
+    // Out-of-range values are clamped to the shared bounds.
+    await h.coord.action("set-k", "a.mp3", 999);
+    expect(h.model.inspectK).toBe(INSPECT_K_MAX);
+    await h.coord.action("set-k", "a.mp3", 0);
+    expect(h.model.inspectK).toBe(INSPECT_K_MIN);
+  });
+
+  it("selects and fits all tracks in a result's folder", async () => {
+    const h = makeHarness();
+    h.model.setAllTracks([
+      makeTrack({ path: "House/a.mp3", folder: "House" }),
+      makeTrack({ path: "House/sub/b.mp3", folder: "House/sub" }),
+      makeTrack({ path: "House/sub/d.mp3", folder: "House/sub" }),
+      makeTrack({ path: "Techno/c.mp3", folder: "Techno" }),
+    ]);
+    await h.coord.action("select-folder", "House/sub/b.mp3");
+    expect([...h.model.selected].sort()).toEqual([
+      "House/sub/b.mp3",
+      "House/sub/d.mp3",
+    ]);
+    expect(h.fitToPaths).toHaveBeenCalledWith(h.model.selected);
+  });
+
+  it("selects and fits all tracks in a result's cluster", async () => {
+    const h = makeHarness();
+    h.model.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3" }),
+      makeTrack({ path: "c.mp3" }),
+    ]);
+    h.model.clusterAssignments = new Map([
+      ["a.mp3", 1],
+      ["b.mp3", 2],
+      ["c.mp3", 1],
+    ]);
+    await h.coord.action("select-cluster", "a.mp3");
+    expect([...h.model.selected].sort()).toEqual(["a.mp3", "c.mp3"]);
+    expect(h.fitToPaths).toHaveBeenCalledWith(h.model.selected);
+  });
+
+  it("warm-up calls the warm dep and swallows failures", async () => {
+    const h = makeHarness();
+    h.coord.warmUp();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.warmRanking).toHaveBeenCalledTimes(1);
+    h.warmRanking.mockRejectedValue(new Error("offline"));
+    h.coord.warmUp();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.warmRanking).toHaveBeenCalledTimes(2);
   });
 });

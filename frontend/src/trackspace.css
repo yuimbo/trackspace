@@ -2328,6 +2328,29 @@ kbd {
   cursor: ew-resize;
 }
 .tt-proximity-range:disabled { opacity: 0.4; cursor: default; }
+.tt-k {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+.tt-k-input {
+  width: 38px;
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-input);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.tt-k-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+.tt-k-input:disabled { opacity: 0.45; cursor: default; }
 .tt-results { display: flex; flex-direction: column; gap: 1px; }
 
 .tt-note {
@@ -2380,6 +2403,39 @@ kbd {
   text-overflow: ellipsis;
 }
 
+.tt-result-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.tt-result-jump,
+.tt-result-jump.tt-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.tt-result-jump .chip-icon {
+  width: 11px;
+  height: 11px;
+}
+.tt-result-jump:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+.tt-result-jump:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 .tt-result-score {
   flex: 0 0 auto;
   padding-top: 1px;

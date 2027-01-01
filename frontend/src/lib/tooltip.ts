@@ -16,11 +16,14 @@ import {
   type PreviewSection,
   type Track,
   type TrackAudioFeatures,
+  INSPECT_K_MAX,
+  INSPECT_K_MIN,
   LIBROSA_FEATURE_AXIS_IDS,
   MAX_DESCRIBE_PHRASE_LEN,
+  normalizeInspectK,
 } from "../model";
 import { clusterColor, dirTagColors, keyColor, tempoColor } from "./colors";
-import { chip as buildChip, type ChipParts } from "./chip";
+import { chip as buildChip, chipIcon, type ChipParts } from "./chip";
 import { trackTempoNorm } from "./lenses";
 import { clamp, clamp01 } from "./util";
 import { displayFolderPath } from "./path-presenter";
@@ -240,6 +243,8 @@ export interface TooltipCard {
   results: ResultRow[];
   /** ``inspect.steer.results`` resolved against the loaded library. */
   steerResults: ResultRow[];
+  /** Current user-tunable `k` for rankings and descriptions. */
+  inspectK: number;
 }
 
 /** A ranked neighbour resolved against the loaded library for display. */
@@ -247,7 +252,13 @@ export interface ResultRow {
   path: string;
   title: string;
   folder: string;
+  /** Raw folder path (for the "same folder" jump target). */
+  folderPath: string;
   score: number;
+  /** Current cluster assignment, when the track has one. */
+  clusterId?: number;
+  clusterName?: string;
+  clusterColor?: string;
 }
 
 /** The lightweight hover preview: identity plus the audition timeline. */
@@ -434,6 +445,7 @@ export function buildTooltip(
     projectedNote ?? "",
     m.clusterRevision ?? "",
     m.describePhrases.join("\u0001"),
+    normalizeInspectK(m.inspectK),
     effectiveInspect ? inspectKey(effectiveInspect) : "",
     effectiveInspect?.steer ? steerKey(effectiveInspect.steer) : "",
     previewPlaying ? "playing" : "paused",
@@ -469,6 +481,7 @@ export function buildTooltip(
     describePhrases: [...m.describePhrases],
     results,
     steerResults,
+    inspectK: normalizeInspectK(m.inspectK),
   };
 }
 
@@ -477,11 +490,20 @@ function resolveResult(result: TooltipResult, m: Model): ResultRow {
   const t = m.trackByPath(result.path);
   const ar = (t?.artist || "").trim();
   const ti = (t?.title || "").trim();
+  const cid = m.clusterAssignments.get(result.path);
   return {
     path: result.path,
     title: ar && ti ? `${ar} — ${ti}` : ti || ar || t?.filename || result.path,
     folder: displayFolderPath(t?.folder ?? ""),
+    folderPath: t?.folder ?? "",
     score: result.score,
+    ...(cid !== undefined
+      ? {
+          clusterId: cid,
+          clusterName: m.clusterNames.get(cid) || `Cluster ${cid}`,
+          clusterColor: clusterColor(cid, m.clusterResolution),
+        }
+      : {}),
   };
 }
 
@@ -766,7 +788,9 @@ function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
       statSection("Audio features", featureBars, "tt-features"),
     );
 
-  explore.appendChild(similarTracksBlock(inspect, card.results));
+  explore.appendChild(
+    similarTracksBlock(inspect, card.results, card.inspectK),
+  );
 
   grid.appendChild(details);
   grid.appendChild(explore);
@@ -780,10 +804,28 @@ function inspectorBody(card: TooltipCard, inspect: InspectState): HTMLElement {
 function similarTracksBlock(
   inspect: InspectState,
   results: ResultRow[],
+  inspectK: number,
 ): HTMLElement {
   const block = el("div", "tt-block tt-inspect");
   const head = el("div", "tt-inspect-head");
   head.appendChild(el("div", "tt-section-title", "Similar tracks"));
+  const kLabel = el("label", "tt-k");
+  kLabel.appendChild(el("span", "tt-k-label", "k"));
+  const kInput = document.createElement("input");
+  kInput.type = "number";
+  kInput.className = "tt-k-input";
+  kInput.min = String(INSPECT_K_MIN);
+  kInput.max = String(INSPECT_K_MAX);
+  kInput.step = "1";
+  kInput.value = String(normalizeInspectK(inspectK));
+  kInput.dataset.inspectK = "";
+  kInput.setAttribute(
+    "aria-label",
+    "Number of similar results and description phrases",
+  );
+  kInput.disabled = inspect.busy;
+  kLabel.appendChild(kInput);
+  head.appendChild(kLabel);
   block.appendChild(head);
 
   // Ranking direction as an explicit two-option control.
@@ -1245,6 +1287,36 @@ function coordinateRow(c: CoordinateResult): HTMLElement {
   return row;
 }
 
+/** Compact icon button that jumps to the result's folder or cluster set. */
+function resultJump(
+  result: ResultRow,
+  kind: "folder" | "cluster",
+): HTMLButtonElement | null {
+  if (kind === "cluster" && result.clusterId === undefined) return null;
+  const btn = el(
+    "button",
+    `tt-result-jump tt-result-jump-${kind}`,
+  ) as HTMLButtonElement;
+  btn.type = "button";
+  btn.appendChild(chipIcon(kind === "folder" ? "folder" : "tag"));
+  btn.dataset.inspectJump =
+    kind === "folder" ? "select-folder" : "select-cluster";
+  btn.dataset.inspectJumpPath = result.path;
+  btn.setAttribute(
+    "aria-label",
+    kind === "folder"
+      ? `Show all tracks in the same folder as ${result.title}`
+      : `Show all tracks in the same cluster as ${result.title}`,
+  );
+  markTarget(
+    btn,
+    kind === "folder"
+      ? { kind: "folder", prefix: result.folderPath }
+      : { kind: "cluster", id: result.clusterId! },
+  );
+  return btn;
+}
+
 function resultRow(result: ResultRow): HTMLElement {
   const row = el("div", "tt-result");
   row.dataset.inspectFocus = result.path;
@@ -1257,6 +1329,13 @@ function resultRow(result: ResultRow): HTMLElement {
   text.appendChild(el("div", "tt-result-title", result.title));
   text.appendChild(el("div", "tt-result-folder", result.folder));
   row.appendChild(text);
+
+  const actions = el("div", "tt-result-actions");
+  const folderBtn = resultJump(result, "folder");
+  const clusterBtn = resultJump(result, "cluster");
+  if (folderBtn) actions.appendChild(folderBtn);
+  if (clusterBtn) actions.appendChild(clusterBtn);
+  if (actions.childElementCount) row.appendChild(actions);
 
   const score = el("span", "tt-result-score", result.score.toFixed(2));
   score.title = "Cosine similarity";

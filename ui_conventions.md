@@ -410,10 +410,17 @@ re-measures its top-tabber reserve when the inspector toggles:
   predicted row carries a short explanation and, when it differs, a confirmed,
   undoable **Move here** action; an in-place match says so) and **Audio features** (bar
   rows only); right is a single **Similar tracks** group holding the quiet segmented
-  `Nearest | Farthest` ranking control, the `Show nearest/farthest` slider and a
-  labelled ranked result list (`Top N nearest/farthest` + `similarity` column). A
+  `Nearest | Farthest` ranking control, a persisted `k` number control (1–20, shared by
+  the similar rankings and the Describe phrase list, sent as `k`/`limit` and validated
+  server-side), the `Show nearest/farthest` slider and a
+  labelled ranked result list (`Top k nearest/farthest` + `similarity` column). Each
+  result row also carries compact folder/tag jump targets that hover-glow and, on
+  click, select and fit every visible track in that result's folder or cluster. A
   full-width **Coordinates** gauge grid and then a full-width **Steer** block close
-  the panel. Steer shows track-specific suggestion chips (the opposite pole of the
+  the panel. When the library finishes loading (not in read-only eval mode) the app
+  fires a non-blocking `GET /api/tracks/similar/warm` so the server's whole-library
+  similarity matrix is built before the first selection; opening the inspector never
+  pays that gather. Steer shows track-specific suggestion chips (the opposite pole of the
   track's strongest calibrated axes, one per category), a free-text direction input
   (placeholder *more guitary*), a `Strength` 0–1 slider (default 0.5) and ranked
   steered results; suggestions load on selection, and typing/strength changes never
@@ -652,6 +659,12 @@ inspector* below.
 The UI half of the embedding-space view; the pipeline it drives is in `audio_pipeline.md`.
 
 ### Lenses
+
+- Harmony favours compatible keys within the learned sound map. Camelot fixes
+  the key positions. Key colour, wheel geometry, bloom, filtering and navigation
+  use the file tag, then the optional library model, then the DSP estimate.
+  The inspector identifies the source and shows differing audio estimates.
+  Embedded BPM is shown for comparison without changing tempo geometry.
 
 - `model.lensId` selects the lens. The built-ins (`BUILTIN_LENSES` in `lib/lenses.ts`,
   in **E**-cycle order) are `combined`, `maest`, `supervised`, `timbre`, `rhythm`,

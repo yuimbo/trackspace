@@ -6,7 +6,7 @@
 // (`lib/tooltip.ts`); this coordinator turns an interaction into one fetch plus model
 // mutations, so the view stays free of API calls — same seam as `SearchCoordinator`.
 
-import { type Model } from "../model";
+import { type HoverTarget, type Model, normalizeInspectK } from "../model";
 import {
   type CoordinateResult,
   type DescribeResult,
@@ -21,12 +21,6 @@ import type { ViewModifierSink } from "./view-modifier-coordinator";
 import { clamp } from "../lib/util";
 import { keyedInFlight, latestSeq, throttle } from "../lib/async";
 
-/** Neighbours requested for the "nearest" ranking. */
-export const NEAR_K = 5;
-/** The anti-track ranking: the most distant tracks, shown directly. */
-export const ANTI_K = 10;
-/** Phrases requested for the Describe section (server max is 20). */
-export const DESCRIBE_K = 8;
 /** ``k`` sentinel for "the whole near ranking" (the server's ``all=1`` mode). */
 export const PROXIMITY_ALL = 0;
 /**
@@ -95,6 +89,8 @@ export interface InspectCoordinatorDeps {
     away: string | null,
     alpha: number,
   ): Promise<SteerResponse>;
+  /** Warm the server's whole-library similarity index (optional in tests). */
+  warmRanking?(): Promise<unknown>;
   /** Fit the canvas viewport to the given paths. */
   fitToPaths(paths: Iterable<string>): void;
   /** Start the hover preview for a path (no-op when hover preview is off). */
@@ -201,6 +197,34 @@ export class InspectCoordinator {
       this.focus(path);
       return;
     }
+    if (action === "select-folder" || action === "select-cluster") {
+      const track = this.deps.model.trackByPath(path);
+      if (!track) return;
+      let target: HoverTarget;
+      if (action === "select-folder") {
+        target = { kind: "folder", prefix: track.folder ?? "" };
+      } else {
+        const cid = this.deps.model.clusterAssignments.get(path);
+        if (cid === undefined) return;
+        target = { kind: "cluster", id: cid };
+      }
+      this.deps.model.selectOnlyHoverTarget(target);
+      if (this.deps.model.selected.size) {
+        this.deps.fitToPaths(this.deps.model.selected);
+      }
+      return;
+    }
+    if (action === "set-k") {
+      const k = normalizeInspectK(value);
+      if (k === this.deps.model.inspectK) return;
+      this.deps.model.inspectK = k;
+      this.deps.model.saveLS();
+      this.deps.model.emit("change");
+      this._describePath = null;
+      void this.rank(path, this._rankMode);
+      void this.ensureDescribe(path);
+      return;
+    }
     if (action === "hover") {
       // Hovering a result row auditions it straight away, like a canvas hover.
       // It deliberately does *not* stop on leaving the row: the audition lasts
@@ -216,6 +240,14 @@ export class InspectCoordinator {
     if (action === "proximity") {
       await this._scheduleProximity(path, value ?? 100);
     }
+  }
+
+  /** Warm the whole-library similarity matrix without blocking the UI. */
+  warmUp(): void {
+    if (!this.deps.warmRanking) return;
+    void Promise.resolve()
+      .then(() => this.deps.warmRanking?.())
+      .catch(() => {});
   }
 
   /** Load the initial track-specific steering suggestions for *path*. */
@@ -319,14 +351,15 @@ export class InspectCoordinator {
   private async ensureDescribe(path: string): Promise<void> {
     if (this._describePath === path) return;
     const phrases = [...this.deps.model.describePhrases];
-    const flightKey = `${path}\u0000${phrases.join("\u0000")}`;
+    const k = normalizeInspectK(this.deps.model.inspectK);
+    const flightKey = `${path}\u0000${k}\u0000${phrases.join("\u0000")}`;
     if (this._describeFlight.has(flightKey)) return;
     const seq = this._describeSeq.next();
     this.deps.view.setInspect({ describe: emptyDescribe(path, true) });
     let res: DescribeResponse;
     try {
       res = await this._describeFlight.run(flightKey, () =>
-        this.deps.fetchDescribe(path, DESCRIBE_K, phrases),
+        this.deps.fetchDescribe(path, k, phrases),
       );
     } catch (err) {
       res = {
@@ -363,7 +396,7 @@ export class InspectCoordinator {
   }
 
   private async rank(path: string, mode: "near" | "far"): Promise<void> {
-    const limit = mode === "far" ? ANTI_K : NEAR_K;
+    const limit = normalizeInspectK(this.deps.model.inspectK);
     this.deps.view.setInspect({ busy: true, message: null, mode, results: [] });
     const res = await this.fetch(path, mode, limit);
     if (!res.ok) {

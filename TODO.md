@@ -188,17 +188,17 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
       median track-to-centroid cosine, which self-calibrates per folder).
 ## P2 — UX & interaction gaps
 
-- [ ] **Inspector follow-ups.** The selected-track inspector has Navigate
-      (a nearest/anti-track toggle + distance-filter slider + result focus) and Describe
-      (flat click-to-search AllMusicCaps terms) tabs, plus the semantic coordinates next
-      to the audio features; its folder/cluster/key/BPM elements
-      are navigation targets (glow + S/H/F/Shift+S) — see `design-patterns.md`. Still open:
-      "same cluster" / "same folder" jumps from the result rows and a `k` control instead of
-      the fixed `NEAR_K`/`DESCRIBE_K`. The distance filter pre-loads the ranking on open via
-      `rankedFor`/`fetchRanking` (`inspect-coordinator.ts:396-418`, called on
-      open at `:145-154`), warming the whole-library matrix on the first selection of a
-      session — a warm-up on library load would hide that latency (cached for
-      `CACHE_TTL_SECONDS` after that).
+- [ ] **Similarity index freshness after background analysis.** Warm-up now builds
+      the matrix on library load (and the inspector result rows have same-folder /
+      same-cluster jumps and a persisted `k` control), but `SimilarityIndex` keys only on
+      `(clustering revision, weights, library mtime)` with a 120 s TTL
+      (`backend/services/similarity.py`). A background run that adds embeddings for
+      existing files does not change that key (unlike `SearchIndex`, which includes
+      `FeatureCache.write_epoch`), so they stay invisible to similar/centroid until a
+      re-cluster or TTL expiry; and once the TTL lapses the next inspection pays the
+      full rebuild again. Add the write epoch to the key (or invalidate on a drained
+      analysis run) and optionally re-warm after it. Files:
+      `backend/routes/api_similar.py`, `backend/services/similarity.py`.
 - [ ] **Map-native nearest-search hotkey.** Explore a modifier + scroll over a track that
       runs the nearest/anti-track search immediately, shows the proximity slider next to the
       cursor, and anchors a small widget on the track (keeping the existing view-modifier

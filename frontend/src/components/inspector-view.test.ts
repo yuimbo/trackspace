@@ -168,10 +168,31 @@ describe("InspectorView", () => {
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   });
 
-  it("keeps the proximity slider but has no Find-similar replacement action", () => {
+  it("keeps the proximity slider and exposes the tunable k control", () => {
     expect(host.querySelector("[data-inspect-proximity]")).not.toBeNull();
     expect(host.querySelector(".tt-similar-btn")).toBeNull();
-    expect(host.querySelector("[data-inspect-similar-k]")).toBeNull();
+    const k = host.querySelector<HTMLInputElement>("[data-inspect-k]")!;
+    expect(k).not.toBeNull();
+    expect(k.value).toBe("5");
+  });
+
+  it("delegates the k control change and result jump clicks", () => {
+    const onAction = vi.fn();
+    view.onInspectAction = onAction;
+    view.setInspect({
+      busy: false,
+      mode: "near",
+      results: [{ path: "b.mp3", score: 0.81 }],
+    });
+    const k = host.querySelector<HTMLInputElement>("[data-inspect-k]")!;
+    k.value = "9";
+    k.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(onAction).toHaveBeenCalledWith("set-k", "a.mp3", 9);
+
+    host
+      .querySelector<HTMLElement>("[data-inspect-jump='select-folder']")!
+      .click();
+    expect(onAction).toHaveBeenCalledWith("select-folder", "b.mp3");
   });
 
   it("renders steering controls and delegates suggestions, text, Enter and strength", () => {

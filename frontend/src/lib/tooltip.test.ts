@@ -289,8 +289,15 @@ describe("buildTooltip", () => {
     });
     expect(card.inspect?.mode).toBe("far");
     expect(card.results).toEqual([
-      { path: "b.mp3", title: "A — B", folder: "House", score: -0.42 },
+      {
+        path: "b.mp3",
+        title: "A — B",
+        folder: "House",
+        folderPath: "House",
+        score: -0.42,
+      },
     ]);
+    expect(card.inspectK).toBe(5);
   });
 
   it("keeps a result for a track added since the library load", () => {
@@ -756,6 +763,64 @@ describe("renderTooltip", () => {
       kind: "track",
       path: "b.mp3",
     });
+    // Same-folder jump is always available; same-cluster only when assigned.
+    const jump = row.querySelector<HTMLElement>("[data-inspect-jump='select-folder']")!;
+    expect(jump.dataset.inspectJumpPath).toBe("b.mp3");
+    expect(JSON.parse(jump.dataset.hoverTarget!)).toEqual({
+      kind: "folder",
+      prefix: "",
+    });
+    expect(
+      row.querySelector("[data-inspect-jump='select-cluster']"),
+    ).toBeNull();
+  });
+
+  it("renders same-cluster and same-folder jump affordances on result rows", () => {
+    const m = new Model();
+    m.clusterAssignments = new Map([
+      ["a.mp3", 1],
+      ["b.mp3", 2],
+    ]);
+    m.clusterNames = new Map([[2, "House"]]);
+    m.setAllTracks([
+      makeTrack({ path: "a.mp3" }),
+      makeTrack({ path: "b.mp3", folder: "House", title: "B" }),
+    ]);
+    const host = document.createElement("div");
+    renderTooltip(
+      host,
+      buildTooltip(makeTrack(), m, {
+        ...pinned(),
+        results: [{ path: "b.mp3", score: 0.8 }],
+      }),
+    );
+    const folder = host.querySelector<HTMLElement>(
+      "[data-inspect-jump='select-folder']",
+    )!;
+    const cluster = host.querySelector<HTMLElement>(
+      "[data-inspect-jump='select-cluster']",
+    )!;
+    expect(JSON.parse(folder.dataset.hoverTarget!)).toEqual({
+      kind: "folder",
+      prefix: "House",
+    });
+    expect(JSON.parse(cluster.dataset.hoverTarget!)).toEqual({
+      kind: "cluster",
+      id: 2,
+    });
+    expect(cluster.getAttribute("aria-label")).toContain("same cluster");
+  });
+
+  it("renders the tunable k control in the similar-tracks header", () => {
+    const m = new Model();
+    m.inspectK = 12;
+    const host = document.createElement("div");
+    renderTooltip(host, buildTooltip(makeTrack(), m, pinned()));
+    const k = host.querySelector<HTMLInputElement>("[data-inspect-k]")!;
+    expect(k.value).toBe("12");
+    expect(k.min).toBe("1");
+    expect(k.max).toBe("20");
+    expect(k.getAttribute("aria-label")).toContain("Number");
   });
 
   it("shows a busy note while a ranking is in flight", () => {

@@ -18,7 +18,9 @@ backend/
   trackspace_state.py     TrackspaceState: caches, roots, queue, workers, clusters, similarity, broadcaster, status cache, observer
   cache.py                TrackCache (path+mtime → metadata, LRU + SQLite)
   fingerprint.py          Chromaprint audio fingerprinting (fpcalc)
-  metadata.py             ID3 metadata (artist/title) read via mutagen
+  metadata.py             ID3 artist/title, key and BPM read via mutagen
+  key_predictions.py     optional versioned local key estimates by fingerprint
+  benchmark_keys.py      artist-grouped evaluation and offline prediction export
   decode_stderr.py        serialised native MP3 open + resilient decode helpers
   sqlite_conn.py          ClosingConnection — every cache `_conn()` returns this
   fs_watch.py / process_limits.py / runtime_logging.py / sse.py / tuning.py
@@ -311,7 +313,9 @@ recursive fan-out's pre-move relative folder survives the move journal being pru
   `(AllMusicCaps version, FeatureCache write epoch, library signature/track set)`,
   bounded by `MAX_CACHED_ELEMENTS`; scoring details and numbers are in `audio_pipeline.md`
   → *Text search*. `/api/tracks/similar` rebuilds the weighted matrix cached by
-  `(clustering revision, weights, library mtime)` with a TTL (`services/similarity.py`).
+  `(clustering revision, weights, library mtime)` with a TTL (`services/similarity.py`);
+  `GET /api/tracks/similar/warm` builds the same cache without a query track (the
+  frontend calls it once after the library loads, skipped in read-only eval mode).
   Folder colour anchors (`services/folder_anchors.py`) are the same shape of read:
   subtree centroids over the frozen weighted matrix cached by library signature + roots
   + roles, embedded in the folder-tree partial; the build runs off the request thread

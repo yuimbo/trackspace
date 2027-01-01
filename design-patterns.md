@@ -73,7 +73,12 @@ body text:
 
 - `.tt-target` gives it the pointer cursor and a hover background.
 - It must not be a click target with a different meaning: clicking a card result row
-  *focuses* one track, while hovering a target *glows a set*.
+  *focuses* one track, while hovering a target *glows a set*. A result row's compact
+  folder/tag jump buttons are the exception: they are their own hover targets (folder
+  / cluster) **and** click targets that select and fit that whole set through
+  `Model.selectOnlyHoverTarget` (the same selection path as a folder/cluster row),
+  so "same folder" / "same cluster" is one click away without changing the row's
+  focus-on-click meaning.
 
 **Constraint.** The canvas hover preview is `pointer-events: none` and follows the
 cursor, so it must never swallow canvas hovers. Navigation targets live in the

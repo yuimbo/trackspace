@@ -177,6 +177,31 @@ def test_similar_k_is_bounded():
     assert "k" in r.get_json()["error"]
 
 
+def test_similar_k_rejects_zero_and_non_integers():
+    client, _ = _app()
+    for bad in ("0", "-1", "abc", "1.5"):
+        r = client.get(f"/api/tracks/similar?path=t0.mp3&k={bad}")
+        assert r.status_code == 400
+        assert "k" in r.get_json()["error"]
+
+
+def test_similar_warm_builds_the_index_for_a_later_query():
+    build_calls: list[int] = []
+    client, _ = _app(build_calls=build_calls)
+    body = client.get("/api/tracks/similar/warm").get_json()
+    assert body == {"ok": True, "n_tracks": 4}
+    assert len(build_calls) == 1
+    client.get("/api/tracks/similar?path=t0.mp3&k=2")
+    assert len(build_calls) == 1
+
+
+def test_similar_warm_without_vectors_is_503():
+    client, _ = _app(rows={"maest": {}, "maest_logits": {}})
+    r = client.get("/api/tracks/similar/warm")
+    assert r.status_code == 503
+    assert r.get_json()["ok"] is False
+
+
 def test_similar_without_vectors_is_503():
     client, _ = _app(rows={"maest": {}, "maest_logits": {}})
     r = client.get("/api/tracks/similar?path=t0.mp3")

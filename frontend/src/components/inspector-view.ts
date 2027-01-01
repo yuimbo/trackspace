@@ -193,6 +193,14 @@ export class InspectorView {
       this.onInspectAction?.("close", this._path());
       return;
     }
+    const jump = t.closest<HTMLElement>("[data-inspect-jump]");
+    if (jump) {
+      this.onInspectAction?.(
+        jump.dataset.inspectJump!,
+        jump.dataset.inspectJumpPath!,
+      );
+      return;
+    }
     const focus = t.closest<HTMLElement>("[data-inspect-focus]");
     if (focus) {
       this.onInspectAction?.("focus", focus.dataset.inspectFocus!);
@@ -256,9 +264,16 @@ export class InspectorView {
   }
 
   private _onChange(e: Event): void {
-    const alpha = (e.target as HTMLElement).closest<HTMLInputElement>(
-      "[data-steer-alpha]",
-    );
+    const target = e.target as HTMLElement;
+    const k = target.closest<HTMLInputElement>("[data-inspect-k]");
+    if (k) {
+      const value = Number(k.value);
+      if (Number.isFinite(value)) {
+        this.onInspectAction?.("set-k", this._path(), value);
+      }
+      return;
+    }
+    const alpha = target.closest<HTMLInputElement>("[data-steer-alpha]");
     if (!alpha || !this.state?.steer) return;
     if (this.state.steer.toward.trim()) this._runSteer();
   }
@@ -269,6 +284,16 @@ export class InspectorView {
     if (target.closest?.("[data-describe-phrase-input]")) {
       e.preventDefault();
       this._addDescribePhrase();
+      return;
+    }
+    const k = target.closest?.<HTMLInputElement>("[data-inspect-k]");
+    if (k) {
+      e.preventDefault();
+      const value = Number(k.value);
+      if (Number.isFinite(value)) {
+        this.onInspectAction?.("set-k", this._path(), value);
+      }
+      k.blur();
       return;
     }
     if (!target.closest?.("[data-steer-toward]")) return;

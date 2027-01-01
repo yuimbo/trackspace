@@ -635,6 +635,25 @@ export function sanitizeExternalOpacity(value?: number): number {
   return Math.min(EXTERNAL_OPACITY_MAX, Math.max(EXTERNAL_OPACITY_MIN, value));
 }
 
+// ─── Inspector result count ──────────────────────────────────
+
+/** Bounds for the user-tunable inspector `k` (shared by similar + describe). */
+export const INSPECT_K_MIN = 1;
+export const INSPECT_K_MAX = 20;
+export const DEFAULT_INSPECT_K = 5;
+
+/** Clamp a persisted/requested inspector `k`; missing/invalid → default. */
+export function normalizeInspectK(value: unknown): number {
+  const n =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : NaN;
+  if (!Number.isFinite(n)) return DEFAULT_INSPECT_K;
+  return Math.min(INSPECT_K_MAX, Math.max(INSPECT_K_MIN, Math.round(n)));
+}
+
 // ─── Describe phrases ────────────────────────────────────────
 
 /** Max user-added description phrases (matches the server's validation bound). */
@@ -843,6 +862,8 @@ export class Model extends EventBus {
    * alongside the built-in bank and library cluster labels. Persisted.
    */
   describePhrases: string[] = [];
+  /** Rows requested for the inspector's similar rankings and Describe phrases. Persisted. */
+  inspectK = DEFAULT_INSPECT_K;
   /** Selected positive-pole ids for the Mood axes x (horizontal) and y (vertical). */
   moodXAxis = "melancholic";
   moodYAxis = "loungy";
@@ -2227,6 +2248,7 @@ export class Model extends EventBus {
         perplexity: this.perplexity,
         projectionTuning: this.projectionTuning,
         describePhrases: this.describePhrases,
+        inspectK: this.inspectK,
         moodXAxis: this.moodXAxis,
         moodYAxis: this.moodYAxis,
         moodSpread: this.moodSpread,
@@ -2258,6 +2280,9 @@ export class Model extends EventBus {
             : DEFAULT_PREVIEW_VOLUME;
         this.describePhrases = normalizeDescribePhrases(
           (d as { describePhrases?: unknown }).describePhrases,
+        );
+        this.inspectK = normalizeInspectK(
+          (d as { inspectK?: unknown }).inspectK,
         );
         if (typeof (d as { moodXAxis?: unknown }).moodXAxis === "string") {
           this.moodXAxis = (d as { moodXAxis: string }).moodXAxis;

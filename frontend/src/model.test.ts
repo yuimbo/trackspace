@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  INSPECT_K_MAX,
+  INSPECT_K_MIN,
   Model,
   normalizeDescribePhrases,
+  normalizeInspectK,
   type Track,
 } from "./model";
 import {
@@ -43,6 +46,18 @@ describe("Model external-root view", () => {
     m.setExternalRoots(["ext"]);
     expect(m.isExternalTrack(track("b.mp3", "ext/sub"))).toBe(true);
     expect(m.isExternalTrack(track("a.mp3", "lib"))).toBe(false);
+  });
+
+  it("persists and clamps the inspector k preference", () => {
+    const m = new Model();
+    m.inspectK = 12;
+    m.saveLS();
+    const m2 = new Model();
+    m2.loadLS();
+    expect(m2.inspectK).toBe(12);
+    expect(normalizeInspectK("999")).toBe(INSPECT_K_MAX);
+    expect(normalizeInspectK(0)).toBe(INSPECT_K_MIN);
+    expect(normalizeInspectK("nope")).toBe(5);
   });
 
   it("persists the show-external toggle", () => {
