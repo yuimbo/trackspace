@@ -525,6 +525,76 @@ axes being independent.
   favors the L19/L23 genre pair. L4 is chosen for Harmony and all 24 layers are already
   captured in production, so no extra layers are needed.
 
+### Current-source run and lens A/B (January 2027)
+
+Re-run with `python -m backend.experiments.musical_lenses data/genre-space/rotary-v4`.
+The script now also reads `mert_l22` (and the other production v7 pooled layer rows are
+already in the exported artifact) read-only from `data/audio_features.db`, adds
+production-style cosine blends (each source L2-normalised, scaled by `sqrt(weight)`,
+concatenated), held-out folder-genre retrieval (143 held-out queries against the 356 dev
+candidates, same dev-centring as the descriptor metric), and a FACET_BANK audit.
+Cohort intersection is unchanged: 356 dev / 143 heldout, 0 cache exclusions.
+
+Metric definitions: descriptor = distance reduction (%) to the 441-dimensional
+AllMusicCaps cosine profile over `FACET_BANK` (self-proxy for AllMusicCaps, so its
+AllMusicCaps/blend rows are a ceiling, not independent evidence); timbre/mood are the
+same DSP and AllMusicCaps-v6 mood-axis proxies as above (mood is also self-referential
+for AllMusicCaps/blend). Genre is Macro P@5 and binary NDCG@10 against top-level folder
+labels. All values are percentages.
+
+| Source | Timbre proxy | Mood proxy | Descriptor proxy | Genre P@5 macro | Genre NDCG@10 |
+|---|---:|---:|---:|---:|---:|
+| MERT L14 | 23.57 | 41.81 | 34.55 | 41.95 | 37.64 |
+| MERT L16 | 23.75 | 41.14 | 33.34 | 40.48 | 37.45 |
+| MERT L23 | 21.93 | 42.60 | 34.93 | 42.74 | 40.60 |
+| MERT L22 | 21.95 | 39.94 | 32.23 | 39.37 | 37.50 |
+| AllMusicCaps (clap) | 20.35 | 60.96* | 54.01* | 46.62 | 43.91 |
+| L14 + clap 70/30 | 23.64 | 55.94* | 49.27* | 49.23 | 45.40 |
+| L14 + clap 50/50 | 22.42 | 58.40* | 52.19* | 49.93 | 46.48 |
+| L14 + clap 30/70 | 22.34 | 59.25* | 53.63* | 49.52 | 45.94 |
+| L16 + clap 70/30 | 23.14 | 56.72* | 49.16* | 47.46 | 45.36 |
+| L16 + clap 50/50 | 22.76 | 58.54* | 52.36* | 50.39 | 46.22 |
+| L16 + clap 30/70 | 21.70 | 59.70* | 53.58* | 49.05 | 45.85 |
+| L23 + clap 70/30 | 20.78 | 59.26* | 53.51* | 49.66 | 46.44 |
+| L23 + clap 50/50 | 21.12 | 60.55* | 53.85* | 47.69 | 45.48 |
+| L22 + clap 70/30 | 22.06 | 58.10* | 52.39* | 49.02 | 46.19 |
+| L22 + clap 50/50 | 20.80 | 60.00* | 53.70* | 48.12 | 45.88 |
+
+\* Self-proxy/ceiling for the AllMusicCaps/blend rows (mood target is calibrated from
+AllMusicCaps v6, descriptor target is AllMusicCaps cosine to FACET_BANK). MERT rows on
+those columns remain cross-model but are still descriptors, not listening labels.
+Mood axis correlation is unchanged at 0.412; p10/p50/p90 are [[0.101, 0.116],
+[0.528, 0.447], [0.913, 0.916]].
+
+**Reading and decisions (no production lens changed).**
+
+- **Timbre.** L14 is still the strongest MERT layer on the DSP timbre proxy (23.57);
+  AllMusicCaps alone is weaker there (20.35). The 70/30 blend is essentially tied
+  (23.64) and the 50/50 blend dips (22.42), while both blends gain roughly 7-8 points of
+  held-out genre P@5 and lift the (AllMusicCaps-biased) descriptor/mood columns. This
+  justifies a human listening pass comparing L14 against L14+clap 70/30 (and 50/50) on
+  instrument/texture/brightness, not a production switch now.
+- **Mood.** L16 alone is 41.14 on the mood proxy; L23 alone is 42.60 and also leads on
+  genre/descriptor among MERT-only layers. Blends clear L16 on the mood proxy
+  (56.72-59.70) but that target is AllMusicCaps-derived, so this is not independent
+  evidence that a clap blend is perceptually moodier. Keep L16 production and run a
+  listening/holdout mood check for L16 vs L16+clap 70/30 vs L23/L23+clap if desired.
+- **Tagging.** L22+clap 50/50 lifts the (clap-derived) descriptor proxy from 32.23 to
+  53.70 and genre P@5 from 39.37 to 48.12, but clap alone remains slightly higher on the
+  descriptor proxy (54.01) and the blend edges clap on genre (48.12 vs 46.62, 45.88 vs
+  43.91 NDCG@10). Not decisive without a listening/tag audit; keep L22 production.
+- **FACET_BANK audit (pooled AllMusicCaps cosine, 441 prompts).** At
+  `MIN_SIMILARITY=0.35`, 98.2% of tracks have their top-1 prompt above the floor and
+  the median track has 16 eligible prompts; only 4.17% of track-prompt pairs pass.
+  Top-1 matches are heavily concentrated: Genre is 374/499 (75%) of top facets, and the
+  single prompt `a future house track` is top-1 for 77/499 tracks (15.4%), followed by
+  `a trance-inducing track` (62) and `a dubstep track` (46). Exact short-tag agreement
+  between the top Genre-facet prompt and the folder label is only 80/499 (16.0%),
+  22/143 (15.4%) held out. The audit uses pooled similarity (not the endpoint's
+  neighbour contrast/segments), but it shows the 0.35 floor is permissive and top
+  matches skew toward generic high-frequency prompts; keep the threshold and judge with
+  the listening/contrast audit.
+
 ## Limits and open tweaks
 
 These are descriptor-agreement measurements on one cohort, not listening tests and

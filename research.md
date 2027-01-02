@@ -92,6 +92,13 @@ spectral centroid and axis redundancy each measure a different proxy.
   and .116/.447/.916. Recheck with
   `python -m backend.experiments.musical_lenses data/genre-space/rotary-v4`.
   Listening judgments are still needed for emotional accuracy.
+- **Lens A/B + Describe audit (January 2027).** The same script now adds production
+  cosine blends, `mert_l22`, held-out genre P@5/NDCG@10 and a FACET_BANK audit. On the
+  499-track cohort, AllMusicCaps alone remains top-1 for `a future house track`
+  (77/499), `a trance-inducing track` (62) and `a dubstep track` (46); at
+  `MIN_SIMILARITY=0.35` the median track has 16 eligible prompts and 98.2% of tracks
+  pass the floor, while the top Genre-facet prompt matches the folder tag on only
+  80/499 (22/143 held out). Full tables and conclusions are in `musical-lenses.md`.
 
 ### All 17 contrasts and nine description facets
 

@@ -306,3 +306,78 @@ def test_returning_to_the_opening_sound_differs_from_continuous_stasis():
     np.testing.assert_allclose(xy[2:], mood_coordinates(audio[2:], np.eye(2), axes))
     coords = coordinates(first, np.eye(2), axes, stability=values[0])
     assert {c["pole"] for c in coords} == {"repetitive", "constantly changing"}
+
+
+def test_blend_matches_production_cosine_semantics():
+    from backend.experiments.musical_lenses import blend
+
+    rng = np.random.default_rng(42)
+    a = rng.normal(size=(5, 8)).astype(np.float32)
+    b = rng.normal(size=(5, 12)).astype(np.float32)
+    mixed = blend(a, b, 0.7)
+
+    def unit(x):
+        return x / np.linalg.norm(x, axis=1, keepdims=True)
+
+    expected_cos = 0.7 * (unit(a) @ unit(a).T) + 0.3 * (unit(b) @ unit(b).T)
+    actual_cos = unit(mixed) @ unit(mixed).T
+    np.testing.assert_allclose(actual_cos, expected_cos, atol=1e-5)
+    np.testing.assert_allclose(
+        np.linalg.norm(mixed, axis=1), 1.0, atol=1e-5
+    )
+    with pytest.raises(ValueError):
+        blend(a, b, 0.0)
+    with pytest.raises(ValueError):
+        blend(a, b, 1.0)
+
+
+def test_genre_holdout_uses_only_dev_candidates():
+    from backend.experiments.musical_lenses import genre_metrics
+
+    # Held-out row 0 matches dev row 0 exactly, row 1 matches dev row 1 exactly.
+    x = np.array([[1, 0], [-1, 0], [1, 0], [-1, 0]], dtype=float)
+    labels = ["a", "b", "a", "b"]
+    dev = np.array([0, 1])
+    held = np.array([2, 3])
+    result = genre_metrics({"test": x}, labels, dev, held, k=1, ndcg_k=2)
+    assert result["test"]["p5_micro"] == 100
+    assert result["test"]["p5_macro"] == 100
+    assert result["test"]["ndcg10"] == 100
+
+    wrong = genre_metrics(
+        {"test": np.array([[1, 0], [-1, 0], [-1, 0], [1, 0]], dtype=float)},
+        labels,
+        dev,
+        held,
+        k=1,
+        ndcg_k=2,
+    )
+    assert wrong["test"]["p5_micro"] == 0
+    assert wrong["test"]["ndcg10"] == pytest.approx(63.09, abs=0.01)
+
+
+def test_describe_audit_counts_threshold_and_genre_hits():
+    from backend.experiments.musical_lenses import describe_audit
+
+    prompts = [
+        ("Genre", "a techno track"),
+        ("Genre", "a house track"),
+        ("Texture", "a warm track"),
+    ]
+    sims = np.array(
+        [
+            [0.60, 0.20, 0.10],
+            [0.10, 0.50, 0.40],
+            [0.36, 0.10, 0.34],
+        ]
+    )
+    rows = [{"label": "Techno"}, {"label": "Deep House"}, {"label": "Techno"}]
+    report = describe_audit(sims, prompts, rows, np.array([2]))
+    assert report["tracks_top1_ge_threshold_pct"] == 100.0
+    assert report["tracks_any_ge_threshold_pct"] == 100.0
+    assert report["top1_prompt_counts"]["a techno track"] == 2
+    assert report["top1_prompt_counts"]["a house track"] == 1
+    assert report["top_genre_prompt_exact_tag"] == {
+        "all": [2, 3],
+        "heldout": [1, 1],
+    }

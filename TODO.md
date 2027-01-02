@@ -37,22 +37,27 @@ input sources on clap v6 (2026-12-31).
   the real library / a representative imprint folder and adjust the default (or leave 5
   with a recorded rationale). Files: `backend/embeddings/supervised.py`,
   `audio_pipeline.md` → *Match floor*.
-- [ ] **Timbre lens A/B (highest-priority lens experiment).** Compare `clap`
-  (AllMusicCaps) only vs `mert_l14` only vs a blend (e.g. 0.7/0.3) on the same
-  cohort: timbre/texture descriptor agreement, held-out genre/NDCG and a listening
-  pass for instrument/texture/brightness. Keep `MERT L14` until the blend wins;
-  change `MUSICAL_PROJECTIONS["timbre"]` + `frontend/src/lib/lenses.ts` in lockstep
-  and bump the lens cache version if adopted. Files:
-  `backend/embeddings/projection_config.py`, `frontend/src/lib/lenses.ts`.
-- [ ] **Mood projection lens A/B.** Compare `mert_l16` only vs `mert_l16 + clap`
-  (e.g. 70/30) vs `clap` only with a listening/holdout mood check (MERT L23 is
-  another candidate from the layer-proxy table). Note Mood axes already uses
-  AllMusicCaps; keep the map on L16 unless the blend wins. Files:
-  `backend/embeddings/projection_config.py`, `backend/embeddings/mood.py`.
-- [ ] **Tagging lens A/B + Describe audit.** Compare `mert_l22` only vs
-  `mert_l22 + clap` (50/50) vs `clap` only on tag/descriptor agreement (not text
-  search NDCG), and audit `FACET_BANK` top matches with AllMusicCaps (threshold
-  `MIN_SIMILARITY=0.35` already lets ~96% of the evaluation cohort through). Files:
+- [ ] **Timbre lens A/B listening pass.** Offline descriptor/genre A/B is done
+  (`musical-lenses.md` → *Current-source run and lens A/B*): MERT L14 still wins
+  the independent DSP timbre proxy (23.57 vs clap 20.35), L14+clap 70/30 ties on
+  timbre (23.64) and lifts held-out genre ~7 pts, 50/50 dips. Listen on
+  instrument/texture/brightness to compare L14 vs L14+clap 70/30 (and 50/50).
+  Keep `MERT L14` until the blend wins; change `MUSICAL_PROJECTIONS["timbre"]` +
+  `frontend/src/lib/lenses.ts` in lockstep and bump the lens cache version if
+  adopted. Files: `backend/embeddings/projection_config.py`,
+  `frontend/src/lib/lenses.ts`.
+- [ ] **Mood projection lens listening/holdout check.** Offline A/B is done:
+  L23 alone (42.60) beats L16 (41.14) on the mood proxy and genre/descriptor;
+  clap blends score higher but the mood target is AllMusicCaps-derived. Listen
+  to L16 vs L16+clap 70/30 vs L23 (optionally L23+clap) before changing the
+  L16 production default. Files: `backend/embeddings/projection_config.py`,
+  `backend/embeddings/mood.py`.
+- [ ] **Tagging lens listening/tag audit.** Offline descriptor A/B is done:
+  L22+clap 50/50 improves the (clap-derived) descriptor proxy and genre P@5 over
+  L22 alone, but clap alone leads descriptor agreement, so it is not decisive.
+  The `FACET_BANK` audit found `MIN_SIMILARITY=0.35` permissive (98.2% of tracks
+  pass) and top-1 prompts concentrated on generic tags (`a future house track`
+  77/499). Judge with listening/contrast pass before changing L22. Files:
   `backend/embeddings/clap_describe.py`, `backend/routes/api_describe.py`,
   `backend/embeddings/projection_config.py`.
 - [ ] **Audition contrastive describe picks and tune the heuristic weights.**
