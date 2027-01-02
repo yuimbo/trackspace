@@ -17,6 +17,7 @@ from .kinds import (
     KIND_SCAN,
     KIND_STRUCTURE,
     KIND_SUPERVISED,
+    KIND_TEMPO,
     kind_label,
 )
 from .queue import DONE, FAILED, PENDING, RUNNING, Job, JobQueue, QueueStats
@@ -36,6 +37,7 @@ __all__ = [
     "KIND_SCAN",
     "KIND_STRUCTURE",
     "KIND_SUPERVISED",
+    "KIND_TEMPO",
     "Job",
     "JobHandler",
     "JobQueue",

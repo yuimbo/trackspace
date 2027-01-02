@@ -123,6 +123,7 @@ def current_source_versions(feature_cache=None) -> dict[str, int]:
         STRUCTURE_VERSION,
     )
     from .supervised import cache_version
+    from backend import tempo_evidence
 
     versions = {
         "clap": EMBEDDING_VERSION,
@@ -139,6 +140,7 @@ def current_source_versions(feature_cache=None) -> dict[str, int]:
         "mert_excerpts": MERT_VERSION,
         "rhythm": RHYTHM_VERSION,
         "structure": STRUCTURE_VERSION,
+        "tempo_grid": tempo_evidence.VERSION,
         "supervised": cache_version(feature_cache) if feature_cache is not None else 0,
     }
     return versions

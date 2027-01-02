@@ -211,6 +211,7 @@ def test_purged_sources_fold_onto_the_stage_that_rewrites_them():
     assert _kinds_for_purged_sources(
         {"clap": 3, "clap_segments": 3, "clap_segment_pos": 3}
     ) == ("clap",)
+    assert _kinds_for_purged_sources({"tempo_grid": 1}) == ("tempo",)
 
 
 def test_backfill_hook_queues_nothing_on_an_empty_library(tmp_path):
@@ -292,6 +293,7 @@ def test_source_versions_covers_every_versioned_cache_source():
         "mert_excerpts",
         "rhythm",
         "structure",
+        "tempo_grid",
     }
     assert all(isinstance(v, int) and v >= 1 for v in SOURCE_VERSIONS.values())
 

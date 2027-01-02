@@ -11,6 +11,7 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from backend import tempo_evidence
 from backend.embeddings.mert_layers import MERT_LAYER_SOURCES
 from backend.embeddings.projection_config import (
     DEFAULT_PROJECTION_METHOD,
@@ -30,6 +31,7 @@ from backend.jobs import (
     KIND_SCAN,
     KIND_STRUCTURE,
     KIND_SUPERVISED,
+    KIND_TEMPO,
 )
 from backend.services.library_context import (
     LEGACY_LIBRARY_ID,
@@ -241,6 +243,9 @@ def enqueue_library_work(
         wanted_versions["clap_segments"] = deps.clap_version
     if KIND_STRUCTURE in kinds:
         wanted_versions["structure"] = deps.structure_version
+    tempo_enabled = bool(getattr(deps, "tempo_evidence_enabled", False))
+    if KIND_TEMPO in kinds and tempo_enabled:
+        wanted_versions[tempo_evidence.SOURCE] = deps.tempo_evidence_version
     presence = _presence_sets(fc, wanted_versions, fps)
     have_maest = presence.get("maest", set())
     have_excerpts = presence.get("maest_excerpts", set())
@@ -259,6 +264,7 @@ def enqueue_library_work(
     have_clap = presence.get("clap", set())
     have_clap_segments = presence.get("clap_segments", set())
     have_structure = presence.get("structure", set())
+    have_tempo = presence.get(tempo_evidence.SOURCE, set())
 
     if KIND_INGEST in kinds:
         items = [(t["path"], _track_job_payload(t["path"])) for t in infos]
@@ -355,6 +361,23 @@ def enqueue_library_work(
             requeue_failed=revive_failed,
         )
 
+    # Grid tempo evidence is experimental and opt-in: disabled servers never
+    # accumulate pending work for a stage whose worker is not registered.
+    if KIND_TEMPO in kinds and tempo_enabled:
+        items = [
+            (t["path"], _track_job_payload(t["path"]))
+            for t in infos
+            if t.get("fingerprint")
+            and (force or t["fingerprint"] not in have_tempo)
+        ]
+        queued[KIND_TEMPO] = queue.enqueue_many(
+            KIND_TEMPO,
+            items,
+            priority=106,
+            requeue_terminal=True,
+            requeue_failed=revive_failed,
+        )
+
     # CLAP is skipped entirely when the server runs with --no-clap: the worker
     # gates on model readiness, so enqueueing would leave jobs pending forever.
     if KIND_CLAP in kinds and deps.clap_enabled:
@@ -381,13 +404,15 @@ def enqueue_library_work(
         for kind in (
             KIND_FEATURES,
             KIND_STRUCTURE,
+            KIND_TEMPO,
             KIND_MAEST,
             KIND_MERT,
             KIND_CLAP,
         ):
             if kind in kinds and (kind != KIND_CLAP or deps.clap_enabled):
                 if kind != KIND_MERT or deps.mert_enabled:
-                    queue.prioritize(kind, wanted, priority=0)
+                    if kind != KIND_TEMPO or tempo_enabled:
+                        queue.prioritize(kind, wanted, priority=0)
 
     return queued
 

@@ -91,10 +91,13 @@ construction*. (`PROJECTION_RECIPE_VERSION` is currently 17.)
   disagreements before adjusting the candidate selection in
   `backend/benchmark_tempo_ranker.py`. The strongest grid pulse improved
   standalone slow-track agreement and may help on a larger reviewed cohort.
-- [ ] **Refresh tempo evidence when new files arrive.** The current ranked
-  tempo and percussion maps consume offline snapshots. Add a versioned analysis
-  job using `backend/tempo_grid.py` and compare its refill time with the
-  existing offline benchmark before enabling it by default.
+- [ ] **Validate and enable the tempo-evidence job by default.** A versioned,
+  opt-in `tempo` job (`--tempo-evidence`) now caches `tempo_grid` pulse
+  evidence in `FeatureCache` (`backend/tempo_evidence.py`,
+  `make_tempo_evidence_handler`), with startup purge/refill on `VERSION`.
+  Next: measure a full-library refill against the offline `tempo_grid.json`
+  benchmark, wire cached evidence into `tempo_confidence` / ranked tempo and
+  percussion maps, then enable the job by default.
 - [ ] **Distinguish syncopated Garage grooves.** The three-band fusion in
   `backend/benchmark_rhythm.py` raised Garage same-family neighbours from 23.1%
   to 23.3%. Test bar-relative kick and snare placement with blind listening.

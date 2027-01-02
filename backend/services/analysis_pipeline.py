@@ -32,6 +32,7 @@ from typing import Any
 
 import numpy as np
 
+from backend import tempo_evidence
 from backend.embeddings import clustering as clustering_mod
 from backend.embeddings import structure as structure_mod
 from backend.embeddings import supervised as supervised_mod
@@ -132,6 +133,11 @@ class AnalysisDeps:
     clap_version: int = 0
     #: Coarse track-structure (intro/drop/break) cache version.
     structure_version: int = 0
+    #: Versioned beat-grid pulse evidence cache (``tempo_grid`` source).
+    tempo_evidence_version: int = 0
+    #: Opt-in gate for the experimental tempo-evidence stage. Off by default so
+    #: enabling it cannot change existing tempo behaviour before validation.
+    tempo_evidence_enabled: bool = False
     #: False when the server was started with ``--no-clap`` — the AllMusicCaps stage is
     #: then never enqueued, so a disabled server cannot accumulate pending jobs
     #: behind a model that will never load.
@@ -679,6 +685,137 @@ def make_structure_handler(
                     out[job.id] = result
                 continue
             _store_group(fp, group_jobs, res or {})
+        if pool_failed:
+            _reset_executor()
+        return out
+
+    return handle
+
+
+def make_tempo_evidence_handler(
+    deps: AnalysisDeps,
+    *,
+    pool_size: int = 1,
+    executor_factory: Callable[[int], Any] | None = None,
+    compute_fn: Callable[[str], dict | None] | None = None,
+) -> Callable[[Sequence[Job]], dict[int, JobResult]]:
+    """Per-track beat-grid pulse evidence from ``tempo_grid``.
+
+    Stored as a versioned ``tempo_grid`` cache blob keyed by the current
+    ``tempo_evidence_version``. Cached rows — including abstain markers for
+    short/silent audio — are a no-op. Decode dominates and releases the GIL, so
+    the batch runs in a thread pool like structure detection.
+    """
+
+    compute = compute_fn or tempo_evidence.compute
+
+    executor: Any = None
+    executor_lock = threading.Lock()
+
+    def _get_executor() -> Any:
+        nonlocal executor
+        if pool_size <= 1:
+            return None
+        with executor_lock:
+            if executor is None:
+                executor = (executor_factory or _default_thread_pool_factory)(pool_size)
+            return executor
+
+    def _reset_executor() -> None:
+        nonlocal executor
+        with executor_lock:
+            if executor is not None:
+                try:
+                    executor.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    log.debug("tempo evidence pool shutdown failed", exc_info=True)
+                executor = None
+
+    def handle(jobs: Sequence[Job]) -> dict[int, JobResult]:
+        out: dict[int, JobResult] = {}
+        candidates = _resolve_candidates(deps, jobs, out)
+        if not candidates:
+            return out
+        fps = list(dict.fromkeys(fp for _, _, fp in candidates))
+        presence = _presence_sets(
+            deps.feature_cache,
+            {tempo_evidence.SOURCE: deps.tempo_evidence_version},
+            fps,
+        )
+        have = presence.get(tempo_evidence.SOURCE, set())
+        grouped: dict[str, tuple[str, list[Job]]] = {}
+        for job, abs_path, fp in candidates:
+            if fp in have:
+                out[job.id] = JobResult.success(cached=True)
+                continue
+            entry = grouped.get(fp)
+            if entry is None:
+                grouped[fp] = (abs_path, [job])
+            else:
+                entry[1].append(job)
+
+        if not grouped:
+            return out
+
+        def _store_group(
+            fp: str, group_jobs: list[Job], result: dict | None
+        ) -> None:
+            try:
+                blob = tempo_evidence.encode(result)
+                deps.feature_cache.put(
+                    tempo_evidence.SOURCE,
+                    fp,
+                    blob,
+                    version=deps.tempo_evidence_version,
+                )
+                detail = (
+                    {"abstain": True}
+                    if result is None
+                    else {"candidates": len(result.get("candidates") or [])}
+                )
+                outcome = JobResult.success(**detail)
+            except Exception as e:  # noqa: BLE001 — reported per group
+                outcome = JobResult.failure(f"cache write failed: {e}")
+            for job in group_jobs:
+                out[job.id] = outcome
+
+        executor = _get_executor()
+        if executor is None:
+            for fp, (abs_path, group_jobs) in grouped.items():
+                try:
+                    result = compute(abs_path)
+                except Exception as e:  # noqa: BLE001 — reported per group
+                    outcome = JobResult.failure(f"{type(e).__name__}: {e}")
+                    for job in group_jobs:
+                        out[job.id] = outcome
+                    continue
+                _store_group(fp, group_jobs, result)
+            return out
+
+        futures: dict[Any, tuple[str, str, list[Job]]] = {}
+        pool_failed = False
+        for fp, (abs_path, group_jobs) in grouped.items():
+            try:
+                fut = executor.submit(compute, abs_path)
+            except Exception as e:  # noqa: BLE001
+                pool_failed = True
+                outcome = JobResult.failure(f"tempo evidence worker pool failed: {e}")
+                for job in group_jobs:
+                    out[job.id] = outcome
+                continue
+            futures[fut] = (fp, abs_path, group_jobs)
+        for fut in as_completed(futures):
+            fp, abs_path, group_jobs = futures[fut]
+            try:
+                result = fut.result()
+            except Exception as e:  # noqa: BLE001 — fail only this group
+                pool_failed = True
+                log.warning("tempo evidence worker failed for %s: %s", abs_path, e)
+                outcome = JobResult.failure(f"{type(e).__name__}: {e}")
+                for job in group_jobs:
+                    out[job.id] = outcome
+                continue
+            _store_group(fp, group_jobs, result)
         if pool_failed:
             _reset_executor()
         return out

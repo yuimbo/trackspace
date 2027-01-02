@@ -29,6 +29,7 @@ from backend.metadata import METADATA_VERSION, read_all
 from backend.fingerprint import compute_fingerprint, fpcalc_slots
 from backend import audio_features
 from backend import embeddings
+from backend import tempo_evidence
 from backend.embeddings import allmusiccaps as clap_mod
 from backend.embeddings import maest as maest_mod
 from backend.embeddings import mert as mert_mod
@@ -59,6 +60,7 @@ from backend.jobs import (
     KIND_SCAN,
     KIND_STRUCTURE,
     KIND_SUPERVISED,
+    KIND_TEMPO,
 )
 from backend.embeddings.projection_config import (
     DEFAULT_PROJECTION_METHOD,
@@ -88,6 +90,7 @@ from backend.services.analysis_pipeline import (
     make_scan_handler,
     make_structure_handler,
     make_supervised_handler,
+    make_tempo_evidence_handler,
 )
 from backend.services.ingest import make_ingest_handler
 from backend.services.uploads import UploadManager
@@ -183,6 +186,7 @@ SOURCE_VERSIONS: dict[str, int] = {
     "mert_excerpts": MERT_VERSION,
     "rhythm": RHYTHM_VERSION,
     "structure": STRUCTURE_VERSION,
+    "tempo_grid": tempo_evidence.VERSION,
 }
 
 #: Which job kind re-runs each versioned cache source, so a startup purge can
@@ -200,6 +204,7 @@ PURGED_SOURCE_KINDS: dict[str, str] = {
     "mert_excerpts": KIND_MERT,
     "rhythm": KIND_FEATURES,
     "structure": KIND_STRUCTURE,
+    "tempo_grid": KIND_TEMPO,
 }
 
 #: CPU pool defaults derive from ``os.cpu_count()`` (scaled by
@@ -290,6 +295,14 @@ def _structure_worker_count() -> int:
     )
 
 
+def _tempo_worker_count() -> int:
+    """``TRACKSPACE_TEMPO_WORKERS`` if valid, else a small CPU-derived pool."""
+    return _int_env(
+        "TRACKSPACE_TEMPO_WORKERS",
+        min(4, max(2, _cpu_budget() // 4)),
+    )
+
+
 def _purge_stale_embedding_cache_rows(ts: TrackspaceState) -> dict[str, int]:
     """NULL out cached blobs older than current version constants.
 
@@ -333,6 +346,7 @@ _LAYOUT_PREFETCH_BLOCKING_KINDS = (
     KIND_MERT,
     KIND_CLAP,
     KIND_STRUCTURE,
+    KIND_TEMPO,
     KIND_SCAN,
 )
 
@@ -353,6 +367,7 @@ def build_app(
     genre_full_enabled: bool = True,
     mert_enabled: bool = False,
     maest_autoload: bool = True,
+    tempo_evidence_enabled: bool = False,
 ) -> Flask:
     """Wire helpers, workers, and blueprints around *state*; return the app.
 
@@ -1190,6 +1205,8 @@ def build_app(
         features_version=FEATURES_VERSION,
         clap_version=EMBEDDING_VERSION,
         structure_version=STRUCTURE_VERSION,
+        tempo_evidence_version=tempo_evidence.VERSION,
+        tempo_evidence_enabled=tempo_evidence_enabled,
         clap_enabled=clap_enabled,
         data_dir=state.data_dir,
         data_dir_for=_library_data_dir,
@@ -1401,6 +1418,8 @@ def build_app(
         the user asks for it.
         """
         default_kinds = [KIND_FEATURES, KIND_STRUCTURE, KIND_MAEST, KIND_CLAP]
+        if tempo_evidence_enabled:
+            default_kinds.insert(default_kinds.index(KIND_MAEST), KIND_TEMPO)
         if mert_enabled:
             default_kinds.insert(default_kinds.index(KIND_MAEST) + 1, KIND_MERT)
         queued = enqueue_library_work(
@@ -1623,6 +1642,19 @@ def build_app(
                 on_event=_job_event_sink,
             )
         )
+        if tempo_evidence_enabled:
+            tempo_workers = _tempo_worker_count()
+            state.workers.add(
+                JobWorker(
+                    state.job_queue,
+                    KIND_TEMPO,
+                    make_tempo_evidence_handler(
+                        ANALYSIS_DEPS, pool_size=tempo_workers
+                    ),
+                    batch_size=max(2, tempo_workers * 3),
+                    on_event=_job_event_sink,
+                )
+            )
         maest_batch = _maest_batch_size()
         state.workers.add(
             JobWorker(
@@ -1920,6 +1952,12 @@ def main():
         action="store_true",
         help="Allow fetching uncached MERT weights; default keeps local_files_only.",
     )
+    parser.add_argument(
+        "--tempo-evidence",
+        action="store_true",
+        help="Enable the experimental per-track grid tempo-evidence job "
+        "(writes only the versioned tempo_grid cache; does not change tempo output).",
+    )
     args = parser.parse_args()
     if args.user_port == args.port:
         parser.error("--user-port must differ from --port")
@@ -1963,6 +2001,7 @@ def main():
         genre_full_enabled=genre_full_enabled,
         mert_enabled=mert_enabled,
         maest_autoload=not args.no_maest,
+        tempo_evidence_enabled=args.tempo_evidence,
     )
     lifecycle = app.extensions["trackspace_lifecycle"]
     startup_purges = _purge_stale_embedding_cache_rows(state)
@@ -2024,7 +2063,8 @@ def main():
         f"Versions: AllMusicCaps={EMBEDDING_VERSION} "
         f"Features={FEATURES_VERSION} MAEST={MAEST_VERSION} "
         f"Layer7={MAEST_LAYER7_VERSION} MERT={MERT_VERSION} "
-        f"Rhythm={RHYTHM_VERSION} Structure={STRUCTURE_VERSION}"
+        f"Rhythm={RHYTHM_VERSION} Structure={STRUCTURE_VERSION} "
+        f"TempoEvidence={tempo_evidence.VERSION}"
     )
 
     # Any jobs left 'running' by a previous process are reclaimed so the queue

@@ -211,6 +211,12 @@ _SOURCES: dict[str, _SourceSpec] = {
     #: Coarse track structure (intro/drop/break timestamps). Metadata, not a
     #: clustering/projection vector — kept out of ``FROZEN_SOURCES``.
     "structure": _SourceSpec("structure", "structure_version", "struct:"),
+    #: Versioned beat-grid pulse evidence (candidates + percussion descriptors).
+    #: Metadata, not a clustering/projection source; owned by
+    #: :mod:`backend.tempo_evidence`.
+    "tempo_grid": _SourceSpec(
+        "tempo_grid", "tempo_evidence_version", "tempogrid:"
+    ),
 }
 
 #: Pooled 1024-D MERT probe layers; one forward writes all columns under the
@@ -425,6 +431,8 @@ class FeatureCache:
                 ("rhythm_version", "INTEGER NOT NULL DEFAULT 0"),
                 ("structure", "BLOB"),
                 ("structure_version", "INTEGER NOT NULL DEFAULT 0"),
+                ("tempo_grid", "BLOB"),
+                ("tempo_evidence_version", "INTEGER NOT NULL DEFAULT 0"),
             ]:
                 try:
                     conn.execute(

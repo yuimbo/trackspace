@@ -36,6 +36,7 @@ from backend.jobs import (
     KIND_MAEST,
     KIND_MERT,
     KIND_STRUCTURE,
+    KIND_TEMPO,
 )
 from backend.services.embedding_status_cache import EmbeddingStatusCache
 from backend.services.lens_layout import (
@@ -355,6 +356,7 @@ def create_api_embeddings_blueprint(
             KIND_MERT: ("mert_l19",),
             KIND_CLAP: ("clap",),
             KIND_STRUCTURE: ("structure",),
+            KIND_TEMPO: ("tempo_grid",),
         }
         out: dict[str, set[str]] = {}
         for kind, sources in sources_by_kind.items():
