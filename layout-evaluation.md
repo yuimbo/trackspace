@@ -312,6 +312,129 @@ The 2-D recipe's params omit `dims`/`group` (`None` means 2-D / its own id); the
 3-D sibling records `dims: 3` and `group: <base id>`. A ratio is only meaningful
 when both rows come from the **same** benchmark invocation, size and seed.
 
+### Artifact fidelity scoring (`backend/score_layout_evaluation.py`)
+
+Scores **already-generated** gallery artifacts without refitting any map: it reads
+each completed recipe's stored `positions`, re-gathers the canonical PCA50
+reference of that artifact's own source weights from the current caches, and applies
+the shared fidelity harness (`neighbourhood_recall` @10/@100, `trustworthiness`,
+`near_duplicate_collapse`) plus the scaling benchmark's `broad_distance_spearman`.
+Sample 256, seed 42, 2,048 broad pairs (pair seed 1042, matching a single-size
+scaling run). Writes `data/layout-evaluation/artifact-fidelity.json`.
+
+```bash
+.venv/bin/python -m backend.score_layout_evaluation --data-dir data \
+  --output data/layout-evaluation/artifact-fidelity.json
+```
+
+**Reference-drift caveat.** Artifacts do not store their original high-dimensional
+matrix, so the reference is re-gathered from the current cache. The scored cohorts
+are the 7,153 artifact paths, but the current cache now has 7,166 tracks and its
+vectors changed since the artifacts were generated: the archived fingerprints
+(`94bf0a81…` for `base`/`budget`/`scale`/`early`/`mixes`/`ablation`, `d2a8c7f6…`
+for `hierarchy*`) do not match the current reference fingerprint. Absolute values
+here are therefore **not** comparable to the earlier scaling/ramps reports (e.g.
+`tsne_early100` scores recall@10 `0.2672` here vs `0.4242` on the October cache);
+relative comparisons within this table are the usable signal. The JSON records
+both fingerprints and counts per set.
+
+Scores for the nine previously unscored sets (`f@10` = `fidelity`, `f@100` =
+`fidelity100`, `rho` = broad-distance Spearman, `trust` = trustworthiness,
+`collapse` = `collapsed_track_share`):
+
+| Set | Map | f@10 | f@100 | rho | trust | collapse |
+|-----|-----|------|-------|-----|-------|----------|
+| base | baseline | 0.2719 | 0.3830 | 0.623 | 0.9739 | 0.1016 |
+| base | pca2 | 0.0402 | 0.1406 | 0.739 | 0.8128 | 0.0469 |
+| base | pca25 | 0.2512 | 0.3714 | 0.628 | 0.9749 | 0.0820 |
+| base | tsne_budget | 0.2648 | 0.3813 | 0.614 | 0.9729 | 0.0820 |
+| base | umap2_n15 | 0.1844 | 0.3654 | 0.668 | 0.9584 | 0.0039 |
+| base | umap2_n60 | 0.1680 | 0.3608 | 0.672 | 0.9518 | 0.0000 |
+| base | umap_tsne | 0.2051 | 0.3680 | 0.577 | 0.9713 | 0.0117 |
+| base | tsne_umap_init | 0.2699 | 0.3784 | 0.622 | 0.9753 | 0.0898 |
+| budget | baseline | 0.2719 | 0.3830 | 0.623 | 0.9739 | 0.1016 |
+| budget | tsne_budget100 | 0.2563 | 0.3788 | 0.608 | 0.9727 | 0.0508 |
+| budget | tsne_budget150 | 0.2637 | 0.3821 | 0.609 | 0.9739 | 0.0625 |
+| budget | tsne_budget | 0.2648 | 0.3813 | 0.614 | 0.9729 | 0.0820 |
+| scale | tsne_budget100 | 0.2563 | 0.3788 | 0.608 | 0.9727 | 0.0508 |
+| scale | tsne_p60 | 0.2461 | 0.3889 | 0.628 | 0.9731 | 0.0625 |
+| scale | tsne_p120 | 0.2277 | 0.4018 | 0.648 | 0.9740 | 0.0664 |
+| scale | tsne_multiscale30_120 | 0.2324 | 0.4005 | 0.638 | 0.9732 | 0.0469 |
+| early | tsne_budget100 | 0.2563 | 0.3788 | 0.608 | 0.9727 | 0.0508 |
+| early | tsne_early150 | 0.2648 | 0.3807 | 0.612 | 0.9745 | 0.0469 |
+| early | tsne_early100 | 0.2586 | 0.3810 | 0.607 | 0.9756 | 0.0352 |
+| mixes | tsne_budget100 | 0.2563 | 0.3788 | 0.608 | 0.9727 | 0.0508 |
+| mixes | tsne_rhythm_forward | 0.2336 | 0.3170 | 0.516 | 0.9571 | 0.0391 |
+| mixes | tsne_texture_style | 0.2234 | 0.3752 | 0.663 | 0.9712 | 0.0352 |
+| ablation | tsne_budget100 | 0.2563 | 0.3788 | 0.608 | 0.9727 | 0.0508 |
+| ablation | tsne_maest_supervised | 0.3082 | 0.4306 | 0.580 | 0.9855 | 0.0312 |
+| ablation | tsne_maest_only | 0.3223 | 0.4223 | 0.534 | 0.9810 | 0.0586 |
+| hierarchy | tsne_early100 | 0.2672 | 0.3847 | 0.607 | 0.9771 | 0.0625 |
+| hierarchy | tsne50_plain | 0.2520 | 0.3767 | 0.605 | 0.9696 | 0.0352 |
+| hierarchy | tsne_sample500 | 0.2594 | 0.3815 | 0.598 | 0.9739 | 0.0352 |
+| hierarchy | tsne_sample1000 | 0.2617 | 0.3842 | 0.602 | 0.9760 | 0.0391 |
+| hierarchy | tsne_sample2000 | 0.2598 | 0.3805 | 0.601 | 0.9735 | 0.0391 |
+| hierarchy | tsne_sample1000_early0 | 0.2637 | 0.3838 | 0.616 | 0.9754 | 0.0352 |
+| hierarchy | tsne_sample1000_final50 | 0.2469 | 0.3785 | 0.608 | 0.9697 | 0.0273 |
+| hierarchy | tsne_sample1000_coarse50 | 0.2602 | 0.3861 | 0.607 | 0.9753 | 0.0312 |
+| hierarchy-budget | tsne_early100 | 0.2672 | 0.3847 | 0.607 | 0.9771 | 0.0625 |
+| hierarchy-budget | tsne50_plain | 0.2520 | 0.3767 | 0.605 | 0.9696 | 0.0352 |
+| hierarchy-budget | tsne_sample1000_early0 | 0.2637 | 0.3838 | 0.616 | 0.9754 | 0.0352 |
+| hierarchy-budget | tsne_sample1000_coarse10e100 | 0.2664 | 0.3818 | 0.616 | 0.9756 | 0.0430 |
+| hierarchy-budget | tsne_sample1000_coarse25e100 | 0.2621 | 0.3798 | 0.616 | 0.9728 | 0.0469 |
+| hierarchy-budget | tsne_sample1000_coarse50e100 | 0.2555 | 0.3822 | 0.617 | 0.9752 | 0.0547 |
+| hierarchy-budget | tsne_sample1000_coarse500e100 | 0.2625 | 0.3841 | 0.613 | 0.9761 | 0.0430 |
+| hierarchy-budget | tsne_sample1000_coarse100e0 | 0.2625 | 0.3811 | 0.610 | 0.9741 | 0.0430 |
+| hierarchy-budget | tsne_sample1000_coarse100e25 | 0.2598 | 0.3794 | 0.630 | 0.9728 | 0.0312 |
+| hierarchy-budget | tsne_sample1000_coarse100e50 | 0.2574 | 0.3829 | 0.638 | 0.9753 | 0.0430 |
+| hierarchy-depth | tsne_early100 | 0.2672 | 0.3847 | 0.607 | 0.9771 | 0.0625 |
+| hierarchy-depth | tsne50_plain | 0.2520 | 0.3767 | 0.605 | 0.9696 | 0.0352 |
+| hierarchy-depth | tsne_sample1000_early0 | 0.2637 | 0.3838 | 0.616 | 0.9754 | 0.0352 |
+| hierarchy-depth | tsne_sample100_early0 | 0.2668 | 0.3881 | 0.637 | 0.9757 | 0.0391 |
+| hierarchy-depth | tsne_sample250_early0 | 0.2664 | 0.3808 | 0.612 | 0.9756 | 0.0430 |
+| hierarchy-depth | tsne_chain100_500_2000_final100 | 0.2590 | 0.3804 | 0.599 | 0.9751 | 0.0391 |
+| hierarchy-depth | tsne_chain100_500_2000_final50 | 0.2484 | 0.3802 | 0.598 | 0.9709 | 0.0508 |
+| hierarchy-depth | tsne_chain50_250_1000 | 0.2602 | 0.3779 | 0.551 | 0.9755 | 0.0508 |
+
+**Conclusions (on this current reference; relative differences are small):**
+
+- **Do 500/1000/2000 coarse landmarks survive refinement?** No measurable benefit
+  at the matched 100/100 final budget: sample1000 is the best sample
+  (`f@10 0.2617`, `f@100 0.3842`) but still trails the flat `tsne_early100`
+  control (`0.2672`/`0.3847`/`rho 0.607` vs `0.602`); sample500 and sample2000 are
+  slightly lower. All three are within ~0.008 recall of each other and of the
+  control — refinement erases the coarse-sample advantage more than it preserves
+  landmarks.
+- **Is there a coarse-budget floor?** No meaningful one. At fixed final 100/0,
+  a coarse 10/100 pass (`coarse10e100` `0.2664`/`0.3818`/`rho 0.616`) already
+  matches the coarse 100/100 control (`tsne_sample1000_early0`
+  `0.2637`/`0.3838`/`rho 0.616`); 25/50/100/500 normal iterations show no ramp
+  (coarse500 `0.2625`/`0.3841`). The coarse-early sweep (0/25/50/100 at coarse
+  100 normal) is also flat, with only `rho` drifting up with early iterations
+  (`0.610 → 0.638`). A minimal ~10-iteration coarse pass suffices; extra coarse
+  budget buys no local fidelity.
+- **Does multilevel depth beat a two-level map at the same final budget?** No.
+  `chain100_500_2000_final100` (three-level chain, final 100/0) scores
+  `0.2590`/`0.3804`/`rho 0.599`, below the two-level `tsne_sample1000_early0`
+  (`0.2637`/`0.3838`/`rho 0.616`); `chain50_250_1000` scores
+  `0.2602`/`0.3779`/`rho 0.551` vs `tsne_sample250_early0`
+  (`0.2664`/`0.3808`/`rho 0.612`). `chain100_500_2000_final50` is roughly even
+  with plain 50/50 on recall (`0.2484` vs `0.2520`) but lower on `rho`. Deeper
+  nesting does not help at equal final budget.
+- Other sets: UMAP variants lose local recall vs t-SNE (`f@10 0.168–0.205` vs
+  `0.26–0.27`) with slightly higher broad `rho`; `pca2` is far worse locally
+  (`f@10 0.040`) but ranks broad distances best (`rho 0.739`), as expected for a
+  global linear projection. Mix and ablation recipes are scored against their
+  **own** weighted input, not the default control's reference: `rhythm_forward`
+  preserves its own input poorly (`f@100 0.317`, `rho 0.516`), while
+  `texture_style` keeps broad rank order well (`rho 0.663`) but lower local recall
+  (`f@10 0.223`). The ablations (`maest_supervised`,
+  `maest_only`) score high against their own reduced input (`f@10 0.308/0.322`)
+  but lower broad `rho` (`0.580/0.534`) — dropping blocks makes the smaller input
+  easier to preserve locally while changing the global geometry. Perplexity
+  `p60/p120` trades `f@10` down for `f@100`/`rho` up (`0.246→0.228`, `0.389→0.402`,
+  `rho 0.628→0.648`).
+
 Requires **openTSNE** (the t-SNE recipes); the four UMAP recipes need
 **umap-learn**. **threadpoolctl** (already installed via scikit-learn) is declared
 as a direct dependency for the thread-cap. All are in `requirements.txt`. Any

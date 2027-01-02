@@ -331,21 +331,6 @@ conclusions live in `audio_pipeline.md` → *Per-stage throughput*.
       ~31 s for 1497 excerpts; production defaults to `max_batch=24` (8 tracks × 3
       segments). Forward-cost is now the dominant term; low priority, sweep
       `max_batch` vs MPS memory if a profile puts the stage near the top.
-- [ ] **Layout-evaluation: score the remaining generated galleries.** The
-      scaling benchmark (`backend/benchmark_layout_scaling.py`) scores selected
-      recipe sets across library sizes, and `hierarchy-ramps-timings.json` scores
-      the 14 fraction/density/gamma recipes at the 7,153-track library-root
-      cohort. Still missing: per-artifact neighbourhood-recall for `base`, the
-      `budget`/`scale`/`early`/`mixes`/`ablation` sets, and the
-      `hierarchy`/`hierarchy-budget`/`hierarchy-depth` galleries (the other
-      built-in sets have a full-scale scaling report). Apply
-      `backend/embeddings/layout_fidelity.py` to every map already generated; do
-      not regenerate just to score. Questions: do the 500/1000/2000 coarse samples
-      seed landmarks that survive the refinement, is there a coarse-budget floor,
-      and does multilevel depth beat a two-level map at the same final budget?
-      Files: `backend/embeddings/layout_evaluation.py`,
-      `backend/benchmark_layout_scaling.py`.
-
 ### Projection speed and quality follow-ups
 
 Open questions from the projection work. Settled experiments (the early-phase and
