@@ -60,6 +60,7 @@ QUOTA_CACHE_TTL_SECONDS = 30.0
 MAX_COMPONENT_LEN = 200
 MAX_DEPTH = 16
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 _READ_BLOCK = 1024 * 1024
 
@@ -101,6 +102,17 @@ class UploadOffsetError(UploadValidationError):
     def __init__(self, received: int) -> None:
         self.received = int(received)
         super().__init__(f"Offset mismatch: server has {self.received} bytes")
+
+
+class UploadHashMismatchError(UploadValidationError):
+    """Chunk body did not match the caller-supplied SHA-256 digest."""
+
+    code = "chunk_hash_mismatch"
+    status = 400
+
+    def __init__(self, received: int) -> None:
+        self.received = int(received)
+        super().__init__("Chunk SHA-256 did not match the request header")
 
 
 class UploadTooLargeError(UploadValidationError):
@@ -612,13 +624,51 @@ class UploadManager:
             raise UploadTooLargeError("Chunk exceeds expected remaining bytes")
         return bytes(buf)
 
+    def _reset_failed_file_locked(
+        self, session: dict[str, Any], file: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Move a ``failed`` file back to ``uploading``. Caller holds the lock.
+
+        The received offset is preserved when the staged part file still covers
+        it; otherwise the part file is discarded and the offset rewinds to 0 so
+        retrying cannot leave a zero-filled hole.
+        """
+        upload_id = session["id"]
+        relpath = file["relpath"]
+        received = int(file["received"])
+        staging = self.staging_dir(upload_id, session["library_id"])
+        part_path = os.path.join(staging, *relpath.split("/")) + ".part"
+        try:
+            part_size = os.path.getsize(part_path)
+        except OSError:
+            part_size = None
+        if part_size is None or part_size < received:
+            try:
+                os.remove(part_path)
+            except OSError:
+                pass
+            received = 0
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE upload_files SET received = ?, status = 'uploading', "
+                "error = NULL WHERE session_id = ? AND relpath = ?",
+                (received, upload_id, relpath),
+            )
+            self._touch(conn, upload_id)
+        reset = dict(file)
+        reset["received"] = received
+        reset["status"] = "uploading"
+        reset["error"] = None
+        return reset
+
     def _chunk_target(
         self, upload_id: str, relpath: str, offset: int
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
         """Validate session/file/offset state and return ``(session, file, done)``.
 
         Caller holds ``self._lock``. *done* is set when the file was already
-        committed and the chunk request is an idempotent replay.
+        committed and the chunk request is an idempotent replay. A previously
+        ``failed`` file is reset to ``uploading`` so a client retry can resume.
         """
         session = self._require_session(upload_id)
         if session["status"] != "open":
@@ -640,7 +690,7 @@ class UploadManager:
                 "status": "committed",
             }
         if file["status"] == "failed":
-            raise UploadStateError("File upload previously failed")
+            file = self._reset_failed_file_locked(session, file)
         received = int(file["received"])
         if offset != received:
             raise UploadOffsetError(received)
@@ -652,10 +702,21 @@ class UploadManager:
         relpath: str,
         offset: int,
         stream_or_bytes: Any,
+        *,
+        chunk_sha256: str | None = None,
     ) -> dict[str, Any]:
         relpath = validate_relpath(relpath)
         if isinstance(offset, bool) or not isinstance(offset, int):
             raise UploadValidationError("Invalid upload offset")
+        expected_digest: str | None = None
+        if chunk_sha256 is not None:
+            if not isinstance(chunk_sha256, str) or not _SHA256_HEX_RE.match(
+                chunk_sha256.strip()
+            ):
+                raise UploadValidationError(
+                    "Chunk SHA-256 must be 64 hex characters"
+                )
+            expected_digest = chunk_sha256.strip().lower()
 
         # Read the request body with no lock held. Concurrent uploads must drain
         # their bodies in parallel: holding the global lock across this read
@@ -671,6 +732,17 @@ class UploadManager:
         data = self._read_chunk(stream_or_bytes, max_allowed)
         if len(data) > self.max_chunk_bytes:
             raise UploadTooLargeError("Chunk exceeds the maximum chunk size")
+        if expected_digest is not None:
+            actual_digest = hashlib.sha256(data).hexdigest()
+            if actual_digest != expected_digest:
+                with self._lock:
+                    _session, current, done = self._chunk_target(
+                        upload_id, relpath, offset
+                    )
+                    if done is not None:
+                        return done
+                    received = int(current["received"])
+                raise UploadHashMismatchError(received)
 
         with self._lock:
             session, file, done = self._chunk_target(upload_id, relpath, offset)
@@ -844,7 +916,34 @@ class UploadManager:
             rows = conn.execute(query, params).fetchall()
         return [self.session_status(r["id"]) for r in rows]
 
-    def finish_session(self, upload_id: str) -> dict[str, Any]:
+    def reset_file(self, upload_id: str, relpath: str) -> dict[str, Any]:
+        """Reset a failed file so a client can retry it from its received offset."""
+        relpath = validate_relpath(relpath)
+        with self._lock:
+            session = self._require_session(upload_id)
+            if session["status"] != "open":
+                raise UploadStateError(
+                    f"Upload session is {session['status']}"
+                )
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT * FROM upload_files WHERE session_id = ? AND relpath = ?",
+                    (upload_id, relpath),
+                ).fetchone()
+            if row is None:
+                raise UploadNotFoundError("File not in upload manifest")
+            file = dict(row)
+            if file["status"] == "committed":
+                raise UploadStateError("File already committed")
+            if file["status"] == "failed":
+                self._reset_failed_file_locked(session, file)
+        out = self.file_status(upload_id, relpath)
+        out["complete"] = False
+        return out
+
+    def finish_session(
+        self, upload_id: str, *, drop_pending: bool = False
+    ) -> dict[str, Any]:
         with self._lock:
             session = self._require_session(upload_id)
             with self._conn() as conn:
@@ -853,9 +952,15 @@ class UploadManager:
                     "WHERE session_id = ? AND status = 'uploading'",
                     (upload_id,),
                 ).fetchone()["n"]
-            if pending:
+            if pending and not drop_pending:
                 raise UploadStateError("Upload has incomplete files")
             with self._conn() as conn:
+                if pending and drop_pending:
+                    conn.execute(
+                        "UPDATE upload_files SET status = 'failed', error = ? "
+                        "WHERE session_id = ? AND status = 'uploading'",
+                        ("Dropped pending upload", upload_id),
+                    )
                 conn.execute(
                     "UPDATE upload_sessions SET status = 'closed', last_activity = ? "
                     "WHERE id = ?",

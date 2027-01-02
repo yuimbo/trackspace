@@ -635,6 +635,228 @@ def test_per_user_limits_exempt_legacy_admin_owner_none(env):
     )
 
 
+# ── failed-file retry, chunk hashes, drop-pending finish ─────────────────
+
+
+def _mark_failed(env: Env, upload_id: str, relpath: str, error: str = "boom") -> None:
+    with env.manager._conn() as conn:
+        conn.execute(
+            "UPDATE upload_files SET status = 'failed', error = ? "
+            "WHERE session_id = ? AND relpath = ?",
+            (error, upload_id, relpath),
+        )
+
+
+def test_failed_file_reset_preserves_offset_and_chunk_retry_succeeds(env):
+    content = b"0123456789"
+    result = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "a.mp3", "size": len(content)}],
+    )
+    upload_id = result["upload_id"]
+    relpath = "a.mp3"
+    assert env.manager.receive_chunk(upload_id, relpath, 0, content[:4])["received"] == 4
+    _mark_failed(env, upload_id, relpath)
+
+    # Explicit reset keeps the received offset because the part file covers it.
+    reset = env.manager.reset_file(upload_id, relpath)
+    assert reset["status"] == "uploading"
+    assert reset["received"] == 4
+    assert reset["error"] is None
+    assert reset["complete"] is False
+
+    # Retrying after a failure directly via PUT also auto-resets the file.
+    _mark_failed(env, upload_id, relpath)
+    done = env.manager.receive_chunk(upload_id, relpath, 4, content[4:])
+    assert done["complete"] is True
+    assert done["status"] == "committed"
+    assert (env.library_dir / relpath).read_bytes() == content
+
+
+def test_failed_file_reset_rewinds_when_part_file_is_missing(env):
+    content = b"0123456789"
+    upload_id = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "a.mp3", "size": len(content)}],
+    )["upload_id"]
+    assert env.manager.receive_chunk(upload_id, "a.mp3", 0, content[:4])["received"] == 4
+    _mark_failed(env, upload_id, "a.mp3")
+    for part in direct_part_files(env.staging_root / upload_id):
+        part.unlink()
+
+    reset = env.manager.reset_file(upload_id, "a.mp3")
+    assert reset["status"] == "uploading"
+    assert reset["received"] == 0
+
+    done = env.manager.receive_chunk(upload_id, "a.mp3", 0, content)
+    assert done["complete"] is True
+    assert (env.library_dir / "a.mp3").read_bytes() == content
+
+
+def test_reset_file_rejects_committed_and_unknown(env):
+    upload_id = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [{"relpath": "a.mp3", "size": 4}],
+    )["upload_id"]
+    env.manager.receive_chunk(upload_id, "a.mp3", 0, b"abcd")
+    with pytest.raises(UploadValidationError) as exc_info:
+        env.manager.reset_file(upload_id, "a.mp3")
+    assert exc_info.value.code == "invalid_state"
+    with pytest.raises(Exception) as miss_info:
+        env.manager.reset_file(upload_id, "missing.mp3")
+    assert getattr(miss_info.value, "code", None) == "upload_not_found"
+
+
+def test_route_reset_failed_file(env):
+    app, client = _make_app(env)
+    res = client.post(
+        "/api/library/upload/start",
+        json={
+            "library": env.library_id,
+            "files": [{"relpath": "A/song.mp3", "size": 8}],
+        },
+    )
+    upload_id = res.get_json()["upload_id"]
+    url = f"/api/library/upload/{upload_id}/file?relpath=A/song.mp3"
+    res = client.put(url, data=b"abcd", headers={"X-Upload-Offset": "0"})
+    assert res.status_code == 200
+    _mark_failed(env, upload_id, "A/song.mp3")
+
+    res = client.post(
+        f"/api/library/upload/{upload_id}/file/reset?relpath=A/song.mp3"
+    )
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["ok"] is True
+    assert body["status"] == "uploading"
+    assert body["received"] == 4
+    assert body["error"] is None
+
+    res = client.put(url, data=b"efgh", headers={"X-Upload-Offset": "4"})
+    assert res.status_code == 200
+    assert res.get_json()["complete"] is True
+
+
+def test_chunk_hash_verification_accepts_and_rejects(env):
+    app, client = _make_app(env)
+    content = b"abcdefghij"
+    res = client.post(
+        "/api/library/upload/start",
+        json={
+            "library": env.library_id,
+            "files": [{"relpath": "h.mp3", "size": len(content)}],
+        },
+    )
+    upload_id = res.get_json()["upload_id"]
+    url = f"/api/library/upload/{upload_id}/file?relpath=h.mp3"
+
+    first = content[:4]
+    good_hash = hashlib.sha256(first).hexdigest()
+    res = client.put(
+        url,
+        data=first,
+        headers={
+            "X-Upload-Offset": "0",
+            "X-Upload-Chunk-Sha256": good_hash.upper(),
+        },
+    )
+    assert res.status_code == 200
+    assert res.get_json()["received"] == 4
+
+    # Wrong digest is rejected without advancing or overwriting the part file.
+    res = client.put(
+        url,
+        data=b"XXXX",
+        headers={
+            "X-Upload-Offset": "4",
+            "X-Upload-Chunk-Sha256": "0" * 64,
+        },
+    )
+    assert res.status_code == 400
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["code"] == "chunk_hash_mismatch"
+    assert body["received"] == 4
+    assert env.manager.file_status(upload_id, "h.mp3")["received"] == 4
+
+    # Malformed header is a request validation error.
+    res = client.put(
+        url,
+        data=content[4:],
+        headers={"X-Upload-Offset": "4", "X-Upload-Chunk-Sha256": "not-hex"},
+    )
+    assert res.status_code == 400
+    assert res.get_json()["code"] == "invalid_request"
+
+    res = client.put(
+        url,
+        data=content[4:],
+        headers={
+            "X-Upload-Offset": "4",
+            "X-Upload-Chunk-Sha256": hashlib.sha256(content[4:]).hexdigest(),
+        },
+    )
+    assert res.status_code == 200
+    assert res.get_json()["complete"] is True
+    assert (env.library_dir / "h.mp3").read_bytes() == content
+
+
+def test_finish_drop_pending_closes_with_unmatched_files(env):
+    upload_id = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [
+            {"relpath": "done.mp3", "size": 4},
+            {"relpath": "pending.mp3", "size": 10},
+        ],
+    )["upload_id"]
+    env.manager.receive_chunk(upload_id, "done.mp3", 0, b"abcd")
+    env.manager.receive_chunk(upload_id, "pending.mp3", 0, b"1234")
+
+    with pytest.raises(UploadValidationError) as exc_info:
+        env.manager.finish_session(upload_id)
+    assert exc_info.value.code == "invalid_state"
+
+    finished = env.manager.finish_session(upload_id, drop_pending=True)
+    assert finished["status"] == "closed"
+    by_path = {f["relpath"]: f for f in finished["files"]}
+    assert by_path["done.mp3"]["status"] == "committed"
+    assert by_path["pending.mp3"]["status"] == "failed"
+    assert by_path["pending.mp3"]["error"] == "Dropped pending upload"
+    assert not (env.staging_root / upload_id).exists()
+
+
+def test_route_finish_drop_pending(env):
+    app, client = _make_app(env)
+    upload_id = env.manager.start_session(
+        env.library_id,
+        env.alice["id"],
+        [
+            {"relpath": "done.mp3", "size": 4},
+            {"relpath": "pending.mp3", "size": 10},
+        ],
+    )["upload_id"]
+    env.manager.receive_chunk(upload_id, "done.mp3", 0, b"abcd")
+
+    res = client.post(
+        f"/api/library/upload/{upload_id}/finish?drop_pending=maybe"
+    )
+    assert res.status_code == 400
+    assert res.get_json()["code"] == "invalid_request"
+
+    res = client.post(
+        f"/api/library/upload/{upload_id}/finish?drop_pending=1"
+    )
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["status"] == "closed"
+    statuses = {f["relpath"]: f["status"] for f in body["files"]}
+    assert statuses == {"done.mp3": "committed", "pending.mp3": "failed"}
+
+
 def test_route_per_user_limits_return_429_json_and_reset(env):
     env.manager.max_concurrent_sessions = 1
     env.manager.bandwidth_bytes_per_minute = 4

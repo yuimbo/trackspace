@@ -8,6 +8,7 @@ Sessions are scoped to their library and owner; chunk uploads are raw bodies
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from flask import Blueprint, jsonify, request
@@ -26,6 +27,7 @@ from backend.services.request_validation import (
     require_mapping_list,
 )
 from backend.services.uploads import (
+    UploadHashMismatchError,
     UploadLimitError,
     UploadManager,
     UploadNotFoundError,
@@ -100,7 +102,7 @@ def create_api_uploads_blueprint(
     def _service_error(exc: Exception):
         if isinstance(exc, UploadNotFoundError):
             return _error(str(exc) or "Not found", exc.status, code=exc.code)
-        if isinstance(exc, UploadOffsetError):
+        if isinstance(exc, (UploadOffsetError, UploadHashMismatchError)):
             return _error(
                 str(exc), exc.status, code=exc.code, received=exc.received
             )
@@ -159,13 +161,42 @@ def create_api_uploads_blueprint(
             raise ApiValidationError(
                 "X-Upload-Offset must be >= 0", code="invalid_request"
             )
+        chunk_sha256 = request.headers.get("X-Upload-Chunk-Sha256")
+        if chunk_sha256 is not None:
+            chunk_sha256 = chunk_sha256.strip()
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", chunk_sha256):
+                raise ApiValidationError(
+                    "X-Upload-Chunk-Sha256 must be 64 hex characters",
+                    code="invalid_request",
+                )
         try:
             result = uploads.receive_chunk(
-                upload_id, relpath, offset, request.stream
+                upload_id,
+                relpath,
+                offset,
+                request.stream,
+                chunk_sha256=chunk_sha256 or None,
             )
         except Exception as exc:
             return _service_error(exc)
         return jsonify({"ok": True, "library_id": session["library_id"], **result})
+
+    @bp.route("/api/library/upload/<upload_id>/file/reset", methods=["POST"])
+    def api_upload_file_reset(upload_id: str):
+        session, err = _authorize_session(upload_id)
+        if err is not None:
+            return err
+        relpath = (request.args.get("relpath") or "").strip()
+        if not relpath:
+            raise ApiValidationError(
+                "missing required query parameter 'relpath'",
+                code="invalid_request",
+            )
+        try:
+            status = uploads.reset_file(upload_id, relpath)
+        except Exception as exc:
+            return _service_error(exc)
+        return jsonify({"ok": True, "library_id": session["library_id"], **status})
 
     @bp.route("/api/library/upload/<upload_id>/file", methods=["GET"])
     def api_upload_file_status(upload_id: str):
@@ -239,8 +270,20 @@ def create_api_uploads_blueprint(
         session, err = _authorize_session(upload_id)
         if err is not None:
             return err
+        drop_pending = False
+        if "drop_pending" in request.args:
+            raw = (request.args.get("drop_pending") or "").strip().lower()
+            if raw in ("1", "true", "yes", "on"):
+                drop_pending = True
+            elif raw not in ("", "0", "false", "no", "off"):
+                raise ApiValidationError(
+                    "query parameter 'drop_pending' must be a boolean",
+                    code="invalid_request",
+                )
         try:
-            status = uploads.finish_session(upload_id)
+            status = uploads.finish_session(
+                upload_id, drop_pending=drop_pending
+            )
         except Exception as exc:
             return _service_error(exc)
         return jsonify({"ok": True, **status})

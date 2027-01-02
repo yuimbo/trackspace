@@ -540,12 +540,14 @@ run and listening pass are done.
   would need a new pseudo-library id resolving to multiple root sets and a selector in
   the outer rail. Folder head stays per-library.
 - **Resumable-upload UX across reloads.** Open sessions are now listed in the chooser
-  with progress and a Discard action, and same-folder re-selection resumes. Remaining:
-  persist file handles/selection in IndexedDB (or store the top-level folder root on
-  the session) so "Resume" works without re-picking a folder; partial-selection
-  resume currently leaves unmatched session files pending (needs a drop-pending
-  finish or per-file cancel); server-side `failed` files cannot be reset by client
-  retry (`uploads.py` `_chunk_target`); chunk-level dedupe/hash verification.
+  with progress and a Discard action, and same-folder re-selection resumes. Backend
+  now supports `X-Upload-Chunk-Sha256` verification, failed-file reset (`POST
+  /api/library/upload/<id>/file/reset` / auto-reset on retry) and
+  `finish?drop_pending=1`. Remaining: persist file handles/selection in IndexedDB
+  (or store the top-level folder root on the session) so "Resume" works without
+  re-picking a folder; frontend should send chunk hashes, call reset before retry
+  and use drop-pending on partial-selection finish; per-file cancel and full-file
+  manifest hash dedupe.
 - **Legacy admin upload target choice.** The admin library's uploads now land in its
   first configured root (or a registered `users/admin/library` root when none exist);
   with multiple configured admin roots there is no target-picker UI yet.
