@@ -488,16 +488,14 @@ run and listening pass are done.
       `.progress`, `.scroll-thin`, `.truncate`, `.list-row`, plus `.tab`/`.chip` base
       + modifier classes. Needs a visual pass (a human verifies taste), so it was
       deferred.
-- [ ] **Tree/row builders.** The head training-folders tree
-      (`head-coordinator.ts` `_folderNodeEl`) and the HTMX folder tree share no
-      code, and the selected-tracks overlay row and the cluster rows re-build the
-      same swatch+label+count row. A shared `buildRow`/`buildTree` would unify
-      them; deferred as the smallest payoff of the DOM pass.
-- [ ] **Preferences registry.** `model.ts` `saveLS` writes 28 keys with a hand-cast
-      per field, and there are 8 bespoke `_migrate*` helpers. A `PREFERENCES` registry
-      of typed `{key, default, parse, serialize}` entries would replace them; deferred
-      as roughly line-neutral and it risks a god-registry if the fields are not truly
-      uniform.
+- [ ] **Tree/row builders.** `TreeView` and `RowActionMenu` now own the shared
+      keyboard contract and action popout, but row DOM construction still differs:
+      the HTMX folder tree (`backend/templates/partials/folder_tree.html`), the
+      head training-folders tree (`head-coordinator.ts` `_folderNodeEl`), the
+      cluster rows (`analysis-coordinator.ts` `_renderClusterNodes`) and the
+      selected-tracks overlay rows (`folder-tree-coordinator.ts` `_buildOverlayRow`)
+      each build their own swatch+chevron+label+count markup. A shared row/tree
+      builder would unify them; deferred as the smallest payoff of the DOM pass.
 - [ ] **Variable registry.** `COLOR_MODES`/`COLOR_MODE_LABELS` (`lib/lenses.ts`),
       the bloom range keys and max constants (`lib/bloom.ts`) and
       `CLUSTER_WEIGHT_LABELS`/`_DESCRIPTIONS` (`model.ts`) are three parallel

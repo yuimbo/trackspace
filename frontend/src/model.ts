@@ -1,10 +1,7 @@
 import {
-  COLOR_MODES,
-  GENRE_FULL_LENS,
   availableLenses,
   defaultMapLensId,
   getLens,
-  legacyToGenreLensId,
   musicalLensId,
   nextLensId,
   prevLensId,
@@ -35,25 +32,15 @@ import {
   clusterColor,
   dirTagColors,
   keyColor,
-  sanitizeColorContrast,
   tempoColor,
 } from "./lib/colors";
 import {
-  DEFAULT_PERSPECTIVE,
-  MAX_PERSPECTIVE,
-  MAX_PITCH,
-  type Orbit,
-} from "./lib/camera3d";
-import {
   DEFAULT_SHADING,
-  sanitizeShadingTune,
   type ShadingTune,
 } from "./lib/point-layer";
 import {
   MOTION_EXPOSURE_MS,
   MOTION_MAX_PX,
-  sanitizeMotionExposureMs,
-  sanitizeMotionMaxPx,
 } from "./lib/screen-motion";
 import { displayFolderPath } from "./lib/path-presenter";
 import {
@@ -73,6 +60,34 @@ import {
   sanitizeProjectionTuning,
   type ProjectionTuning,
 } from "./lib/projection-tuning";
+import {
+  DEFAULT_EXTERNAL_OPACITY,
+  DEFAULT_PERPLEXITY as PREF_DEFAULT_PERPLEXITY,
+  DEFAULT_PREVIEW_VOLUME,
+  DEFAULT_VIEW3D,
+  EXTERNAL_OPACITY_MAX,
+  EXTERNAL_OPACITY_MIN,
+  PERPLEXITY_MAX as PREF_PERPLEXITY_MAX,
+  PERPLEXITY_MIN as PREF_PERPLEXITY_MIN,
+  SIDEBAR_TABS,
+  decodePreferences,
+  encodePreferences,
+  migrateTsneIteration,
+  sanitizeExternalOpacity,
+  type Preferences,
+  type SidebarTab,
+  type View3D,
+} from "./lib/preferences";
+
+export {
+  DEFAULT_EXTERNAL_OPACITY,
+  DEFAULT_PREVIEW_VOLUME,
+  EXTERNAL_OPACITY_MAX,
+  EXTERNAL_OPACITY_MIN,
+  SIDEBAR_TABS,
+  sanitizeExternalOpacity,
+};
+export type { SidebarTab, View3D };
 
 /** Cached librosa descriptors ([0,1]) when the fingerprint has a features row. */
 export interface TrackAudioFeatures {
@@ -196,41 +211,7 @@ export interface Track {
 /** Librosa analysis dimensions (reserved; not canvas-writable; listed under Features). */
 export const LIBROSA_FEATURE_AXIS_IDS = FILTER_AXIS_IDS;
 
-const LEGACY_LIBROSA_AXIS_MAP: Record<string, string> = {
-  "audio:tempo": "tempo",
-  "audio:key": "key",
-  "audio:mode": "mode",
-  "audio:energy": "energy",
-  "audio:danceability": "danceability",
-};
-
 export { isFullFilterRange };
-
-function _migrateFilterRanges(
-  raw: Record<string, [number, number]> | undefined,
-): Record<string, [number, number]> {
-  if (!raw) return {};
-  const out: Record<string, [number, number]> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    const nk = LEGACY_LIBROSA_AXIS_MAP[k] ?? k;
-    // Feature-axis filters only. Persisted custom-tag keys are stale and the
-    // range is ignored when it keeps every value anyway.
-    if (!isFilterAxisId(nk)) continue;
-    if (!Array.isArray(v)) continue;
-    if (isFullFilterRange(v, nk)) continue;
-    // Old Mode ranges (e.g. the old generic 20–80 %) matched neither binary
-    // value; drop them instead of hiding the whole library.
-    if (
-      nk === "mode" &&
-      !passesFilterRange(nk, v, 0) &&
-      !passesFilterRange(nk, v, 1)
-    ) {
-      continue;
-    }
-    out[nk] = v;
-  }
-  return out;
-}
 
 /**
  * Default per-source weights for clustering **and** the 2-D layout. The values
@@ -290,37 +271,6 @@ export const CLUSTER_WEIGHT_DESCRIPTIONS: Record<string, string> = {
     "MERT layer-4 (1024-D) — early harmonic/timbral embedding; backs the Harmony similarity map",
 };
 
-function _migrateClusterWeights(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = { ...DEFAULT_CLUSTER_WEIGHTS };
-  if (raw && typeof raw === "object") {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (!(k in out)) continue;
-      const n = Number(v);
-      if (Number.isFinite(n)) out[k] = clamp01(n);
-    }
-  }
-  return out;
-}
-
-/** Migrate a saved genre recipe weight vector, ignoring unknown/legacy keys. */
-function _migrateGenreWeights(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = { ...GENRE_FULL_WEIGHTS };
-  if (raw && typeof raw === "object") {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (!(k in out)) continue;
-      const n = Number(v);
-      if (Number.isFinite(n)) out[k] = clamp01(n);
-    }
-  }
-  return out;
-}
-
-/** Saved lens ids the genre map replaced: ``combined``/``maest``/``supervised``
- *  now resolve to the genre recipe. Unknown ids pass through unchanged. */
-function _migrateLegacyMapLensId(id: string): string {
-  return legacyToGenreLensId(id);
-}
-
 /** Compact display / query-string form for a source weight (drops trailing zeros). */
 export function formatSourceWeight(v: number): string {
   return Number(v.toFixed(4)).toString();
@@ -329,46 +279,6 @@ export function formatSourceWeight(v: number): string {
 export function isAudioFeatureAxisId(tag: string): boolean {
   return isFilterAxisId(tag);
 }
-
-const COLOR_MODES_LOOKUP = new Set<string>(COLOR_MODES);
-
-/** Read a persisted colour mode, falling back to the legacy cluster boolean. */
-function _migrateColorMode(raw: unknown, legacyCluster?: unknown): ColorMode {
-  if (typeof raw === "string" && COLOR_MODES_LOOKUP.has(raw)) {
-    return raw as ColorMode;
-  }
-  return Boolean(legacyCluster) ? "cluster" : "folder";
-}
-
-/**
- * Read the per-variable bloom ranges. A legacy scalar (the old shared
- * ``bloomRange`` or the older visual ``bloomAmount``) seeds every slot; a stored
- * record overrides slot by slot. A stored 0 is a real range (exact class), so only
- * a missing or non-numeric value falls back to the default.
- */
-function _migrateBloomRanges(
-  raw: unknown,
-  legacy: unknown,
-): Record<BloomRangeKey, number> {
-  const out = Object.fromEntries(
-    BLOOM_RANGE_KEYS.map((k) => [k, DEFAULT_BLOOM_RANGE]),
-  ) as Record<BloomRangeKey, number>;
-  if (typeof legacy === "number" && Number.isFinite(legacy)) {
-    for (const k of BLOOM_RANGE_KEYS) out[k] = clamp01(legacy);
-  }
-  if (raw && typeof raw === "object") {
-    const r = raw as Record<string, unknown>;
-    for (const k of BLOOM_RANGE_KEYS) {
-      const v = r[k];
-      if (typeof v === "number" && Number.isFinite(v)) out[k] = clamp01(v);
-    }
-  }
-  return out;
-}
-
-/** Left-sidebar view tabs, in tab-strip order. */
-export const SIDEBAR_TABS = ["folders", "clusters"] as const;
-export type SidebarTab = (typeof SIDEBAR_TABS)[number];
 
 /**
  * One cluster in the cross-resolution hierarchy. Finer partitions are
@@ -536,16 +446,6 @@ export interface MapPos {
   mix?: number;
 }
 
-/**
- * Client-side 3-D orbit view option (persisted). ``on`` arms the mode; the
- * projection and deterministic lenses stay 2-D regardless — see ``is3d``.
- * ``persp`` is the perspective strength (0 = orthographic), tunable live.
- */
-export interface View3D extends Orbit {
-  on: boolean;
-  persp: number;
-}
-
 /** A region on the canvas whose tracks are re-laid-out by another lens. */
 export interface Scope {
   /**
@@ -642,9 +542,6 @@ class EventBus {
 
 // ─── Hover preview volume ─────────────────────────────────────
 
-/** Default hover-preview slider position. Moderate, not full scale. */
-export const DEFAULT_PREVIEW_VOLUME = 0.8;
-
 /**
  * Slider position → audio gain, with a perceptual taper: half the slider is a
  * quarter of full scale. A linear 0–1 mapping puts almost all of the usable range
@@ -653,21 +550,6 @@ export const DEFAULT_PREVIEW_VOLUME = 0.8;
 export function previewGain(volume: number): number {
   const v = clamp01(volume);
   return v * v;
-}
-
-// ─── External-track rendering ─────────────────────────────────
-
-/** Default opacity of the external-root dot layer. */
-export const DEFAULT_EXTERNAL_OPACITY = 0.3;
-export const EXTERNAL_OPACITY_MIN = 0.2;
-export const EXTERNAL_OPACITY_MAX = 1;
-
-/** Clamp an external-track opacity to its tunable range; invalid → default. */
-export function sanitizeExternalOpacity(value?: number): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return DEFAULT_EXTERNAL_OPACITY;
-  }
-  return Math.min(EXTERNAL_OPACITY_MAX, Math.max(EXTERNAL_OPACITY_MIN, value));
 }
 
 // ─── Model ───────────────────────────────────────────────────
@@ -788,12 +670,7 @@ export class Model extends EventBus {
    * Client-side 3-D orbit view option; persisted. Only a projection lens with
    * this on is actually 3-D — see ``is3d``.
    */
-  view3d: View3D = {
-    on: false,
-    yaw: 0.6,
-    pitch: 0.35,
-    persp: DEFAULT_PERSPECTIVE,
-  };
+  view3d: View3D = { ...DEFAULT_VIEW3D };
   /**
    * Camera blend 0..1 for the 2-D↔3-D transition: 0 = head-on orthographic,
    * 1 = the full orbit + perspective. Transient, never persisted: ``loadLS``
@@ -924,9 +801,9 @@ export class Model extends EventBus {
   /** Default openTSNE budget (the Balanced profile), shared by 2-D and 3-D. */
   static readonly DEFAULT_TSNE_ITERATION = { nIter: 250, early: 150 } as const;
   static readonly DEFAULT_LAYOUT_MODE = "hierarchical" as const;
-  static readonly DEFAULT_PERPLEXITY = 75;
-  static readonly PERPLEXITY_MIN = 2;
-  static readonly PERPLEXITY_MAX = 100;
+  static readonly DEFAULT_PERPLEXITY = PREF_DEFAULT_PERPLEXITY;
+  static readonly PERPLEXITY_MIN = PREF_PERPLEXITY_MIN;
+  static readonly PERPLEXITY_MAX = PREF_PERPLEXITY_MAX;
 
   /** Active map layout mode. */
   layoutModeFor(): "hierarchical" | "tsne" {
@@ -2284,6 +2161,72 @@ export class Model extends EventBus {
 
   /* ── Persistence ──────────────────────────────────────────── */
 
+  /** Current modelled preferences in registry shape. */
+  private _readPreferences(): Preferences {
+    return {
+      filterRanges: this.filterRanges,
+      hoverPreview: this.hoverPreview,
+      previewVolume: this.previewVolume,
+      lensId: this._lensId,
+      scopeLensId: this.scopeLensId,
+      clusterResolution: this.clusterResolution,
+      colorMode: this.colorMode,
+      selectionBloom: this.selectionBloom,
+      bloomRanges: this.bloomRanges,
+      clusterBloomOffset: this.clusterBloomOffset,
+      headColorConfident: this.headColorConfident,
+      clusterWeights: this.clusterWeights,
+      genreWeights: this.genreWeights,
+      trainFolders: this.trainFolders,
+      showExternal: this.showExternal,
+      sidebarTab: this.sidebarTab,
+      view3d: this.view3d,
+      motionExposureMs: this.motionExposureMs,
+      motionMaxPx: this.motionMaxPx,
+      externalOpacity: this.externalOpacity,
+      colorContrast: this.colorContrast,
+      shading: this.shading,
+      layoutMode: this.layoutMode,
+      perplexity: this.perplexity,
+      projectionTuning: this.projectionTuning,
+      moodXAxis: this.moodXAxis,
+      moodYAxis: this.moodYAxis,
+      moodSpread: this.moodSpread,
+    };
+  }
+
+  /** Apply decoded preferences back onto the model fields. */
+  private _applyPreferences(p: Preferences): void {
+    this.filterRanges = p.filterRanges;
+    this.hoverPreview = p.hoverPreview;
+    this.previewVolume = p.previewVolume;
+    this._lensId = p.lensId;
+    this.scopeLensId = p.scopeLensId;
+    this.clusterResolution = p.clusterResolution;
+    this.colorMode = p.colorMode;
+    this.selectionBloom = p.selectionBloom;
+    this.bloomRanges = p.bloomRanges;
+    this.clusterBloomOffset = p.clusterBloomOffset;
+    this.headColorConfident = p.headColorConfident;
+    this.clusterWeights = p.clusterWeights;
+    this.genreWeights = p.genreWeights;
+    this.trainFolders = p.trainFolders;
+    this.showExternal = p.showExternal;
+    this.sidebarTab = p.sidebarTab;
+    this.view3d = p.view3d;
+    this.motionExposureMs = p.motionExposureMs;
+    this.motionMaxPx = p.motionMaxPx;
+    this.externalOpacity = p.externalOpacity;
+    this.colorContrast = p.colorContrast;
+    this.shading = p.shading;
+    this.layoutMode = p.layoutMode;
+    this.perplexity = p.perplexity;
+    this.projectionTuning = p.projectionTuning;
+    this.moodXAxis = p.moodXAxis;
+    this.moodYAxis = p.moodYAxis;
+    this.moodSpread = p.moodSpread;
+  }
+
   saveLS(): void {
     // Eval mode is session-only: a mid-gallery save must never rewrite the
     // user's normal-mode preferences. In-memory state still changes for the
@@ -2294,35 +2237,8 @@ export class Model extends EventBus {
       JSON.stringify({
         folder: this.folder,
         recursive: this.recursive,
-        filterRanges: this.filterRanges,
-        hoverPreview: this.hoverPreview,
-        previewVolume: this.previewVolume,
-        lensId: this._lensId,
-        scopeLensId: this.scopeLensId,
-        clusterResolution: this.clusterResolution,
-        colorMode: this.colorMode,
-        selectionBloom: this.selectionBloom,
-        bloomRanges: this.bloomRanges,
-        clusterBloomOffset: this.clusterBloomOffset,
-        headColorConfident: this.headColorConfident,
-        clusterWeights: this.clusterWeights,
-        genreWeights: this.genreWeights,
-        trainFolders: this.trainFolders,
-        showExternal: this.showExternal,
-        sidebarTab: this.sidebarTab,
-        view3d: this.view3d,
-        motionExposureMs: this.motionExposureMs,
-        motionMaxPx: this.motionMaxPx,
-        externalOpacity: this.externalOpacity,
-        colorContrast: this.colorContrast,
-        shading: this.shading,
+        ...encodePreferences(this._readPreferences()),
         tsneIteration: this.tsneIteration,
-        layoutMode: this.layoutMode,
-        perplexity: this.perplexity,
-        projectionTuning: this.projectionTuning,
-        moodXAxis: this.moodXAxis,
-        moodYAxis: this.moodYAxis,
-        moodSpread: this.moodSpread,
       }),
     );
   }
@@ -2335,243 +2251,22 @@ export class Model extends EventBus {
     try {
       const d = JSON.parse(localStorage.getItem(LS_KEY) ?? "null");
       if (d) {
+        const stored = (
+          typeof d === "object" && d !== null ? d : {}
+        ) as Record<string, unknown>;
         // Ignore legacy ``folder`` / ``viewFolders`` “library scope” — it only
         // hid tracks and is easy to get stuck via cached localStorage. Sidebar
         // focus resets to root until you click a folder label.
         this.folder = "";
         this.recursive = true;
-        this.filterRanges = _migrateFilterRanges(d.filterRanges);
-        this.hoverPreview = d.hoverPreview ?? false;
-        // A stored 0 is indistinguishable from "never set" and reads as a broken,
-        // silent preview, so it falls back to the default; mute is the M toggle.
-        const rawPv = (d as { previewVolume?: unknown }).previewVolume;
-        this.previewVolume =
-          typeof rawPv === "number" && Number.isFinite(rawPv) && rawPv > 0
-            ? Math.min(1, rawPv)
-            : DEFAULT_PREVIEW_VOLUME;
-        if (typeof (d as { moodXAxis?: unknown }).moodXAxis === "string") {
-          this.moodXAxis = (d as { moodXAxis: string }).moodXAxis;
-        }
-        if (typeof (d as { moodYAxis?: unknown }).moodYAxis === "string") {
-          this.moodYAxis = (d as { moodYAxis: string }).moodYAxis;
-        }
+        this._applyPreferences(decodePreferences(stored));
         if (this.moodXAxis === this.moodYAxis) {
           this.moodYAxis = this.moodXAxis === "loungy" ? "melancholic" : "loungy";
         }
-        this.moodSpread = (d as { moodSpread?: unknown }).moodSpread === true;
-        const storedLens =
-          typeof d.lensId === "string" &&
-          !d.lensId.startsWith("preset:")
-            ? d.lensId
-            : null;
-        this._lensId =
-          storedLens !== null
-            ? _migrateLegacyMapLensId(storedLens)
-            : // A fresh startup (no saved lens) lands on the Genre map, the
-              // user-agreed default; the coordinator reconciles it to the
-              // combined fallback if the server did not enable genre.
-              "genre_full";
-        if (typeof (d as { scopeLensId?: unknown }).scopeLensId === "string") {
-          this.scopeLensId = _migrateLegacyMapLensId(
-            (d as { scopeLensId: string }).scopeLensId,
-          );
-        }
-        const cr = Number((d as { clusterResolution?: number }).clusterResolution);
-        this.clusterResolution = Number.isFinite(cr) && cr > 0 ? cr : 1.5;
-        this.colorMode = _migrateColorMode(
-          (d as { colorMode?: unknown }).colorMode,
-          (d as { colorByCluster?: unknown }).colorByCluster,
-        );
-        this.selectionBloom = _migrateColorMode(
-          (d as { selectionBloom?: unknown }).selectionBloom,
-        );
-        // Legacy ``bloomAmount`` (a visual scale) and the single ``bloomRange``
-        // both predate the per-variable ranges; carry either over into every
-        // slot so an existing value is not lost.
-        this.bloomRanges = _migrateBloomRanges(
-          (d as { bloomRanges?: unknown }).bloomRanges,
-          (d as { bloomRange?: unknown }).bloomRange ??
-            (d as { bloomAmount?: unknown }).bloomAmount,
-        );
-        const cb = Number(
-          (d as { clusterBloomOffset?: unknown }).clusterBloomOffset,
-        );
-        this.clusterBloomOffset = Number.isInteger(cb) ? cb : 0;
-        this.headColorConfident =
-          (d as { headColorConfident?: unknown }).headColorConfident !== false;
-        this.clusterWeights = _migrateClusterWeights(
-          (d as { clusterWeights?: unknown }).clusterWeights,
-        );
-        this.genreWeights = _migrateGenreWeights(
-          (d as { genreWeights?: unknown }).genreWeights,
-        );
-        const tf = (d as { trainFolders?: unknown }).trainFolders;
-        this.trainFolders = Array.isArray(tf)
-          ? tf.filter((p): p is string => typeof p === "string")
-          : [];
-        this.showExternal = Boolean(
-          (d as { showExternal?: boolean }).showExternal,
-        );
-        const sbTab = (d as { sidebarTab?: unknown }).sidebarTab;
-        this.sidebarTab = SIDEBAR_TABS.includes(sbTab as SidebarTab)
-          ? (sbTab as SidebarTab)
-          : "folders";
-        // A stored orbit is accepted only when it is fully valid: `on` must be
-        // exactly true and both angles finite numbers. Anything else (missing
-        // key, legacy shape, bad values) keeps the defaults — 3-D must never
-        // come on by accident. `persp` is sanitised on its own, so a bad value
-        // cannot reject an otherwise valid orbit.
-        const v3 = (d as { view3d?: unknown }).view3d;
-        if (v3 && typeof v3 === "object") {
-          const r = v3 as {
-            on?: unknown;
-            yaw?: unknown;
-            pitch?: unknown;
-            persp?: unknown;
-          };
-          const persp =
-            typeof r.persp === "number" && Number.isFinite(r.persp)
-              ? Math.max(0, Math.min(MAX_PERSPECTIVE, r.persp))
-              : DEFAULT_PERSPECTIVE;
-          if (
-            r.on === true &&
-            typeof r.yaw === "number" &&
-            Number.isFinite(r.yaw) &&
-            typeof r.pitch === "number" &&
-            Number.isFinite(r.pitch)
-          ) {
-            this.view3d = {
-              on: true,
-              yaw: r.yaw,
-              pitch: Math.max(-MAX_PITCH, Math.min(MAX_PITCH, r.pitch)),
-              persp,
-            };
-          } else {
-            this.view3d.persp = persp;
-          }
-        }
-        const rawExposure = (d as { motionExposureMs?: unknown })
-          .motionExposureMs;
-        this.motionExposureMs = sanitizeMotionExposureMs(
-          typeof rawExposure === "number" ? rawExposure : undefined,
-        );
-        const rawMax = (d as { motionMaxPx?: unknown }).motionMaxPx;
-        this.motionMaxPx = sanitizeMotionMaxPx(
-          typeof rawMax === "number" ? rawMax : undefined,
-        );
-        const rawOpacity = (d as { externalOpacity?: unknown })
-          .externalOpacity;
-        // 0.5 was the previous shipped default; treat it as unset so the
-        // tightened 30 % default reaches existing saved sessions.
-        this.externalOpacity =
-          rawOpacity === 0.5
-            ? DEFAULT_EXTERNAL_OPACITY
-            : sanitizeExternalOpacity(
-                typeof rawOpacity === "number" ? rawOpacity : undefined,
-              );
-        const rawContrast = (d as { colorContrast?: unknown }).colorContrast;
-        this.colorContrast = sanitizeColorContrast(
-          typeof rawContrast === "number" ? rawContrast : undefined,
-        );
-        this.shading = sanitizeShadingTune(
-          (d as { shading?: unknown }).shading,
-        );
-        const lm = (d as { layoutMode?: unknown }).layoutMode;
-        this.layoutMode = lm === "tsne" ? "tsne" : "hierarchical";
-        const rawPerplexity = (d as { perplexity?: unknown }).perplexity;
-        const perplexity = Number(rawPerplexity);
-        this.perplexity =
-          rawPerplexity !== null &&
-          rawPerplexity !== undefined &&
-          Number.isFinite(perplexity) &&
-          perplexity >= Model.PERPLEXITY_MIN &&
-          perplexity <= Model.PERPLEXITY_MAX &&
-          perplexity !== Model.DEFAULT_PERPLEXITY
-            ? perplexity
-            : null;
-        this.projectionTuning = sanitizeProjectionTuning(
-          (d as { projectionTuning?: unknown }).projectionTuning,
-        );
-        const ti = (d as { tsneIteration?: unknown }).tsneIteration;
-        if (ti && typeof ti === "object") {
-          // Legacy global override — a single ``{nIter, early}`` that used to apply
-          // to every view. Its view is unknowable, so migrate it to the *active*
-          // saved dimensionality only (2-D and 3-D keep separate budgets).
-          // The per-dimensionality map is sanitised entry by entry.
-          if ("nIter" in ti || "early" in ti) {
-            const t = ti as { nIter?: unknown; early?: unknown };
-            const nIter =
-              typeof t.nIter === "number" && Number.isFinite(t.nIter)
-                ? t.nIter
-                : null;
-            const early =
-              typeof t.early === "number" && Number.isFinite(t.early)
-                ? t.early
-                : null;
-            if (nIter !== null || early !== null) {
-              this.tsneIteration[
-                Model.tsneIterationKey(this.view3d.on ? 3 : 2)
-              ] = { nIter, early };
-            }
-          } else {
-            // Per-dimensionality map. ``d2``/``d3`` keys pass through; the older
-            // per-view keys (``lensId:d2``/``lensId:d3``) are collapsed to one
-            // representative per dimension: the active saved lens's own entry for
-            // the active dimension, otherwise (and for the other dimension)
-            // deterministically the genre lens, then the first sorted valid entry.
-            const byDim: Record<2 | 3, Array<{ lens: string; nIter: number | null; early: number | null }>> =
-              { 2: [], 3: [] };
-            const entry = (
-              v: unknown,
-            ): { nIter: number | null; early: number | null } | null => {
-              if (!v || typeof v !== "object") return null;
-              const e = v as { nIter?: unknown; early?: unknown };
-              const nIter =
-                typeof e.nIter === "number" && Number.isFinite(e.nIter)
-                  ? e.nIter
-                  : null;
-              const early =
-                typeof e.early === "number" && Number.isFinite(e.early)
-                  ? e.early
-                  : null;
-              return nIter === null && early === null ? null : { nIter, early };
-            };
-            for (const [key, val] of Object.entries(
-              ti as Record<string, unknown>,
-            )) {
-              const direct = /^d[23]$/.exec(key);
-              const legacy = /^(.+):d([23])$/.exec(key);
-              const e = direct ? entry(val) : null;
-              if (direct && e) {
-                this.tsneIteration[key] = e;
-                continue;
-              }
-              if (!legacy) continue;
-              const v = entry(val);
-              if (!v) continue;
-              const dim = legacy[2] === "3" ? 3 : 2;
-              byDim[dim].push({ lens: musicalLensId(legacy[1]), ...v });
-            }
-            const activeDim = this.view3d.on ? 3 : 2;
-            const activeLens = this._lensId;
-            for (const dim of [2, 3] as const) {
-              const list = byDim[dim];
-              if (list.length === 0) continue;
-              let chosen =
-                dim === activeDim
-                  ? list.find((e) => e.lens === activeLens)
-                  : undefined;
-              chosen ??= list.find((e) => e.lens === GENRE_FULL_LENS.id);
-              chosen ??= [...list].sort((a, b) =>
-                a.lens.localeCompare(b.lens),
-              )[0];
-              this.tsneIteration[Model.tsneIterationKey(dim)] = {
-                nIter: chosen.nIter,
-                early: chosen.early,
-              };
-            }
-          }
-        }
+        this.tsneIteration = migrateTsneIteration(stored.tsneIteration, {
+          threeD: this.view3d.on,
+          lensId: this._lensId,
+        });
       }
     } catch {
       /* start fresh */
